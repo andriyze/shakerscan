@@ -25,7 +25,8 @@ from typing import Any, Mapping
 import urllib.parse
 from .browser_steps import browser_steps, browser_surface, ELEMENT_DESCRIPTOR, validate_fill
 from .xss_proof_payload import (
-    XSS_PROOF_ATTRIBUTE, XSS_PROOF_SETTLE_SECONDS, XSS_PROOF_TIMEOUT_MS, xss_proof_marker,
+    XSS_PROOF_ATTRIBUTE, XSS_PROOF_LONG_REQUEST_SECONDS, XSS_PROOF_POLL_SECONDS,
+    XSS_PROOF_QUIET_SECONDS, XSS_PROOF_SETTLE_SECONDS, XSS_PROOF_TIMEOUT_MS, xss_proof_marker,
     xss_proof_payload, xss_proof_signal,
 )
 
@@ -810,6 +811,58 @@ async def _execute_browser_action(
     )
 
 
+class _ProofPageActivity:
+    """The same-origin requests an XSS proof page still has open, for its settle wait.
+
+    A request counts from Playwright's ``request`` event until it finishes or fails. A data
+    request (fetch, XHR, event stream) open longer than ``XSS_PROOF_LONG_REQUEST_SECONDS`` is a
+    long poll or a stream and no longer holds the wait; an event stream stops counting once it is
+    answered."""
+
+    _DATA = frozenset({"fetch", "xhr", "eventsource"})
+
+    def __init__(self, origin: str) -> None:
+        self.origin = _origin_key(origin)
+        self.pending: dict[int, tuple[str, float]] = {}
+
+    @staticmethod
+    def _resource(request: Any) -> str:
+        try:
+            return str(request.resource_type or "")
+        except Exception:
+            return ""
+
+    def started(self, request: Any) -> None:
+        try:
+            same_origin = _origin_key(request.url) == self.origin
+        except Exception:
+            same_origin = False
+        if same_origin:
+            self.pending[id(request)] = (self._resource(request), time.monotonic())
+
+    def done(self, request: Any) -> None:
+        self.pending.pop(id(request), None)
+
+    def answered(self, response: Any) -> None:
+        try:
+            request = response.request
+        except Exception:
+            return
+        if self._resource(request) == "eventsource":
+            self.pending.pop(id(request), None)
+
+    def handlers(self) -> dict[str, Any]:
+        return {"request": self.started, "requestfinished": self.done,
+                "requestfailed": self.done, "response": self.answered}
+
+    def waiting(self, now: float) -> bool:
+        """Whether a request the page still has open may yet run the payload."""
+        return any(
+            not (resource in self._DATA and now - opened >= XSS_PROOF_LONG_REQUEST_SECONDS)
+            for resource, opened in self.pending.values()
+        )
+
+
 async def _execute_browser_action_in_context(
     prepared: PreparedBrowserAction,
     *,
@@ -1043,6 +1096,7 @@ async def _execute_browser_action_in_context(
         context.on("response", record_response)
         page = await context.new_page()
         proof_events: list[dict[str, Any]] = []
+        proof_activity = _ProofPageActivity(prepared.origin)
         if isinstance(prepared, PreparedXSSBrowserProof):
             async def proof_dialog(dialog) -> None:
                 message = str(dialog.message or "")
@@ -1063,7 +1117,10 @@ async def _execute_browser_action_in_context(
 
             page.on("dialog", proof_dialog)
             page.on("console", proof_console)
+            for event, handler in proof_activity.handlers().items():
+                page.on(event, handler)
         browser_actions = 1
+        navigation_started = time.monotonic()
         navigation = asyncio.create_task(page.goto(
             prepared.url,
             wait_until=prepared.wait_until,
@@ -1111,6 +1168,32 @@ async def _execute_browser_action_in_context(
                 "html", XSS_PROOF_ATTRIBUTE,
             )
             dom_match = xss_proof_signal(dom_marker, prepared.marker)
+            # A client-rendered page may still be loading what runs the payload (a paced Hunt
+            # browser loads it at the target origin's request rate): wait while it has a request
+            # open, until it is quiet, within the proof's page timeout. The marker is read again
+            # after every poll, so the answer is never older than one poll.
+            deadline = navigation_started + XSS_PROOF_TIMEOUT_MS / 1000
+            quiet_since: float | None = None
+            next_heartbeat = time.monotonic() + 5.0
+            while (
+                not dom_match
+                and not any(item["marker_match"] for item in proof_events)
+                and not cancelled()
+                and time.monotonic() < deadline
+            ):
+                now = time.monotonic()
+                if proof_activity.waiting(now):
+                    quiet_since = None
+                elif quiet_since is None:
+                    quiet_since = now
+                elif now - quiet_since >= XSS_PROOF_QUIET_SECONDS:
+                    break
+                if now >= next_heartbeat:
+                    await heartbeat()
+                    next_heartbeat = now + 5.0
+                await asyncio.sleep(XSS_PROOF_POLL_SECONDS)
+                dom_marker = await page.get_attribute("html", XSS_PROOF_ATTRIBUTE)
+                dom_match = xss_proof_signal(dom_marker, prepared.marker)
             matched = [item for item in proof_events if item["marker_match"]]
             proven = bool(matched or dom_match)
             screenshot_sha256 = None
