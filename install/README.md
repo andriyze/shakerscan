@@ -81,24 +81,6 @@ Hosting options:
   `install/STABLE_VERSION` from `main` and serves that release tag's `bootstrap.sh`, falling back
   to the `main` copy only for releases that predate the dispatcher. Redeploy the worker when this
   file changes; the release pipeline does not deploy it.
-
-  The worker counts fetches in a Workers Analytics Engine dataset. Bind `INSTALL_EVENTS` to the
-  dataset `install_events`; without the binding the worker serves the same response and records
-  nothing. Each data point carries only the country, the client kind (`curl`, `wget`, `browser`,
-  `other`), the resolved version, `internal` or `external`, and `ok` or `error`; the IP address,
-  user agent, cookies and query string are never stored. Automated installs (CI and test hosts)
-  send `X-ShakerScan-Internal: 1` so they count as `internal`. A minimal `wrangler.toml`:
-
-  ```toml
-  name = "shakerscan-install"
-  main = "cloudflare-worker.js"
-  compatibility_date = "2026-11-01"
-  routes = [{ pattern = "install.shakerscan.com", custom_domain = true }]
-
-  [[analytics_engine_datasets]]
-  binding = "INSTALL_EVENTS"
-  dataset = "install_events"
-  ```
 - Static host: configure the site root to return `index.sh` at `/`; `_headers` contains the intended content type.
 
 Keep the response body unchanged; `curl | sh` must receive shell, not HTML.
