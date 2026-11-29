@@ -9,6 +9,11 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    # Every step of a workflow that uses github/codeql-action must run the same version: one PR
+    # per action (init, analyze, upload-sarif) fails CodeQL until the others follow.
+    groups:
+      codeql-action:
+        patterns: ["github/codeql-action*"]
   - package-ecosystem: docker
     directory: "/scanner"
     schedule:
