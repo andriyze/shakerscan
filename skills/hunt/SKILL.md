@@ -575,7 +575,8 @@ the routes that name each account's own objects; a default credential it finds a
 same way (`sweep_stats.engine_logins` names those logins; reads only). The coverage report and the
 debrief list every account it made and every write it sent (`engine_accounts`, `engine_writes`) for
 the operator to clean up. A finish while it runs or follows is accepted
-and kept (`finish_deferred`); the Hunt finishes with your debrief after the sweep's last round.
+and kept (`finish_deferred`); the Hunt finishes with your debrief after the sweep's last round. A
+forced finish (`force` with a `force_reason`) stops the sweep and finishes the Hunt at once.
 A passive Hunt gets none of this and is never refused for open coverage; neither is a Hunt
 whose approval was revoked or expired, and its finish stops the engine's work.
 

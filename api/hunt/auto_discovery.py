@@ -401,17 +401,18 @@ def sweep_following(hunt_id: str) -> bool:
     return bool(state.get("running")) and state.get("sweep") == "following"
 
 
-def stop(hunt_id: str) -> bool:
+def stop(hunt_id: str, *, forced: bool = False) -> bool:
     """Stop a Hunt's discovery and sweep: no further call is made, and the call in flight is
     cancelled (a worker job is told through its cancel key and settles itself). True when there
-    was something running to stop."""
+    was something running to stop. ``forced``: the planner forced the Hunt's finish."""
     state = _STATE.get(str(hunt_id)) or {}
     task = _TASK_BY_HUNT.get(str(hunt_id))
     if not state.get("running") or task is None or task.done():
         return False
     state["stopping"] = True
     state.pop("deferred_finish", None)
-    _note(state, "discovery stopped: the planner finished and the Hunt holds no testing authority")
+    _note(state, "discovery stopped: the planner forced the Hunt's finish" if forced else
+          "discovery stopped: the planner finished and the Hunt holds no testing authority")
     task.cancel()
     return True
 
