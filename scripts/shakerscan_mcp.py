@@ -1470,6 +1470,23 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
 CAPABILITY_FIELD_CHARS = 16_000
 
 
+def _encoded_cut(text: str, limit: int = CAPABILITY_FIELD_CHARS) -> str | None:
+    """The longest start of ``text`` whose JSON encoding (as ``_size`` counts it: a non-ASCII
+    character is a 6- or 12-byte escape) fits ``limit`` bytes, or None when all of it fits.
+
+    A cut by characters alone let a 16,000-character excerpt of mostly non-ASCII text weigh
+    about 96 KB, more than a whole answer, and the observation holding it was then dropped."""
+    if len(text) <= limit // 12:
+        return None
+    used = 0
+    for index, char in enumerate(text):
+        cost = len(json.dumps(char)) - 2
+        if used + cost > limit:
+            return text[:index]
+        used += cost
+    return None
+
+
 def _compact_capability_answer(result: Any, *, idempotency_key: str) -> Any:
     if not isinstance(result, dict):
         return result
@@ -1591,10 +1608,11 @@ def _compact_http_request(compact: dict[str, Any], reduced: dict[str, str]) -> N
             if stripped != body:
                 response["body_sample"] = body = stripped
                 reduced[f"action_result.observations[{index}].response.body_sample"] = "inline <style> contents left out"
-        if isinstance(body, str) and len(body) > HTTP_BODY_EXCERPT_CHARS:
-            response["body_sample"] = body[:HTTP_BODY_EXCERPT_CHARS] + "…"
+        cut = _encoded_cut(body, HTTP_BODY_EXCERPT_CHARS) if isinstance(body, str) else None
+        if cut is not None:
+            response["body_sample"] = cut + "…"
             reduced[f"action_result.observations[{index}].response.body_sample"] = (
-                f"the first {HTTP_BODY_EXCERPT_CHARS} of {len(body)} characters")
+                f"the first {len(cut)} of {len(body)} characters ({HTTP_BODY_EXCERPT_CHARS} bytes encoded)")
         html = response.get("html")
         if isinstance(html, dict) and isinstance(html.get("links"), list) and len(html["links"]) > HTTP_LINKS_KEPT:
             reduced[f"action_result.observations[{index}].response.html.links"] = (
@@ -1606,13 +1624,15 @@ def _compact_http_request(compact: dict[str, Any], reduced: dict[str, str]) -> N
 
 
 def _shorten_strings(value: Any, path: tuple[Any, ...], reduced: dict[str, str]) -> None:
-    """Cut every string longer than CAPABILITY_FIELD_CHARS in place, and say where."""
+    """Cut every string whose encoding is longer than CAPABILITY_FIELD_CHARS bytes in place, and
+    say where."""
     items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
     for key, item in list(items):
-        if isinstance(item, str) and len(item) > CAPABILITY_FIELD_CHARS:
-            value[key] = item[:CAPABILITY_FIELD_CHARS] + "…"
+        cut = _encoded_cut(item) if isinstance(item, str) else None
+        if cut is not None:
+            value[key] = cut + "…"
             reduced[_path_text((*path, key)) or str(key)] = (
-                f"cut to its first {CAPABILITY_FIELD_CHARS} of {len(item)} characters")
+                f"cut to its first {len(cut)} of {len(item)} characters ({CAPABILITY_FIELD_CHARS} bytes encoded)")
         elif isinstance(item, (dict, list)):
             _shorten_strings(item, (*path, key), reduced)
 
