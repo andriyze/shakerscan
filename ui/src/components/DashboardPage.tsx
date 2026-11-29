@@ -16,7 +16,7 @@ import {
 import { isAbortError } from '@/lib/fetchLayer.mjs'
 import { totalLabel, type ListV1Page } from '@/lib/listPage.mjs'
 import { usePoll } from '@/lib/usePoll'
-import { cohortScopingNote, coverageScope as describeCoverageScope, hiddenResultsNote, outOfScopeSummary, parseCohortView, postureState, type CoverageScope, type HiddenResultsNote, type OutOfScopeSummary, type PostureState } from '@/lib/dashboardScope.mjs'
+import { cohortScopingNote, coverageScope as describeCoverageScope, hiddenResultsNote, outOfScopeSummary, parseCohortView, postureState, rankActions, scopeExcludes, severeFindingsAction, type CoverageScope, type HiddenResultsNote, type OutOfScopeSummary, type PostureState } from '@/lib/dashboardScope.mjs'
 import { useUrlFilters } from '@/lib/useUrlFilters'
 import {
   Badge,
@@ -323,16 +323,20 @@ function DashboardContent() {
   const coverageScope = useMemo<CoverageScope>(() => describeCoverageScope({
     groups: groupedTargets, hasMore: Boolean(groupsPage?.has_more), total: totalLabel(groupsPage),
   }), [groupedTargets, groupsPage])
+  // A scope that holds every counted asset (no lab, demo, calibration or internal targets on this
+  // install) leaves no row out: matching rows through the bounded exposure page would otherwise
+  // "hide" rows of in-scope targets beside a bar that counts nothing outside the scope.
+  const rowView: CohortView = scopeExcludes({ view: cohortView, counts: exposure ? cohortCounts : null }) ? cohortView : 'all'
   const meaningfulActivity = useMemo(
     () => timeline.filter((event) => isMeaningfulActivity(event) && (
-      rowMatchesCohort(event.target_id, event.target_url, cohortView, scopedTargetIds, scopedUrls)
+      rowMatchesCohort(event.target_id, event.target_url, rowView, scopedTargetIds, scopedUrls)
       || isGlobalActivity(event.target_id, event.target_url)
     )).slice(0, 5),
-    [timeline, cohortView, scopedTargetIds, scopedUrls],
+    [timeline, rowView, scopedTargetIds, scopedUrls],
   )
   const recentScans = useMemo(
-    () => (data?.recent_scans || []).filter((scan) => rowMatchesCohort(scan.target_id, scan.target_url, cohortView, scopedTargetIds, scopedUrls)),
-    [data, cohortView, scopedTargetIds, scopedUrls],
+    () => (data?.recent_scans || []).filter((scan) => rowMatchesCohort(scan.target_id, scan.target_url, rowView, scopedTargetIds, scopedUrls)),
+    [data, rowView, scopedTargetIds, scopedUrls],
   )
   const scopedActions = useMemo(
     () => cohortView === 'all' ? (data?.action_center || []) : buildCohortActions(scopedExposure),
@@ -568,6 +572,9 @@ function DashboardContent() {
       <WorkspaceFeature name="asm"><CoverageOverview exposure={scopedExposure} exposureState={posture} onRetry={exposurePoll.refresh} coverage={coverage} scope={coverageScope} loading={exposureLoading || overviewLoading} /></WorkspaceFeature>
 
       <ActionCenter items={scopedActions.filter(item => item.href && navigationAllowed(item.href))}
+        openSevere={cohortView === 'all'
+          ? (data ? (data.metrics?.critical_findings || 0) + (data.metrics?.high_findings || 0) : null)
+          : (scopedExposure ? (scopedExposure.metrics?.active_critical || 0) + (scopedExposure.metrics?.active_high || 0) : null)}
         loading={(dashboardLoading && !data) || (cohortView !== 'all' && posture === 'loading')}
         unavailable={cohortView !== 'all' && posture === 'unavailable' ? exposurePoll.refresh : null} />
 
@@ -576,7 +583,7 @@ function DashboardContent() {
           scans={recentScans}
           loading={dashboardLoading && !data}
           outOfScope={outOfScope}
-          hidden={hiddenResultsNote({ view: cohortView, total: data?.recent_scans?.length || 0, shown: recentScans.length })}
+          hidden={hiddenResultsNote({ view: rowView, total: data?.recent_scans?.length || 0, shown: recentScans.length })}
           onShowAll={showAllCohorts}
         />
         <WorkspaceFeature name="timeline"><RecentActivity events={meaningfulActivity} loading={overviewLoading} outOfScope={outOfScope} /></WorkspaceFeature>
@@ -635,6 +642,10 @@ function buildCohortActions(exposure: ExposureAssetsResponse | null): DashboardA
   const metrics = exposure?.metrics
   if (!metrics) return []
   const items: DashboardActionItem[] = []
+  // The scope's open critical and high findings first, as the findings list ranks them (the
+  // All cohorts feed carries the server's own item for the whole install).
+  const severe = severeFindingsAction({ critical: metrics.active_critical, high: metrics.active_high })
+  if (severe) items.push(severe)
   if ((metrics.failed_scans || 0) > 0) items.push({ id: 'cohort-failures', priority: 'high', category: 'Reliability', title: 'Review failed assessments', detail: `${metrics.failed_scans} scoped asset${metrics.failed_scans === 1 ? ' has' : 's have'} a failed latest assessment.`, href: '/scans?status=failed', action_label: 'Review failures', count: metrics.failed_scans })
   if ((metrics.active_needs_verification || 0) > 0) items.push({ id: 'cohort-unverified', priority: 'high', category: 'Evidence', title: 'Reduce unverified risk noise', detail: `${metrics.active_needs_verification} active scoped finding${metrics.active_needs_verification === 1 ? '' : 's'} still need deterministic verification.`, href: '/exposure?posture=needs_verification', action_label: 'Review evidence', count: metrics.active_needs_verification })
   if ((metrics.stale_assets || 0) > 0) items.push({ id: 'cohort-stale', priority: 'medium', category: 'Freshness', title: 'Refresh stale assets', detail: `${metrics.stale_assets} scoped asset${metrics.stale_assets === 1 ? '' : 's'} have stale evidence.`, href: '/exposure?posture=stale', action_label: 'Review stale assets', count: metrics.stale_assets })
@@ -666,13 +677,18 @@ function ActionCenter({
   items,
   loading,
   unavailable = null,
+  openSevere = null,
 }: {
   items: DashboardActionItem[]
   loading: boolean
+  /** Open critical and high findings in this scope (null: not known), so an empty list never
+   *  reads as all-clear while such findings are open. */
+  openSevere?: number | null
   /** The cohort's actions come from its exposure; when that read failed, say so (with retry). */
   unavailable?: (() => void) | null
 }) {
-  const actionableItems = items.filter((item) => item.id !== 'worker-build-freshness' && item.priority !== 'info')
+  // The findings list's order: most severe first, the feed's own order within a priority.
+  const actionableItems = rankActions(items.filter((item) => item.id !== 'worker-build-freshness' && item.priority !== 'info'))
   const visibleItems = actionableItems.slice(0, 3)
 
   return (
@@ -696,6 +712,11 @@ function ActionCenter({
       ) : visibleItems.length ? (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
           {visibleItems.map((item) => <ActionCenterRow key={item.id} item={item} />)}
+        </div>
+      ) : openSevere ? (
+        <div className="rounded-md border border-gray-800 bg-gray-950 px-4 py-3 text-sm text-gray-300">
+          {openSevere.toLocaleString()} open critical or high finding{openSevere === 1 ? '' : 's'}.{' '}
+          <Link href="/findings?status=active" className={`text-blue-300 hover:text-blue-200 ${FOCUS_RING}`}>Review findings</Link>
         </div>
       ) : (
         <div className="rounded-md border border-gray-800 bg-gray-950 px-4 py-3 text-sm text-gray-400">

@@ -197,15 +197,11 @@ function FindingsContent() {
   const researchCampaignFilter = filters.research_campaign_id || ''
   const searchQuery = filters.search || ''
   const lastSeenFilter = filters.last_seen ? Number(filters.last_seen) : 0
-  // Current / Stale / All. A finding's status says whether someone triaged it,
-  // not whether it is still there, so the list defaulted to showing every
-  // historical row: a fresh scan's one real result sat among dozens last seen
-  // months ago, indistinguishable. Default to what a recent scan observed, and
-  // say plainly how many older ones that leaves out. An explicit Last seen
-  // choice is more specific, so it wins.
-  // A scan-scoped view is that scan's evidence, however old, so it defaults to all
-  // rows; an explicit freshness choice still wins.
-  const freshnessFilter = (lastSeenFilter ? 'all' : (filters.freshness || (scanIdFilter ? 'all' : 'current'))) as FreshnessView
+  // Current / Stale / All. Every open finding by default, severity first: a window of what a
+  // recent scan observed hid older open findings, proven criticals among them, behind a count.
+  // "Seen in N days" stays one press away and says how many older ones it leaves out. An
+  // explicit Last seen choice is more specific, so it wins.
+  const freshnessFilter = (lastSeenFilter ? 'all' : (filters.freshness || 'all')) as FreshnessView
   // Open work by default. A scan's or a Hunt run's findings are that run's evidence, so those
   // views default to every status (freshness above does the same for a scan).
   const evidenceScoped = Boolean(scanIdFilter || researchCampaignFilter)
@@ -534,7 +530,7 @@ function FindingsContent() {
   }
 
   function setFreshnessView(view: FreshnessView) {
-    setFilters({ freshness: view === (scanIdFilter ? 'all' : 'current') ? undefined : view, last_seen: undefined, page: undefined })
+    setFilters({ freshness: view === 'all' ? undefined : view, last_seen: undefined, page: undefined })
   }
 
   function toggleFindings(ids: string[], checked: boolean) {

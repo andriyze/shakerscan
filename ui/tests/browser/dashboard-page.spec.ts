@@ -192,3 +192,29 @@ for (const width of [390, 1440]) {
     await expect(hidden).toHaveCount(0)
   })
 }
+
+// 2.15.1: in the default scope the Top actions start with the open critical and high findings, as
+// the findings list ranks them, and never read "No high-priority operational actions" beside them.
+test('DASHBOARD-TOP-ACTIONS: the default scope puts open critical and high findings first', async ({ page }) => {
+  await mockPageApi(page, populated())
+  await page.goto('/')
+  const card = page.locator('div', { has: page.getByRole('heading', { name: 'Top actions' }) }).last()
+  const first = page.getByText('Fix open critical and high findings', { exact: true })
+  await expect(first).toBeVisible()
+  await expect(page.getByText('1 critical and 2 high open findings in this scope.')).toBeVisible()
+  await expect(card.getByText('No high-priority operational actions right now.')).toHaveCount(0)
+})
+
+// 2.15.1: a scope that holds every counted asset cannot hide a result. A recent Scan whose target is
+// not on the bounded exposure page was reported hidden beside "0 non-operational · 0 unclassified".
+test('DASHBOARD-COHORT: nothing outside the scope, so no result is said to be hidden', async ({ page }) => {
+  const routes = populated()
+  const base = routes['/exposure/assets']
+  routes['/exposure/assets'] = (url, request) => ({ ...(base(url, request) as object), assets: [] })
+  routes['/targets/grouped'] = () => ({ items: [], next_cursor: null, has_more: false, total: 0, total_kind: 'exact', generated_at: now })
+  await mockPageApi(page, routes)
+  await page.goto('/')
+  await expect(page.getByText('0 non-operational · 0 unclassified')).toBeVisible()
+  await expect(latestResult(page)).toBeVisible()
+  await expect(page.getByTestId('latest-results-hidden')).toHaveCount(0)
+})
