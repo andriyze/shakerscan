@@ -2660,6 +2660,21 @@ class DatabaseNeutralScanActionDispatcher:
                     ))
                     continue
                 sub_budget = {**sub_budget, "tool_wall_seconds": share - paced}
+            # The attempt's allowance holds the browser's own reservation (navigation, the
+            # settle and the wait for a slow page, within the proof's page timeout). An even share
+            # of what is left can be smaller (many attempts, or a sign-in pace taken out of it), and
+            # a browser that then reports its real wall over the allowance fails the budget
+            # contract and its proof is neutralized: such an attempt takes the reservation from
+            # what is left, and when that cannot hold it the rest of the batch is left unfunded,
+            # named, not run to fail.
+            wall_need = int(prepared.estimated_budget.get("tool_wall_seconds") or 0)
+            if wall_need and "tool_wall_seconds" in remaining \
+                    and int(sub_budget.get("tool_wall_seconds") or 0) < wall_need:
+                if int(remaining["tool_wall_seconds"]) - paced < wall_need:
+                    stopped = (PROOF_LEFT_UNFUNDED, offset)
+                    break
+                sub_budget = {**sub_budget, "tool_wall_seconds": wall_need}
+            if sign_in is not None:
                 await sign_in_checks.wait()
             adapter = XSSBrowserProofAdapter(prepared, trusted_headers=proof_headers)
             specification = CAPABILITY_REGISTRY.require(action.capability_name)

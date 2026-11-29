@@ -656,14 +656,50 @@ def test_the_browser_proof_pace_comes_out_of_its_wall_and_is_charged(monkeypatch
     receipts, _candidates = _run("xss.browser_prove_batch", options=SIGN_IN, budget=budget)
     (receipt,) = receipts
     # Each attempt's share of what the slice has left (2 s and the pace charged per attempt),
-    # less the pace it waits first.
+    # less the pace it waits first, and never less than the browser's own reservation.
     assert [hold["tool_wall_seconds"] for hold in held] == [
-        (90 - index * (2 + PACE)) // (3 - index) - PACE for index in range(3)
+        max(BROWSER_RESERVATION, (90 - index * (2 + PACE)) // (3 - index) - PACE) for index in range(3)
     ]
     heads = _heads(receipts)
     assert [head["budget_consumed"]["tool_wall_seconds"] for head in heads] == [2 + PACE] * 3
     # And the pace after the last submission.
     assert receipt.budget_consumed["tool_wall_seconds"] == 3 * (2 + PACE) + PACE
+
+
+# The browser proof's own wall reservation (navigation, settle, the wait for a slow page).
+BROWSER_RESERVATION = 30
+
+
+def test_a_browser_attempt_is_held_its_reservation_however_many_attempts_share_the_slice(monkeypatch):
+    """An even share of what is left can be smaller than the browser's reservation (many attempts,
+    a sign-in pace taken out of it). A slow page then reported more wall than the attempt held, the
+    budget contract failed and the proof was neutralized. The attempt now holds the reservation."""
+    for options, pace in (({}, 0), (SIGN_IN, PACE)):
+        _record_pace(monkeypatch)
+        held = _browser_proof(monkeypatch, wall=BROWSER_RESERVATION)
+        # Two reservations and their paces, and 24 s: an even share is below the reservation for
+        # every attempt (28 s or 27 s, then 27 s or 25 s), the third cannot be held at all.
+        budget = {"http_requests": 300, "state_changing_requests": 300,
+                  "tool_wall_seconds": 2 * (BROWSER_RESERVATION + pace) + 24}
+        receipts, _candidates = _run("xss.browser_prove_batch", options=options, budget=budget)
+        (receipt,) = receipts
+        assert [hold["tool_wall_seconds"] for hold in held] == [BROWSER_RESERVATION] * 2, (options, held)
+        assert [head["status"] for head in _heads(receipts)] == ["success"] * 2
+        left = [item for item in receipt.observations if item.get("kind") == "candidate_deferred"]
+        assert [item["reason"] for item in left] == ["proof_share_unfunded"], left
+
+
+def test_a_slice_that_cannot_hold_a_browser_reservation_leaves_its_attempts_unfunded(monkeypatch):
+    """25 s for three attempts: none can hold the browser's 30 s, so none runs to fail its budget
+    contract; each is named as left unfunded."""
+    held = _browser_proof(monkeypatch)
+    budget = {"http_requests": 300, "state_changing_requests": 300, "tool_wall_seconds": 25}
+    receipts, _candidates = _run("xss.browser_prove_batch", options={}, budget=budget)
+    (receipt,) = receipts
+    left = [item for item in receipt.observations if item.get("kind") == "candidate_deferred"]
+    assert held == [] and _heads(receipts) == []
+    assert len(left) == 3 and {item["reason"] for item in left} == {"proof_share_unfunded"}
+    assert receipt.status == "partial"
 
 
 def test_a_browser_proof_whose_share_cannot_hold_the_pace_waits(monkeypatch):
