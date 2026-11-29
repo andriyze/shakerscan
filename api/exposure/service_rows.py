@@ -8,6 +8,7 @@ check that ran and did not match is evidence about that check only.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Mapping
 import uuid
 
@@ -280,6 +281,21 @@ def severity_counts(groups: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     return counts
 
 
+BRIEFING_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,119}")
+BRIEFING_DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def briefing_reference(briefing: Any) -> tuple[str | None, str | None]:
+    """The curated briefing's id and publication date, the bounded fields a planner may cite; never
+    its prose or tags. (None, None) when the candidate carries no briefing (as when the operator has
+    not enabled curated briefings) or a field is not of its bounded shape."""
+    if not isinstance(briefing, Mapping):
+        return None, None
+    slug, published = briefing.get("id"), briefing.get("published")
+    return (slug if isinstance(slug, str) and BRIEFING_ID_PATTERN.fullmatch(slug) else None,
+            published if isinstance(published, str) and BRIEFING_DATE_PATTERN.fullmatch(published) else None)
+
+
 def hunt_candidate_rows(services: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One compact row per (listener, CVE) for a planner deciding its next step: server-derived
     identity, exploitation context, the check that exists and its verification state. Labels from
@@ -289,15 +305,21 @@ def hunt_candidate_rows(services: Iterable[Mapping[str, Any]]) -> list[dict[str,
         for candidate in service.get("cve_candidates") or ():
             verification = candidate.get("verification") or {}
             epss = candidate.get("epss") or {}
+            # The product and version the advisory matched: the candidate's own component (a listener
+            # can carry several, e.g. a proxy in front of an application), else the listener's.
+            component = candidate.get("component") if isinstance(candidate.get("component"), Mapping) else {}
+            named = component.get("product") or None
+            briefing_id, briefing_date = briefing_reference(candidate.get("briefing"))
             rows.append({
                 "service_id": service["id"], "cve": candidate.get("id"),
                 "listener": f"{service.get('transport')}/{service.get('port')}",
                 "application_origin": service.get("application_origin"),
-                "product": text(service.get("product"), 80) or None,
-                "version": text(service.get("version"), 40) or None,
+                "product": text(named if named else service.get("product"), 80) or None,
+                "version": text(component.get("version") if named else service.get("version"), 40) or None,
                 "severity": candidate.get("severity"), "cvss_score": candidate.get("cvss_score"),
                 "known_exploited": bool(candidate.get("known_exploited")),
                 "briefed": bool(candidate.get("briefing")),
+                "briefing_id": briefing_id, "briefing_date": briefing_date,
                 "epss": epss.get("score") if isinstance(epss, Mapping) else None,
                 "match_type": candidate.get("match_type"), "applicability": "candidate",
                 "applicability_status": candidate.get("applicability_status") or "unresolved",

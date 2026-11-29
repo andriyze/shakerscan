@@ -26,6 +26,8 @@ MAX_CANDIDATES = 500
 CVE_PATTERN = re.compile(r"CVE-\d{4}-\d{4,7}")
 CHECK_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,119}")
 LISTENER_PATTERN = re.compile(r"(tcp|udp)/\d{1,5}")
+BRIEFING_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,119}")
+BRIEFING_DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 #: A verify Scan already answered (or is answering) these.
 SETTLED = frozenset({"check_matched", "check_not_matched", "pending"})
@@ -55,6 +57,11 @@ def advisory_proposals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
         checks = [check for check in row.get("checks") or () if isinstance(check, str) and CHECK_PATTERN.fullmatch(check)]
         exploited = bool(row.get("known_exploited"))
         briefed = row.get("briefed") is True
+        # The briefing's bounded id and date (never its prose), only on a briefed row.
+        briefing_id = row.get("briefing_id") if briefed and isinstance(row.get("briefing_id"), str) \
+            and BRIEFING_ID_PATTERN.fullmatch(row["briefing_id"]) else None
+        briefing_date = row.get("briefing_date") if briefed and isinstance(row.get("briefing_date"), str) \
+            and BRIEFING_DATE_PATTERN.fullmatch(row["briefing_date"]) else None
         if not exploited and not briefed and not (checks and severity in {"critical", "high"}):
             continue
         how = (f"A bundled check exists ({', '.join(checks)}): run it against this listener."
@@ -70,7 +77,8 @@ def advisory_proposals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
             "dimensions": {"object_key": f"service:{service}", "proof_surface": cve.lower()},
             "endorsement": {"cve": cve, "service_id": service, "known_exploited": exploited, "checks": checks},
             "metadata": {"advisory": {"cve": cve, "service_id": service, "listener": listener,
-                                      "known_exploited": exploited, "briefed": briefed, "checks": checks,
+                                      "known_exploited": exploited, "briefed": briefed,
+                                      "briefing_id": briefing_id, "briefing_date": briefing_date, "checks": checks,
                                       "match_type": row.get("match_type") if isinstance(row.get("match_type"), str) else None}},
         })
         if len(proposals) >= MAX_LEADS:
