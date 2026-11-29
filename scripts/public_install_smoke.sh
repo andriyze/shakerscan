@@ -66,7 +66,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$SMOKE_HOME"
-curl -fsSL -H 'X-ShakerScan-Internal: 1' https://install.shakerscan.com | \
+curl -fsSL https://install.shakerscan.com | \
     HOME="$SMOKE_HOME" SHAKERSCAN_HOME="$RUNTIME" SHAKERSCAN_BIN_DIR="$BIN_DIR" \
     SHAKERSCAN_INSTALL_VERSION="$VERSION" SHAKERSCAN_START=0 SHELL=/bin/bash sh
 check_equal "installed version" "$(tr -d '[:space:]' < "$RUNTIME/VERSION")" "$VERSION"
