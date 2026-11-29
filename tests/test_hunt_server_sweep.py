@@ -854,6 +854,22 @@ def test_the_engine_never_sends_its_own_request_to_a_destructive_route():
         assert not destructive_route(path), path
 
 
+def test_a_hyphenated_or_percent_encoded_destructive_name_is_still_destructive():
+    """A GET read the engine sends on its own skips a destructive route however its name is
+    written: hyphenated words, percent-encoded letters or slashes, a matrix parameter."""
+    from api.hunt.server_sweep import destructive_route
+
+    for path in ("/delete-account", "/api/users/7/remove-all", "/admin/drop-database", "/cache-flush",
+                 "/factory-reset-now", "/%64elete", "/api/%72eset", "/api%2Freset", "/%2564elete",
+                 "/users/logout;jsessionid=abc", "/DELETE-USER?id=1", "/api/clear-cache", "/a\\reset",
+                 "/api%3Freset"):
+        assert destructive_route(path), path
+    for path in ("/install-guide", "/install-guide/intro", "/reset-password", "/forgot-password-help",
+                 "/deleted-items", "/resetting-guide", "/api/products?q=delete-all", "/runtime-status",
+                 "/%7Euser/profile", "/settings-page"):
+        assert not destructive_route(path), path
+
+
 SCHEMA = {"data": {"__schema": {"queryType": {"fields": [
     {"name": "pastes", "type": {"kind": "LIST", "name": None, "ofType": {"kind": "OBJECT", "name": "Paste"}},
      "args": [{"name": "public", "type": {"kind": "SCALAR", "name": "Boolean"}},
