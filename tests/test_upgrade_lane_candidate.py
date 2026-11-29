@@ -315,4 +315,4 @@ def test_the_release_candidate_calls_both_lanes_with_its_exact_commit_and_receip
         job_with = jobs[job_name]["with"]
         assert job_with["candidate_sha"] == "${{ needs.meta.outputs.candidate_sha }}"
         assert "release-candidate-uncertified-" in job_with["receipt_artifact"]
-        assert f"needs.{job_name}.result == 'success'" in jobs["certify"]["if"]
+        assert f"needs.{job_name}.result == 'success'" in jobs["promotable"]["if"]

@@ -1,20 +1,29 @@
 # Release SBOMs
 
 **Status:** Implemented release tooling, stages one and two. Coverage remains explicitly partial.
-**Updated:** 2026-10-17.
+**Updated:** 2026-11-28.
 
-Official publishing pipelines attach artifact-specific inventories and a signed index.
+Official publishing pipelines attach artifact-specific inventories and a signed index. An engine
+release carries them in one archive, `shakerscan-<version>-sbom.tar.gz`, with its checksum and its
+own signature (see [Verification](#verification)).
 An SBOM is a contents inventory, not a vulnerability scan, certification or assurance
 that every statically linked/minified library has been attributed.
 
 ## What is published
 
-Engine release bundles retain the ten original BuildKit SPDX catalogs: scanner, API, UI,
-Model Intake signer and Model Intake, each for linux/amd64 and linux/arm64. The certified
-receipt and `install/release-images.json` select immutable image subjects, not `latest`.
+Engine releases describe ten first-party platform manifests: scanner, API, UI, Model Intake
+signer and Model Intake, each for linux/amd64 and linux/arm64. The certified receipt and
+`install/release-images.json` select immutable image subjects, not `latest`.
 
-Stage two independently catalogs each of those ten platform manifests with pinned Syft,
-and catalogs the checked-in default supporting-service images on both architectures.
+Stage one exports the original BuildKit SPDX catalog of each of those ten platform manifests.
+Stage two independently catalogs each of them with pinned Syft and publishes that runtime
+catalog as SPDX and CycloneDX. Since 2.15.1 the BuildKit catalog itself is not republished next
+to it: it stays in the image index's SBOM attestation in the registry
+(`docker buildx imagetools inspect docker.io/shakerscan/shakerscan-api@<digest> --format '{{ json .SBOM }}'`),
+`sbom-index.json` keeps its SHA-256 (`sbom_sha256`, with `sbom_location: registry-attestation`)
+and `sbom-coverage.json` keeps the package differences between the two catalogs. Releases up to
+2.15.0 attach both. Stage two also catalogs the checked-in default supporting-service images on
+both architectures.
 The current release Compose has five distinct supporting images: PostgreSQL, Redis,
 MinIO, MinIO client and Caddy. The signer database shares the PostgreSQL image, so its
 service use is retained without duplicating the catalog. Optional profile names and
@@ -63,6 +72,9 @@ The client version and source commit are independent of the engine release.
 
 | File | Purpose |
 | --- | --- |
+| `shakerscan-<version>-sbom.tar.gz` | Engine releases: every file below in one flat archive. |
+| `shakerscan-<version>-sbom.tar.gz.sha256` | Its SHA-256, for `sha256sum --check`. |
+| `shakerscan-<version>-sbom.tar.gz.sigstore.json` | Detached attestation of the archive by the publishing workflow. |
 | `*.spdx.json`, `*.cdx.json` | Artifact catalogs, with build inputs distinguished by name and scope. |
 | `sbom-index.json` | Artifact identities, source/exporter commits, document hashes, generator identity and coverage. |
 | `sbom-source-inputs.json` | Source lock hashes, image inventory and supporting-service defaults/profile mapping. |
@@ -76,8 +88,9 @@ The client version and source commit are independent of the engine release.
 The independent runtime scan uses the exact per-platform manifest and verifies the
 returned manifest digest, OS and architecture. Images are downloaded for cataloging,
 not run or rebuilt. Sequential temporary workspaces are removed after each image.
-BuildKit and independent inventories are preserved separately; their package-identity
-differences are evidence, not automatically suppressed false positives.
+BuildKit and independent inventories are preserved separately (the BuildKit one in the
+registry attestation, hash-bound by the index); their package-identity differences are
+recorded in `sbom-coverage.json` as evidence, not automatically suppressed false positives.
 
 Checks require OS package metadata, scanner/API/signer installed Python versions,
 isolated Model Intake tool environments, compiled Go metadata at expected shipped
@@ -129,20 +142,46 @@ image is not a valid substitute. This remains an explicit runtime coverage gap.
 
 ## Verification
 
-Download catalogs and all `sbom-*` assets of the desired release into one new directory.
-Example commands below require a release produced by these workflows; historical
-v2.4.0/client-v0.6.0 assets are not silently backfilled by this PR.
+For an engine release from 2.15.1 on, download the archive, its checksum and its signature into a
+new directory, authenticate the archive before extracting it, then verify the signed index and
+the contents:
 
 ```sh
 gh release download vX.Y.Z --repo andriyze/shakerscan \
-  --pattern '*.spdx.json' --pattern '*.cdx.json' --pattern 'sbom-*' --dir release-sbom
+  --pattern 'shakerscan-X.Y.Z-sbom.tar.gz*' --dir sbom-download
+cd sbom-download
+sha256sum --check --strict shakerscan-X.Y.Z-sbom.tar.gz.sha256
 
+gh attestation verify shakerscan-X.Y.Z-sbom.tar.gz --repo andriyze/shakerscan \
+  --signer-workflow andriyze/shakerscan/.github/workflows/release.yml \
+  --bundle shakerscan-X.Y.Z-sbom.tar.gz.sigstore.json
+
+mkdir release-sbom
+tar -xzf shakerscan-X.Y.Z-sbom.tar.gz -C release-sbom
 gh attestation verify release-sbom/sbom-index.json --repo andriyze/shakerscan \
   --signer-workflow andriyze/shakerscan/.github/workflows/release.yml \
   --bundle release-sbom/sbom-index.sigstore.json
 
 python3 scripts/release_sbom.py verify --directory release-sbom
 ```
+
+`python3 scripts/release_sbom.py verify --archive shakerscan-X.Y.Z-sbom.tar.gz` checks the same
+contents without extracting them yourself: it accepts only flat regular files, each once, and
+requires the archive to hold exactly the files the signed index names, its checksum list and
+signature. Add `--receipt release-candidate-receipt.json` (a release asset) to either form to also
+require every indexed image digest, the version and the source commit to match the certified
+receipt.
+
+2.15.x releases also attach the same files individually; for those and for releases up to 2.15.0,
+download them directly:
+
+```sh
+gh release download vX.Y.Z --repo andriyze/shakerscan \
+  --pattern '*.spdx.json' --pattern '*.cdx.json' --pattern 'sbom-*' --dir release-sbom
+```
+
+and continue with the index attestation and `verify --directory` above. Historical
+v2.4.0/client-v0.6.0 assets are not backfilled.
 
 For a client tag use `client-vX.Y.Z` and signer workflow
 `andriyze/shakerscan/.github/workflows/publish-client.yml`; pass `--dist downloaded-dist`
@@ -154,10 +193,15 @@ A detached bundle may also need a separately trusted Sigstore root for offline u
 
 ## Release integration and local generation
 
-Engine publication re-verifies existing candidate provenance, exports the BuildKit
-catalogs, generates stage-two evidence, validates and signs the final index, then publishes
-version tags and GitHub assets. Both candidate build paths are covered without rebuilding
-images during promotion. A catalog/schema/coverage failure stops publication.
+The release candidate run exports the BuildKit catalogs of its final manifest digests and
+generates stage-two evidence in its `sbom` job, beside certification, and uploads the result as
+an unsigned workflow artifact; a catalog/schema/coverage failure fails the candidate. Its
+`promotable` job publishes the promotion-ready receipt only after this export matched the
+certified receipt. Engine publication (`release.yml`) re-verifies candidate provenance,
+downloads that export, verifies it again and binds it to the certified receipt
+(`verify --receipt`), signs the index, packs and signs the archive, then publishes version tags
+and GitHub assets. It regenerates nothing, so promotion takes minutes. Both candidate build
+paths are covered without rebuilding images.
 
 The client build inventories the exact wheel/sdist, validates the expanded bundle and
 uploads it separately as `client-sbom`; the publish job verifies artifact hashes and signs

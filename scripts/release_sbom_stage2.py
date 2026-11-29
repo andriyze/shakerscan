@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Extend an unsigned stage-one bundle with scoped, independently cataloged evidence.
 
-Catalog the exact platform manifests; never execute or rebuild released images. The
-original BuildKit documents remain intact. New catalogs, build inputs and coverage
-checks are deliberately not flattened into a misleading single dependency list.
+Catalog the exact platform manifests; never execute or rebuild released images. For an engine
+bundle the original BuildKit image catalogs are compared with the new runtime catalogs and then
+left in each image's registry SBOM attestation: the index keeps their SHA-256 and the coverage
+report their differences, so the published files do not carry a second SPDX of every image.
+Client archive inventories remain intact. New catalogs, build inputs and coverage checks
+are deliberately not flattened into a misleading single dependency list.
 """
 from __future__ import annotations
 
@@ -28,7 +31,7 @@ EXTENSION = "shakerscan-sbom-coverage/v2"
 REPORT = "sbom-coverage.json"
 PLAN = "sbom-source-inputs.json"
 LIMITS = [
-    "Original BuildKit catalogs and fresh Syft catalogs describe exact first-party image digests separately.",
+    "Fresh Syft catalogs describe the exact first-party image digests. The original BuildKit catalogs stay in each image index's registry SBOM attestation; the index records their SHA-256 and sbom-coverage.json their package differences.",
     "Supporting containers describe checked-in Compose defaults, including optional profiles, not customer overrides.",
     "Source-lock inventories describe resolved build inputs, not a guarantee that every listed component runs or is bundled.",
     "Compiled Go metadata and installed Python/core UI metadata are checked; arbitrary native/static code and minified JavaScript attribution can remain incomplete.",
@@ -296,6 +299,12 @@ def enhance(directory: Path, root: Path, tools: Path, output: Path) -> None:
         spdx, cdx, inputs = build_input_documents(root, index)
         extra.append({"scope": "source-lock-resolution"} | document_pair(documents, "shakerscan-" + index["version"] + "-build-inputs", spdx, cdx, tool))
         plan["inputs"] = inputs
+        # Every first-party subject now has a runtime SPDX and CycloneDX catalog of the same
+        # platform digest; the BuildKit catalog it was compared with is not republished.
+        for artifact in index["artifacts"]:
+            documents.pop(artifact.pop("sbom"))
+            artifact["sbom_location"] = sbom.REGISTRY_CATALOG
+        extension["buildkit_catalogs"] = sbom.REGISTRY_CATALOG
         limits = LIMITS
     documents[PLAN] = sbom.json_bytes(plan)
     documents[REPORT] = sbom.json_bytes({"schema_version": EXTENSION, "status": "pass", "checks": reports,
