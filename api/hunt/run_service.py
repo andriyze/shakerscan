@@ -985,10 +985,29 @@ class HuntRunService:
         expires = approval["expires_at"]
         return expires is None or expires > datetime.now(timezone.utc)
 
-    async def _stop_engine_work(self, run_uuid: Any) -> None:
-        """Before a finish of a Hunt that can no longer test: stop the engine's own discovery and
-        sweep and give their cancelled calls a bounded moment to settle, so the finish is not held
-        by them. What is still settling after it is named by the finish's in-flight refusal."""
+    async def _check_forced_finish(self, run_uuid: Any, hunt_id: str, force_reason: str | None) -> None:
+        """Refuse a forced finish its guard refuses (no reason, too early), before the engine's
+        sweep is stopped for it: a refused forced finish must not leave the Hunt with no sweep."""
+        if len(str(force_reason or "").strip()) < MIN_FORCE_REASON_CHARS:
+            raise HTTPException(status_code=409, detail=(
+                "force=true needs force_reason: say in a sentence why the open coverage is left "
+                "untested; it is recorded in the debrief"))
+        async with self._pool().acquire() as connection:
+            row = await hunt_run_or_404(connection, hunt_id)
+            if str(row.get("target_kind") or "") not in COVERAGE_TARGET_KINDS \
+                    or not await self._can_test(connection, dict(row)):
+                return
+            refusal = finish_guard(dict(row), await self._finish_coverage(connection, dict(row)),
+                                   force=True, force_reason=force_reason, can_test=True)
+        if refusal:
+            raise HTTPException(status_code=409, detail=refusal)
+
+    async def _stop_engine_work(self, run_uuid: Any, *, forced: bool = False) -> None:
+        """Before a finish of a Hunt that can no longer test, or a finish the planner forced
+        (``forced``, its guard already passed): stop the engine's own discovery and sweep and give
+        their cancelled calls a bounded moment to settle, so the finish is not held by them and no
+        engine traffic follows it. What is still settling after it is named by the finish's
+        in-flight refusal."""
         hunt_id = str(run_uuid)
         if not sweep_running(hunt_id):
             return
@@ -996,9 +1015,9 @@ class HuntRunService:
             row = await hunt_run_or_404(connection, hunt_id)
             if str(row.get("target_kind") or "") not in COVERAGE_TARGET_KINDS:
                 return
-            if await self._can_test(connection, dict(row)):
+            if not forced and await self._can_test(connection, dict(row)):
                 return  # the engine keeps testing; the finish is deferred to it
-        if not stop_engine_work(hunt_id):
+        if not stop_engine_work(hunt_id, forced=forced):
             return
         deadline = asyncio.get_running_loop().time() + ENGINE_STOP_SETTLE_SECONDS
         await wait_stopped(hunt_id, timeout=ENGINE_STOP_SETTLE_SECONDS)
@@ -1825,8 +1844,18 @@ class HuntRunService:
         the coverage at finish either way, and the reason when forced. Recording candidates and
         findings is never affected. A Hunt that can no longer test (passive, or its approval
         revoked or expired) is never refused for open coverage, and the engine's own work, if it
-        still runs, is stopped rather than waited for."""
-        await self._stop_engine_work(_uuid_or_400(hunt_id, "hunt id"))
+        still runs, is stopped rather than waited for.
+
+        A forced finish (``force`` with a ``force_reason``) while the engine's sweep runs stops the
+        sweep and finishes now: the planner has decided the Hunt is over, so no engine traffic
+        follows it. Its guard is checked first, so a refused forced finish leaves the sweep running.
+        An unforced finish while the sweep runs is deferred to the sweep's end as before."""
+        run_uuid = _uuid_or_400(hunt_id, "hunt id")
+        if force and not engine_deferred and sweep_running(str(run_uuid)):
+            await self._check_forced_finish(run_uuid, hunt_id, force_reason)
+            await self._stop_engine_work(run_uuid, forced=True)
+        else:
+            await self._stop_engine_work(run_uuid)
         async with self._pool().acquire() as connection:
             async with connection.transaction():
                 run_uuid = _uuid_or_400(hunt_id, "hunt id")
@@ -1860,15 +1889,12 @@ class HuntRunService:
                     )
                 can_test = (str(row.get("target_kind") or "") in COVERAGE_TARGET_KINDS
                             and await self._can_test(connection, dict(row)))
-                if can_test and sweep_running(str(run_uuid)) and not engine_deferred:
+                if can_test and sweep_running(str(run_uuid)) and not engine_deferred and not force:
                     # The engine is still mapping and testing this target itself. The planner's
-                    # finish ends the planner's part: its debrief (and reason) is kept and the Hunt
-                    # finishes with it when the engine's sweep ends, never earlier.
-                    if force and len(str(force_reason or "").strip()) < MIN_FORCE_REASON_CHARS:
-                        raise HTTPException(status_code=409, detail=(
-                            "force=true needs force_reason: say in a sentence why the open coverage is "
-                            "left to the engine; it is recorded in the debrief"))
-                    if not force and sweep_following(str(run_uuid)):
+                    # finish ends the planner's part: its debrief is kept and the Hunt finishes
+                    # with it when the engine's sweep ends, never earlier. (A forced finish stopped
+                    # the sweep above and finishes now.)
+                    if sweep_following(str(run_uuid)):
                         # The engine has tested what was mapped and only follows the planner now:
                         # what is still open is the planner's, so the finish guard applies as it
                         # does once a sweep has ended.

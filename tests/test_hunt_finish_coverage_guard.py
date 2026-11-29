@@ -173,7 +173,7 @@ def test_finish_request_accepts_force_fields():
         run_router.HuntFinishRequest(summary="s", force_reason="x" * 2001)
 
 
-def test_a_finish_while_the_engine_sweep_runs_is_deferred_with_its_reason():
+def test_an_unforced_finish_while_the_engine_sweep_runs_is_deferred():
     from api.hunt import auto_discovery
     auto_discovery._STATE.clear()
     auto_discovery._STATE[str(HUNT)] = {"running": True}
@@ -181,24 +181,90 @@ def test_a_finish_while_the_engine_sweep_runs_is_deferred_with_its_reason():
     with pytest.raises(run_router.HTTPException) as no_reason:
         asyncio.run(_service(connection).finish(str(HUNT), summary="Done", next_actions=[], force=True))
     assert "force_reason" in no_reason.value.detail
-    answer = asyncio.run(_service(connection).finish(
-        str(HUNT), summary="Done", next_actions=["x"], force=True, force_reason="my part is done here"))
-    assert answer["finish_deferred"] is True and answer["status"] == "active"
+    assert auto_discovery.sweep_running(str(HUNT))  # a refused forced finish stops nothing
+    # The engine's work never ends early for an unforced finish. It is recorded as unforced,
+    # with no reason: the engine never invents either.
+    unforced = asyncio.run(_service(connection).finish(str(HUNT), summary="Done", next_actions=["x"]))
+    assert unforced["finish_deferred"] is True and unforced["status"] == "active"
     assert connection.status == "active" and connection.final_debrief is None
     assert auto_discovery._STATE[str(HUNT)]["deferred_finish"] == {
-        "summary": "Done", "next_actions": ["x"], "reason": "my part is done here", "forced": True}
-    # An unforced finish is deferred too: the engine's work never ends early. It is recorded as
-    # unforced, with no reason: the engine never invents either.
-    unforced = asyncio.run(_service(connection).finish(str(HUNT), summary="Done", next_actions=[]))
-    assert unforced["finish_deferred"] is True
-    assert auto_discovery._STATE[str(HUNT)]["deferred_finish"] == {
-        "summary": "Done", "next_actions": [], "reason": None, "forced": False}
+        "summary": "Done", "next_actions": ["x"], "reason": None, "forced": False}
     auto_discovery._STATE.clear()
+
+
+def _running_sweep(stopped):
+    """A sweep task that runs until it is cancelled, as the engine's discovery does."""
+    from api.hunt import auto_discovery
+
+    async def engine_work():
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            stopped.append(True)
+            raise
+        finally:
+            auto_discovery._STATE[str(HUNT)]["running"] = False
+
+    auto_discovery._STATE[str(HUNT)] = {"running": True}
+    task = asyncio.get_running_loop().create_task(engine_work())
+    auto_discovery._TASK_BY_HUNT[str(HUNT)] = task
+    return task
+
+
+def test_a_forced_finish_while_the_engine_sweep_runs_stops_the_sweep_and_completes():
+    """A forced finish is the planner deciding the Hunt is over: deferring it let the engine's
+    sweep keep sending traffic to the target until the sweep ended on its own."""
+    from api.hunt import auto_discovery
+    auto_discovery._STATE.clear()
+    connection = _Connection(created_minutes_ago=40)
+    stopped = []
+
+    async def scenario():
+        _running_sweep(stopped)
+        await asyncio.sleep(0)
+        return await _service(connection).finish(
+            str(HUNT), summary="Done", next_actions=["x"], force=True, force_reason="my part is done here")
+
+    result = asyncio.run(scenario())
+    assert stopped == [True] and not auto_discovery.sweep_running(str(HUNT))
+    assert result["status"] == "completed" and "finish_deferred" not in result
+    assert connection.status == "completed"
+    debrief = json.loads(connection.final_debrief)
+    assert debrief["coverage"]["forced"] is True and debrief["coverage"]["force_reason"] == "my part is done here"
+    assert "deferred_finish" not in auto_discovery._STATE[str(HUNT)]
+    assert any("forced" in str(note) for note in auto_discovery._STATE[str(HUNT)].get("notes", []))
+    auto_discovery._STATE.clear()
+    auto_discovery._TASK_BY_HUNT.clear()
+
+
+def test_a_refused_forced_finish_leaves_the_engine_sweep_running():
+    from api.hunt import auto_discovery
+    auto_discovery._STATE.clear()
+    connection = _Connection(created_minutes_ago=40)
+    stopped = []
+
+    async def scenario():
+        task = _running_sweep(stopped)
+        await asyncio.sleep(0)
+        try:
+            await _service(connection).finish(str(HUNT), summary="Done", next_actions=[], force=True,
+                                              force_reason="short")
+        finally:
+            running = not task.done()
+            task.cancel()
+        return running
+
+    with pytest.raises(run_router.HTTPException) as refused:
+        asyncio.run(scenario())
+    assert refused.value.status_code == 409 and "force_reason" in refused.value.detail
+    assert connection.status == "active"
+    auto_discovery._STATE.clear()
+    auto_discovery._TASK_BY_HUNT.clear()
 
 
 def test_an_unforced_finish_while_the_sweep_only_follows_is_held_by_open_coverage():
     # The engine tested what was mapped and waits for the planner: what is open is the planner's,
-    # so the finish guard applies; a forced finish with a reason is deferred to the last round.
+    # so the finish guard applies; a forced finish with a reason finishes the Hunt.
     from api.hunt import auto_discovery
     auto_discovery._STATE.clear()
     auto_discovery._STATE[str(HUNT)] = {"running": True, "sweep": "following"}
@@ -209,7 +275,9 @@ def test_an_unforced_finish_while_the_sweep_only_follows_is_held_by_open_coverag
     assert "deferred_finish" not in auto_discovery._STATE[str(HUNT)]
     forced = asyncio.run(_service(connection).finish(
         str(HUNT), summary="Done", next_actions=[], force=True, force_reason="the rest needs a second account"))
-    assert forced["finish_deferred"] is True and connection.status == "active"
+    # Forced, it finishes now (no sweep task in this process to stop).
+    assert forced["status"] == "completed" and "finish_deferred" not in forced
+    assert connection.status == "completed"
     auto_discovery._STATE.clear()
 
 
