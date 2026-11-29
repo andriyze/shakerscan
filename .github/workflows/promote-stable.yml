@@ -2,20 +2,25 @@ name: Promote stable channel
 
 # Order matters here. The hosted installer resolves `install/STABLE_VERSION` from `main` at
 # request time, so merging that change IS the public promotion. This workflow therefore validates
-# the public smoke receipt and moves `latest` FIRST, and only then prepares the channel bump as a
-# branch for a pull request. Nothing user-facing moves before the receipt has been checked.
+# the published-release receipt and moves `latest` FIRST, and only then prepares the channel bump
+# as a branch for a pull request. Nothing user-facing moves before the receipt has been checked.
+#
+# The receipt (`shakerscan-public-smoke/v3`) comes from release.yml's `published-check` job and is
+# attached to the release. It proves the published tags, pulls, image identity and public installer
+# resolve to the certified digests; it does not start a stack. Running services are covered by the
+# candidate run's installed-stack E2E and the frozen-source installer smoke on the same tree.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Already-published version that passed public smoke"
+        description: "Already-published version that passed the published-release check"
         required: true
       smoke_receipt_url:
-        description: "Durable public-smoke receipt URL"
+        description: "Durable published-release receipt URL (public-smoke-receipt.json on the release)"
         required: true
       smoke_receipt_sha256:
-        description: "SHA-256 of the public-smoke receipt"
+        description: "SHA-256 of the published-release receipt"
         required: true
 
 concurrency:
@@ -37,7 +42,7 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Verify release and public smoke receipt
+      - name: Verify release and published-release receipt
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -62,13 +67,17 @@ jobs:
             --proto '=https' --tlsv1.2 "$SMOKE_URL" --output public-smoke-receipt.json
           echo "${SMOKE_SHA256}  public-smoke-receipt.json" | sha256sum --check --strict
           jq -e --arg version "$VERSION" --arg sha "$release_sha" '
-            .schema_version == "shakerscan-public-smoke/v2"
+            .schema_version == "shakerscan-public-smoke/v3"
             and .version == $version
             and .source_sha == $sha
-            and .scope_exclusions == ["model_intake"]
-            and .checks.clean_install == "pass"
-            and .checks.ui_api_identity == "pass"
-            and .checks.worker_identity == "pass"
+            and .method == "published-release-check"
+            and .scope_exclusions == []
+            and .checks.receipt_lock_binding == "pass"
+            and .checks.tag_source == "pass"
+            and .checks.published_digests == "pass"
+            and .checks.manifest_pull == "pass"
+            and .checks.image_identity == "pass"
+            and .checks.installer_resolution == "pass"
           ' public-smoke-receipt.json >/dev/null
           for binding in scanner:SCANNER_IMAGE api:API_IMAGE ui:UI_IMAGE signer:SIGNER_IMAGE model_intake:MODEL_INTAKE_IMAGE; do
             key="${binding%%:*}"

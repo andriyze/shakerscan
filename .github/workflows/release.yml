@@ -114,28 +114,23 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Export by the certified digests before publishing any version tag. This consumes
-      # either build-on-main's reusable images or the candidate's fallback build unchanged.
-      - name: Export and validate release SBOMs
+      # The candidate run exported the SBOMs of these digests beside certification (its `sbom`
+      # job); promotion does not regenerate them. Bind the unsigned export to the certified
+      # receipt, then sign it, before any version tag exists.
+      - name: Download and bind the candidate's release SBOMs
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        shell: bash
         run: |
-          python3 scripts/release_sbom.py engine \
-            --receipt release-candidate-receipt.json --inventory install/release-images.json \
-            --version "$VERSION" --source-sha "$CANDIDATE_SHA" \
-            --generator-source-sha "$(git rev-parse HEAD)" \
-            --repository "$GITHUB_REPOSITORY" --output release-sbom
-          python3 scripts/release_sbom.py verify --directory release-sbom
-
-      - uses: ./.github/actions/sbom-tools
-      - name: Validate expanded runtime and build-input SBOM coverage
-        run: |
-          python3 scripts/release_sbom_stage2.py --directory release-sbom \
-            --source-root . --tools "$SHAKERSCAN_SBOM_TOOLS" --output release-sbom-expanded
-          rm -rf release-sbom
-          mv release-sbom-expanded release-sbom
-          python3 scripts/release_sbom.py verify --directory release-sbom
+          gh run download "$CANDIDATE_RUN_ID" \
+            --name "release-sbom-${VERSION}-${CANDIDATE_SHA}" --dir release-sbom
+          # A signature can only come from this workflow.
+          test ! -e release-sbom/sbom-index.sigstore.json
+          test "$(jq -r '.coverage.stage' release-sbom/sbom-index.json)" = 2
+          python3 scripts/release_sbom.py verify --directory release-sbom --receipt release-candidate-receipt.json
 
       - name: Attest release SBOM index
         id: sbom_attestation
@@ -153,6 +148,41 @@ jobs:
           gh attestation verify release-sbom/sbom-index.json --repo "$GITHUB_REPOSITORY" \
             --bundle release-sbom/sbom-index.sigstore.json \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+
+      # One archive holds every SBOM file, the signed index and its signature, in the flat layout
+      # `release_sbom.py verify --directory` reads. Its checksum and its own attestation let a
+      # reader authenticate it before extracting anything.
+      - name: Pack the SBOM archive
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir release-sbom-archive
+          python3 scripts/release_sbom.py archive --directory release-sbom \
+            --output "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz"
+          python3 scripts/release_sbom.py verify \
+            --archive "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz" --receipt release-candidate-receipt.json
+
+      - name: Attest the SBOM archive
+        id: sbom_archive_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: release-sbom-archive/shakerscan-${{ inputs.version }}-sbom.tar.gz
+          create-storage-record: false
+
+      - name: Preserve and verify the SBOM archive signature bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          ARCHIVE_BUNDLE: ${{ steps.sbom_archive_attestation.outputs.bundle-path }}
+        shell: bash
+        run: |
+          archive="release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz"
+          cp "$ARCHIVE_BUNDLE" "${archive}.sigstore.json"
+          (cd release-sbom-archive && sha256sum --check --strict "shakerscan-${VERSION}-sbom.tar.gz.sha256")
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --bundle "${archive}.sigstore.json" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          test "$(find release-sbom-archive -type f | wc -l | tr -d ' ')" = 3
 
       - name: Verify registry digests and publish immutable version tags
         env:
@@ -231,13 +261,75 @@ jobs:
           - Candidate workflow: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${CANDIDATE_RUN_ID}
           - Runtime manifest: \`$(jq -r '.runtime_manifest_sha256' release-candidate-receipt.json)\`
           - Certified receipt: attached as \`release-candidate-receipt.json\`
-          - SBOMs: per-image/per-platform SPDX files, \`sbom-index.json\`, checksums and signature bundle attached. Scope and verification: \`docs/sbom.md\`.
-          - Stable installer and \`latest\` are promoted separately after public smoke.
+          - SBOMs: \`shakerscan-${VERSION}-sbom.tar.gz\` (every SPDX and CycloneDX catalog, the signed \`sbom-index.json\`, checksums and signature bundle) with its \`.sha256\` and \`.sigstore.json\`. Scope and verification: \`docs/sbom.md\`.
+          - Stable installer and \`latest\` are promoted separately after the published-release check.
           EOF
           # The certified receipt is attached so the evidence hashes outlive the 30-day
-          # workflow-artifact retention that used to be their only home.
+          # workflow-artifact retention that used to be their only home. The lock and the receipt
+          # stay loose files under these exact names: the installer, promote-stable and
+          # downstream release consumers fetch them directly.
           # --verify-tag attaches to the annotated tag created above; --target keeps the exact
           # candidate SHA as the release's target commit (promote-stable reads it back).
+          # Transition: the 2.15.x line still attaches the individual SBOM files (release-sbom/*)
+          # next to the archive, for readers of the old download instructions. Starting with
+          # 2.16.0 the archive is the only SBOM asset: drop `release-sbom/*` below then.
           gh release create "v${VERSION}" --verify-tag --target "$CANDIDATE_SHA" \
             --title "ShakerScan v${VERSION}" --notes-file release-notes.md \
-            release-image-lock.env release-candidate-receipt.json release-sbom/*
+            release-image-lock.env release-candidate-receipt.json \
+            release-sbom-archive/* release-sbom/*
+
+  # The published tags are checked, not retested: they must resolve to the certified digests and
+  # be pullable, the scanner/API images must report this version and commit, and the public
+  # installer must resolve this version to the same image lock. The certified bytes were tested
+  # by the candidate run and acceptance; this proves the publication points at them.
+  published-check:
+    name: Check the published release resolves to the certified digests
+    needs: promote
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      # This job only reads the registry and runs the public installer, so it never holds the
+      # push credentials: the read-only token when it exists, else anonymous pulls.
+      HAS_DH_READ: ${{ secrets.DOCKERHUB_READ_USERNAME != '' && secrets.DOCKERHUB_READ_TOKEN != '' }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Log in to Docker Hub for read-only pulls
+        if: env.HAS_DH_READ == 'true'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
+        with:
+          username: ${{ secrets.DOCKERHUB_READ_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_READ_TOKEN }}
+
+      - name: Check published tags, pulls and the public installer
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/public_install_smoke.sh "$VERSION" public-smoke-receipt.json
+
+      - name: Attach the published-release receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          gh release upload "v${VERSION}" public-smoke-receipt.json --repo "$GITHUB_REPOSITORY"
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/public-smoke-receipt.json"
+          digest="$(sha256sum public-smoke-receipt.json | awk '{print $1}')"
+          {
+            echo "## Published-release check passed"
+            echo
+            echo "Receipt: ${url} (sha256 \`${digest}\`). Promote the stable channel with:"
+            echo
+            echo '```bash'
+            echo "gh workflow run promote-stable.yml -f version=${VERSION} -f smoke_receipt_url=${url} -f smoke_receipt_sha256=${digest}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
