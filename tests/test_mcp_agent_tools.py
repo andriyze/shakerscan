@@ -209,6 +209,43 @@ def test_schedules_use_the_schedule_routes():
         call(engine, "shakerscan_schedules", action="create", target_id=TARGET, frequency="hourly")
 
 
+class HostileScanEngine(Engine):
+    """A Scan whose coverage summary and stored artifacts carry the target's text."""
+
+    def request_json(self, method, path, payload=None):
+        route = urllib.parse.urlsplit(path).path
+        if method == "GET" and route == f"/scans/{SCAN}":
+            self.calls.append((method, route, {}, payload, None))
+            return {"id": SCAN, "status": "completed", "target_url": "https://app.example.test",
+                    "severity_counts": {"high": 1, "low": 2}, "finding_count": 3,
+                    "coverage_summary": {"families": {"xss": {"state": "partial", "reason": HOSTILE}}},
+                    "degraded": {"why": HOSTILE}, "error_message": HOSTILE}
+        if method == "GET" and route == f"/scans/{SCAN}/artifacts":
+            self.calls.append((method, route, {}, payload, None))
+            return {"artifacts": [{"id": "a1", "scan_id": SCAN, "artifact_type": "tool_output",
+                                   "artifact_key": f"scans/{SCAN}/{HOSTILE}", "size_bytes": 10,
+                                   "status": "available", "metadata": {"title": HOSTILE},
+                                   "download_url": f"/scans/{SCAN}/artifacts/a1"}]}
+        return super().request_json(method, path, payload)
+
+
+def test_a_scans_coverage_summary_and_artifacts_stay_under_untrusted_data():
+    engine = HostileScanEngine()
+    summary = call(engine, "shakerscan_scans", action="get", scan_id=SCAN, view="summary")
+    outside = {key: value for key, value in summary.items() if key != "untrusted_data"}
+    assert HOSTILE not in json.dumps(outside), outside
+    assert outside["severity_counts"] == {"high": 1, "low": 2} and outside["target_url"] == "https://app.example.test"
+    quoted = summary["untrusted_data"]
+    assert quoted["coverage_summary"]["families"]["xss"]["reason"] == HOSTILE
+    assert quoted["degraded"] == {"why": HOSTILE} and quoted["error_message"] == HOSTILE
+    exported = call(engine, "shakerscan_exports", action="scan", scan_id=SCAN)
+    outside = {key: value for key, value in exported.items() if key != "untrusted_data"}
+    assert HOSTILE not in json.dumps(outside), outside
+    assert exported["artifacts"] == [{"id": "a1", "scan_id": SCAN, "artifact_type": "tool_output", "size_bytes": 10,
+                                      "status": "available", "download_url": f"/scans/{SCAN}/artifacts/a1"}]
+    assert exported["untrusted_data"]["artifacts"][0]["metadata"] == {"title": HOSTILE}
+
+
 # --- Exports, ASM, credentials, access control, devices --------------------------------------------
 
 
