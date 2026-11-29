@@ -272,4 +272,4 @@ Git blob `749d0038cf6aaf9aa3c4f46f7afe897ef841dc06`. That statement alone was no
 
 This is SBOM retrieval recovery, not a Compose default migration or a new release certification.
 Optional artifact-profile deployments using the inaccessible original references remain tracked in
-[#218](https://github.com/andriyze/shakerscan/issues/218); existing operator image overrides are unchanged.
+[#218](https://github.com/andriyze/shakerscan/issues/218); existing operator image overrides are unchanged. 
