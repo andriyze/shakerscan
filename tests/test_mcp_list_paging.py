@@ -416,6 +416,25 @@ class HttpRequestEngine(ManifestHuntClient):
         return super().request_json(method, path, payload)
 
 
+def test_a_mostly_non_ascii_excerpt_is_cut_by_its_encoded_size_and_the_observation_kept():
+    """16,000 characters, 10,600+ of them non-ASCII, encode to about 69 KB: cut by characters, the
+    excerpt alone outgrew the answer and the whole observation was dropped."""
+    body = ("Привет мир " * 1_400)[:13_000] + "x" * 3_000
+    assert len(body) == 16_000 and sum(1 for char in body if ord(char) > 127) > 10_600
+    answer = _answer(_call(HttpRequestEngine(body)))
+    observations = answer["action_result"]["observations"]
+    assert len(observations) == 1, answer.get("mcp_view")
+    sample = observations[0]["response"]["body_sample"]
+    assert sample.endswith("…") and body.startswith(sample[:-1]) and len(sample) > 2_000
+    assert len(json.dumps(sample[:-1])) - 2 <= mcp.HTTP_BODY_EXCERPT_CHARS
+    assert observations[0]["response"]["status"] == 200
+    # Astral characters (12-byte escapes) and an ASCII body of the same length.
+    for body in ("\U0001F600" * 16_000, "a" * 20_000):
+        sample = _answer(_call(HttpRequestEngine(body)))["action_result"]["observations"][0]["response"]["body_sample"]
+        assert len(json.dumps(sample[:-1])) - 2 <= mcp.HTTP_BODY_EXCERPT_CHARS and body.startswith(sample[:-1])
+    assert mcp._encoded_cut("é" * 100) is None and mcp._encoded_cut("é" * 3_000) == "é" * 2_666
+
+
 def test_an_http_request_answer_keeps_what_the_target_said_and_drops_the_bookkeeping():
     body = "<html><head><style>" + "x{color:red}" * 400 + "</style></head><body>" + "Sign in " * 600 + "</body></html>"
     answer = _answer(_call(HttpRequestEngine(body)))
