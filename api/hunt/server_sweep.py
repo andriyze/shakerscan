@@ -189,12 +189,40 @@ _DESTRUCTIVE_SEGMENT = re.compile(
     r"shutdown|restart|reboot|kill|log-?out|log-?off|sign-?out|deactivate|disable|unsubscribe)$", re.I)
 
 
+# Words of a hyphenated segment that make it a page about an operation, not the operation
+# (``/install-guide``, ``/reset-password``): a destructive word beside one of them is not a route
+# to avoid.
+_DESCRIPTIVE_WORDS = frozenset({
+    "guide", "guides", "doc", "docs", "documentation", "help", "howto", "faq", "intro", "tutorial",
+    "manual", "readme", "instructions", "info", "about", "notes", "policy", "password", "passwords",
+})
+# Percent-encoding is undone this many times at most (``%2564elete`` is ``delete`` twice encoded).
+_MAX_PATH_DECODES = 3
+
+
 def destructive_route(path: str) -> bool:
-    """Whether a path has a segment naming a destructive operation (``/createdb``, ``/api/reset``)."""
-    route = path.split("?", 1)[0].split("#", 1)[0].lower()
-    for segment in route.split("/"):
-        for part in {segment, *re.split(r"[._]", segment)}:
+    """Whether a path has a segment naming a destructive operation (``/createdb``, ``/api/reset``,
+    ``/delete-account``, ``/%64elete``).
+
+    The path is percent-decoded first (an encoded name or an encoded ``/`` is the same route to the
+    application). A segment is destructive when it, or one of its words split on ``.``, ``_``,
+    ``-``, ``~`` or ``;`` (a matrix parameter), names a destructive operation, unless a hyphenated
+    segment also has a word that makes it a page about one (``/install-guide``)."""
+    route = path.split("?", 1)[0].split("#", 1)[0]
+    for _ in range(_MAX_PATH_DECODES):
+        decoded = urllib.parse.unquote(route)
+        if decoded == route:
+            break
+        route = decoded
+    route = route.lower()
+    # An encoded ``?`` or ``#`` is part of the path the application reads, so it splits words too.
+    for segment in re.split(r"[/\\?#]", route):
+        for part in {segment, *re.split(r"[._~;]", segment)}:
             if part and _DESTRUCTIVE_SEGMENT.match(part):
+                return True
+            words = [word for word in part.split("-") if word]
+            if len(words) > 1 and not _DESCRIPTIVE_WORDS.intersection(words) and any(
+                    _DESTRUCTIVE_SEGMENT.match(word) for word in words):
                 return True
     return False
 
