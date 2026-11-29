@@ -3590,7 +3590,7 @@ export default function ReportView({ scan, shareControls, isAuthenticated, remed
               if (count === 0) return null
               const isActive = severityFilter.has(severity)
               return (
-                <button key={severity} type="button" onClick={() => toggleSeverityFilter(severity)} aria-pressed={isActive} className={`px-2 py-1 rounded-sm text-xs font-medium transition-all focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 ${isActive ? SEVERITY_BADGE_STYLES[severity] : 'bg-gray-700/50 text-gray-500 line-through'}`}>
+                <button key={severity} type="button" onClick={() => toggleSeverityFilter(severity)} aria-pressed={isActive} className={`px-2 py-1 rounded-sm text-xs font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 ${isActive ? SEVERITY_BADGE_STYLES[severity] : 'bg-gray-700/50 text-gray-500 line-through'}`}>
                   {severity} ({count})
                 </button>
               )

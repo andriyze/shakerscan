@@ -7,7 +7,7 @@ export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost'
 export type ButtonSize = 'sm' | 'md'
 
 const BASE_CLASSES =
-  'inline-flex items-center justify-center gap-2 font-medium rounded-lg transition-colors ' +
+  'inline-flex items-center justify-center gap-2 font-medium rounded-lg press ' +
   'focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ' +
   'focus-visible:ring-offset-gray-950 disabled:opacity-50 disabled:cursor-not-allowed'
 

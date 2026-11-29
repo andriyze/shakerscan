@@ -30,6 +30,7 @@ import { scanCountLine } from '@/lib/scanCountLine.mjs'
 import { releaseProfileReason } from '@/lib/releaseProfile.mjs'
 import { scanFailureRecommendation } from '@/lib/scanFailureRecommendation'
 import { failedScanHeadline } from '@/lib/authorizationStop'
+import { scrollBehavior } from '@/lib/motion.mjs'
 
 const SCAN_REPORT_TABS = ['findings', 'posture', 'coverage', 'release', 'activity']
 
@@ -322,7 +323,7 @@ function ScanVerdictCard({ scan, buildVersion, buildFingerprint, decision, targe
                 key={severity}
                 href={`/findings?scan_id=${scan.id}&severity=${severity}&freshness=all`}
                 title={`View ${count} ${severity} finding${count === 1 ? '' : 's'} from this scan`}
-                className={`inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-xs font-medium uppercase transition hover:ring-1 hover:ring-white/25 ${SEVERITY_BADGE_STYLES[severity]}`}
+                className={`inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-xs font-medium uppercase hover:ring-1 hover:ring-white/25 ${SEVERITY_BADGE_STYLES[severity]}`}
               >
                 {count} {severity}
               </Link>
@@ -350,7 +351,7 @@ function ScanVerdictCard({ scan, buildVersion, buildFingerprint, decision, targe
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <Link
                   href={`/findings?target_id=${scan.target_id}&status=active&freshness=all`}
-                  className={`inline-flex items-center rounded-sm px-2 py-1 text-xs font-medium uppercase transition hover:ring-1 hover:ring-white/25 ${carried.highest ? SEVERITY_BADGE_STYLES[carried.highest as SeverityLevel] : 'bg-gray-800 text-gray-300'}`}
+                  className={`inline-flex items-center rounded-sm px-2 py-1 text-xs font-medium uppercase hover:ring-1 hover:ring-white/25 ${carried.highest ? SEVERITY_BADGE_STYLES[carried.highest as SeverityLevel] : 'bg-gray-800 text-gray-300'}`}
                 >
                   {carried.complete ? '' : 'at least '}{carried.count} unresolved{carried.highest ? ` · up to ${carried.highest}` : ''}
                 </Link>
@@ -2257,7 +2258,7 @@ function ScanDetailContent() {
                   type="button"
                   aria-pressed={logFilter === option.value}
                   onClick={() => setLogFilter(option.value)}
-                  className={`rounded px-2.5 py-1 text-xs transition ${
+                  className={`rounded px-2.5 py-1 text-xs ${
                     logFilter === option.value
                       ? 'bg-blue-500/20 text-blue-200 ring-1 ring-blue-500/40'
                       : 'bg-gray-900 text-gray-400 hover:text-gray-200'
@@ -2421,8 +2422,9 @@ function ScanDetailContent() {
               className="mt-5 h-3 overflow-hidden rounded-full bg-blue-500/15"
             >
               <div
-                className="h-full rounded-full bg-linear-to-r from-blue-500 to-cyan-400 transition-all duration-500"
-                style={{ width: `${phase.progress}%` }}
+                // Grows by scale, not width: only transform animates (the track's rounding clips it).
+                className="h-full w-full origin-left bg-linear-to-r from-blue-500 to-cyan-400 transition-transform duration-panel ease-out"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(phase.progress, 100)) / 100})` }}
               />
             </div>
             <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -2601,7 +2603,7 @@ function ScanDetailContent() {
           historyState={targetFindingsLoading ? 'loading' : targetFindingsError ? 'error' : targetFindingsPartial ? 'partial' : 'ready'}
           onShowLimits={() => {
             setReportTab('coverage')
-            document.getElementById('scan-report-tabs')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            document.getElementById('scan-report-tabs')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
           }}
         />
       )}

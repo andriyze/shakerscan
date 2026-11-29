@@ -111,13 +111,6 @@
     rgba(94, 234, 212, 0.012) 60deg,
     transparent 78deg
   );
-  animation: sweepSpin 16s linear infinite;
-}
-
-@keyframes sweepSpin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .grain {
@@ -160,7 +153,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sweep,
   .liveDot {
     animation: none;
   }

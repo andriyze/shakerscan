@@ -80,6 +80,7 @@ import {
   isTerminalScanStatus,
   type IntakePhase,
 } from './IntakeShell'
+import { scrollBehavior } from '@/lib/motion.mjs'
 
 const inputClass =
   'min-w-0 w-full rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-white placeholder-gray-500 focus:border-blue-500 focus:outline-hidden'
@@ -733,7 +734,7 @@ function ModelIntakeSettingsContent() {
     setPlatform(scan.source_kind)
     setStaticScanId(scanId)
     setPhase('admission')
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    window.scrollTo({ top: 0, behavior: scrollBehavior() })
   }
 
   function updateOperatorToken(value: string) {
@@ -769,7 +770,7 @@ function ModelIntakeSettingsContent() {
     raiseArtifactLimitFloor(STRICT_ARTIFACT_LIMIT_FLOOR)
     setTrustRemediationApplied(true)
     window.requestAnimationFrame(() => {
-      trustSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      trustSectionRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
     })
   }, [trustRemediationApplied, trustRemediationMode])
 
@@ -1786,7 +1787,7 @@ function ModelIntakeSettingsContent() {
         runnerHostPlatform={runnerReadiness?.host_platform}
         onOpenRunnerStatus={() => {
           setPhase('status')
-          window.scrollTo({ top: 0, behavior: 'smooth' })
+          window.scrollTo({ top: 0, behavior: scrollBehavior() })
         }}
       />
 
@@ -1880,7 +1881,7 @@ function ModelIntakeSettingsContent() {
                     setPlatform(option.value)
                     setResolverResult(null)
                   }}
-                  className={`min-w-0 rounded-lg border p-3 text-left transition ${
+                  className={`min-w-0 rounded-lg border p-3 text-left transition-colors ${
                     active ? 'border-cyan-500 bg-cyan-950/40' : 'border-gray-800 bg-gray-950 hover:border-gray-700'
                   }`}
                 >
@@ -2776,7 +2777,7 @@ function ModelIntakeSettingsContent() {
           onStaticScanIdChange={setStaticScanId}
           onEditContext={() => {
             setPhase('source')
-            window.scrollTo({ top: 0, behavior: 'smooth' })
+            window.scrollTo({ top: 0, behavior: scrollBehavior() })
           }}
         />
 

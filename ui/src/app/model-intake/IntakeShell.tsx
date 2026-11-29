@@ -160,7 +160,7 @@ export function IntakePhaseTabs({
             type="button"
             aria-current={active ? 'step' : undefined}
             onClick={() => onPhaseChange(item.id)}
-            className={`flex min-w-0 items-start gap-2 rounded-lg border p-3 text-left transition ${
+            className={`flex min-w-0 items-start gap-2 rounded-lg border p-3 text-left transition-colors ${
               active ? 'border-cyan-500 bg-cyan-950/40' : 'border-gray-800 bg-gray-950 hover:border-gray-700'
             }`}
           >

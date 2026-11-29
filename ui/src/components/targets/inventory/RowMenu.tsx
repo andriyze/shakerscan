@@ -11,7 +11,9 @@ import Link from '@/components/WorkspaceLink'
  */
 export function RowMenu({ label, children }: { label: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
-  const [position, setPosition] = useState<{ top: number; left: number; maxHeight?: number }>({ top: 0, left: 0 })
+  // Opened from the keyboard: the panel appears at once instead of growing from the button.
+  const [instant, setInstant] = useState(false)
+  const [position, setPosition] = useState<{ top: number; left: number; maxHeight?: number; above?: boolean }>({ top: 0, left: 0 })
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const id = useId()
@@ -36,15 +38,17 @@ export function RowMenu({ label, children }: { label: string; children: ReactNod
     const below = viewport - margin - (rect.bottom + gap)
     const above = rect.top - gap - margin
     if (height <= below) setPosition({ top: rect.bottom + gap, left })
-    else if (height <= above) setPosition({ top: rect.top - gap - height, left })
+    else if (height <= above) setPosition({ top: rect.top - gap - height, left, above: true })
     else if (below >= above) setPosition({ top: rect.bottom + gap, left, maxHeight: below })
-    else setPosition({ top: margin, left, maxHeight: above })
+    else setPosition({ top: margin, left, maxHeight: above, above: true })
     return true
   }, [])
 
-  function toggle() {
-    if (open) close()
-    else setOpen(true)
+  function toggle(event: React.MouseEvent) {
+    if (open) return close()
+    // A click from Enter or Space has no pointer count.
+    setInstant(event.detail === 0)
+    setOpen(true)
   }
 
   // Measure once the panel is displayed, before paint.
@@ -85,14 +89,14 @@ export function RowMenu({ label, children }: { label: string; children: ReactNod
   return <>
     <button ref={trigger} type="button" aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={id}
       onClick={toggle}
-      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-800 hover:text-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60">
+      className="press inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 hover:bg-gray-800 hover:text-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60">
       <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
     </button>
-    <div ref={panel} id={id} role="menu" aria-label={label} hidden={!open}
+    <div ref={panel} id={id} role="menu" aria-label={label} hidden={!open} data-instant={instant || undefined}
       // Capture phase: entries that stop propagation (the deletion control) still close the menu.
       onClickCapture={event => { if ((event.target as HTMLElement).closest('[role="menuitem"], button, a')) close() }}
       style={{ position: 'fixed', top: position.top, left: position.left, maxHeight: position.maxHeight }}
-      className="z-50 w-62 overflow-y-auto overscroll-contain rounded-xl border border-gray-700/80 bg-gray-900/95 p-1.5 shadow-2xl shadow-black/50 backdrop-blur-sm">
+      className={`pop-in ${position.above ? 'origin-bottom-right' : 'origin-top-right'} z-50 w-62 overflow-y-auto overscroll-contain rounded-xl border border-gray-700/80 bg-gray-900/95 p-1.5 shadow-2xl shadow-black/50 backdrop-blur-sm`}>
       {children}
     </div>
   </>
