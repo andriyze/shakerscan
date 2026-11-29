@@ -7,7 +7,8 @@ name: E2E smoke
 # UI source-only changes use a production UI build and mocked browser contracts without
 # rebuilding the scanner fleet. UI image/dependency changes keep the stack and image gate.
 # The final release candidate still certifies every area against its exact image digests.
-# This required check always reports, including for unrelated changes.
+# This required check always reports, including for unrelated changes. A pull request that changes
+# only docs or workflow metadata (the `changes` job, scripts/ci_smoke_scope.py) starts no shard.
 #
 # The work runs as four parallel shards, each on its own runner and its own stack built from the
 # same source: `dast` (the DAST area), `core` (every other E2E area and the stored-SSH Hunt check),
@@ -31,8 +32,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Decides which pull-request jobs run (scripts/ci_smoke_scope.py, pr_scope): docs, workflows
+  # or code. Every event other than a pull request or merge group is code, so it runs as before.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify the change
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          scope=code
+          if [[ "$EVENT" == pull_request || "$EVENT" == merge_group ]]; then
+            scope="$(python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" | sed -n 's/^scope=//p')"
+          fi
+          case "$scope" in
+            docs|workflows|code) ;;
+            *) echo "::error::unknown change scope '$scope'"; exit 1 ;;
+          esac
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "change scope: $scope"
+
   smoke-shard:
     name: smoke shard (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.scope == 'code'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -548,7 +582,7 @@ jobs:
   # validates E2E completeness over the union of the shards' scorecards exactly as the single job
   # validated its own scorecard.
   smoke:
-    needs: smoke-shard
+    needs: [changes, smoke-shard]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -576,13 +610,27 @@ jobs:
 
       - name: Require every smoke shard to pass
         env:
+          CHANGES: ${{ needs.changes.result }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
           SHARDS: ${{ needs.smoke-shard.result }}
         run: |
-          echo "smoke shards: $SHARDS"
-          if [[ "$SHARDS" != success ]]; then
-            echo "::error::a smoke shard did not pass"
+          echo "scope: ${SCOPE:-unknown}; smoke shards: $SHARDS"
+          if [[ "$CHANGES" != success ]]; then
+            echo "::error::the change could not be classified"
             exit 1
           fi
+          case "$SCOPE" in
+            code)
+              if [[ "$SHARDS" != success ]]; then
+                echo "::error::a smoke shard did not pass"
+                exit 1
+              fi ;;
+            docs|workflows)
+              echo "Docs or workflow metadata only; no smoke shard runs." ;;
+            *)
+              echo "::error::unknown change scope '$SCOPE'"
+              exit 1 ;;
+          esac
 
       - name: Collect the shard E2E scorecards
         if: ${{ always() && github.event_name == 'pull_request' && steps.changes.outputs.backend == 'true' }}

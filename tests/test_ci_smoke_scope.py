@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +95,7 @@ def test_cli_classifies_an_actual_commit_diff(tmp_path: Path):
     )
     assert output.splitlines() == [
         "backend=false", "ui=true", "stack=false", "python_mode=ui", "e2e_area=all",
+        "scope=code",
     ]
 
 
@@ -118,4 +122,154 @@ def test_cli_counts_the_old_path_when_runtime_code_is_moved(tmp_path: Path):
     )
     assert output.splitlines() == [
         "backend=true", "ui=true", "stack=true", "python_mode=full", "e2e_area=all",
+        "scope=code",
     ]
+
+
+# --- Pull-request scope: which jobs run at all -------------------------------------------------
+
+WORKFLOWS = ROOT / ".github" / "workflows"
+CODE_PATHS = (
+    "api/api.py", "scanner/scan.py", "ui/src/lib/labels.ts", "db/init.sql", "client/pyproject.toml",
+    "install/install.sh", "install/README.md", "scripts/ci_smoke_scope.py", "tests/test_x.py",
+    "scanner/requirements.lock", "ui/package-lock.json", "ui/Dockerfile", "Dockerfile",
+    "skills/hunt/SKILL.md", "skills/web/core/README.md", ".claude/commands/hunt.md",
+    "docs/generated/public-openapi-manifest.json", "LICENSE", "VERSION",
+    ".github/requirements/pytest.lock", ".github/actions/docker-hub-mirror/action.yml",
+    ".github/codeql/codeql-config.yml", ".github/smoke-image-cache.hcl",
+    ".github/workflows/python-suite.yml", ".github/workflows/e2e-pr.yml",
+    ".github/workflows/codeql.yml", ".github/workflows/v2-contracts.yml",
+    ".github/workflows/e2e.yml",
+)
+DOCS_PATHS = (
+    "docs/releases/2.15.1.md", "docs/hunt-ssh.md", "docs/functionality-reference.md",
+    "README.md", "RELEASES.md", "SECURITY.md",
+)
+WORKFLOW_PATHS = (
+    ".github/workflows/release.yml", ".github/workflows/scorecard.yml",
+    ".github/rulesets/main.json", ".github/CODEOWNERS", ".github/dependabot.yml",
+)
+
+
+def test_any_code_path_forces_the_complete_set():
+    for path in CODE_PATHS:
+        assert scope.path_kind(path) == "code", path
+        assert scope.pr_scope([path]) == "code", path
+        assert scope.pr_scope([path, *DOCS_PATHS, *WORKFLOW_PATHS]) == "code", path
+    # An empty diff is never treated as harmless.
+    assert scope.pr_scope([]) == "code"
+
+
+def test_docs_only_and_workflows_only_changes_skip_the_heavy_set():
+    for path in DOCS_PATHS:
+        assert scope.pr_scope([path]) == "docs", path
+        assert scope.classify_paths([path]) == {"backend": False, "ui": False, "stack": False}
+    assert scope.pr_scope(list(DOCS_PATHS)) == "docs"
+    for path in WORKFLOW_PATHS:
+        assert scope.pr_scope([path]) == "workflows", path
+        assert scope.pr_scope([path, *DOCS_PATHS]) == "workflows", path
+        assert scope.classify_paths([path]) == {"backend": False, "ui": False, "stack": False}
+
+
+def test_every_workflow_that_defines_a_scoped_job_is_code():
+    scoped = {
+        f".github/workflows/{path.name}" for path in WORKFLOWS.glob("*.yml")
+        if "changes" in (yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {})
+    }
+    assert scoped, "no workflow scopes its pull-request jobs"
+    assert scoped <= scope.SCOPED_CI_FILES
+    for path in scope.SCOPED_CI_FILES:
+        assert (ROOT / path).is_file(), path
+        assert scope.pr_scope([path, "docs/releases/2.15.1.md"]) == "code", path
+
+
+def test_docs_scope_selects_the_tests_that_read_the_changed_docs():
+    release_notes = scope.scoped_test_files(["docs/releases/2.15.1.md"], ROOT)
+    for test in (*scope.SCOPED_ALWAYS_TESTS, "tests/test_check_commit_policy.py"):
+        assert test in release_notes, test
+    readme = scope.scoped_test_files(["README.md"], ROOT)
+    assert "tests/test_documentation_policy.py" in readme
+    workflows = scope.scoped_test_files([".github/workflows/release.yml"], ROOT)
+    for test in ("tests/test_release_workflow_contract.py", "tests/test_v2_ci_contract.py",
+                 "tests/test_ci_parallel_checks.py"):
+        assert test in workflows, test
+    assert all((ROOT / test).is_file() for test in release_notes + readme + workflows)
+
+
+def test_cli_lists_the_scoped_tests_of_an_actual_diff(tmp_path: Path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "ci@example.test"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "CI"], check=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_reads_notes.py").write_text('NOTES = "docs/releases"\n')
+    (tmp_path / "tests" / "test_unrelated.py").write_text("x = 1\n")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "notes.md").write_text("old\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "base"], check=True)
+    base = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+    (tmp_path / "docs" / "notes.md").write_text("new\n")
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-qam", "notes"], check=True)
+    head = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+    run = [sys.executable, str(SCRIPT), "--base", base, "--head", head]
+    assert "scope=docs" in subprocess.check_output(run, cwd=tmp_path, text=True).splitlines()
+    listed = json.loads(subprocess.check_output([*run, "--list-tests"], cwd=tmp_path, text=True))
+    assert listed == ["tests/test_reads_notes.py"]
+
+
+def _jobs(name: str) -> dict:
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))["jobs"]
+
+
+def test_changes_job_classifies_only_pull_requests_and_merge_groups():
+    for name in ("python-suite.yml", "e2e-pr.yml", "codeql.yml", "hunt-ssh-acceptance.yml",
+                 "data-lifecycle.yml"):
+        step = next(step for step in _jobs(name)["changes"]["steps"]
+                    if step.get("id") == "scope")
+        run = step["run"]
+        assert run.splitlines()[0] == "scope=code", name
+        assert '"$EVENT" == pull_request || "$EVENT" == merge_group' in run, name
+        assert "scripts/ci_smoke_scope.py" in run and "exit 1" in run, name
+
+
+def test_heavy_jobs_run_for_code_and_required_checks_always_report():
+    heavy = {
+        "python-suite.yml": ("python-shard", "postgres"),
+        "e2e-pr.yml": ("smoke-shard",),
+        "hunt-ssh-acceptance.yml": ("ssh-runtime",),
+        "data-lifecycle.yml": ("acceptance",),
+    }
+    for name, job_names in heavy.items():
+        jobs = _jobs(name)
+        for job in job_names:
+            assert jobs[job]["needs"] == "changes", (name, job)
+            assert jobs[job]["if"] == "needs.changes.outputs.scope == 'code'", (name, job)
+    codeql = _jobs("codeql.yml")
+    assert codeql["analyze"]["if"] == "needs.changes.outputs.scope != 'docs'"
+    assert codeql["analyze"]["strategy"]["matrix"]["language"] == (
+        "${{ fromJSON(needs.changes.outputs.languages) }}")
+    languages = next(step for step in codeql["changes"]["steps"] if step.get("id") == "scope")["run"]
+    assert """code) languages='["python","javascript-typescript","actions"]'""" in languages
+    assert """workflows) languages='["actions"]'""" in languages
+    # The required names run on every pull request and fail unless the change was classified and
+    # the jobs its scope requires passed.
+    for name, required in (("python-suite.yml", "python-suite"), ("e2e-pr.yml", "smoke")):
+        job = _jobs(name)[required]
+        assert job["if"] == "${{ always() }}"
+        assert "changes" in job["needs"]
+        gate = next(step for step in job["steps"] if step.get("name", "").startswith("Require every"))
+        assert gate["env"]["CHANGES"] == "${{ needs.changes.result }}"
+        assert gate["env"]["SCOPE"] == "${{ needs.changes.outputs.scope }}"
+        assert 'if [[ "$CHANGES" != success ]]' in gate["run"]
+        assert "unknown change scope" in gate["run"]
+    suite = _jobs("python-suite.yml")
+    assert "if" not in suite["static-gates"]
+    assert suite["scoped-tests"]["if"] == (
+        "needs.changes.outputs.scope == 'docs' || needs.changes.outputs.scope == 'workflows'")
+    scoped_steps = {step.get("name"): step for step in suite["scoped-tests"]["steps"]}
+    assert "--select-files artifacts/scoped-tests.json" in scoped_steps["Run every test that reads the changed files"]["run"]
+    lint = scoped_steps["Lint every workflow with actionlint"]
+    assert lint["if"] == "needs.changes.outputs.scope == 'workflows'"
+    assert "sha256sum -c -" in lint["run"]
+    assert "commit-policy" in _jobs("commit-policy.yml")
+    assert "if" not in _jobs("commit-policy.yml")["commit-policy"]
