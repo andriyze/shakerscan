@@ -359,8 +359,22 @@ SCAN_SUMMARY_KEYS = ("id", "status", "current_phase", "progress", "target_id", "
                      "severity_counts", "score", "grade", "error_message", "coverage_summary", "degraded")
 
 
+def _counts(value: Any) -> bool:
+    """A mapping of plain names to numbers (``severity_counts``): the engine's tally, no text."""
+    return isinstance(value, Mapping) and all(
+        _plain(key) and isinstance(item, (int, float)) and not isinstance(item, bool) for key, item in value.items())
+
+
 def _scan_row(row: Any) -> Any:
-    return envelope(_pick(row, SCAN_SUMMARY_KEYS), frozenset({"error_message"}))
+    """A Scan's summary. Outside ``untrusted_data`` stay only plain one-word values and number
+    tallies; the error message, the coverage summary (its reasons and paths come from the target's
+    answers) and any other structured or prose value are quoted under ``untrusted_data``."""
+    picked = _pick(row, SCAN_SUMMARY_KEYS)
+    if not isinstance(picked, Mapping):
+        return picked
+    text = frozenset(key for key, value in picked.items()
+                     if key in {"error_message", "coverage_summary"} or not (_plain(value) or _counts(value)))
+    return envelope(picked, text)
 
 
 def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
@@ -683,11 +697,23 @@ def _export_evidence(client: Any, arguments: dict[str, Any]) -> Any:
             "zip": "a person downloads the zip from the UI, or `shakerscan evidence export --format zip --output FILE`"}
 
 
+ARTIFACT_PLAIN_KEYS = ("id", "scan_id", "parent_scan_id", "shard_index", "artifact_type", "content_type",
+                      "content_sha256", "size_bytes", "status", "retention_class", "created_at", "expires_at",
+                      "download_url")
+
+
 def _export_scan(client: Any, arguments: dict[str, Any]) -> Any:
     scan = _seg(arguments["scan_id"])
     artifacts = _get(client, f"/scans/{scan}/artifacts", limit=100)
-    return {"scan_id": arguments["scan_id"], "artifacts": artifacts.get("artifacts") or artifacts.get("items"),
-            "untrusted_data": {"note": UNTRUSTED_NOTE, "result": _get(client, f"/scans/{scan}/result")}}
+    rows = artifacts.get("artifacts") or artifacts.get("items") or []
+    rows = rows if isinstance(rows, list) else []
+    # An artifact's key and metadata name what the tools saw on the target: only its plain
+    # identifying fields stay outside, the whole row is quoted with the result.
+    listed = [{key: row[key] for key in ARTIFACT_PLAIN_KEYS if key in row and _plain(row[key])}
+              for row in rows if isinstance(row, Mapping)]
+    return {"scan_id": arguments["scan_id"], "artifacts": listed,
+            "untrusted_data": {"note": UNTRUSTED_NOTE, "artifacts": _short(rows),
+                               "result": _get(client, f"/scans/{scan}/result")}}
 
 
 def _export_hunt(client: Any, arguments: dict[str, Any]) -> Any:
