@@ -1,11 +1,27 @@
 #!/usr/bin/env python3
-"""Classify changed paths for the required pull-request smoke check."""
+"""Classify changed paths for the pull-request checks.
+
+``pr_scope`` decides which pull-request jobs run at all:
+
+* ``docs``: only prose (``docs/**`` outside ``docs/generated/``, and top-level ``*.md``). The
+  static gates (documentation policy, generated files, repository hygiene) and every test that
+  reads documentation run; the Python shards, PostgreSQL suite, smoke shards, CodeQL and the
+  acceptance jobs are skipped.
+* ``workflows``: ``.github`` metadata and workflows, optionally with docs. Adds actionlint, the
+  workflow contract tests and CodeQL's Actions analysis to the docs set.
+* ``code``: anything else, alone or mixed with the above. Every check runs, as before.
+
+A workflow that defines a scoped job is code: changing it must exercise the jobs it defines.
+The finer ``python_mode``/``e2e_area``/stack outputs still select work inside a code run.
+"""
 
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 from collections.abc import Iterable
+from pathlib import Path
 
 
 BACKEND_ROOTS = ("api/", "scanner/", "db/", "tests/e2e/")
@@ -47,6 +63,31 @@ UI_IMAGE_FILES = frozenset({
 UI_SOURCE_ROOTS = ("ui/src/", "ui/public/", "ui/tests/browser/", "ui/test-manifests/")
 PYTHON_SKIP_FILES = frozenset({"LICENSE", ".gitignore"})
 PYTHON_FULL_METADATA = frozenset({"RELEASES.md", "install/STABLE_VERSION"})
+
+# Workflows whose pull-request jobs are scoped by ``pr_scope``, plus the inputs those jobs share.
+# Editing one of them is a code change, so the edit runs every job it defines.
+SCOPED_CI_FILES = frozenset({
+    ".github/workflows/python-suite.yml",
+    ".github/workflows/e2e-pr.yml",
+    ".github/workflows/codeql.yml",
+    ".github/workflows/hunt-ssh-acceptance.yml",
+    ".github/workflows/data-lifecycle.yml",
+    ".github/workflows/commit-policy.yml",
+})
+# Only these parts of .github are workflow metadata. Composite actions, the CodeQL config, the
+# smoke image cache and the requirement locks change what jobs execute, so they are code.
+WORKFLOW_ROOTS = (".github/workflows/", ".github/ISSUE_TEMPLATE/", ".github/rulesets/")
+WORKFLOW_FILES = frozenset({
+    ".github/CODEOWNERS", ".github/PULL_REQUEST_TEMPLATE.md", ".github/dependabot.yml",
+})
+# Tests that guard documentation or this classification always run in a docs or workflows scope.
+SCOPED_ALWAYS_TESTS = (
+    "tests/test_ci_smoke_scope.py",
+    "tests/test_documentation_policy.py",
+    "tests/test_public_repo_hygiene.py",
+    "tests/test_v2_documentation_contract.py",
+)
+PR_SCOPES = ("docs", "workflows", "code")
 
 
 def isolated_e2e_area(path: str) -> str | None:
@@ -116,21 +157,87 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
     return {"backend": backend, "ui": ui, "stack": stack}
 
 
+def path_kind(path: str) -> str:
+    """Return ``docs``, ``workflows`` or ``code`` for one changed path."""
+    if path in BACKEND_FILES or path in UI_CONTRACT_FILES or path in SCOPED_CI_FILES:
+        return "code"
+    if path.startswith(".github/"):
+        return "workflows" if path.startswith(WORKFLOW_ROOTS) or path in WORKFLOW_FILES else "code"
+    if path.startswith("docs/generated/"):
+        return "code"
+    if path.startswith("docs/") or ("/" not in path and path.endswith(".md")):
+        return "docs"
+    return "code"
+
+
+def pr_scope(paths: Iterable[str]) -> str:
+    """The widest kind among the changed paths; an empty or unknown diff is code."""
+    kinds = {path_kind(path) for path in paths}
+    if not kinds or "code" in kinds:
+        return "code"
+    return "workflows" if "workflows" in kinds else "docs"
+
+
+def _read_tokens(paths: Iterable[str]) -> set[str]:
+    tokens: set[str] = set()
+    for path in paths:
+        name = Path(path).name
+        tokens.update({path, name})
+        if path.endswith(".md"):
+            tokens.add(".md")
+        if "/" not in path:
+            tokens.add(Path(path).stem)
+        if path.startswith("docs/"):
+            tokens.add("docs")
+        if path.startswith(".github/"):
+            tokens.update({".github", "workflows"})
+    return {token for token in tokens if token}
+
+
+def scoped_test_files(paths: Iterable[str], repo_root: Path) -> list[str]:
+    """Every test that can read a changed docs or workflow file, for a non-code scope.
+
+    A test is selected when its source names a changed path, its file name, a top-level file's
+    stem (``README``, ``RELEASES``), the directory it lives in (``docs``, ``.github``,
+    ``workflows``) or ``.md`` for any Markdown change. Selection errs towards running more.
+    """
+    tokens = _read_tokens(paths)
+    selected = set(SCOPED_ALWAYS_TESTS)
+    for test in sorted((repo_root / "tests").rglob("test_*.py")):
+        source = test.read_text(encoding="utf-8", errors="replace")
+        if any(token in source for token in tokens):
+            selected.add(test.relative_to(repo_root).as_posix())
+    return sorted(path for path in selected if (repo_root / path).is_file())
+
+
+def changed_paths(base: str, head: str) -> list[str]:
+    result = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
+        check=True,
+        capture_output=True,
+    )
+    return [path.decode() for path in result.stdout.split(b"\0") if path]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
-    args = parser.parse_args()
-    result = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", args.base, args.head],
-        check=True,
-        capture_output=True,
+    parser.add_argument(
+        "--list-tests", action="store_true",
+        help="print the JSON list of tests that read the changed docs or workflow files",
     )
-    paths = [path.decode() for path in result.stdout.split(b"\0") if path]
+    args = parser.parse_args()
+    paths = changed_paths(args.base, args.head)
+    if args.list_tests:
+        root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+        print(json.dumps(scoped_test_files(paths, root), indent=2))
+        return
     for key, enabled in classify_paths(paths).items():
         print(f"{key}={str(enabled).lower()}")
     print(f"python_mode={python_mode(paths)}")
     print(f"e2e_area={e2e_area(paths)}")
+    print(f"scope={pr_scope(paths)}")
 
 
 if __name__ == "__main__":

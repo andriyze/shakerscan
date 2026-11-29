@@ -365,7 +365,13 @@ def main(argv: list[str] | None = None) -> int:
         "--merge-shards", type=int, metavar="N",
         help="verify that N shard manifests cover the whole suite exactly once, then merge them",
     )
+    parser.add_argument(
+        "--select-files", type=Path, metavar="JSON",
+        help="run only the listed test files (a JSON list of repository paths), each in its group",
+    )
     args = parser.parse_args(argv)
+    if args.select_files and (args.shard or args.merge_shards is not None or args.coverage):
+        parser.error("--select-files cannot be combined with --shard, --merge-shards or --coverage")
     if args.collect_only and args.coverage:
         parser.error("--collect-only and --coverage are mutually exclusive")
     if args.merge_shards is not None and (args.shard or args.collect_only or args.coverage):
@@ -392,6 +398,21 @@ def main(argv: list[str] | None = None) -> int:
             "package": shard_paths(package, *shard),
             "compatibility": shard_paths(compatibility, *shard),
         }
+    stem: str | None = None
+    if shard is not None:
+        stem = _shard_stem(*shard)
+    elif args.select_files:
+        # A docs or workflows pull request runs only the tests that read the changed files
+        # (scripts/ci_smoke_scope.py --list-tests), collected exactly as the complete run does.
+        wanted = set(json.loads(args.select_files.read_text(encoding="utf-8")))
+        unknown = wanted - set(_relative(repo_root, package + compatibility))
+        if unknown:
+            parser.error(f"--select-files names files outside the suite: {sorted(unknown)}")
+        selected = {
+            name: tuple(path for path in group if path.relative_to(repo_root).as_posix() in wanted)
+            for name, group in (("package", package), ("compatibility", compatibility))
+        }
+        stem = "v2-scoped"
     coverage_file = artifacts / ".coverage.v2"
     if not args.collect_only:
         artifacts.mkdir(parents=True, exist_ok=True)
@@ -399,7 +420,13 @@ def main(argv: list[str] | None = None) -> int:
         for stale in artifacts.glob(f"{coverage_file.name}*"):
             stale.unlink()
 
-    if shard is None:
+    if shard is None and stem == "v2-scoped":
+        reports = {
+            "package": artifacts / f"{stem}-package-python.xml",
+            "compatibility": artifacts / f"{stem}-compatibility-python.xml",
+        }
+        full_report = artifacts / f"{stem}-python.xml"
+    elif shard is None:
         reports = {
             "package": artifacts / "v2-package-python.xml",
             "compatibility": artifacts / "v2-compatibility-python.xml",
@@ -434,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
             coverage_file=coverage_file,
             junit_path=None if args.collect_only else reports["package"],
             select=selected["package"],
-            select_file=None if shard is None else artifacts / f"{_shard_stem(*shard)}-package-select.json",
+            select_file=None if stem is None else artifacts / f"{stem}-package-select.json",
         ),
         _run_group(
             repo_root,
@@ -446,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
             coverage_file=coverage_file,
             junit_path=None if args.collect_only else reports["compatibility"],
             select=selected["compatibility"],
-            select_file=None if shard is None else artifacts / f"{_shard_stem(*shard)}-compatibility-select.json",
+            select_file=None if stem is None else artifacts / f"{stem}-compatibility-select.json",
         ),
     ]
     if args.collect_only:

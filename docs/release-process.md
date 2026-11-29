@@ -18,6 +18,18 @@ report on every pull request:
 | `python-suite` | `python-suite.yml` | Backend, release, and shared-contract changes run the complete partitioned Python suite and static gates from the locked dependency set. UI source-only changes run focused UI-facing Python contracts. The suite runs as four parallel shards; this job passes only when every shard and the static gates passed and the shard manifests cover every test file exactly once, and it publishes the single merged report. |
 | `smoke` | `e2e-pr.yml` | Backend pull requests run the relevant E2E area when its ownership is isolated, or all five for shared and mixed changes, plus real-stack browser acceptance and the five-image vulnerability gate. UI source-only pull requests run UI unit/build and mocked browser contracts without building the scanner stack. UI image or dependency changes keep the stack and image gate. The merge queue checks combined source with UI unit/build and mocked browser contracts. The work runs as four parallel shards (`dast`, `core`, `browser`, `images`), each on its own stack built by `./scanner.sh build` with layers restored from the Actions cache main keeps warm; this job passes only when every shard passed and the union of their E2E scorecards meets the same completeness requirements. |
 
+Pull requests and merge groups are scoped first by a `changes` job (`scripts/ci_smoke_scope.py`,
+`pr_scope`). A change limited to `docs/**` (outside `docs/generated/`) and top-level `*.md` is
+`docs`: `commit-policy`, the static gates, the public repository hygiene check and every test that
+reads the changed files run, and the Python shards, the PostgreSQL job, the smoke shards, CodeQL,
+`ssh-runtime` and the data lifecycle `acceptance` are skipped. Adding workflow metadata
+(`.github/workflows/**`, `ISSUE_TEMPLATE`, `rulesets`, `CODEOWNERS`, `dependabot.yml`) makes it
+`workflows`, which adds actionlint, the workflow contract tests and CodeQL's Actions analysis. Any
+other path, including the workflows that define these scoped jobs, composite actions, the CodeQL
+config and requirement locks, is `code` and runs everything. `python-suite` and `smoke` always
+report and fail unless the change was classified and its scope's jobs passed. Pushes to `main` and
+the release workflows are unscoped.
+
 Each E2E scorecard records per-area execution time. The candidate reuses a complete
 `python-suite` report for its exact SHA. For a UI source-only
 or metadata-only commit, it runs the complete suite inside the candidate image. Certification

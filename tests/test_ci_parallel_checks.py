@@ -106,7 +106,7 @@ def test_required_smoke_job_fails_unless_every_shard_passed():
     assert shard_job["strategy"]["fail-fast"] is False
     assert shard_job["strategy"]["matrix"]["shard"] == list(SHARDS)
     smoke = workflow["jobs"]["smoke"]
-    assert smoke["needs"] == "smoke-shard"
+    assert smoke["needs"] == ["changes", "smoke-shard"]
     assert smoke["if"] == "${{ always() }}"
     require = _step(smoke, "Require every smoke shard to pass")
     assert require["env"]["SHARDS"] == "${{ needs.smoke-shard.result }}"
@@ -157,13 +157,19 @@ def test_required_python_suite_fails_unless_every_shard_ran_and_passed():
     run = _step(shards, "Run this shard of the complete partitioned Python suite")["run"]
     assert f'--shard "${{{{ matrix.shard }}}}/{count}"' in run
     suite = workflow["jobs"]["python-suite"]
-    assert set(suite["needs"]) == {"python-shard", "static-gates", "postgres"}
+    assert set(suite["needs"]) == {"changes", "python-shard", "static-gates", "postgres", "scoped-tests"}
     assert suite["if"] == "${{ always() }}"
     require = _step(suite, "Require every shard, the static gates and the PostgreSQL job to pass")
-    assert require["env"] == {"SHARDS": "${{ needs.python-shard.result }}",
+    assert require["env"] == {"CHANGES": "${{ needs.changes.result }}",
+                              "SCOPE": "${{ needs.changes.outputs.scope }}",
+                              "SHARDS": "${{ needs.python-shard.result }}",
                               "STATIC_GATES": "${{ needs.static-gates.result }}",
-                              "POSTGRES": "${{ needs.postgres.result }}"}
+                              "POSTGRES": "${{ needs.postgres.result }}",
+                              "SCOPED": "${{ needs.scoped-tests.result }}"}
     assert "exit 1" in require["run"] and "if" not in require
+    # Code still requires every shard, the static gates and the PostgreSQL job.
+    code = require["run"][require["run"].index("code)"):require["run"].index("docs|workflows)")]
+    assert '"$SHARDS" != success || "$STATIC_GATES" != success || "$POSTGRES" != success' in code
     merge_step = _step(suite, "Prove the shards ran the complete partitioned Python suite once")
     assert f"--merge-shards {count}" in merge_step["run"]
     for job in workflow["jobs"].values():
