@@ -2,14 +2,18 @@
 """Stage-one release SBOMs, generated from immutable images or built client archives.
 
 Python standard library only. No artifact is installed, imported, or executed. Engine
-export needs Docker Buildx; image provenance is verified by release.yml before export.
-This is an intentionally scoped inventory, not a completeness or vulnerability claim.
+export needs Docker Buildx; image provenance is verified by the merge job of
+release-candidate.yml (and again by release.yml) before export. The candidate run exports from
+its uncertified manifest receipt; release.yml binds the result to the certified receipt
+(``verify --receipt``) before it signs anything. This is an intentionally scoped inventory, not a
+completeness or vulnerability claim.
 """
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
 from email.parser import BytesParser
+import gzip
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -42,6 +46,14 @@ INDEX = "sbom-index.json"
 SUMS = "sbom-SHA256SUMS"
 README = "sbom-README.md"
 BUNDLE = "sbom-index.sigstore.json"
+# Stage two of an engine bundle can leave the BuildKit image catalogs where BuildKit put them: in
+# the SBOM attestation of each image index in the registry. The signed index keeps each catalog's
+# SHA-256, and sbom-coverage.json keeps its package differences against the independent runtime
+# catalog of the same platform digest, which is published.
+REGISTRY_CATALOG = "registry-attestation"
+ARCHIVE_SUFFIX = "-sbom.tar.gz"
+MAX_ARCHIVE_MEMBER_BYTES = 1024 * 1024 * 1024
+MAX_ARCHIVE_TOTAL_BYTES = 4 * 1024 * 1024 * 1024
 ENGINE_LIMITS = [
     "Existing BuildKit final-image SPDX catalogs only; no rebuild or new filesystem scan.",
     "Build-only dependencies, bundled/minified JavaScript, vendored/native code, templates and data may be incomplete.",
@@ -189,12 +201,24 @@ def platform_digests(index: dict) -> dict[str, str]:
     return result
 
 
-def engine_documents(receipt: dict, inventory: dict, version: str, source_sha: str, inspect=run_json) -> tuple[dict, list]:
-    require(receipt.get("schema_version") == "shakerscan-release-candidate/v2", "expected certified v2 receipt")
+def engine_documents(receipt: dict, inventory: dict, version: str, source_sha: str, inspect=run_json,
+                     *, uncertified_candidate: bool = False) -> tuple[dict, list]:
+    """Export the BuildKit catalogs of the receipt's image digests.
+
+    By default the receipt must be the certified v2 one. ``uncertified_candidate`` accepts the
+    candidate run's v1 manifest receipt instead, so the SBOMs can be produced while certification
+    runs; such a bundle is unsigned and is published only after ``bind_receipt`` matched it to the
+    certified receipt.
+    """
+    if uncertified_candidate:
+        require(receipt.get("schema_version") == "shakerscan-release-candidate/v1", "expected the v1 candidate manifest receipt")
+    else:
+        require(receipt.get("schema_version") == "shakerscan-release-candidate/v2", "expected certified v2 receipt")
     require(receipt.get("version") == version and receipt.get("candidate_sha") == source_sha, "receipt version/source mismatch")
-    certification = receipt.get("certification", {})
-    require(certification.get("status") == "pass", "uncertified receipt")
-    require(certification.get("source_sha") == source_sha and certification.get("images") == receipt.get("images"), "certification binding mismatch")
+    if not uncertified_candidate:
+        certification = receipt.get("certification", {})
+        require(certification.get("status") == "pass", "uncertified receipt")
+        require(certification.get("source_sha") == source_sha and certification.get("images") == receipt.get("images"), "certification binding mismatch")
     require(receipt.get("provenance", {}).get("verified") is True, "receipt has no verified build provenance")
     require(inventory.get("schema_version") == "shakerscan-release-images/v1", "invalid image inventory")
     images = inventory.get("images")
@@ -579,12 +603,22 @@ def verify_bundle(directory: Path, dist: Path | None = None) -> dict:
     require(isinstance(artifacts, list) and artifacts, "empty artifact inventory")
     sboms = set()
     subjects = set()
+    registry_catalogs = (index["kind"] == "engine" and index.get("coverage", {}).get("stage") == 2
+                         and index.get("extension", {}).get("buildkit_catalogs") == REGISTRY_CATALOG)
     for artifact in artifacts:
-        name = artifact.get("sbom")
-        require(name in files and name.endswith(".spdx.json") and name not in sboms, "missing/duplicate artifact SBOM")
-        require(artifact.get("sbom_sha256") == files[name], "artifact/SBOM hash mismatch")
-        sboms.add(name)
-        validate_spdx(load_json(directory / name))
+        if registry_catalogs:
+            # The BuildKit catalog stays in the image's registry attestation; the signed index
+            # binds its hash, and stage two requires a published runtime catalog of the subject.
+            require("sbom" not in artifact and artifact.get("sbom_location") == REGISTRY_CATALOG,
+                    "artifact SBOM location differs from the index")
+            require(isinstance(artifact.get("sbom_sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", artifact["sbom_sha256"]),
+                    "invalid registry catalog hash")
+        else:
+            name = artifact.get("sbom")
+            require(name in files and name.endswith(".spdx.json") and name not in sboms, "missing/duplicate artifact SBOM")
+            require(artifact.get("sbom_sha256") == files[name], "artifact/SBOM hash mismatch")
+            sboms.add(name)
+            validate_spdx(load_json(directory / name))
         if index["kind"] == "engine":
             subject = (artifact.get("image"), artifact.get("platform"))
             require(subject[1] in PLATFORMS, "invalid artifact platform")
@@ -654,6 +688,103 @@ def verify_bundle(directory: Path, dist: Path | None = None) -> dict:
     return index
 
 
+def bind_receipt(index: dict, receipt: dict) -> None:
+    """Require an engine bundle to describe exactly the images of a certified receipt."""
+    require(index.get("kind") == "engine", "only an engine bundle binds a release receipt")
+    require(receipt.get("schema_version") == "shakerscan-release-candidate/v2", "expected certified v2 receipt")
+    certification = receipt.get("certification", {})
+    require(certification.get("status") == "pass", "uncertified receipt")
+    images = receipt.get("images")
+    require(isinstance(images, dict) and images and certification.get("images") == images, "certification binding mismatch")
+    require(receipt.get("version") == index.get("version") and receipt.get("candidate_sha") == index.get("source_sha")
+            and certification.get("source_sha") == index.get("source_sha"), "SBOM index differs from the receipt version/source")
+    bound = set()
+    for artifact in index.get("artifacts", []):
+        key = artifact.get("image")
+        require(key in images and artifact.get("index_digest") == images[key], f"SBOM subject {key} differs from the certified digest")
+        bound.add(key)
+    require(bound == set(images), "SBOM index does not cover every certified image")
+
+
+def archive_name(version: str) -> str:
+    require(VERSION.fullmatch(version), "invalid release version")
+    return f"shakerscan-{version}{ARCHIVE_SUFFIX}"
+
+
+def write_archive(directory: Path, output: Path) -> str:
+    """Pack a verified bundle into one flat, reproducible .tar.gz and write ``<output>.sha256``.
+
+    Members are exactly the indexed files, the index, the checksum list and, when present, the
+    detached index signature, in name order with fixed ownership, mode and time.
+    """
+    index = verify_bundle(directory)
+    require(output.name == archive_name(index["version"]), "archive name differs from the indexed version")
+    require(not output.exists(), "archive already exists; use a fresh path")
+    names = set(index["files"]) | {INDEX, SUMS}
+    if (directory / BUNDLE).exists():
+        require((directory / BUNDLE).is_file() and not (directory / BUNDLE).is_symlink(), "signature bundle must be a file")
+        names.add(BUNDLE)
+    present = {path.name for path in directory.iterdir()}
+    require(present == names, "bundle directory holds unindexed files: " + ", ".join(sorted(present - names)))
+    mtime = int(datetime.strptime(index["generated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as temporary:
+        try:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=temporary, mtime=0, compresslevel=6) as compressed:
+                with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+                    for name in sorted(names):
+                        path = directory / name
+                        info = tarfile.TarInfo(name)
+                        info.size = path.stat().st_size
+                        info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = mtime, 0o644, 0, 0, "", ""
+                        with path.open("rb") as handle:
+                            archive.addfile(info, handle)
+            temporary.close()
+            Path(temporary.name).rename(output)
+        except BaseException:
+            Path(temporary.name).unlink(missing_ok=True)
+            raise
+    digest = hashlib.sha256()
+    with output.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    Path(str(output) + ".sha256").write_text(f"{digest.hexdigest()}  {output.name}\n")
+    return digest.hexdigest()
+
+
+def verify_archive(archive: Path, dist: Path | None = None, receipt: dict | None = None) -> dict:
+    """Verify a published .tar.gz bundle without extracting it outside a private directory.
+
+    Only flat regular files are accepted, each at most once, within size bounds; the extracted
+    set must be exactly what the index names (plus the checksum list and the signature bundle).
+    """
+    require(archive.is_file() and not archive.is_symlink(), "missing/symlink SBOM archive")
+    with tempfile.TemporaryDirectory() as temporary:
+        stage = Path(temporary)
+        names, total = set(), 0
+        with tarfile.open(archive, mode="r:gz") as bundle:
+            for count, member in enumerate(bundle, start=1):
+                require(count <= MAX_MEMBERS, "too many archive members")
+                require(member.isfile(), f"non-regular archive member: {member.name}")
+                name = safe_name(member.name)
+                require(Path(name).name == name and name not in names, f"nested/duplicate archive member: {member.name}")
+                require(member.size <= MAX_ARCHIVE_MEMBER_BYTES, f"oversized archive member: {name}")
+                total += member.size
+                require(total <= MAX_ARCHIVE_TOTAL_BYTES, "oversized SBOM archive")
+                source = bundle.extractfile(member)
+                require(source is not None, f"unreadable archive member: {name}")
+                with (stage / name).open("xb") as target:
+                    for block in iter(lambda: source.read(1024 * 1024), b""):
+                        target.write(block)
+                names.add(name)
+        index = verify_bundle(stage, dist)
+        require(names - {BUNDLE} == set(index["files"]) | {INDEX, SUMS}, "archive members differ from the signed index")
+        require(archive.name == archive_name(index["version"]), "archive name differs from the indexed version")
+        if receipt is not None:
+            bind_receipt(index, receipt)
+        return index
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -668,18 +799,37 @@ def main(argv: list[str] | None = None) -> int:
         if kind == "engine":
             sub.add_argument("--receipt", type=Path, required=True)
             sub.add_argument("--inventory", type=Path, default=Path("install/release-images.json"))
+            sub.add_argument("--uncertified-candidate", action="store_true",
+                             help="export from the candidate run's v1 manifest receipt; the unsigned result "
+                                  "must be bound to the certified receipt with verify --receipt before signing")
         else:
             sub.add_argument("--dist", type=Path, required=True)
             sub.add_argument("--source-root", type=Path, default=Path("."),
                              help="checkout at --source-sha holding client/requirements/<extra>.lock")
     verify = commands.add_parser("verify")
-    verify.add_argument("--directory", type=Path, required=True)
+    source = verify.add_mutually_exclusive_group(required=True)
+    source.add_argument("--directory", type=Path)
+    source.add_argument("--archive", type=Path, help="a published shakerscan-<version>-sbom.tar.gz")
     verify.add_argument("--dist", type=Path)
+    verify.add_argument("--receipt", type=Path, help="also require the engine bundle to match this certified receipt")
+    archive = commands.add_parser("archive")
+    archive.add_argument("--directory", type=Path, required=True)
+    archive.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "verify":
-            verify_bundle(args.directory, args.dist)
+            receipt = load_json(args.receipt) if args.receipt else None
+            if args.archive:
+                verify_archive(args.archive, args.dist, receipt)
+            else:
+                index = verify_bundle(args.directory, args.dist)
+                if receipt is not None:
+                    bind_receipt(index, receipt)
             print("SBOM integrity verified; verify the index signature separately (docs/sbom.md).")
+            return 0
+        if args.command == "archive":
+            digest = write_archive(args.directory, args.output)
+            print(f"Wrote {args.output} (sha256 {digest})")
             return 0
         require(VERSION.fullmatch(args.version), "invalid release version")
         require(SHA.fullmatch(args.source_sha) and SHA.fullmatch(args.generator_source_sha), "expected exact source commits")
@@ -688,7 +838,8 @@ def main(argv: list[str] | None = None) -> int:
         require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", created), "creation time must be UTC RFC3339")
         datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ")
         if args.command == "engine":
-            documents, artifacts = engine_documents(load_json(args.receipt), load_json(args.inventory), args.version, args.source_sha)
+            documents, artifacts = engine_documents(load_json(args.receipt), load_json(args.inventory), args.version, args.source_sha,
+                                                    uncertified_candidate=args.uncertified_candidate)
             extras = None
         else:
             documents, artifacts, extras = client_documents(args.dist, args.version, args.source_sha, args.repository,

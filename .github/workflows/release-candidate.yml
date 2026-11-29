@@ -469,6 +469,7 @@ jobs:
           retention-days: 30
 
       - name: Reuse the exact-source contract report from the required main check
+        id: main_suite
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ needs.meta.outputs.candidate_sha }}
@@ -483,6 +484,7 @@ jobs:
           if [[ -n "$run_id" ]] && gh run download "$run_id" -n "python-suite-${CANDIDATE_SHA}" -D artifacts \
             && test -s artifacts/v2-full-python.xml; then
             echo "reusing python-suite run ${run_id} for ${CANDIDATE_SHA}"
+            echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::no python-suite report for ${CANDIDATE_SHA}; running the suite inside the candidate image"
             docker run --rm --entrypoint python \
@@ -517,12 +519,30 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # Every database-backed test of the exact candidate source, in this job's validated checkout,
-      # against the PostgreSQL and Redis images docker-compose.release.yml ships. The suite above has
-      # no database, so these tests skip there; certify re-verifies this report and cross-checks it.
-      - name: Run every database-backed test of the exact candidate with no database skips
+      # Every database-backed test of the exact candidate source against the PostgreSQL and Redis
+      # images docker-compose.release.yml ships. The suite above has no database, so these tests skip
+      # there. The required python-suite check of this exact main commit already ran them in its
+      # `postgres` job and published the report; the same successful run that supplied the contract
+      # report supplies it here. Only when that run did not exist (UI-only or metadata-only merges)
+      # are they run in this job's validated checkout. Either way certify re-verifies the report
+      # (no database skips) and cross-checks it against the contract report.
+      - name: Reuse or run every database-backed test of the exact candidate with no database skips
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ needs.meta.outputs.candidate_sha }}
+          MAIN_SUITE_RUN_ID: ${{ steps.main_suite.outputs.run_id }}
         shell: bash
         run: |
+          mkdir -p artifacts/postgres
+          if [[ -n "$MAIN_SUITE_RUN_ID" ]] \
+            && gh run download "$MAIN_SUITE_RUN_ID" -n "python-suite-postgres-${CANDIDATE_SHA}" -D artifacts/postgres \
+            && test -s artifacts/postgres/postgres-python.xml && test -s artifacts/postgres/postgres-manifest.json \
+            && python3 scripts/run_postgres_suite.py --verify artifacts/postgres/postgres-python.xml; then
+            echo "reusing the database-backed report of python-suite run ${MAIN_SUITE_RUN_ID} for ${CANDIDATE_SHA}"
+            exit 0
+          fi
+          echo "::notice::no reusable database-backed report for ${CANDIDATE_SHA}; running it here"
+          rm -rf artifacts/postgres
           python3 -m venv /tmp/postgres-suite-venv
           /tmp/postgres-suite-venv/bin/python -m pip install --disable-pip-version-check \
             --require-hashes -r scanner/requirements.lock
@@ -1251,9 +1271,10 @@ jobs:
   # Certification deliberately happens after the multi-architecture manifests
   # exist. These are the exact immutable digests the promotion workflow re-tags;
   # pre-manifest build images cannot stand in for them. It runs in parallel with
-  # the vulnerability scans: promotion requires the whole run to succeed, so a
-  # failed scan still blocks, and the slowest gate no longer waits for eight
-  # image scans that do not feed it.
+  # the vulnerability scans, the upgrade jobs and the SBOM export: the promotion-ready
+  # receipt comes only from `promotable`, which needs all of them, and promotion also
+  # requires the whole run to succeed, so a failed scan or upgrade still blocks while
+  # the slowest gate no longer waits for jobs that do not feed it.
   installed-upgrade:
     name: Upgrade a real installed stable release
     needs: [meta, merge]
@@ -1282,14 +1303,130 @@ jobs:
       candidate_sha: ${{ needs.meta.outputs.candidate_sha }}
       receipt_artifact: release-candidate-uncertified-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.candidate_sha }}
 
+  # The release SBOMs describe the final manifest digests, so they are exported here, beside
+  # certification, instead of during promotion: release.yml then only binds them to the certified
+  # receipt, signs and attaches them. The output is unsigned; nothing here publishes it.
+  sbom:
+    name: Export release SBOMs of the final manifest digests
+    needs: [meta, merge]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.merge.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.meta.outputs.candidate_sha }}
+          persist-credentials: false
+
+      - name: Download immutable manifest receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-candidate-uncertified-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.candidate_sha }}
+          path: artifacts/uncertified
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Export by the final digests the merge job attested and verified. The certified receipt does
+      # not exist yet; release.yml refuses this bundle unless it matches that receipt exactly.
+      - name: Export and validate release SBOMs
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          CANDIDATE_SHA: ${{ needs.meta.outputs.candidate_sha }}
+        run: |
+          python3 scripts/release_sbom.py engine --uncertified-candidate \
+            --receipt artifacts/uncertified/release-candidate-receipt.json --inventory install/release-images.json \
+            --version "$VERSION" --source-sha "$CANDIDATE_SHA" \
+            --generator-source-sha "$(git rev-parse HEAD)" \
+            --repository "$GITHUB_REPOSITORY" --output release-sbom-stage-one
+          python3 scripts/release_sbom.py verify --directory release-sbom-stage-one
+
+      - uses: ./.github/actions/sbom-tools
+      - name: Validate expanded runtime and build-input SBOM coverage
+        run: |
+          python3 scripts/release_sbom_stage2.py --directory release-sbom-stage-one \
+            --source-root . --tools "$SHAKERSCAN_SBOM_TOOLS" --output release-sbom
+          python3 scripts/release_sbom.py verify --directory release-sbom
+
+      - name: Upload unsigned release SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-sbom-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.candidate_sha }}
+          path: release-sbom/
+          if-no-files-found: error
+          retention-days: 30
+
+  # The only job that publishes the promotion-ready receipt artifact release.yml downloads. It runs
+  # when every candidate gate passed: certification, the installed-stable upgrade and rollback, the
+  # seeded upgrade-path sweep, every image vulnerability scan and the SBOM export, and it proves the
+  # exported SBOMs describe exactly the certified digests.
+  promotable:
+    name: Publish the promotion-ready receipt
+    needs: [meta, certify, installed-upgrade, upgrade-path, vulnerability-scan, sbom]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.certify.result == 'success' && needs.installed-upgrade.result == 'success' && needs.upgrade-path.result == 'success' && needs.vulnerability-scan.result == 'success' && needs.sbom.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.meta.outputs.candidate_sha }}
+          persist-credentials: false
+
+      - name: Download the sealed candidate receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-candidate-sealed-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.candidate_sha }}
+          path: sealed
+
+      - name: Download unsigned release SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-sbom-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.candidate_sha }}
+          path: release-sbom
+
+      - name: Bind the release SBOMs to the certified receipt
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          CANDIDATE_SHA: ${{ needs.meta.outputs.candidate_sha }}
+        shell: bash
+        run: |
+          receipt=sealed/release-candidate-receipt.json
+          test "$(jq -r '.schema_version' "$receipt")" = shakerscan-release-candidate/v2
+          test "$(jq -r '.certification.status' "$receipt")" = pass
+          test "$(jq -r '.version + " " + .candidate_sha' "$receipt")" = "$VERSION $CANDIDATE_SHA"
+          python3 scripts/release_sbom.py verify --directory release-sbom --receipt "$receipt"
+          cp "$receipt" release-candidate-receipt.json
+
+      - name: Upload promotion-ready receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-candidate-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.candidate_sha }}
+          path: release-candidate-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+
   certify:
     name: Certify final manifest digests
-    needs: [meta, merge, installed-upgrade, upgrade-path]
+    needs: [meta, merge]
     # Same reason as vulnerability-scan: certification must run whenever the manifests were
-    # created, whether the images were built here or reused from build-on-main. A candidate that
-    # cannot upgrade a real installed stable release (and roll back), or whose API fails on an
-    # upgraded database holding data, is not certified.
-    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.merge.result == 'success' && needs.installed-upgrade.result == 'success' && needs.upgrade-path.result == 'success' }}
+    # created, whether the images were built here or reused from build-on-main. It runs beside
+    # the installed upgrade and the seeded upgrade-path sweep instead of after them: none of them
+    # feeds it. A candidate that cannot upgrade a real installed stable release (and roll back), or
+    # whose API fails on an upgraded database holding data, still gets no promotion-ready receipt:
+    # the `promotable` job publishes it only after all of them passed.
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.merge.result == 'success' }}
     runs-on: ubuntu-latest
     # Certification runs the thorough Juice Shop benchmark, whose wall ceiling is the thorough
     # profile's max_tool_wall_seconds (180 min in 2.2.0), plus the installed-stack E2E, both
@@ -1549,10 +1686,12 @@ jobs:
           test "$(jq -r '.schema_version' release-candidate-receipt.json)" = shakerscan-release-candidate/v2
           test "$(jq -r '.certification.status' release-candidate-receipt.json)" = pass
 
-      - name: Upload promotion-ready receipt
+      # Not yet the promotion-ready artifact: `promotable` re-publishes it under that name once the
+      # upgrade jobs, the image scans and the SBOM export also passed.
+      - name: Upload the sealed candidate receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-candidate-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.candidate_sha }}
+          name: release-candidate-sealed-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.candidate_sha }}
           path: release-candidate-receipt.json
           if-no-files-found: error
           retention-days: 30

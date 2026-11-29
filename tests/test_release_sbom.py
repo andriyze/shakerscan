@@ -82,6 +82,163 @@ def make_client(directory, *, requires_dist="", mutate=None, omit=None):
     return wheel, sdist
 
 
+def candidate_receipt():
+    receipt, _ = inputs()
+    receipt = {key: value for key, value in receipt.items() if key != "certification"}
+    receipt["schema_version"] = "shakerscan-release-candidate/v1"
+    return receipt
+
+
+class CandidateExportTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def bundle(self):
+        _, inventory = inputs()
+        documents, artifacts = sbom.engine_documents(candidate_receipt(), inventory, "2.4.0", SHA, inspect=inspect,
+                                                     uncertified_candidate=True)
+        output = self.root / "bundle"
+        sbom.write_bundle(output, documents, artifacts, kind="engine", version="2.4.0", source_sha=SHA,
+                          repository="andriyze/shakerscan", created=CREATED, generator_source_sha=SHA)
+        return output
+
+    def test_the_candidate_receipt_is_accepted_only_when_asked_for(self):
+        _, inventory = inputs()
+        with self.assertRaisesRegex(sbom.SBOMError, "certified v2"):
+            sbom.engine_documents(candidate_receipt(), inventory, "2.4.0", SHA, inspect=inspect)
+        receipt, _ = inputs()
+        with self.assertRaisesRegex(sbom.SBOMError, "v1 candidate"):
+            sbom.engine_documents(receipt, inventory, "2.4.0", SHA, inspect=inspect, uncertified_candidate=True)
+        unverified = candidate_receipt()
+        unverified["provenance"] = {"verified": False}
+        with self.assertRaisesRegex(sbom.SBOMError, "provenance"):
+            sbom.engine_documents(unverified, inventory, "2.4.0", SHA, inspect=inspect, uncertified_candidate=True)
+
+    def test_binding_requires_the_certified_receipt_of_the_same_digests(self):
+        index = sbom.verify_bundle(self.bundle())
+        receipt, _ = inputs()
+        sbom.bind_receipt(index, receipt)
+        with self.assertRaisesRegex(sbom.SBOMError, "certified v2"):
+            sbom.bind_receipt(index, candidate_receipt())
+        failed = json.loads(json.dumps(receipt))
+        failed["certification"]["status"] = "fail"
+        with self.assertRaisesRegex(sbom.SBOMError, "uncertified"):
+            sbom.bind_receipt(index, failed)
+        moved = json.loads(json.dumps(receipt))
+        moved["images"]["api"] = moved["certification"]["images"]["api"] = "sha256:" + "f" * 64
+        with self.assertRaisesRegex(sbom.SBOMError, "api differs from the certified digest"):
+            sbom.bind_receipt(index, moved)
+        other = json.loads(json.dumps(receipt))
+        other["version"] = "2.4.1"
+        with self.assertRaisesRegex(sbom.SBOMError, "version/source"):
+            sbom.bind_receipt(index, other)
+        extra = json.loads(json.dumps(receipt))
+        extra["images"]["new"] = extra["certification"]["images"]["new"] = DIGEST
+        with self.assertRaisesRegex(sbom.SBOMError, "every certified image"):
+            sbom.bind_receipt(index, extra)
+
+    def test_verify_cli_binds_a_directory_or_archive_to_a_receipt(self):
+        output = self.bundle()
+        receipt, _ = inputs()
+        (self.root / "receipt.json").write_text(json.dumps(receipt))
+        self.assertEqual(sbom.main(["verify", "--directory", str(output), "--receipt", str(self.root / "receipt.json")]), 0)
+        archive = self.root / "out" / "shakerscan-2.4.0-sbom.tar.gz"
+        self.assertEqual(sbom.main(["archive", "--directory", str(output), "--output", str(archive)]), 0)
+        self.assertEqual(sbom.main(["verify", "--archive", str(archive), "--receipt", str(self.root / "receipt.json")]), 0)
+        receipt["images"]["ui"] = receipt["certification"]["images"]["ui"] = "sha256:" + "f" * 64
+        (self.root / "receipt.json").write_text(json.dumps(receipt))
+        self.assertEqual(sbom.main(["verify", "--archive", str(archive), "--receipt", str(self.root / "receipt.json")]), 1)
+
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        receipt, inventory = inputs()
+        documents, artifacts = sbom.engine_documents(receipt, inventory, "2.4.0", SHA, inspect=inspect)
+        self.bundle = self.root / "bundle"
+        sbom.write_bundle(self.bundle, documents, artifacts, kind="engine", version="2.4.0", source_sha=SHA,
+                          repository="andriyze/shakerscan", created=CREATED, generator_source_sha=SHA)
+        (self.bundle / sbom.BUNDLE).write_text('{"fixture": "signature"}')
+        self.archive = self.root / "out" / "shakerscan-2.4.0-sbom.tar.gz"
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def rewrite(self, add=(), drop=(), replace=None):
+        """A copy of the archive with members added, dropped or replaced."""
+        tampered = Path(tempfile.mkdtemp(dir=self.root)) / self.archive.name
+        with tarfile.open(self.archive, "r:gz") as source, tarfile.open(tampered, "w:gz") as target:
+            for member in source:
+                if member.name in drop:
+                    continue
+                data = source.extractfile(member).read()
+                if replace and member.name in replace:
+                    data = replace[member.name]
+                    member.size = len(data)
+                target.addfile(member, io.BytesIO(data))
+            for info, data in add:
+                target.addfile(info, io.BytesIO(data) if data is not None else None)
+        return tampered
+
+    def test_archive_is_flat_reproducible_and_holds_exactly_the_signed_files(self):
+        digest = sbom.write_archive(self.bundle, self.archive)
+        sums = (self.root / "out" / (self.archive.name + ".sha256")).read_text()
+        self.assertEqual(sums, f"{digest}  {self.archive.name}\n")
+        self.assertEqual(hashlib.sha256(self.archive.read_bytes()).hexdigest(), digest)
+        with tarfile.open(self.archive, "r:gz") as archive:
+            members = archive.getmembers()
+        index = json.loads((self.bundle / sbom.INDEX).read_text())
+        self.assertEqual([m.name for m in members], sorted(set(index["files"]) | {sbom.INDEX, sbom.SUMS, sbom.BUNDLE}))
+        self.assertTrue(all(m.isfile() and "/" not in m.name and m.uid == 0 and m.mode == 0o644 for m in members))
+        again = self.root / "again" / self.archive.name
+        self.assertEqual(sbom.write_archive(self.bundle, again), digest)
+        self.assertEqual(sbom.verify_archive(self.archive)["version"], "2.4.0")
+
+    def test_archive_refuses_stray_files_and_wrong_names(self):
+        (self.bundle / "notes.txt").write_text("not indexed")
+        with self.assertRaisesRegex(sbom.SBOMError, "unindexed files: notes.txt"):
+            sbom.write_archive(self.bundle, self.archive)
+        (self.bundle / "notes.txt").unlink()
+        with self.assertRaisesRegex(sbom.SBOMError, "archive name"):
+            sbom.write_archive(self.bundle, self.root / "shakerscan-9.9.9-sbom.tar.gz")
+        sbom.write_archive(self.bundle, self.archive)
+        with self.assertRaisesRegex(sbom.SBOMError, "already exists"):
+            sbom.write_archive(self.bundle, self.archive)
+
+    def test_tampered_archives_are_refused(self):
+        sbom.write_archive(self.bundle, self.archive)
+        spdx_name = next(name for name in json.loads((self.bundle / sbom.INDEX).read_text())["files"] if name.endswith(".spdx.json"))
+        cases = {
+            "hash mismatch": self.rewrite(replace={spdx_name: b"{}"}),
+            "missing/symlink bundle file": self.rewrite(drop={spdx_name}),
+        }
+        extra = tarfile.TarInfo("extra.spdx.json"); extra.size = 2
+        cases["archive members differ"] = self.rewrite(add=[(extra, b"{}")])
+        nested = tarfile.TarInfo("sub/" + spdx_name); nested.size = 2
+        cases["nested/duplicate"] = self.rewrite(add=[(nested, b"{}")])
+        traversal = tarfile.TarInfo("../escape.json"); traversal.size = 2
+        cases["unsafe archive/bundle path"] = self.rewrite(add=[(traversal, b"{}")])
+        duplicate = tarfile.TarInfo(sbom.INDEX); duplicate.size = 2
+        cases["nested/duplicate archive member"] = self.rewrite(add=[(duplicate, b"{}")])
+        link = tarfile.TarInfo("link.json"); link.type = tarfile.SYMTYPE; link.linkname = "/etc/passwd"
+        cases["non-regular archive member"] = self.rewrite(add=[(link, None)])
+        for message, archive in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(sbom.SBOMError, message):
+                sbom.verify_archive(archive)
+        renamed = self.root / "renamed" / "shakerscan-2.4.1-sbom.tar.gz"
+        renamed.parent.mkdir()
+        renamed.write_bytes(self.archive.read_bytes())
+        with self.assertRaisesRegex(sbom.SBOMError, "archive name"):
+            sbom.verify_archive(renamed)
+        with patch.object(sbom, "MAX_ARCHIVE_MEMBER_BYTES", 10), self.assertRaisesRegex(sbom.SBOMError, "oversized"):
+            sbom.verify_archive(self.archive)
+
+
 class EngineTests(unittest.TestCase):
     def export(self, mock=inspect):
         return sbom.engine_documents(*inputs(), "2.4.0", SHA, inspect=mock)
@@ -561,12 +718,19 @@ class ClientRuntimeDependencyTests(unittest.TestCase):
 class WorkflowTests(unittest.TestCase):
     def test_engine_gate_precedes_promotion_and_release(self):
         text = (ROOT / ".github/workflows/release.yml").read_text()
-        self.assertLess(text.index("Export and validate release SBOMs"), text.index("Verify registry digests and publish immutable version tags"))
+        self.assertLess(text.index("Download and bind the candidate's release SBOMs"), text.index("Verify registry digests and publish immutable version tags"))
         self.assertLess(text.index("Attest release SBOM index"), text.index("gh release create"))
-        self.assertIn("release-image-lock.env release-candidate-receipt.json release-sbom/*", text)
+        self.assertLess(text.index("Attest the SBOM archive"), text.index("gh release create"))
+        self.assertIn("release-sbom-archive/* release-sbom/*", text)
         self.assertIn('--source-digest "$CANDIDATE_SHA"', text)
         self.assertIn("attestations: write", text)
         self.assertIn("id-token: write", text)
+
+    def test_candidate_exports_before_its_promotion_ready_receipt(self):
+        text = (ROOT / ".github/workflows/release-candidate.yml").read_text()
+        self.assertIn("release_sbom.py engine --uncertified-candidate", text)
+        self.assertLess(text.index("Export and validate release SBOMs"), text.index("Bind the release SBOMs to the certified receipt"))
+        self.assertLess(text.index("Bind the release SBOMs to the certified receipt"), text.index("- name: Upload promotion-ready receipt"))
 
     def test_client_sboms_are_separate_from_pypi_distributions(self):
         text = (ROOT / ".github/workflows/publish-client.yml").read_text()

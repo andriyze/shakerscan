@@ -254,12 +254,135 @@ class ExtensionIntegrity(unittest.TestCase):
                 stage2.source_identity(ROOT, SHA)
 
 
+class FakeToolchain:
+    """Stands in for pinned Syft and the schemas: every scan returns a valid fixture catalog."""
+    receipt = {"syft_version": "1.52.0", "schema_git_blobs": {"spdx": "fixture"}}
+
+    def __init__(self, _directory):
+        pass
+
+    def validate(self, _document):
+        pass
+
+    def scan(self, source, _work):
+        document = {"spdxVersion": "SPDX-2.3", "SPDXID": "SPDXRef-DOCUMENT", "dataLicense": "CC0-1.0",
+                    "name": source, "documentNamespace": "https://example.test/" + sbom.sha256(source.encode()),
+                    "creationInfo": {"created": INDEX["generated_at"], "creators": ["Tool: syft-fixture"]},
+                    "packages": [{"SPDXID": "SPDXRef-p", "name": "example", "versionInfo": "1.0", "downloadLocation": "NOASSERTION"}],
+                    "relationships": [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": "SPDXRef-p"}]}
+        return {"source": source}, document, cdx()
+
+
+class EngineExpansion(unittest.TestCase):
+    """Stage two of an engine bundle, with the cataloger and the registry replaced by fixtures."""
+
+    def stage_one(self, root):
+        inventory = json.loads((ROOT / "install/release-images.json").read_text())
+        images = {image["key"]: "sha256:" + format(number, "064x") for number, image in enumerate(inventory["images"], start=1)}
+        receipt = {"schema_version": "shakerscan-release-candidate/v1", "version": INDEX["version"], "candidate_sha": SHA,
+                   "images": images, "provenance": {"verified": True}}
+        buildkit = FakeToolchain(None).scan("buildkit", None)[1]
+
+        def inspect(args):
+            if args[-1] == "--raw":
+                manifests = []
+                for arch, char in (("amd64", "c"), ("arm64", "d")):
+                    digest = "sha256:" + char * 64
+                    manifests.append({"platform": {"os": "linux", "architecture": arch}, "digest": digest})
+                    manifests.append({"platform": {"os": "unknown", "architecture": "unknown"}, "digest": "sha256:" + "e" * 64,
+                                      "annotations": {"vnd.docker.reference.type": "attestation-manifest",
+                                                      "vnd.docker.reference.digest": digest}})
+                return {"schemaVersion": 2, "manifests": manifests}
+            return {platform: {"SPDX": copy.deepcopy(buildkit)} for platform in sbom.PLATFORMS}
+
+        documents, artifacts = sbom.engine_documents(receipt, inventory, INDEX["version"], SHA, inspect=inspect,
+                                                     uncertified_candidate=True)
+        output = root / "stage-one"
+        sbom.write_bundle(output, documents, artifacts, kind="engine", version=INDEX["version"], source_sha=SHA,
+                          repository=INDEX["repository"], created=INDEX["generated_at"], generator_source_sha=SHA)
+        return output, receipt
+
+    def expand(self, root):
+        stage_one, receipt = self.stage_one(root)
+        platforms = {"linux/amd64": "sha256:" + "1" * 64, "linux/arm64": "sha256:" + "2" * 64}
+        with patch.object(stage2, "Toolchain", FakeToolchain), \
+                patch.object(stage2, "source_identity", lambda *_: None), \
+                patch.object(stage2, "supporting_service_platforms", lambda _service: dict(platforms)), \
+                patch.object(stage2.coverage, "validate_native_source", lambda *_: None), \
+                patch.object(stage2.coverage, "coverage_report", lambda image, _native, _root: {"image": image}):
+            stage2.enhance(stage_one, ROOT, root, root / "release-sbom")
+        return stage_one, root / "release-sbom", receipt
+
+    def reseal(self, directory, index):
+        (directory / sbom.INDEX).write_bytes(sbom.json_bytes(index))
+        hashes = {**index["files"], sbom.INDEX: sbom.sha256((directory / sbom.INDEX).read_bytes())}
+        (directory / sbom.SUMS).write_text("".join(f"{digest}  {name}\n" for name, digest in sorted(hashes.items())))
+
+    def test_buildkit_image_catalogs_stay_in_the_registry_and_are_hash_bound(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            stage_one, expanded, receipt = self.expand(root)
+            before = json.loads((stage_one / sbom.INDEX).read_text())
+            index = sbom.verify_bundle(expanded)
+            self.assertEqual(index["extension"]["buildkit_catalogs"], sbom.REGISTRY_CATALOG)
+            buildkit_files = {artifact["sbom"] for artifact in before["artifacts"]}
+            self.assertEqual(len(buildkit_files), 10)
+            self.assertFalse(buildkit_files & {path.name for path in expanded.iterdir()})
+            self.assertFalse(buildkit_files & set(index["files"]))
+            for old, new in zip(before["artifacts"], index["artifacts"]):
+                self.assertNotIn("sbom", new)
+                self.assertEqual(new["sbom_location"], sbom.REGISTRY_CATALOG)
+                self.assertEqual(new["sbom_sha256"], old["sbom_sha256"])
+            runtime = {(c["image"], c["platform"]) for c in index["extension"]["catalogs"] if c["scope"] == "first-party-runtime"}
+            self.assertEqual(runtime, {(a["image"], a["platform"]) for a in index["artifacts"]})
+            self.assertTrue(all((expanded / c["spdx"]).is_file() and (expanded / c["cyclonedx"]).is_file()
+                                for c in index["extension"]["catalogs"] if "spdx" in c))
+            receipt = dict(receipt, schema_version="shakerscan-release-candidate/v2",
+                           certification={"status": "pass", "source_sha": SHA, "images": dict(receipt["images"])})
+            sbom.bind_receipt(index, receipt)
+            archive = root / "out" / sbom.archive_name(INDEX["version"])
+            sbom.write_archive(expanded, archive)
+            self.assertEqual(sbom.verify_archive(archive, receipt=receipt)["source_sha"], SHA)
+
+    def test_a_registry_catalog_entry_must_say_so_and_keep_its_hash(self):
+        for mutate, message in ((lambda a: a.pop("sbom_location"), "location differs"),
+                                (lambda a: a.update(sbom="shakerscan-2.4.0-api-linux-amd64.spdx.json"), "location differs"),
+                                (lambda a: a.update(sbom_sha256="0"), "registry catalog hash")):
+            with tempfile.TemporaryDirectory() as t, self.subTest(message):
+                _, expanded, _ = self.expand(Path(t))
+                index = json.loads((expanded / sbom.INDEX).read_text())
+                mutate(index["artifacts"][0])
+                self.reseal(expanded, index)
+                with self.assertRaisesRegex(ValueError, message):
+                    sbom.verify_bundle(expanded)
+
+    def test_a_missing_runtime_catalog_is_not_hidden_by_the_registry_location(self):
+        with tempfile.TemporaryDirectory() as t:
+            _, expanded, _ = self.expand(Path(t))
+            index = json.loads((expanded / sbom.INDEX).read_text())
+            catalog = next(c for c in index["extension"]["catalogs"] if c["scope"] == "first-party-runtime")
+            index["extension"]["catalogs"].remove(catalog)
+            for name in (catalog["spdx"], catalog["cyclonedx"]):
+                (expanded / name).unlink()
+                del index["files"][name]
+            self.reseal(expanded, index)
+            with self.assertRaisesRegex(ValueError, "missing first-party"):
+                sbom.verify_bundle(expanded)
+
+
 class Pipeline(unittest.TestCase):
     def test_stage_two_precedes_attestation(self):
-        for name, attestation in (("release.yml", "Attest release SBOM index"), ("publish-client.yml", "Attest client SBOM index")):
-            text = (ROOT / ".github/workflows" / name).read_text()
-            self.assertLess(text.index("release_sbom_stage2.py"), text.index(attestation))
-            self.assertIn("./.github/actions/sbom-tools", text)
+        text = (ROOT / ".github/workflows/publish-client.yml").read_text()
+        self.assertLess(text.index("release_sbom_stage2.py"), text.index("Attest client SBOM index"))
+        self.assertIn("./.github/actions/sbom-tools", text)
+        # The engine expands in the candidate run; promotion signs only a stage-two index.
+        candidate = (ROOT / ".github/workflows/release-candidate.yml").read_text()
+        self.assertIn("release_sbom_stage2.py", candidate)
+        self.assertIn("./.github/actions/sbom-tools", candidate)
+        promotion = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertNotIn("release_sbom_stage2.py", promotion)
+        self.assertLess(promotion.index("test \"$(jq -r '.coverage.stage' release-sbom/sbom-index.json)\" = 2"),
+                        promotion.index("Attest release SBOM index"))
 
     def test_expansion_does_not_rebuild_images(self):
         text = (ROOT / "scripts/release_sbom_stage2.py").read_text()

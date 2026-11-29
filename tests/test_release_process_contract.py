@@ -104,4 +104,4 @@ def test_release_process_documents_build_promote_stable_order():
     optional = "## 2. Optional physical support-boundary acceptance"
     assert text.index("## 1. Freeze and build") < text.index(optional)
     assert text.index(optional) < text.index("## 3. Publish")
-    assert text.index("## 3. Publish") < text.index("## 4. Public smoke")
+    assert text.index("## 3. Publish") < text.index("## 4. Published-release check")

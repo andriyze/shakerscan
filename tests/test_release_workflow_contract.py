@@ -84,6 +84,91 @@ def test_release_promotion_reuses_candidate_digests_without_physical_gate():
     assert '[.certification.checks[] == "pass"]' not in text
 
 
+def test_promotion_signs_and_attaches_the_candidates_sboms_without_regenerating_them():
+    """Promotion copies, signs and attaches. The SBOMs come from the candidate run, bound to the
+    certified receipt before anything is signed or tagged; release.yml runs no cataloger."""
+    text = PROMOTION.read_text(encoding="utf-8")
+    assert "release_sbom_stage2.py" not in text
+    assert "./.github/actions/sbom-tools" not in text
+    assert "release_sbom.py engine" not in text
+    assert '--name "release-sbom-${VERSION}-${CANDIDATE_SHA}"' in text
+    assert "test ! -e release-sbom/sbom-index.sigstore.json" in text
+    bind = "release_sbom.py verify --directory release-sbom --receipt release-candidate-receipt.json"
+    assert bind in text
+    for later in ("Attest release SBOM index", "Pack the SBOM archive", "Attest the SBOM archive",
+                  "Verify registry digests and publish immutable version tags", "gh release create"):
+        assert text.index(bind) < text.index(later), later
+    assert text.index("Attest release SBOM index") < text.index("Pack the SBOM archive")
+    assert text.index("Attest the SBOM archive") < text.index("Verify registry digests and publish immutable version tags")
+    assert text.count('--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"') == 2
+    assert "--archive \"release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz\" --receipt release-candidate-receipt.json" in text
+    # The two files code reads stay loose, under their exact names.
+    assert "release-image-lock.env release-candidate-receipt.json \\\n" in text
+    assert "release-sbom-archive/* release-sbom/*" in text
+
+
+def test_the_published_release_check_runs_after_promotion_and_attaches_its_receipt():
+    document = yaml.safe_load(PROMOTION.read_text(encoding="utf-8"))
+    job = document["jobs"]["published-check"]
+    assert job["needs"] == "promote"
+    assert job["permissions"] == {"contents": "write"}
+    runs = [step.get("run", "") for step in job["steps"]]
+    assert any('scripts/public_install_smoke.sh "$VERSION" public-smoke-receipt.json' in run for run in runs)
+    assert any('gh release upload "v${VERSION}" public-smoke-receipt.json' in run for run in runs)
+    for step in job["steps"]:
+        if step.get("uses", "").startswith("actions/checkout"):
+            assert step["with"]["persist-credentials"] is False
+    # It runs downloaded installer code, so it never holds the registry push credentials.
+    assert "DOCKERHUB_TOKEN" not in str(job) and "DOCKERHUB_USERNAME" not in str(job)
+
+
+def test_the_candidate_exports_sboms_and_only_promotable_publishes_the_receipt():
+    document = yaml.safe_load(CANDIDATE.read_text(encoding="utf-8"))
+    jobs = document["jobs"]
+    sbom = jobs["sbom"]
+    assert set(sbom["needs"]) == {"meta", "merge"}
+    assert sbom["permissions"] == {"contents": "read"}
+    sbom_runs = "\n".join(step.get("run", "") for step in sbom["steps"])
+    assert "release_sbom.py engine --uncertified-candidate" in sbom_runs
+    assert "release_sbom_stage2.py" in sbom_runs
+    assert any(step.get("uses") == "./.github/actions/sbom-tools" for step in sbom["steps"])
+    assert "actions/attest" not in str(sbom["steps"])
+
+    promotable = jobs["promotable"]
+    gates = {"certify", "installed-upgrade", "upgrade-path", "vulnerability-scan", "sbom"}
+    assert gates <= set(promotable["needs"])
+    for gate in gates:
+        assert f"needs.{gate}.result == 'success'" in promotable["if"], gate
+    assert "release_sbom.py verify --directory release-sbom --receipt" in str(promotable["steps"])
+
+    ready = "release-candidate-${{ needs.meta.outputs.version }}-${{ needs.meta.outputs.candidate_sha }}"
+    publishers = [name for name, job in jobs.items()
+                  for step in job.get("steps", [])
+                  if step.get("uses", "").startswith("actions/upload-artifact") and step["with"]["name"] == ready]
+    assert publishers == ["promotable"]
+    assert set(jobs["certify"]["needs"]) == {"meta", "merge"}
+
+
+def test_the_candidate_reuses_the_exact_sha_database_report_from_main():
+    document = yaml.safe_load(CANDIDATE.read_text(encoding="utf-8"))
+    steps = document["jobs"]["validate"]["steps"]
+    contract = next(step for step in steps if step["name"].startswith("Reuse the exact-source contract report"))
+    assert contract["id"] == "main_suite"
+    assert 'echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"' in contract["run"]
+    database = next(step for step in steps if "database-backed test" in step["name"])
+    assert database["env"]["MAIN_SUITE_RUN_ID"] == "${{ steps.main_suite.outputs.run_id }}"
+    run = database["run"]
+    # Only the same successful python-suite run of this exact SHA, and only a report with no
+    # database skips, is reused; otherwise the tests run here.
+    assert '-n "python-suite-postgres-${CANDIDATE_SHA}"' in run
+    assert "run_postgres_suite.py --verify artifacts/postgres/postgres-python.xml" in run
+    assert run.index("exit 0") < run.index("scripts/run_postgres_suite.py --artifacts-dir artifacts/postgres")
+    # certify still re-verifies and cross-checks whichever report it got.
+    certify = str(document["jobs"]["certify"]["steps"])
+    assert "run_postgres_suite.py --verify artifacts/certification/postgres-python.xml" in certify
+    assert "--cross-check" in certify
+
+
 def test_stable_channel_is_separate_last_step():
     text = STABLE.read_text(encoding="utf-8")
 
@@ -92,14 +177,12 @@ def test_stable_channel_is_separate_last_step():
     assert "install/STABLE_VERSION" in text
     assert "public-smoke-receipt.json" in text
     assert "sha256sum --check --strict" in text
-    assert "shakerscan-public-smoke/v2" in text
-    assert '.scope_exclusions == ["model_intake"]' in text
-    for check in (
-        "clean_install",
-        "ui_api_identity",
-        "worker_identity",
-    ):
-        assert f".checks.{check}" in text
+    assert "shakerscan-public-smoke/v3" in text
+    assert "shakerscan-public-smoke/v2" not in text
+    assert ".scope_exclusions == []" in text
+    assert '.method == "published-release-check"' in text
+    for check in PUBLISHED_CHECKS:
+        assert f'.checks.{check} == "pass"' in text
     assert "model_intake_local_session" not in text
     assert "model_intake_browser_session" not in text
     assert "firecracker_command" not in text
@@ -107,13 +190,27 @@ def test_stable_channel_is_separate_last_step():
     assert "docker build " not in text
 
 
-def test_public_smoke_records_the_model_intake_scope_exclusion():
+PUBLISHED_CHECKS = (
+    "receipt_lock_binding",
+    "tag_source",
+    "published_digests",
+    "manifest_pull",
+    "image_identity",
+    "installer_resolution",
+)
+
+
+def test_published_check_records_every_check_promote_stable_requires():
     text = PUBLIC_SMOKE.read_text(encoding="utf-8")
 
-    assert 'schema_version: "shakerscan-public-smoke/v2"' in text
-    assert 'scope_exclusions: ["model_intake"]' in text
+    assert 'schema_version: "shakerscan-public-smoke/v3"' in text
+    assert "scope_exclusions: []" in text
+    for check in PUBLISHED_CHECKS:
+        assert f'    {check}: "pass"' in text
+    # It checks the published bytes; it never starts a stack.
+    assert " start -y" not in text
+    assert "SHAKERSCAN_START=0" in text
     assert "/model-intake/" not in text
-    assert "model_intake_browser_smoke.py" not in text
 
 
 def test_clean_candidate_build_retries_only_pinned_base_downloads():
@@ -172,8 +269,9 @@ def test_certification_requires_upgrading_a_real_installed_stable_release():
     document = yaml.safe_load(CANDIDATE.read_text(encoding="utf-8"))
     jobs = document["jobs"]
     assert jobs["installed-upgrade"]["uses"] == "./.github/workflows/installed-upgrade.yml"
-    assert "installed-upgrade" in jobs["certify"]["needs"]
-    assert "needs.installed-upgrade.result == 'success'" in jobs["certify"]["if"]
+    # Certification runs beside it; the promotion-ready receipt waits for it.
+    assert "installed-upgrade" in jobs["promotable"]["needs"]
+    assert "needs.installed-upgrade.result == 'success'" in jobs["promotable"]["if"]
     called = yaml.safe_load((ROOT / ".github" / "workflows" / "installed-upgrade.yml").read_text(encoding="utf-8"))
     steps = called["jobs"]["installed-upgrade"]["steps"]
     assert any("scripts/installed_upgrade_smoke.sh" in step.get("run", "") for step in steps)
@@ -221,8 +319,8 @@ def test_certification_requires_the_seeded_upgrade_path_sweep():
     jobs = document["jobs"]
     assert jobs["upgrade-path"]["uses"] == "./.github/workflows/upgrade-path.yml"
     assert set(jobs["upgrade-path"]["needs"]) == {"meta", "merge"}
-    assert "upgrade-path" in jobs["certify"]["needs"]
-    assert "needs.upgrade-path.result == 'success'" in jobs["certify"]["if"]
+    assert "upgrade-path" in jobs["promotable"]["needs"]
+    assert "needs.upgrade-path.result == 'success'" in jobs["promotable"]["if"]
     called = yaml.safe_load((ROOT / ".github" / "workflows" / "upgrade-path.yml").read_text(encoding="utf-8"))
     job = called["jobs"]["upgrade-path"]
     # Every baseline must pass: one failed upgrade source is not outvoted by another.

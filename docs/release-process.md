@@ -1,6 +1,6 @@
 # Release process
 
-**Status:** current immutable-candidate publication process; revised 2026-09-03.
+**Status:** current immutable-candidate publication process; revised 2026-11-28.
 
 ShakerScan releases use one immutable source commit and one set of image digests. Protecting
 `main`, building, accepting, publishing, and moving the stable channel are separate gates, and each
@@ -59,7 +59,8 @@ run IDs may be supplied when those support boundaries are being qualified.
 
 The workflow verifies every supplied workflow identity, conclusion, and head SHA; checks that
 `install/MANIFEST.sha256` is current and that `main` is protected; reuses the `python-suite` report
-for the exact SHA (running the suite in the image only when a metadata-only merge skipped it); runs
+and its database-backed (`postgres` job) report for the exact SHA (running them only when a
+UI-only or metadata-only merge skipped the full suite); runs
 the installer smoke, the external wire ceilings, and the native builds; bakes version plus source revision into `/opt/shakerscan/release-manifest.json`;
 pushes only `candidate-<sha>-<run-id>` multi-architecture manifests; and uploads
 `release-candidate-receipt.json`. The receipt binds the five final image digests (scanner, API, UI, Model Intake signer, Model Intake), the signed
@@ -70,7 +71,11 @@ parallel with certification; both must succeed for the run to be promotable.
 
 Certification runs the exact-manifest installed-stack E2E, the stateful previous-stable upgrade and
 rollback (baseline digests read from `RELEASES.md`), the preservation matrix, the DAST recall
-benchmark, and the fault receipts, then seals the promotion-ready receipt.
+benchmark, and the fault receipts, then seals the receipt. It starts as soon as the manifests
+exist, in parallel with the installed-stable upgrade, the seeded upgrade-path sweep, the image
+scans, and the `sbom` job, which exports the release SBOMs of the final digests (see
+`docs/sbom.md`). The `promotable` job publishes the promotion-ready receipt artifact only after
+all of them passed and the exported SBOMs matched the certified digests.
 
 Release certification requires complete candidate image bindings on E2E, DAST, and fault receipts.
 The installed-stack runner inspects the digest-addressed images and every running application
@@ -93,28 +98,38 @@ release-promotion requirement. An omitted receipt is recorded as not run, never 
 Run **Promote release** with the version, candidate SHA, and candidate workflow run ID. The workflow
 verifies that the candidate run succeeded for the exact SHA, downloads its receipt, checks the
 installer manifest digest against the checked-out tree, compares every registry digest, re-verifies
-every signed provenance attestation, creates version tags from those digests, and creates an
-**annotated** `v<version>` git tag on the candidate commit. It performs no build. The GitHub Release
-attaches `release-image-lock.env` (five image digests plus `RUNTIME_MANIFEST_SHA256`) and the
-certified `release-candidate-receipt.json`, so the evidence outlives workflow-artifact retention.
-`latest` and the installer remain unchanged.
+every signed provenance attestation, downloads the candidate's SBOM export and binds it to the
+certified receipt, signs the SBOM index and the SBOM archive, creates version tags from those
+digests, and creates an **annotated** `v<version>` git tag on the candidate commit. It performs no
+build, no test, and no SBOM generation, so it takes minutes. The GitHub Release attaches
+`release-image-lock.env` (five image digests plus `RUNTIME_MANIFEST_SHA256`) and the certified
+`release-candidate-receipt.json` as loose files under those exact names, so the evidence outlives
+workflow-artifact retention, and `shakerscan-<version>-sbom.tar.gz` with its `.sha256` and
+`.sigstore.json`. `latest` and the installer remain unchanged.
 
 Promotion must happen within the candidate artifact's 30-day retention; afterwards, cut a new
 candidate. Expired `candidate-*` tags are removed by the **Candidate tag cleanup** workflow, which
 is a dry run unless dispatched with `delete: true`.
 
-## 4. Public smoke and stable promotion
+## 4. Published-release check and stable promotion
 
-Test the published version as a new user would. At minimum run
-`scripts/public_install_smoke.sh <version>`, which uses the public curl installer in an empty
-temporary home and verifies the installed version plus UI, API, and worker identity. The installer
-verifies every downloaded runtime file against `install/MANIFEST.sha256` and the manifest against
-the published lock, so a moved tag or a mismatched tree fails the install instead of activating.
-Model Intake is explicitly excluded from this release's public smoke receipt. Continue with the
-stateful upgrade, rollback, doctor/status, agent/MCP launch, and a bounded scan. Preserve the
-generated content-free receipt and hash.
+The certified digests were tested by the candidate run; the published release is checked, not
+retested. Promote release's `published-check` job runs `scripts/public_install_smoke.sh <version>`
+right after publishing. It proves that the release's lock is the one derived from the certified
+receipt, that the `v<version>` tag is the certified commit, that every `<image>:<version>` tag
+resolves to and pulls by the certified digest, that the scanner and API images report the version
+and commit, and that the public curl installer, asked for this version, installs it with the same
+lock (the installer verifies every runtime file against `install/MANIFEST.sha256` and the manifest
+against the lock). It starts no stack. It attaches the content-free
+`public-smoke-receipt.json` (`shakerscan-public-smoke/v3`) to the release and prints its URL,
+hash, and the stable-promotion command in the run summary.
 
-Then run **Promote stable channel** with the version and smoke receipt. In this order, the workflow:
+What still covers a running install: the candidate's frozen-source installer smoke and installed
+upgrade on the same tree, and its installed-stack E2E on the same digests. What the check accepts
+as a risk: a defect that only appears when a stack is started from the published tags and that the
+frozen-source installer smoke of the same tree does not show.
+
+Then run **Promote stable channel** with the version and that receipt. In this order, the workflow:
 
 1. validates the receipt schema, hash, source SHA, and image digests against the release lock;
 2. moves each `latest` alias to the already-published version digest without rebuilding;
@@ -134,5 +149,5 @@ run by then. The Cloudflare worker serves the bootstrap script from the resolved
 
 Stop and cut a new candidate for any identity mismatch, stale fleet, failed or missing coverage,
 heartbeat authority loss, migration failure, digest drift, build-receipt mismatch, manifest
-mismatch, unaccepted high/critical dependency finding, or public smoke regression. Roll back by
+mismatch, unaccepted high/critical dependency finding, or published-release check failure. Roll back by
 pinning the previous immutable version/digest; do not overwrite an existing version tag.
