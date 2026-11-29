@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Literal
 import uuid
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 try:
     from list_compat import mark_deprecated, v1_page, wants_list_v1
@@ -104,7 +105,7 @@ async def _scan_scope(conn, scan_id: uuid.UUID, target_kind: str,
 @router.get("/exposure/advisories/{cve_id}")
 async def exposure_advisory(
     request: Request,
-    cve_id: str = Path(..., pattern=CVE_ID_PATTERN, max_length=24, description="A CVE id, CVE-YYYY-NNNN…"),
+    cve_id: str,
 ):
     """One CVE in the loaded offline advisory snapshot: its affected ranges and exploitation context.
 
@@ -112,6 +113,9 @@ async def exposure_advisory(
     does not apply. The operator's intelligence sources apply as they do to candidates: publisher-declared
     ranges are withheld (and counted) unless enabled, and a briefing is shown only when enabled.
     """
+    # Checked here rather than with fastapi.Path, which test doubles of fastapi do not provide.
+    if len(cve_id) > 24 or not re.fullmatch(CVE_ID_PATTERN, cve_id):
+        raise HTTPException(status_code=422, detail="cve_id must be a CVE id: CVE-YYYY-NNNN (4 to 19 digits)")
     pool = getattr(request.app.state, "db_pool", None)
     if pool is None:
         raise HTTPException(status_code=503, detail="Database is not ready")
