@@ -8,6 +8,7 @@ try:
     from list_contract import ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
 except ModuleNotFoundError:  # package import layout
     from ..list_contract import ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
+from .advisory_lookup import advisory_evaluation, advisory_header, full_advisories
 from .hunt_service_sources import hunt_service_sources
 from .service_actions import hunt_handoff, service_activities
 from .intel_sources import load_intel_sources
@@ -140,7 +141,12 @@ async def validated_scan_source(conn: Any, row: dict[str, Any]) -> dict[str, Any
         raise ValueError("service_source_invalid_or_over_budget") from exc
 
 
-async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str, Any], matcher: Any, registry: Any) -> dict[str, Any]:
+async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str, Any], matcher: Any, registry: Any, *,
+                           advisory_id: str | None = None, scan_id: str | None = None,
+                           every_advisory: bool = False) -> dict[str, Any]:
+    """One target's listeners. ``scan_id`` keeps the listeners that Scan observed;
+    ``advisory_id`` adds that one CVE's evaluation per listener; ``every_advisory`` adds every
+    advisory naming each listener, each evaluated on its own (no candidate cap)."""
     target_id = uuid.UUID(str(target["id"]))
     sources = []
     warnings = []
@@ -181,6 +187,9 @@ async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str
     if len(services) > MAX_SERVICES:
         source_truncated = True
         services = services[:MAX_SERVICES]
+    if scan_id is not None:
+        services = [service for service in services
+                    if any(item.get("scan_id") == scan_id for item in service.get("evidence") or ())]
     if rejected:
         warnings.append(f"{rejected} malformed or non-positive service observations were omitted.")
     if source_truncated:
@@ -203,8 +212,11 @@ async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str
         enrich_service(service, snapshot, matcher, intel_sources)
         service["activities"] = service_activities(target, service, registry)
         service["hunt_href"] = hunt_handoff(target, service)
+        if every_advisory:
+            service["advisories"] = full_advisories(service, snapshot, intel_sources)
     attach_verification(target, services, await verification_records(conn, target, services))
     groups = listener_groups(services)
+    extra = {"advisory_evaluation": advisory_evaluation(services, snapshot, advisory_id, intel_sources)} if advisory_id else {}
     return {
         "id": str(target_id), "kind": target["kind"], "label": text(target["label"], 300),
         "locator": origin(target["locator"]) if target["kind"] == "web" else text(target["locator"], 253),
@@ -215,6 +227,8 @@ async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str
         # Noise control: one row per listener product/version, ordered by consequence; members
         # stay in "services" for inspection, and quiet (inconclusive, unlinked) rows are flagged.
         "listener_groups": groups, "severity_counts": severity_counts(groups),
+        # A target with no retained service observation says so rather than reading as clean.
+        "observed": bool(services), **extra,
     }
 
 
@@ -242,7 +256,7 @@ def _target_ids(value: Any) -> list[uuid.UUID] | None:
 
 async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id: list[uuid.UUID] | None,
                           root_domain: str | None, search: str, snapshot: dict[str, Any], matcher: Any,
-                          registry: Any) -> dict[str, Any]:
+                          registry: Any, advisory_id: str | None = None, scan_id: str | None = None) -> dict[str, Any]:
     """One list/v1 page of targets (keyset by kind, then id), each with its service inventory."""
     target_id = _target_ids(target_id)
     params = (target_kind, target_id, root_domain.lower().rstrip(".") if root_domain else None, search.lower().strip())
@@ -266,13 +280,17 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
     body = plan.envelope(rows, total=total, total_kind=total_kind, generated_at=generated_at)
     # One inventory per page row, in page order: a connected device and its host target share an
     # id, so the id alone does not name a row.
-    body["items"] = [await target_inventory(conn, dict(row), snapshot, matcher, registry) for row in rows[: page.limit]]
+    body["items"] = [await target_inventory(conn, dict(row), snapshot, matcher, registry, advisory_id=advisory_id,
+                                            scan_id=scan_id) for row in rows[: page.limit]]
     body.update(_intelligence_fields(snapshot))
+    if advisory_id:
+        body["advisory"] = advisory_header(snapshot, advisory_id, await load_intel_sources(conn))
     return body
 
 
 async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID] | None, root_domain: str | None,
-                       search: str, limit: int, offset: int, snapshot: dict[str, Any], matcher: Any, registry: Any) -> dict[str, Any]:
+                       search: str, limit: int, offset: int, snapshot: dict[str, Any], matcher: Any, registry: Any,
+                       advisory_id: str | None = None, scan_id: str | None = None) -> dict[str, Any]:
     target_id = _target_ids(target_id)
     params = (target_kind, target_id, root_domain.lower().rstrip(".") if root_domain else None, search.lower().strip())
     total = int(await conn.fetchval(f"SELECT count(*) FROM ({FILTERED_TARGETS_SQL}) filtered", *params) or 0)
@@ -280,10 +298,32 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
         page_targets_sql(FILTERED_TARGETS_SQL + " ORDER BY kind,id LIMIT $5 OFFSET $6") + " ORDER BY page.kind, page.id",
         *params, limit, offset,
     )
-    targets = [await target_inventory(conn, dict(row), snapshot, matcher, registry) for row in rows]
+    targets = [await target_inventory(conn, dict(row), snapshot, matcher, registry, advisory_id=advisory_id,
+                                      scan_id=scan_id) for row in rows]
     fields = _intelligence_fields(snapshot)
-    return {
+    body = {
         "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,
         "limit": limit, "offset": offset, "has_more": offset + len(targets) < total,
         "intelligence": fields["intelligence"], "limitations": fields["limitations"],
     }
+    if advisory_id:
+        body["advisory"] = advisory_header(snapshot, advisory_id, await load_intel_sources(conn))
+    return body
+
+
+async def target_exposure(conn: Any, *, target_id: uuid.UUID, target_kind: str, snapshot: dict[str, Any],
+                          matcher: Any, registry: Any) -> dict[str, Any] | None:
+    """One target's whole exposure: its listeners and components, with every advisory naming a
+    component evaluated on its own. None when no active target has this id. A connected device and
+    its host target share an id, so both inventories are returned unless ``target_kind`` picks one."""
+    rows = await conn.fetch(
+        page_targets_sql(FILTERED_TARGETS_SQL + " ORDER BY kind,id") + " ORDER BY page.kind, page.id",
+        target_kind, [target_id], None, "",
+    )
+    if not rows:
+        return None
+    targets = [await target_inventory(conn, dict(row), snapshot, matcher, registry, every_advisory=True)
+               for row in rows]
+    fields = _intelligence_fields(snapshot)
+    return {"schema_version": fields["schema_version"], "targets": targets,
+            "intelligence": fields["intelligence"], "limitations": fields["limitations"]}

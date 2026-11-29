@@ -745,6 +745,11 @@
     "operation_id": "cancel_workflow_experiment_experiments_workflows__workflow_id__cancel_post"
   },
   {
+    "path": "/exposure/advisories/{cve_id}",
+    "method": "get",
+    "operation_id": "exposure_advisory_exposure_advisories__cve_id__get"
+  },
+  {
     "path": "/exposure/assets",
     "method": "get",
     "operation_id": "exposure_assets_exposure_assets_get"
@@ -763,6 +768,11 @@
     "path": "/exposure/services",
     "method": "get",
     "operation_id": "exposure_services_exposure_services_get"
+  },
+  {
+    "path": "/exposure/targets/{target_id}",
+    "method": "get",
+    "operation_id": "exposure_target_exposure_targets__target_id__get"
   },
   {
     "path": "/finding-exceptions",

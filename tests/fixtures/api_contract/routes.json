@@ -1059,6 +1059,13 @@
     "name": "cancel_workflow_experiment"
   },
   {
+    "path": "/exposure/advisories/{cve_id}",
+    "methods": [
+      "GET"
+    ],
+    "name": "exposure_advisory"
+  },
+  {
     "path": "/exposure/assets",
     "methods": [
       "GET"
@@ -1085,6 +1092,13 @@
       "GET"
     ],
     "name": "exposure_services"
+  },
+  {
+    "path": "/exposure/targets/{target_id}",
+    "methods": [
+      "GET"
+    ],
+    "name": "exposure_target"
   },
   {
     "path": "/finding-exceptions",

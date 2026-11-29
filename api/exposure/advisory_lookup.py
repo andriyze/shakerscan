@@ -1,0 +1,308 @@
+"""One advisory at a time: a CVE's records in the loaded snapshot, and its evaluation per listener.
+
+Everything here reuses the engine's own matcher (``device_advisories.match_advisories``) and
+applicability rule (``service_intel.applicability``), run over that one CVE's snapshot records.
+Restricting the records instead of the results is what removes the candidate cap: a CVE that
+would rank 31st among a listener's candidates is evaluated exactly like the first.
+
+Nothing here fetches a feed or sends traffic. The operator's optional intelligence sources apply
+exactly as ``enrich_service`` applies them: without ``vendor_declared_ranges`` a CVE that carries
+a publisher-declared range is withheld, and without ``curated_briefings`` no briefing is shown.
+"""
+from __future__ import annotations
+
+from typing import Any, Iterable, Mapping
+
+from .service_intel import (
+    CVE_ID, _component_queries, _exploitation_context, _versionless, applicability, candidate_priority,
+    derived_cpes, snapshot_summary,
+)
+from .service_inventory import text
+
+try:
+    from scanner_tools import device_advisories
+except ModuleNotFoundError:  # package import
+    from scanner.scanner_tools import device_advisories
+
+CVE_ID_PATTERN = r"^CVE-[0-9]{4}-[0-9]{4,19}$"
+TIER = "network_service_fingerprint"
+RANGE_KEYS = ("version", "version_start_including", "version_start_excluding",
+              "version_end_including", "version_end_excluding")
+MAX_LISTED_VERSIONS = 500
+MAX_RECORDS = 200
+# Why a listener could not be evaluated, beyond the applicability reasons (service_intel.FOLLOW_UPS).
+WITHHELD = "vendor_declared_ranges_disabled"
+
+
+def advisory_records(snapshot: Mapping[str, Any], advisory_id: str) -> list[Mapping[str, Any]]:
+    """The snapshot records naming ``advisory_id``: the loader's index, else a scan."""
+    by_id = snapshot.get("_advisories_by_id")
+    if isinstance(by_id, Mapping):
+        return list(by_id.get(advisory_id, ()))
+    return [row for row in snapshot.get("advisories") or () if isinstance(row, Mapping)
+            and str(row.get("advisory_id") or row.get("cve") or "").upper() == advisory_id]
+
+
+def withheld_reason(records: Iterable[Mapping[str, Any]], sources: Mapping[str, bool] | None) -> str | None:
+    """enrich_service leaves out a CVE with any publisher-declared record unless the operator enabled them."""
+    if sources and sources.get("vendor_declared_ranges"):
+        return None
+    return WITHHELD if any(row.get("range_source") == "cna" for row in records) else None
+
+
+def _range(record: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: record.get(key) for key in RANGE_KEYS[1:]} | {"version": record.get("version") or None}
+
+
+def _record(record: Mapping[str, Any]) -> dict[str, Any]:
+    versions = [str(item) for item in record.get("versions") or () if isinstance(item, (str, int, float))]
+    return {
+        "product": text(record.get("product"), 120) or None, "cpe": text(record.get("cpe"), 300) or None,
+        **_range(record),
+        # Snapshot v2: the exact versions NVD lists for this product, instead of a bound.
+        "versions": versions[:MAX_LISTED_VERSIONS], "versions_count": len(versions),
+        "range_source": "cna" if record.get("range_source") == "cna" else "nvd",
+    }
+
+
+def _summary_fields(records: list[Mapping[str, Any]], sources: Mapping[str, bool] | None) -> dict[str, Any]:
+    """Title, severity, publication date and exploitation context of one CVE from its records."""
+    context = _exploitation_context(records)
+    if not (sources and sources.get("curated_briefings")):
+        context["briefing"] = None
+    severities = [text(row.get("severity"), 30) for row in records if text(row.get("severity"), 30)]
+    published = sorted(text(row.get("published"), 40) for row in records if text(row.get("published"), 40))
+    title = next((text(row.get("title"), 500) for row in records if text(row.get("title"), 500)), "")
+    return {
+        "title": device_advisories.readable_advisory_title(
+            title, (records[0].get("advisory_id") or records[0].get("cve")) if records else "") or None,
+        "severity": severities[0] if severities else "unknown",
+        "published": published[0] if published else None,
+        **{key: context[key] for key in ("cvss_score", "known_exploited", "epss", "briefing", "checks")},
+    }
+
+
+def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
+                    sources: Mapping[str, bool] | None) -> dict[str, Any]:
+    """``GET /exposure/advisories/{cve_id}``: what the loaded snapshot holds for one CVE."""
+    summary = snapshot_summary(snapshot)
+    body: dict[str, Any] = {
+        "id": advisory_id,
+        "snapshot": {key: summary[key] for key in ("status", "generated_at", "snapshot_sha256", "source", "bundle",
+                                                   "record_count")},
+        "in_snapshot": False, "records": [], "records_truncated": False,
+        "withheld": {"vendor_declared_ranges": 0},
+        "title": None, "severity": None, "published": None, "cvss_score": None, "known_exploited": None,
+        "epss": None, "briefing": None, "checks": [],
+        "limitations": [
+            "Absence from this curated offline snapshot is not evidence that a CVE does not exist or does not apply.",
+            "A version range is the advisory's claim; it does not establish configuration or backport applicability.",
+        ],
+    }
+    if snapshot.get("status") != "available":
+        return body
+    records = advisory_records(snapshot, advisory_id)
+    body["in_snapshot"] = bool(records)
+    use_vendor = bool(sources and sources.get("vendor_declared_ranges"))
+    shown = [row for row in records if use_vendor or row.get("range_source") != "cna"]
+    body["withheld"]["vendor_declared_ranges"] = len(records) - len(shown)
+    body["records"] = [_record(row) for row in shown[:MAX_RECORDS]]
+    body["records_truncated"] = len(shown) > MAX_RECORDS
+    if shown:
+        body.update(_summary_fields(shown, sources))
+    return body
+
+
+def _matches(records: list[Mapping[str, Any]], *, cpe: Any, product: Any, version: Any) -> list[dict[str, Any]]:
+    return device_advisories.match_advisories(
+        records, cpe=cpe, product=product, version=version, identity_evidence_tier=TIER,
+        limit=MAX_RECORDS, vendor_ranges=True,  # withheld_reason has already applied the operator's choice
+    )
+
+
+def evaluate_component(component: Mapping[str, Any], records: list[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """One component against one CVE's records, as enrich_service evaluates it; None when the
+    advisory does not name this component's product at all."""
+    product = component.get("advisory_product") or component.get("product")
+    version = component.get("version")
+    cpes = list(component.get("cpes") or []) or derived_cpes(component.get("product"), version)
+    chosen: dict[str, Any] | None = None
+    for cpe in cpes or [None]:
+        for match in _matches(records, cpe=cpe, product=product, version=version):
+            # The same preference enrich_service applies: an exact CPE range match wins.
+            if chosen is None or match.get("match_type") == "exact_cpe_version_range":
+                chosen = match
+    if chosen is not None:
+        status, reason = applicability(component, chosen)
+        return {"status": status, "unresolved_reason": reason, "not_affected_basis": None,
+                "version_evaluation": text(chosen.get("version_evaluation"), 30) or "unknown",
+                "match_type": text(chosen.get("match_type"), 80) or "unknown",
+                "confidence": text(chosen.get("confidence"), 30) or "unknown",
+                "matching_range": dict(chosen.get("version_range") or {}), "excluding_ranges": []}
+    named = [match for cpe in cpes or [None]
+             for match in _matches(records, cpe=_versionless(cpe), product=product, version=None)]
+    if not named:
+        return None
+    ranges = list({repr(sorted(item.items())): item for item in
+                   (dict(match.get("version_range") or {}) for match in named)}.values())
+    reported = component.get("version_status") == "reported" and version and component.get("product_status") == "identified"
+    if reported:
+        status, reason, basis = "not_affected", None, "version_outside_range"
+    else:
+        status, reason = applicability(component, {})
+        basis = None
+    return {"status": status, "unresolved_reason": reason, "not_affected_basis": basis,
+            "version_evaluation": "not_affected" if reported else "unknown",
+            "match_type": "version_outside_range" if reported else "product_named",
+            "confidence": "high" if reported else "low", "matching_range": None, "excluding_ranges": ranges}
+
+
+def _observation(service: Mapping[str, Any], component: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The receipt the decisive identity came from: the component's version (else product)
+    claim, else the listener's latest evidence."""
+    claims = (component or {}).get("claims") or {}
+    ref = ((claims.get("version") or {}).get("evidence_ref") or (claims.get("product") or {}).get("evidence_ref"))
+    evidence = list(service.get("evidence") or ())
+    chosen = next((item for item in evidence if ref and item.get("ref") == ref), evidence[-1] if evidence else None)
+    if chosen is None:
+        return None
+    reference = str(chosen.get("ref") or "")
+    kind = ("hunt" if chosen.get("hunt_id") else "device_service" if reference.startswith("device-service:")
+            else "scan" if chosen.get("scan_id") else "unknown")
+    return {"kind": kind, "evidence_ref": reference or None, "scan_id": chosen.get("scan_id"),
+            "hunt_id": chosen.get("hunt_id"), "action_id": chosen.get("action_id"),
+            "sha256": chosen.get("sha256"), "observed_at": chosen.get("observed_at")}
+
+
+_RANK = {"affected": 0, "unresolved": 1, "not_affected": 2}
+
+
+def evaluate_service(service: Mapping[str, Any], records: list[Mapping[str, Any]], *,
+                     snapshot_status: str, withheld: str | None) -> dict[str, Any]:
+    """One listener against one CVE. A listener is affected when any observed component is,
+    unresolved when any cannot be decided, and otherwise not affected."""
+    row: dict[str, Any] = {
+        "service_id": service.get("id"), "transport": service.get("transport"), "port": service.get("port"),
+        "address": service.get("address"), "application_origin": service.get("application_origin"),
+        "service": service.get("service"), "presence": service.get("presence"),
+        "identity_basis": service.get("identity_basis"), "identity_stale": bool(service.get("identity_stale")),
+        "status": "unresolved", "unresolved_reason": None, "not_affected_basis": None,
+        "version_evaluation": "unknown", "match_type": None, "confidence": None, "component": None,
+        "matching_range": None, "excluding_ranges": [], "components_evaluated": 0,
+    }
+    queries = [] if service.get("identity_basis") == "port_hint" else _component_queries(service)
+    reason = ("snapshot_unavailable" if snapshot_status != "available" else "advisory_not_in_snapshot"
+              if not records else withheld if withheld else None if queries else "identity_unknown")
+    if reason:
+        row.update(unresolved_reason=reason, observation=_observation(service, None))
+        return row
+    results = [(component, evaluate_component(component, records)) for component in queries]
+    row["components_evaluated"] = len(results)
+    decided = sorted(((c, r) for c, r in results if r), key=lambda item: _RANK[item[1]["status"]])
+    if not decided:
+        row.update(status="not_affected", not_affected_basis="no_observed_component_named",
+                   version_evaluation="not_applicable", observation=_observation(service, None))
+        return row
+    component, result = decided[0]
+    row.update(result)
+    row["component"] = {
+        "id": component.get("id"), "role": component.get("role"), "base_path": component.get("base_path"),
+        "product": text(component.get("product"), 120) or None, "product_status": component.get("product_status"),
+        "version": component.get("version"), "version_status": component.get("version_status"),
+        "package_version": component.get("package_version"), "distribution": component.get("distribution"),
+    }
+    row["observation"] = _observation(service, component)
+    return row
+
+
+def status_counts(rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    counts = {"affected": 0, "not_affected": 0, "unresolved": 0}
+    for row in rows:
+        counts[row["status"]] += 1
+    return counts
+
+
+def advisory_evaluation(services: list[Mapping[str, Any]], snapshot: Mapping[str, Any], advisory_id: str,
+                        sources: Mapping[str, bool] | None) -> dict[str, Any]:
+    """Every listener of one target against one CVE."""
+    records = advisory_records(snapshot, advisory_id) if snapshot.get("status") == "available" else []
+    withheld = withheld_reason(records, sources)
+    listeners = [evaluate_service(service, records, snapshot_status=str(snapshot.get("status") or ""),
+                                  withheld=withheld) for service in services]
+    return {"advisory_id": advisory_id, "status_counts": status_counts(listeners), "listeners": listeners}
+
+
+def advisory_header(snapshot: Mapping[str, Any], advisory_id: str, sources: Mapping[str, bool] | None) -> dict[str, Any]:
+    """The page-level statement of what was evaluated: the CVE, whether the snapshot holds it,
+    and whether the operator's settings withheld it."""
+    available = snapshot.get("status") == "available"
+    records = advisory_records(snapshot, advisory_id) if available else []
+    withheld = withheld_reason(records, sources)
+    return {"id": advisory_id, "in_snapshot": bool(records), "evaluated": available and bool(records) and not withheld,
+            "withheld_reason": withheld, **(_summary_fields(records, sources) if records and not withheld else {})}
+
+
+def related_advisory_ids(snapshot: Mapping[str, Any], service: Mapping[str, Any]) -> list[str]:
+    """Every CVE whose snapshot records name a product or exact CPE this listener's components
+    carry: the same candidate selection the loader's index makes, without a limit."""
+    index = snapshot.get("_advisory_index")
+    if not isinstance(index, Mapping):
+        index = build_index(snapshot)
+    found: set[str] = set()
+    for component in _component_queries(service):
+        product = str(component.get("advisory_product") or component.get("product") or "").strip().lower()
+        found.update(index["products"].get(product, ()))
+        for cpe in list(component.get("cpes") or []) or derived_cpes(component.get("product"), component.get("version")):
+            identity = device_advisories._cpe_identity(cpe)
+            if identity:
+                found.update(index["identities"].get(tuple(part.value for part in identity[:3]), ()))
+    return sorted(aid for aid in found if CVE_ID.fullmatch(aid))
+
+
+def build_index(snapshot: Mapping[str, Any]) -> dict[str, dict[Any, set[str]]]:
+    products: dict[str, set[str]] = {}
+    identities: dict[tuple[str, ...], set[str]] = {}
+    for row in snapshot.get("advisories") or ():
+        if not isinstance(row, Mapping):
+            continue
+        aid = str(row.get("advisory_id") or row.get("cve") or "").upper()
+        if not CVE_ID.fullmatch(aid):
+            continue
+        products.setdefault(str(row.get("product") or "").strip().lower(), set()).add(aid)
+        identity = device_advisories._cpe_identity(row.get("cpe"))
+        if identity and all(not part.wildcard and not part.not_applicable for part in identity[:3]):
+            identities.setdefault(tuple(part.value for part in identity[:3]), set()).add(aid)
+    return {"products": products, "identities": identities}
+
+
+def full_advisories(service: Mapping[str, Any], snapshot: Mapping[str, Any],
+                    sources: Mapping[str, bool] | None) -> dict[str, Any]:
+    """Every advisory naming one listener's components, each evaluated on its own: no cap."""
+    out: dict[str, Any] = {"status_counts": {"affected": 0, "not_affected": 0, "unresolved": 0},
+                           "withheld": {"vendor_declared_ranges": 0}, "advisories": []}
+    if snapshot.get("status") != "available" or service.get("identity_basis") == "port_hint":
+        return out
+    rows = []
+    for aid in related_advisory_ids(snapshot, service):
+        records = advisory_records(snapshot, aid)
+        if withheld_reason(records, sources):
+            out["withheld"]["vendor_declared_ranges"] += 1
+            continue
+        evaluated = evaluate_service(service, records, snapshot_status="available", withheld=None)
+        if evaluated["not_affected_basis"] == "no_observed_component_named":
+            continue  # indexed by a product name alone that the matcher does not accept
+        fields = _summary_fields(records, sources)
+        range_source = "cna" if any(row.get("range_source") == "cna" for row in records) else "nvd"
+        rows.append({"id": aid, **fields, "range_source": range_source,
+                     **{key: evaluated[key] for key in (
+                         "status", "unresolved_reason", "not_affected_basis", "version_evaluation", "match_type",
+                         "component", "matching_range", "excluding_ranges", "observation")}})
+    order = {"affected": 0, "unresolved": 1, "not_affected": 2}
+    rows.sort(key=lambda row: (order[row["status"]], *candidate_priority(row)))
+    out["advisories"] = rows
+    out["status_counts"] = status_counts(rows)
+    return out
+
+
+__all__ = ["CVE_ID_PATTERN", "advisory_evaluation", "advisory_header", "advisory_records", "evaluate_component",
+           "evaluate_service", "full_advisories", "lookup_advisory", "related_advisory_ids", "withheld_reason"]
