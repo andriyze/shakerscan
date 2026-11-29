@@ -40,9 +40,10 @@ PERSON_ROUTES = (
 
 
 class Engine(mcp.ArsenalClient):
-    def __init__(self, *, authorized=False, finding=None):
+    def __init__(self, *, authorized=False, finding=None, target_url="https://app.example.test"):
         super().__init__("http://127.0.0.1:8080")
         self.authorized = authorized
+        self.target_url = target_url
         self.finding = finding or {"id": FINDING, "target_id": TARGET, "title": HOSTILE, "severity": "high",
                                    "status": "active", "url": "https://app.example.test/x?q=" + HOSTILE,
                                    "evidence": HOSTILE}
@@ -54,7 +55,7 @@ class Engine(mcp.ArsenalClient):
         self.calls.append((method, parts.path, query, payload, mcp._IDEMPOTENCY_KEY.get()))
         route = parts.path
         if method == "GET" and route == f"/targets/{TARGET}":
-            return {"id": TARGET, "url": "https://app.example.test", "name": HOSTILE,
+            return {"id": TARGET, "url": self.target_url, "name": HOSTILE,
                     "authorized_for_active_testing": self.authorized, "authorization": None}
         if method == "GET" and route == "/targets/lookup":
             return {"target": {"id": TARGET, "url": "https://app.example.test"}}
@@ -105,6 +106,33 @@ def test_active_scan_of_an_unauthorized_target_answers_the_persons_command_and_s
     engine = Engine(authorized=True)
     call(engine, "shakerscan_scans", action="start", target_id=TARGET, policy={"active_testing": True})
     assert sent(engine, "POST") == [("POST", "/scans")]
+
+
+def test_the_persons_authorize_command_quotes_the_targets_url():
+    """The URL is the target's text: pasted unquoted, `;`, `$(...)` or a space in it would run
+    something else in the person's terminal. A URL that reads as an option is never used."""
+    import shlex
+
+    for url in ("https://app.example.test/a;touch /tmp/x", "https://app.example.test/$(id)",
+                "https://app.example.test/a b&c|d`e`'f'"):
+        engine = Engine(authorized=False, target_url=url)
+        answer = call(engine, "shakerscan_target", action="request_authorization", target_id=TARGET, reason="x")
+        command = answer["ask_the_person_to_run"]
+        assert shlex.split(command) == ["shakerscan", "targets", "authorize", url], command
+        assert sent(engine, "POST") == []
+    engine = Engine(authorized=False, target_url="--url=https://elsewhere.test")
+    answer = call(engine, "shakerscan_target", action="request_authorization", target_id=TARGET, reason="x")
+    assert answer["ask_the_person_to_run"] == "shakerscan targets authorize TARGET-ID"
+
+
+def test_the_persons_dismiss_command_quotes_each_word():
+    import shlex
+
+    engine = Engine(finding={"id": FINDING, "target_id": "t;rm -rf ~", "title": HOSTILE, "status": "active"})
+    answer = call(engine, "shakerscan_finding", action="triage", finding_id=FINDING, verdict="false_positive")
+    words = shlex.split(answer["ask_the_person_to_run"])
+    assert words[:5] == ["shakerscan", "knowledge", "dismiss", "t;rm -rf ~", FINDING], words
+    assert words[5:] == ["--reason", "false_positive", "--note", "<why>"]
 
 
 def test_scan_list_pages_get_views_and_cancel():

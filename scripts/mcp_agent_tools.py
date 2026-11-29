@@ -16,6 +16,7 @@ import importlib
 import importlib.util
 import json
 import re
+import shlex
 import sys
 import urllib.parse
 from collections.abc import Callable, Mapping
@@ -262,8 +263,16 @@ def _authorized(client: Any, target_id: str) -> tuple[bool, dict[str, Any]]:
     return bool(target.get("authorized_for_active_testing")), target
 
 
+def _shell_word(value: Any, placeholder: str) -> str:
+    """``value`` as one shell word of a command the person pastes, or ``placeholder`` when it is
+    empty or could be read as an option. A target's URL is the target's text: unquoted, a URL with
+    ``;``, ``$(...)`` or a space would run something else in the person's terminal."""
+    text = str(value or "")
+    return placeholder if not text or text.startswith("-") else shlex.quote(text)
+
+
 def _authorize_command(target: Mapping[str, Any], target_id: str) -> str:
-    return f"shakerscan targets authorize {target.get('url') or target_id}"
+    return "shakerscan targets authorize " + _shell_word(target.get("url") or target_id, "TARGET-ID")
 
 
 # What each argument holds, wherever a tool takes it (a tool's own description wins).
@@ -463,7 +472,8 @@ def _finding_triage(client: Any, arguments: dict[str, Any]) -> Any:
         target = finding.get("target_id") or finding.get("device_target_id") or "<target_id>"
         return person_decision(
             "finding_dismissal",
-            f'shakerscan knowledge dismiss {target} {arguments["finding_id"]} --reason {verdict} --note "<why>"',
+            f"shakerscan knowledge dismiss {_shell_word(target, 'TARGET-ID')} "
+            f"{_shell_word(arguments['finding_id'], 'FINDING-ID')} --reason {shlex.quote(verdict)} --note '<why>'",
             f"{verdict} dismisses the finding: a person's decision. Give the person your evidence and reasoning.",
             finding_id=arguments["finding_id"], recommended_verdict=verdict, notes=arguments.get("notes"))
     body = {"analyst_verdict": verdict, **({"notes": arguments["notes"]} if "notes" in arguments else {})}
