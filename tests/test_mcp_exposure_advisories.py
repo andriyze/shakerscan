@@ -87,8 +87,7 @@ def test_target_exposure_pages_every_advisory_row():
     assert first["advisories"][0]["product"] == "OpenSSH" and "title" not in first["advisories"][0]
     rest = call(engine, action="exposure_target", target_id=TARGET, limit=100, offset=100)["untrusted_data"]["exposure_target"]
     assert len(rest["advisories"]) == 30 and rest["next_offset"] is None
-    affected = call(engine, action="exposure_target", target_id=TARGET, advisory_status="affected", limit=100)
-    assert affected["untrusted_data"]["exposure_target"]["advisories_total"] == 30
+    assert [row["status"] for row in first["advisories"][:31]] == ["affected"] * 30 + ["not_affected"]
 
 
 @pytest.mark.parametrize("arguments", [
@@ -98,7 +97,7 @@ def test_target_exposure_pages_every_advisory_row():
     {"action": "exposure_target"},
     {"action": "exposure_target", "target_id": TARGET, "advisory_id": "CVE-2024-6387"},
     {"action": "exposure_services", "advisory_id": "CVE-2024-6387", "scan_id": "not-a-uuid"},
-    {"action": "exposure_target", "target_id": TARGET, "advisory_status": "maybe"},
+    {"action": "exposure_target", "target_id": TARGET, "scan_id": SCAN},
 ])
 def test_arguments_are_validated_before_any_request(arguments):
     engine = Engine()

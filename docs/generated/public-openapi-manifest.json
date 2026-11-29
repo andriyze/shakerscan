@@ -223,7 +223,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "f01f406a2696649ec2fdf112f587bd1466ff5e1ba821375ebffad63156f9bd41",
+  "contract_sha256": "91869218a1e78f2ef36cb3a90223d9d98398c191fa6eba2d9f46e89462a064b0",
   "openapi": "3.1.0",
   "operation_count": 487,
   "operations": {
@@ -1573,7 +1573,7 @@
     "GET /exposure/advisories/{cve_id}": {
       "deprecated": false,
       "operation_id": "exposure_advisory_exposure_advisories__cve_id__get",
-      "parameters_sha256": "d65a83179d51f1cda3e70bb74398b140a6eeb0f2f5bf2b46754c351cf2dafc58",
+      "parameters_sha256": "b4cca07bbcb79699c690af706549946f7dbd883b697c6e95e7c559e65b22e71e",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",

@@ -254,6 +254,11 @@ def _target_ids(value: Any) -> list[uuid.UUID] | None:
     return ids or None
 
 
+def _scoped(advisory_id: str | None, scan_id: str | None) -> dict[str, str]:
+    """Only the filters a request set, so an unfiltered page calls target_inventory as before."""
+    return {key: value for key, value in (("advisory_id", advisory_id), ("scan_id", scan_id)) if value}
+
+
 async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id: list[uuid.UUID] | None,
                           root_domain: str | None, search: str, snapshot: dict[str, Any], matcher: Any,
                           registry: Any, advisory_id: str | None = None, scan_id: str | None = None) -> dict[str, Any]:
@@ -280,8 +285,9 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
     body = plan.envelope(rows, total=total, total_kind=total_kind, generated_at=generated_at)
     # One inventory per page row, in page order: a connected device and its host target share an
     # id, so the id alone does not name a row.
-    body["items"] = [await target_inventory(conn, dict(row), snapshot, matcher, registry, advisory_id=advisory_id,
-                                            scan_id=scan_id) for row in rows[: page.limit]]
+    scoped = _scoped(advisory_id, scan_id)
+    body["items"] = [await target_inventory(conn, dict(row), snapshot, matcher, registry, **scoped)
+                     for row in rows[: page.limit]]
     body.update(_intelligence_fields(snapshot))
     if advisory_id:
         body["advisory"] = advisory_header(snapshot, advisory_id, await load_intel_sources(conn))
@@ -298,8 +304,8 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
         page_targets_sql(FILTERED_TARGETS_SQL + " ORDER BY kind,id LIMIT $5 OFFSET $6") + " ORDER BY page.kind, page.id",
         *params, limit, offset,
     )
-    targets = [await target_inventory(conn, dict(row), snapshot, matcher, registry, advisory_id=advisory_id,
-                                      scan_id=scan_id) for row in rows]
+    scoped = _scoped(advisory_id, scan_id)
+    targets = [await target_inventory(conn, dict(row), snapshot, matcher, registry, **scoped) for row in rows]
     fields = _intelligence_fields(snapshot)
     body = {
         "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,

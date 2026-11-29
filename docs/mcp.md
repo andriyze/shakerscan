@@ -100,7 +100,7 @@ What ShakerScan can do, and work outside a Hunt (grouped tools: each takes an `a
 - `shakerscan_asm`: ASM, exposure and discovery reads, plus the passive `discovery_start` and `recon`
   (`advisory` reads one CVE from the offline snapshot; `exposure_services` with `advisory_id` evaluates
   it for every listener, with `scan_id` for what one Scan saw; `exposure_target` lists one target's
-  listeners and every advisory naming them, paged with `limit`/`offset` and filtered by `advisory_status`)
+  listeners and every advisory naming them, affected first, paged with `limit`/`offset`)
 - `shakerscan_credentials`: credential profiles and saved logins, metadata only; read-only
 - `shakerscan_access_control`: principals, matrix, contracts, verification plan, and `draft` (compiles a
   rule into draft contracts and saves nothing); read-only

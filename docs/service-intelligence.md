@@ -305,8 +305,7 @@ briefing and checks. There is no candidate cap; withheld advisories are counted 
 when no active target has the id.
 
 The MCP tool `shakerscan_asm` reads all three: `advisory`, `exposure_services` (with `advisory_id` and
-`scan_id`) and `exposure_target` (advisory rows paged with `limit`/`offset`, optionally one
-`advisory_status`).
+`scan_id`) and `exposure_target` (advisory rows, affected first, paged with `limit`/`offset`).
 
 Hunt queries accept `kind=service_intelligence`, optional `filter.id`, `limit` (1–500) and `cursor`.
 A cursor cannot move to another target/filter and is rejected when the evidence snapshot changes.
