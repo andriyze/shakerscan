@@ -58,6 +58,31 @@ def test_retry_after_is_seconds_or_an_http_date():
     assert retry_after_seconds("soon") is None and retry_after_seconds("") is None
 
 
+def test_retry_after_from_a_hostile_target_never_raises_and_is_bounded():
+    # Other scripts' digits and superscripts pass str.isdigit but are not delta-seconds.
+    for value in ("\u00b2", "\u0663\u0660", "\uff13\uff10", "1\u00b9", "\u00b3" * 200):
+        assert retry_after_seconds(value) is None, repr(value)
+    # A huge delta is the longest hold, never an int() digit-limit error or an overflow.
+    assert retry_after_seconds("9" * 60) == 86_400.0
+    assert retry_after_seconds("123456789") == 86_400.0
+    assert retry_after_seconds("86399") == 86_399.0
+    # Longer than any Retry-After value: not one (and never parsed).
+    assert retry_after_seconds("9" * 5_000) is None
+    assert retry_after_seconds("Wed, 21 Oct 2015 07:28:30 GMT" + " " * 10 + "x" * 100) is None
+    # A date the parser cannot place in time.
+    assert retry_after_seconds("Wed, 21 Oct 99999 07:28:30 GMT") is None
+
+
+def test_a_hostile_retry_after_on_a_429_still_holds_the_origin():
+    clock = _Clock()
+    backoff = TargetBackoff(clock=clock)
+    # The header bytes are read as latin-1, where 0xb2 is a superscript two.
+    for raw in (b"\xb2", b"\xb39", b"9" * 5_000):
+        assert backoff.observe("http://t", 429, {b"retry-after": raw}, {"method": "GET", "target": "/"}) == "throttled"
+    # A 403 or 503 holds only for a usable Retry-After; a hostile one is no hold, and no error.
+    assert backoff.observe("http://u", 503, {b"retry-after": b"\xb2"}, {"method": "GET", "target": "/"}) is None
+
+
 class _Clock:
     def __init__(self):
         self.now = 1000.0

@@ -79,20 +79,32 @@ return 1
 """
 _STATUS_LINE = re.compile(rb"^HTTP/1\.[01] (\d{3})(?: .*)?$")
 _MAX_HEADER_BYTES = 64 * 1024
+# Retry-After is delta-seconds (ASCII digits) or an HTTP date (29 characters); a longer value is
+# not one. A delta beyond a day reads as a day: every hold is capped far below it anyway.
+_DELTA_SECONDS = re.compile(r"[0-9]+")
+_MAX_RETRY_AFTER_CHARS = 64
+_MAX_DELTA_DIGITS = 9
+_MAX_RETRY_AFTER_SECONDS = 86_400.0
 # A chunk-size line is a hex number and optional extensions; a longer one is not HTTP framing.
 _MAX_CHUNK_SIZE_LINE_BYTES = 256
 
 
 def retry_after_seconds(value: Any, *, now: float | None = None) -> float | None:
-    """Seconds a ``Retry-After`` value asks for (delta-seconds or an HTTP date), or None."""
+    """Seconds a ``Retry-After`` value asks for (delta-seconds or an HTTP date), or None.
+
+    The value is the target's: only ASCII digits are delta-seconds (``str.isdigit`` also accepts
+    other scripts' digits and superscripts, which ``int`` rejects), a delta longer than any hold
+    reads as the longest one, and anything longer than an HTTP date is not a value at all."""
     text = str(value or "").strip()
-    if not text:
+    if not text or len(text) > _MAX_RETRY_AFTER_CHARS:
         return None
-    if text.isdigit():
-        return float(int(text))
+    if _DELTA_SECONDS.fullmatch(text):
+        if len(text) > _MAX_DELTA_DIGITS:
+            return _MAX_RETRY_AFTER_SECONDS
+        return min(float(int(text)), _MAX_RETRY_AFTER_SECONDS)
     try:
         when = parsedate_to_datetime(text)
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         return None
     if when is None:
         return None
