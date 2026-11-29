@@ -174,9 +174,12 @@ class EngineLogins:
             path = ea.own_path(route, login["refs"])
             if path is None:
                 return  # a templated write to an object that is not this account's own
-            body = {name: ea.field_value(name, login["account"], login["refs"]) for name in list(params)[:20]}
+            values = {name: ea.field_value(name, login["account"], login["refs"]) for name in list(params)[:20]}
+            # An object id the account's answers never named is left out, never guessed.
+            body = {name: value for name, value in values.items() if value is not None}
+            omitted = sorted(name for name, value in values.items() if value is None)
             self._record("engine_writes", {"login": login["label"], "request": f"{method} {path}",
-                                           "fields": sorted(body)[:20]})
+                                           "fields": sorted(body)[:20], **({"omitted": omitted} if omitted else {})})
             async with gate:
                 await self._safe("http.request", {"method": method, "path": path,
                                                   "json_body": body, "follow_redirects": False,

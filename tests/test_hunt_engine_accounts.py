@@ -29,6 +29,13 @@ def test_signup_routes_bodies_values_and_tokens():
         "email": "a@example.invalid", "pass": "Ss-x9!", "pass_confirm": "Ss-x9!"}
     assert set(ea.signup_body([], account)) >= {"email", "username", "password", "passwordRepeat"}
     assert ea.field_value("ProductId", account, {"ProductId": "7"}) == 7
+    assert ea.field_value("BasketId", account, {"bid": "6"}) == 6 and ea.field_value("UserId", account, {"id": "3"}) == 3
+    # An id the account's own answers never named is never guessed (1 is often another user's).
+    assert ea.field_value("basket_id", account, {"bid": "6"}) == 6
+    for name in ("ProductId", "AddressId", "order_id", "cardId"):
+        assert ea.field_value(name, account, {"bid": "6"}) is None, name
+    assert ea.field_value("UserId", account, {}) is None
+    assert "roleId" not in ea.signup_body(["email", "password", "roleId"], account)
     assert ea.field_value("quantity", account) == 1 and ea.field_value("imageUrl", account).startswith("https://")
     response = {"body_sample": '{"authentication":{"token":"[withheld:2]","bid":6,"umail":"a@x"}}',
                 "withheld_values": [{"marker": "[withheld:1]", "ref": "withheld://hunt/x/1"},
@@ -125,6 +132,9 @@ def test_the_engine_signs_up_twice_signs_in_uses_the_app_as_each_and_compares_th
     items = [v for v in as_login if v["path"] == "/api/BasketItems"]
     assert len(items) == 2 and {v["json_body"]["BasketId"] for v in items} == {11, 12}
     assert all(v["json_body"]["quantity"] == 1 for v in items)
+    # ProductId: no answer of the account named one, so it is left out (never a guessed 1).
+    assert all("ProductId" not in v["json_body"] for v in items)
+    assert all(entry.get("omitted") == ["ProductId"] for entry in state["engine_writes"])
     authz = [v for cap, v, _ in shop.calls if cap == "authz.verify"]
     assert len(authz) == 1 and authz[0]["routes"] == ["/rest/basket/11"]
     assert authz[0]["primary_bindings"] != authz[0]["secondary_bindings"]

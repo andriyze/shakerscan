@@ -93,11 +93,15 @@ def signup_body(params: Sequence[str], account: Mapping[str, str]) -> dict[str, 
     """A registration body: the route's own inputs filled by name, else the common fields."""
     names = [str(name) for name in params if str(name)] or [
         "email", "username", "name", "password", "passwordRepeat", "password_confirmation", "confirmPassword"]
-    return {name: field_value(name, account) for name in names[:20]}
+    body = {name: field_value(name, account) for name in names[:20]}
+    return {name: value for name, value in body.items() if value is not None}
 
 
 def field_value(name: str, account: Mapping[str, str], refs: Mapping[str, str] | None = None) -> Any:
-    """A plausible value for one input, by its name (the account's own where the name asks for it)."""
+    """A plausible value for one input, by its name (the account's own where the name asks for it).
+
+    None for an object id (``BasketId``, ``address_id``) the account's own answers did not name:
+    the caller leaves that input out rather than guess whose object it is."""
     low = name.lower().split(".")[-1]
     if _SECRET_FIELD.search(low):
         return account.get("password", "Ss-value-9!")
@@ -116,7 +120,9 @@ def field_value(name: str, account: Mapping[str, str], refs: Mapping[str, str] |
                 return int(value)
         if collection in {"user", "account", "customer", "member"} and (refs or {}).get("id"):
             return int(refs["id"])
-        return 1
+        # An id the account's own answers never named: any guess (1 is usually the first user's
+        # or the administrator's object) could write to an object that is not this account's.
+        return None
     if low in {"quantity", "qty", "count", "amount", "rating", "stars", "score", "number", "page", "limit"}:
         return 1
     if low in {"price", "total", "cost"}:
