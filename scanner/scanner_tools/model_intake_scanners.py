@@ -96,6 +96,9 @@ class ScannerSpec:
     enabled_by_default: bool = False
     required_profiles: tuple[str, ...] = ()
     rules_path: str | None = None
+    # Rules written in this repository and copied into the image are versioned by the
+    # release and identified by sha256; only downloaded rule sets have an age to measure.
+    rules_bundled: bool = False
     database_path: str | None = None
 
 
@@ -111,7 +114,7 @@ EXTERNAL_SCANNERS: tuple[ScannerSpec, ...] = (
         "semgrep", "semgrep",
         ("scan", "--config", "/app/scanner_tools/model_intake_semgrep.yml", "--json", "--metrics", "off", "--disable-version-check", "{subject}"),
         applicability="repository_code", enabled_by_default=True, required_profiles=("strict",),
-        rules_path="/app/scanner_tools/model_intake_semgrep.yml",
+        rules_path="/app/scanner_tools/model_intake_semgrep.yml", rules_bundled=True,
     ),
     ScannerSpec(
         "fickling", "fickling", ("--check-safety", "-p", "{subject}"),
@@ -1032,7 +1035,22 @@ def _scanner_material_state(spec: ScannerSpec, *, now: datetime | None = None) -
         "MODEL_INTAKE_SCANNER_MAX_DATABASE_AGE_DAYS", DEFAULT_MAX_DATABASE_AGE_DAYS,
     )
     rules: dict[str, Any] | None = None
-    if spec.rules_path:
+    if spec.rules_path and spec.rules_bundled:
+        # File mtime of a source-tree file is checkout or copy time, not a rules date.
+        path = Path(spec.rules_path)
+        present = path.is_file()
+        rules = {
+            "present": present,
+            "sha256": _hash_path(path) if present else None,
+            "bundled": True,
+            "fresh": present,
+            "status": "FRESH" if present else "STALE",
+            "updated_at": None,
+            "age_days": None,
+            "max_age_days": None,
+            "reason": "bundled_with_release" if present else "material_missing",
+        }
+    elif spec.rules_path:
         path = Path(spec.rules_path)
         updated_at = None
         if path.is_file():
@@ -1405,6 +1423,7 @@ def scanner_adapter_catalog() -> list[dict[str, Any]]:
             "enabled_by_default": spec.enabled_by_default,
             "required_profiles": list(spec.required_profiles),
             "rules_path": spec.rules_path,
+            "rules_bundled": spec.rules_bundled,
             "database_path": spec.database_path,
         }
         for spec in EXTERNAL_SCANNERS

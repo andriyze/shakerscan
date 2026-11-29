@@ -87,8 +87,9 @@ Readiness is also measured from inside the API container, which cannot see host 
 A correctly installed runner is therefore reported through `MODEL_INTAKE_RUNNER_URL`, which the installer
 wires; do not read the local `checks` map as proof that a provisioned host runner is broken.
 
-Scanner readiness must also show every applicable shipped adapter ready. Semgrep rule and Trivy database
-freshness are server-measured and enforced again immediately before execution. If readiness reports
+Scanner readiness must also show every applicable shipped adapter ready. The Semgrep rules ship with the
+release and are identified by sha256 (`reason: bundled_with_release`); downloaded vulnerability database
+freshness (Trivy, OSV, pip-audit) is server-measured and enforced again immediately before execution. If readiness reports
 `reassessment_required:true`, do not treat a prior clean scan as current: rebuild the scanner material and use
 the controlled `scanner_data_stale` reassessment event for affected admissions.
 

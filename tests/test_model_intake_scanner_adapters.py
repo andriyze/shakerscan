@@ -476,6 +476,84 @@ def test_scanner_material_freshness_is_measured_and_bounded(tmp_path, monkeypatc
     assert state["database"]["max_age_days"] == 14
 
 
+def test_bundled_rules_are_versioned_by_release_not_by_file_mtime(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc)
+    rules = tmp_path / "rules.yml"
+    rules.write_text("rules: []\n")
+    # Unit fixture: an older working tree or image layer gives repo-shipped rules an old mtime.
+    old = (now - timedelta(days=200)).timestamp()
+    __import__("os").utime(rules, (old, old))
+    monkeypatch.setenv("MODEL_INTAKE_SCANNER_MAX_RULE_AGE_DAYS", "90")
+    spec = scanners.ScannerSpec(
+        "fixture", "fixture", (), rules_path=str(rules), rules_bundled=True, required=True,
+    )
+
+    state = scanners._scanner_material_state(spec, now=now)
+
+    assert state["ready"] is True
+    assert state["rules"]["fresh"] is True
+    assert state["rules"]["reason"] == "bundled_with_release"
+    assert state["rules"]["bundled"] is True
+    assert state["rules"]["age_days"] is None
+    assert state["rules"]["sha256"] == scanners._hash_path(rules)
+
+
+def test_missing_bundled_rules_are_not_ready(tmp_path):
+    spec = scanners.ScannerSpec(
+        "fixture", "fixture", (), rules_path=str(tmp_path / "absent.yml"), rules_bundled=True,
+    )
+
+    state = scanners._scanner_material_state(spec)
+
+    assert state["ready"] is False
+    assert state["rules"]["present"] is False
+    assert state["rules"]["fresh"] is False
+
+
+def test_shipped_semgrep_rules_are_marked_bundled():
+    semgrep = next(spec for spec in scanners.EXTERNAL_SCANNERS if spec.name == "semgrep")
+    assert semgrep.rules_bundled is True
+    assert Path(__file__).resolve().parents[1].joinpath(
+        "scanner", "scanner_tools", Path(semgrep.rules_path).name,
+    ).is_file()
+    assert all(not spec.rules_bundled for spec in scanners.EXTERNAL_SCANNERS if spec.database_path)
+
+
+def test_downloaded_database_older_than_limit_stays_stale(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc)
+    rules = tmp_path / "rules.yml"
+    rules.write_text("rules: []\n")
+    database = tmp_path / "metadata.json"
+    database.write_text(json.dumps({"UpdatedAt": (now - timedelta(days=15)).isoformat()}))
+    monkeypatch.setenv("MODEL_INTAKE_SCANNER_MAX_DATABASE_AGE_DAYS", "14")
+    spec = scanners.ScannerSpec(
+        "fixture", "fixture", (), rules_path=str(rules), rules_bundled=True,
+        database_path=str(database), required=True,
+    )
+
+    state = scanners._scanner_material_state(spec, now=now)
+
+    assert state["rules"]["fresh"] is True
+    assert state["database"]["fresh"] is False
+    assert state["database"]["reason"] == "material_stale"
+    assert state["ready"] is False
+
+
+def test_downloaded_rules_are_still_aged(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc)
+    rules = tmp_path / "rules.yml"
+    rules.write_text("rules: []\n")
+    old = (now - timedelta(days=200)).timestamp()
+    __import__("os").utime(rules, (old, old))
+    monkeypatch.setenv("MODEL_INTAKE_SCANNER_MAX_RULE_AGE_DAYS", "90")
+    spec = scanners.ScannerSpec("fixture", "fixture", (), rules_path=str(rules), required=True)
+
+    state = scanners._scanner_material_state(spec, now=now)
+
+    assert state["rules"]["fresh"] is False
+    assert state["rules"]["reason"] == "material_stale"
+
+
 def test_stale_scanner_material_fails_before_tool_execution(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
     rules = tmp_path / "rules.yml"
