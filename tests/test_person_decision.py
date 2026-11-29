@@ -996,8 +996,20 @@ def test_a_key_error_is_said_in_plain_words(code, cause, words):
     assert words in text and "ERR" not in text and "<" not in text
 
 
-def test_a_missing_library_or_an_unreadable_key_is_explained(monkeypatch):
+def _host_without_container_markers(monkeypatch, tmp_path):
+    """A local terminal on a host that is not a container. The suite itself may run in one (the
+    release candidate's validation job does), whose /.dockerenv would make key_out_of_reach name
+    the container; the container case has its own test. SSH and WSL are still read from the
+    environment."""
+    real = approval.key_out_of_reach
+    monkeypatch.setattr(approval, "key_out_of_reach",
+                        lambda environ=None, *, root=None: real(environ, root=str(tmp_path)))
+
+
+
+def test_a_missing_library_or_an_unreadable_key_is_explained(monkeypatch, tmp_path):
     # A local terminal: over SSH the remote session is named first (tested on its own below).
+    _host_without_container_markers(monkeypatch, tmp_path)
     monkeypatch.delenv("SSH_CONNECTION", raising=False)
     monkeypatch.delenv("SSH_TTY", raising=False)
     monkeypatch.setitem(sys.modules, "fido2.hid", None)
@@ -1425,10 +1437,11 @@ def test_targets_authorize_takes_a_device_id_and_a_host_target(gateway, monkeypa
         decisions.find_target(client, "host://", create=True)
 
 
-def test_an_unplugged_key_is_waited_for_then_the_touch_goes_on(monkeypatch):
+def test_an_unplugged_key_is_waited_for_then_the_touch_goes_on(monkeypatch, tmp_path):
     """With the key on a keyring every one-shot command exited ('insert it and
     run the command again') and the person began again."""
     # A local terminal: over SSH no key can arrive, so nothing is waited for (tested on its own).
+    _host_without_container_markers(monkeypatch, tmp_path)
     monkeypatch.delenv("SSH_CONNECTION", raising=False)
     monkeypatch.delenv("SSH_TTY", raising=False)
     plugged = [[], [], ["key"]]
@@ -1472,7 +1485,8 @@ def test_the_wait_for_a_key_stays_within_the_challenges_life():
     assert decision.insert_seconds({}, now=now) == decision.INSERT_SECONDS
 
 
-def test_the_touch_waits_locally_and_only_python_fido2_missing_or_ssh_stops_it(monkeypatch):
+def test_the_touch_waits_locally_and_only_python_fido2_missing_or_ssh_stops_it(monkeypatch, tmp_path):
+    _host_without_container_markers(monkeypatch, tmp_path)
     monkeypatch.delenv("SSH_CONNECTION", raising=False)
     monkeypatch.delenv("SSH_TTY", raising=False)
     hid = types.SimpleNamespace(CtapHidDevice=types.SimpleNamespace(list_devices=lambda: iter([])))
@@ -1486,8 +1500,9 @@ def test_the_touch_waits_locally_and_only_python_fido2_missing_or_ssh_stops_it(m
     assert "python-fido2" in approval.security_key_readiness(waiting=True)
 
 
-def test_the_linux_hint_says_an_unreadable_device_may_be_the_key_not_that_it_is(monkeypatch):
+def test_the_linux_hint_says_an_unreadable_device_may_be_the_key_not_that_it_is(monkeypatch, tmp_path):
     """A laptop's keyboard or touchpad is a HID device too: an unreadable node is a possibility."""
+    _host_without_container_markers(monkeypatch, tmp_path)
     monkeypatch.delenv("SSH_CONNECTION", raising=False)
     monkeypatch.delenv("SSH_TTY", raising=False)
     monkeypatch.setattr(approval.sys, "platform", "linux")
