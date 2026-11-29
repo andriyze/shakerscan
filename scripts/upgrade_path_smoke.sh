@@ -230,7 +230,7 @@ install_with() {
     # $1 = log name; remaining = environment for the installer.
     local name="$1" log="$LOG_DIR/$1.log"; shift
     local started; started="$(date +%s)"
-    if ! curl -fsSL --proto '=https' --tlsv1.2 "$INSTALLER_URL" -o "$SMOKE_ROOT/index.sh"; then
+    if ! curl -fsSL --proto '=https' --tlsv1.2 -H 'X-ShakerScan-Internal: 1' "$INSTALLER_URL" -o "$SMOKE_ROOT/index.sh"; then
         fail "could not download the installer from $INSTALLER_URL"
     fi
     stack_env "$@" SHAKERSCAN_START=0 sh "$SMOKE_ROOT/index.sh" > "$log" 2>&1 || {
