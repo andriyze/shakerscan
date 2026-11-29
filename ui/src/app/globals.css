@@ -22,6 +22,61 @@
   --text-2xl--line-height: 2rem;
   --text-3xl--line-height: 2.25rem;
   --text-4xl--line-height: 2.5rem;
+
+  /*
+    Motion tokens (docs/ui-guidelines.md). ease-out for anything that enters or leaves;
+    ease-in-out only for something moving across the screen (a switch's knob). There is no
+    ease-in: UI that starts slowly feels sluggish. Durations stay under 300ms.
+  */
+  --ease-in: initial;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --default-transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+  --transition-duration-press: 120ms;
+  --transition-duration-tip: 160ms;
+  --transition-duration-pop: 180ms;
+  --transition-duration-panel: 220ms;
+  --animate-spin: spin 0.75s linear infinite;
+}
+
+/*
+  Hover styles only for a device that really hovers: a mouse or trackpad. On a touch screen a tap
+  would otherwise leave the hover look stuck on the element until the next tap elsewhere.
+*/
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
+/* A button press: shrinks to 0.97 while held, back on release. */
+@utility press {
+  transition-property: color, background-color, border-color, outline-color, scale;
+  transition-duration: var(--transition-duration-press);
+  transition-timing-function: var(--ease-out);
+  &:active:not(:disabled) {
+    scale: 0.97;
+  }
+}
+
+/*
+  A menu or popover opening: fades in and grows from 0.95 (never from 0), from the side of its
+  trigger (set an origin-* class). It closes at once. Opened from the keyboard it appears at once
+  (data-instant on the panel).
+*/
+@utility pop-in {
+  transition-property: opacity, scale;
+  transition-duration: var(--transition-duration-pop);
+  transition-timing-function: var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    scale: 0.95;
+  }
+  &[data-instant] {
+    transition: none;
+  }
 }
 
 /*
@@ -105,3 +160,31 @@
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/*
+  Reduced motion: nothing moves, short fades stay. Unlayered, so it wins over every utility:
+  transitions keep colors and opacity only (a switch's knob, a chevron and a press jump to their
+  end state), a menu fades in without growing, and a spinner turns into a slow fade.
+*/
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity;
+  }
+
+  .press:active:not(:disabled) {
+    scale: none;
+  }
+
+  @starting-style {
+    .pop-in {
+      scale: none;
+    }
+  }
+
+  .animate-spin {
+    animation: var(--animate-pulse);
+  }
+}
+

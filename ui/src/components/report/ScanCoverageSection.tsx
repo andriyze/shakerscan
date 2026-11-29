@@ -54,7 +54,7 @@ function percentage(value: number | undefined): number {
 function Progress({ value, className }: { value?: number; className: string }) {
   return (
     <div className="mb-2 h-2 w-full rounded-full bg-gray-700">
-      <div className={`${className} h-2 rounded-full transition-all`} style={{ width: `${percentage(value)}%` }} />
+      <div className={`${className} h-2 rounded-full`} style={{ width: `${percentage(value)}%` }} />
     </div>
   )
 }

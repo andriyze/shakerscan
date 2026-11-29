@@ -40,6 +40,7 @@ import { scanScopeEnvironment, validateScanTarget } from '@/lib/targetValidation
 import { usableWebTargets } from '@/lib/targetChoices'
 
 import { targetForRegisteredDnsFallback } from '@/lib/targetDns'
+import { scrollBehavior } from '@/lib/motion.mjs'
 
 /** A registered target a web scan can name: active, with a usable web URL. */
 const registeredWebTarget = (asset: TargetAsset) => usableWebTargets([asset]).length === 1
@@ -129,7 +130,7 @@ export default function NewScanPage() {
     if (!error) { setSlotsBusy(false); return }
     const node = errorRef.current
     if (!node) return
-    node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    node.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
     node.focus({ preventScroll: true })
   }, [error])
 
@@ -721,7 +722,7 @@ export default function NewScanPage() {
               <span className="flex gap-2">
                 <Button type="button" size="sm" variant="ghost" onClick={() => {
                   setShowAdvanced(true)
-                  requestAnimationFrame(() => document.getElementById('advanced-scan-options')?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+                  requestAnimationFrame(() => document.getElementById('advanced-scan-options')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() }))
                 }}>Change</Button>
                 <Button type="button" size="sm" variant="secondary" onClick={() => {
                   setPrimaryCredentialId('')

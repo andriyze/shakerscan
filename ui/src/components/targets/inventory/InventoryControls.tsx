@@ -22,7 +22,7 @@ function Tile({ icon, label, value, hint, active, tone, onClick }: {
     gray: 'text-gray-300 bg-gray-700/40', cyan: 'text-cyan-300 bg-cyan-500/10',
   }
   return <button type="button" onClick={onClick} aria-pressed={active}
-    className={`group flex min-w-0 items-center gap-3 rounded-xl border p-3.5 text-left transition-all ${active
+    className={`group flex min-w-0 items-center gap-3 rounded-xl border p-3.5 text-left ${active
       ? 'border-blue-400/50 bg-blue-500/[0.07] shadow-[0_0_0_1px_rgba(96,165,250,0.15)]'
       : 'border-gray-800 bg-gray-900/60 hover:border-gray-700 hover:bg-gray-900'}`}>
     <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${tones[tone]} [&>svg]:h-4.5 [&>svg]:w-4.5`} aria-hidden="true">{icon}</span>

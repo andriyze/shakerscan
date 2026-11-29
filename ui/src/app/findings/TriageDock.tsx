@@ -38,6 +38,8 @@ export function TriageDock({
   onDelete?: () => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  // Opened from the keyboard: the menu appears at once instead of growing from its button.
+  const [menuInstant, setMenuInstant] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const firstItemRef = useRef<HTMLButtonElement>(null)
@@ -106,7 +108,7 @@ export function TriageDock({
               aria-controls="triage-dock-menu"
               aria-label="More actions"
               disabled={busy}
-              onClick={() => setMenuOpen((open) => !open)}
+              onClick={(event) => { setMenuInstant(event.detail === 0); setMenuOpen((open) => !open) }}
             >
               More
               <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -116,7 +118,8 @@ export function TriageDock({
                 id="triage-dock-menu"
                 role="menu"
                 aria-label="More actions"
-                className="absolute bottom-full right-0 mb-1 w-72 rounded-lg border border-gray-700 bg-gray-800 py-1 shadow-xl"
+                data-instant={menuInstant || undefined}
+                className="pop-in origin-bottom-right absolute bottom-full right-0 mb-1 w-72 rounded-lg border border-gray-700 bg-gray-800 py-1 shadow-xl"
               >
                 <button
                   ref={firstItemRef}

@@ -67,7 +67,9 @@ export function Combobox({
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(-1)
-  const [position, setPosition] = useState<{ top: number; left: number; width: number; maxHeight: number }>({ top: 0, left: 0, width: 320, maxHeight: 320 })
+  // Opened from the keyboard: the list appears at once instead of growing from the field.
+  const [instant, setInstant] = useState(false)
+  const [position, setPosition] = useState<{ top: number; left: number; width: number; maxHeight: number; above?: boolean }>({ top: 0, left: 0, width: 320, maxHeight: 320 })
 
   const all = useMemo<ComboboxOption[]>(() => noneLabel !== undefined ? [{ value: '', label: noneLabel }, ...options] : options, [noneLabel, options])
   const remote = Boolean(onQueryChange)
@@ -94,12 +96,13 @@ export function Combobox({
     const height = Math.min(panel.current?.scrollHeight || 360, 400)
     const downward = height <= below || below >= above
     const maxHeight = Math.max(160, Math.min(400, downward ? below : above))
-    setPosition({ top: downward ? rect.bottom + 4 : Math.max(margin, rect.top - 4 - Math.min(height, maxHeight)), left, width, maxHeight })
+    setPosition({ top: downward ? rect.bottom + 4 : Math.max(margin, rect.top - 4 - Math.min(height, maxHeight)), left, width, maxHeight, above: !downward })
     return true
   }, [])
 
-  function openList(seed = '') {
+  function openList(seed = '', fromKeyboard = true) {
     if (disabled) return
+    setInstant(fromKeyboard)
     setQuery(seed)
     setOpen(true)
   }
@@ -170,7 +173,7 @@ export function Combobox({
     <button ref={trigger} id={id} type="button" disabled={disabled} data-value={value}
       aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
       aria-describedby={describedBy} aria-invalid={invalid || undefined} aria-label={ariaLabel}
-      onClick={() => open ? close() : openList()}
+      onClick={event => open ? close() : openList('', event.detail === 0)}
       onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openList() }
         else if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) openList(event.key)
@@ -183,8 +186,8 @@ export function Combobox({
       {selected?.badge}
       <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" aria-hidden="true" />
     </button>
-    {open && <div ref={panel} style={{ position: 'fixed', top: position.top, left: position.left, width: position.width, maxHeight: position.maxHeight }}
-      className="z-[60] flex flex-col overflow-hidden rounded-xl border border-gray-700 bg-gray-900 shadow-2xl shadow-black/50">
+    {open && <div ref={panel} data-instant={instant || undefined} style={{ position: 'fixed', top: position.top, left: position.left, width: position.width, maxHeight: position.maxHeight }}
+      className={cn('pop-in', position.above ? 'origin-bottom' : 'origin-top', 'z-[60] flex flex-col overflow-hidden rounded-xl border border-gray-700 bg-gray-900 shadow-2xl shadow-black/50')}>
       <div className="relative border-b border-gray-800 p-2">
         <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" aria-hidden="true" />
         <input ref={search} role="combobox" aria-expanded="true" aria-controls={listId} aria-autocomplete="list"

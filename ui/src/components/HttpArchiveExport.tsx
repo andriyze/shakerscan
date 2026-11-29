@@ -159,6 +159,8 @@ export default function HttpArchiveExport({
   const [statusCode, setStatusCode] = useState('')
   const [offset, setOffset] = useState(0)
   const [menuOpen, setMenuOpen] = useState(false)
+  // Opened from the keyboard: the menu appears at once instead of growing from its button.
+  const [menuInstant, setMenuInstant] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const ownerPath = ownerKind === 'scan' ? 'scans' : 'hunts'
   // Declared by the server with the archive. A server that predates the field keeps the option
@@ -416,10 +418,10 @@ export default function HttpArchiveExport({
     const item = 'flex w-full flex-col items-start gap-0.5 rounded-md px-3 py-2 text-left hover:bg-gray-800 disabled:opacity-50'
     const choose = (action: () => Promise<void>) => { setMenuOpen(false); void action() }
     return <div ref={menuRef} className="relative">
-      <Button size="sm" variant="secondary" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => { setExportError(null); setMenuOpen(open => !open) }} loading={downloading !== null}>
+      <Button size="sm" variant="secondary" aria-haspopup="menu" aria-expanded={menuOpen} onClick={event => { setExportError(null); setMenuInstant(event.detail === 0); setMenuOpen(open => !open) }} loading={downloading !== null}>
         <Download className="h-4 w-4" />Export
       </Button>
-      {menuOpen && <div role="menu" aria-label="Export" className="absolute right-0 z-30 mt-1 w-72 rounded-lg border border-gray-700 bg-gray-900 p-1 shadow-xl shadow-black/40">
+      {menuOpen && <div role="menu" aria-label="Export" data-instant={menuInstant || undefined} className="pop-in origin-top-right absolute right-0 z-30 mt-1 w-72 rounded-lg border border-gray-700 bg-gray-900 p-1 shadow-xl shadow-black/40">
         <button type="button" role="menuitem" className={item} onClick={() => choose(() => download('transactions'))}>
           <span className="text-sm text-gray-100">Requests JSON</span>
           <span className={`text-xs ${archive && exportCapNotice(archive.total) ? 'text-amber-300' : 'text-gray-500'}`}>{archive ? exportCapNotice(archive.total) || `All ${archive.total} matching calls; masked, safe to share` : 'Every matching call; masked, safe to share'}</span>
