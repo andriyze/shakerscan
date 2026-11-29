@@ -1096,22 +1096,29 @@ async def _execute_browser_action_in_context(
         context.on("response", record_response)
         page = await context.new_page()
         proof_events: list[dict[str, Any]] = []
+        # Set when a dialog or console message is the marker, so the settle wait reads one flag
+        # per poll instead of scanning every message the page logged.
+        proof_signalled = [False]
         proof_activity = _ProofPageActivity(prepared.origin)
         if isinstance(prepared, PreparedXSSBrowserProof):
             async def proof_dialog(dialog) -> None:
                 message = str(dialog.message or "")
+                matched = xss_proof_signal(message, prepared.marker)
+                proof_signalled[0] = proof_signalled[0] or bool(matched)
                 proof_events.append({
                     "signal": "dialog",
-                    "marker_match": xss_proof_signal(message, prepared.marker),
+                    "marker_match": matched,
                     "message_sha256": _event_digest(proof_events, message),
                 })
                 await dialog.dismiss()
 
             def proof_console(message) -> None:
                 text = str(message.text or "")
+                matched = xss_proof_signal(text, prepared.marker)
+                proof_signalled[0] = proof_signalled[0] or bool(matched)
                 proof_events.append({
                     "signal": "console",
-                    "marker_match": xss_proof_signal(text, prepared.marker),
+                    "marker_match": matched,
                     "message_sha256": _event_digest(proof_events, text),
                 })
 
@@ -1177,7 +1184,7 @@ async def _execute_browser_action_in_context(
             next_heartbeat = time.monotonic() + 5.0
             while (
                 not dom_match
-                and not any(item["marker_match"] for item in proof_events)
+                and not proof_signalled[0]
                 and not cancelled()
                 and time.monotonic() < deadline
             ):
