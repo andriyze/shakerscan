@@ -135,6 +135,7 @@ CODE_PATHS = (
     "scanner/requirements.lock", "ui/package-lock.json", "ui/Dockerfile", "Dockerfile",
     "skills/hunt/SKILL.md", "skills/web/core/README.md", ".claude/commands/hunt.md",
     "docs/generated/public-openapi-manifest.json", "LICENSE", "VERSION",
+    "README.md", "AGENTS.md",
     ".github/requirements/pytest.lock", ".github/actions/docker-hub-mirror/action.yml",
     ".github/codeql/codeql-config.yml", ".github/smoke-image-cache.hcl",
     ".github/workflows/python-suite.yml", ".github/workflows/e2e-pr.yml",
@@ -143,7 +144,7 @@ CODE_PATHS = (
 )
 DOCS_PATHS = (
     "docs/releases/2.15.1.md", "docs/hunt-ssh.md", "docs/functionality-reference.md",
-    "README.md", "RELEASES.md", "SECURITY.md",
+    "RELEASES.md", "SECURITY.md", "WALKTHROUGH.md",
 )
 WORKFLOW_PATHS = (
     ".github/workflows/release.yml", ".github/workflows/scorecard.yml",
@@ -169,6 +170,15 @@ def test_docs_only_and_workflows_only_changes_skip_the_heavy_set():
         assert scope.pr_scope([path]) == "workflows", path
         assert scope.pr_scope([path, *DOCS_PATHS]) == "workflows", path
         assert scope.classify_paths([path]) == {"backend": False, "ui": False, "stack": False}
+
+
+def test_every_installed_file_is_code():
+    # The installer ships these, so a change must regenerate install/MANIFEST.sha256: code.
+    installed = [line.split()[1] for line in
+                 (ROOT / "install" / "MANIFEST.sha256").read_text(encoding="utf-8").splitlines()]
+    assert {"README.md", "AGENTS.md"} <= set(installed)
+    for path in installed:
+        assert scope.path_kind(path) == "code", path
 
 
 def test_every_workflow_that_defines_a_scoped_job_is_code():
