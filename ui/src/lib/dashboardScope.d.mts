@@ -29,3 +29,8 @@ export function outOfScopeSummary(input: {
 export const COHORT_VIEW_LABELS: Readonly<Record<CohortView, string>>
 export interface HiddenResultsNote { hidden: number; text: string }
 export function hiddenResultsNote(input: { view: string; total: number; shown: number }): HiddenResultsNote | null
+export function scopeExcludes(input: { view: string; counts: Record<string, number> | null | undefined }): boolean
+export function rankActions<T extends { priority?: string }>(items: ReadonlyArray<T> | null | undefined): T[]
+export function severeFindingsAction(input: { critical: number | null | undefined; high: number | null | undefined }): {
+  id: string; priority: string; category: string; title: string; detail: string; href: string; action_label: string; count: number
+} | null

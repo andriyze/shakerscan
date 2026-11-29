@@ -120,3 +120,47 @@ export function hiddenResultsNote({ view, total, shown }) {
     text: `The ${COHORT_VIEW_LABELS[view] || view} filter hides ${hidden.toLocaleString('en-US')} result${hidden === 1 ? '' : 's'}.`,
   }
 }
+
+/**
+ * Whether a cohort scope can leave anything out: false when every asset the server counts
+ * (`cohort_counts`, over every asset) is a member of the scope, as on an install with no lab,
+ * demo, calibration or internal targets. Rows the dashboard matches to a cohort through the
+ * bounded exposure page are then all in scope, and no "filter hides N" note may contradict the
+ * scope's own counts. Unknown counts (the exposure not read yet) keep the scope filtering.
+ */
+export function scopeExcludes({ view, counts }) {
+  if (view === 'all') return false
+  if (!counts || typeof counts !== 'object') return true
+  const members = new Set(COHORT_MEMBERS[view] || [])
+  return Object.entries(counts).some(([cohort, count]) => !members.has(cohort) && Number(count) > 0)
+}
+
+const PRIORITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 }
+
+/**
+ * Actions in the findings list's order, most severe first; items of one priority keep the order
+ * they came in (the server's own order within a priority).
+ */
+export function rankActions(items) {
+  return (Array.isArray(items) ? items : [])
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => ((PRIORITY_RANK[a.item?.priority] ?? 5) - (PRIORITY_RANK[b.item?.priority] ?? 5)) || (a.index - b.index))
+    .map(({ item }) => item)
+}
+
+/**
+ * The open critical and high findings of a scope, as the Top actions' first item: what the
+ * findings list puts first. Null when there are none.
+ */
+export function severeFindingsAction({ critical, high }) {
+  const c = Math.max(0, Number(critical) || 0)
+  const h = Math.max(0, Number(high) || 0)
+  if (!c && !h) return null
+  const href = c ? '/findings?status=active&severity=critical' : '/findings?status=active&severity=high'
+  return {
+    id: 'deploy-gate-blockers', priority: c ? 'critical' : 'high', category: 'Findings',
+    title: 'Fix open critical and high findings',
+    detail: `${c.toLocaleString('en-US')} critical and ${h.toLocaleString('en-US')} high open finding${c + h === 1 ? '' : 's'} in this scope.`,
+    href, action_label: 'Review findings', count: c + h,
+  }
+}

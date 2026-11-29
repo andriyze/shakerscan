@@ -76,3 +76,31 @@ test('an empty scoped result list says the cohort filter hides results, never "n
   assert.equal(hiddenResultsNote({ view: 'operational', total: 3, shown: 3 }), null)
   assert.equal(hiddenResultsNote({ view: 'operational', total: 3, shown: 1 }).hidden, 2)
 })
+
+test('a scope that holds every counted asset hides no row; unknown counts keep it filtering', async () => {
+  const { scopeExcludes } = await import('./dashboardScope.mjs')
+  // "0 non-operational · 0 unclassified": nothing outside Operational, so it can hide nothing.
+  assert.equal(scopeExcludes({ view: 'operational', counts: { production: 3, staging: 1 } }), false)
+  assert.equal(scopeExcludes({ view: 'operational', counts: { production: 3, lab: 0 } }), false)
+  assert.equal(scopeExcludes({ view: 'operational', counts: {} }), false)
+  assert.equal(scopeExcludes({ view: 'operational', counts: { production: 3, lab: 1 } }), true)
+  assert.equal(scopeExcludes({ view: 'production', counts: { production: 3, unclassified: 2 } }), true)
+  assert.equal(scopeExcludes({ view: 'operational', counts: null }), true)
+  assert.equal(scopeExcludes({ view: 'all', counts: { lab: 4 } }), false)
+})
+
+test('Top actions follow the findings list: open critical and high findings first, most severe first', async () => {
+  const { rankActions, severeFindingsAction } = await import('./dashboardScope.mjs')
+  const severe = severeFindingsAction({ critical: 2, high: 120 })
+  assert.equal(severe.priority, 'critical')
+  assert.equal(severe.href, '/findings?status=active&severity=critical')
+  assert.match(severe.detail, /^2 critical and 120 high open findings/)
+  assert.equal(severeFindingsAction({ critical: 0, high: 1 }).href, '/findings?status=active&severity=high')
+  assert.equal(severeFindingsAction({ critical: 0, high: 0 }), null)
+  assert.equal(severeFindingsAction({ critical: undefined, high: null }), null)
+  const ranked = rankActions([
+    { id: 'stale', priority: 'medium' }, { id: 'failed', priority: 'high' }, { id: 'blockers', priority: 'critical' },
+    { id: 'unverified', priority: 'high' }, { id: 'odd', priority: 'whatever' },
+  ])
+  assert.deepEqual(ranked.map((item) => item.id), ['blockers', 'failed', 'unverified', 'stale', 'odd'])
+})
