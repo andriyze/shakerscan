@@ -286,3 +286,39 @@ def test_an_env_line_in_a_body_that_reads_as_script_is_withheld():
     )
     masked = masking.mask_body_text(body)
     assert "Winter2024" not in masked and "correcthorse" not in masked
+
+
+# A body with no tags that reads as script (a JavaScript file, a debug dump with a source excerpt)
+# holding a labelled value written as text. 2.14.1 withheld it; the expression exemption showed it.
+_TAGLESS_SCRIPT = (
+    "function handler(req) {\n  const user = () => req.user;\n  return user === null;\n}\n"
+    "{block}\nvar ready = true;\n"
+)
+
+
+@pytest.mark.parametrize("line, secret", [
+    ("Password: hunter2", "hunter2"),
+    ("Password: S3cretPw", "S3cretPw"),
+    ("password: tiger", "tiger"),
+    ("Admin password: letmein ", "letmein"),
+    ("api_key: abc123", "abc123"),
+])
+def test_a_labelled_name_in_a_tagless_script_body_is_withheld(line, secret):
+    masked = masking.mask_body_text(_TAGLESS_SCRIPT.replace("{block}", line))
+    assert secret not in masked, masked
+    assert "const user = () => req.user;" in masked  # the script itself comes back as written
+    # The body's last line, with only its line end after it, too.
+    masked = masking.mask_body_text(_TAGLESS_SCRIPT.replace("{block}\nvar ready = true;\n", line + "\n"))
+    assert secret not in masked, masked
+
+
+@pytest.mark.parametrize("snippet", [
+    "var a = {\n  password: pass\n};",
+    "var a = { password: pass };",
+    "login({ password: pwd, user: u });",
+    "var a = {\n  token: tok,\n  nonce: options && options.nonce\n};",
+    "var b = { secret: s || fallback };",
+])
+def test_a_name_that_continues_code_in_a_tagless_script_is_still_shown(snippet):
+    body = _TAGLESS_SCRIPT.replace("{block}", snippet)
+    assert masking.mask_body_text(body) == body

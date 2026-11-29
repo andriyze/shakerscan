@@ -1132,7 +1132,8 @@ def mask_yaml_text(text: str) -> str:
         if key is not None and is_withheld_key(key):
             if value is None or value in {"|", ">", "|-", ">-", "|+", ">+"}:
                 scope = indent
-            elif not (script and in_script(script, starts[index]) and code_reference(value)):
+            elif not (script and in_script(script, starts[index]) and code_reference(
+                    value, "\n".join(lines[index + 1:index + 3]))):
                 # ``token: options.token,`` in a script
                 masked[index] = True
 
@@ -1608,16 +1609,31 @@ _CODE_OPENS_RE = re.compile(
     r"=|(?:async[ \t]+)?\([\w$, \t{}\[\]]*\)[ \t]*=(?:>|$)|(?:async[ \t]+)?function\b|new[ \t]|typeof\b|!")
 
 
-def code_reference(value: str) -> bool:
+# What may come after a lone name that ends its value, in code: the end of the object or call it
+# is the last member of, the next member, the statement's end, or an operator (``password: pass
+# }``, ``token: t,``, ``secret: s && ...`` whose ``&`` ended the value).
+_CODE_FOLLOWS_RE = re.compile(r"\s*[})\],;&|?=!+\-*/%<>.(\[]")
+
+
+def code_reference(value: str, following: str = "") -> bool:
     """Whether an unquoted value in a script is an expression (a variable, a member, a call, an
     index, a comparison or a function), not a literal. A credential-shaped or JWT-shaped token
-    never counts as one."""
+    never counts as one.
+
+    A lone name that ends its value (``Password: hunter2``) is a reference only when what
+    ``following`` the value holds continues code (``}``, ``,``, ``;``, an operator): a name on a
+    line of its own followed by another label or a word, or by nothing but the body's last line
+    end, is a value written as text. A value the window cuts (nothing at all follows) is read as
+    before, a reference: the cut hides what came next."""
     if _CODE_OPENS_RE.match(value):
         return True
     match = _CODE_REFERENCE_RE.match(value)
     if match is None or not _CODE_CONTINUES_RE.match(value, match.end()):
         return False
     head = match.group(0)
+    if "." not in head and not value[match.end():].strip() and following \
+            and not _CODE_FOLLOWS_RE.match(following):
+        return False
     return not (_BARE_JWT_RE.match(head) or any(
         _is_credential_shaped(part) for part in re.split(r"\??\.", head) if len(part) >= 16))
 
@@ -1641,7 +1657,7 @@ def mask_text_assignments(text: str) -> str:
             continue  # a JS arrow function or a PHP array entry, not ``php -i`` output
         if (script and not separator.strip(" \t:=>") and in_script(script, match.start(1))
                 and not (line_start and separator == "=" and _ENV_LABEL_RE.fullmatch(match.group(1)))
-                and code_reference(value)):
+                and code_reference(value, text[match.start(3) + len(value):match.start(3) + len(value) + 64])):
             continue  # an expression in a script (``tokenCache = createCache()``)
         # ``Server=s;Password=Ab1&Cd2;``: a pair after ``;`` (a connection string, a cookie list)
         # runs to the next ``;``, blanks and ``&`` included.
