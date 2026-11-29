@@ -223,9 +223,9 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "12d484de0171d93db5eef52870cc3ce63eadd10a705bf6b8e90b338b62798b43",
+  "contract_sha256": "f01f406a2696649ec2fdf112f587bd1466ff5e1ba821375ebffad63156f9bd41",
   "openapi": "3.1.0",
-  "operation_count": 485,
+  "operation_count": 487,
   "operations": {
     "DELETE /ai/scans/{scan_id}/transcript": {
       "deprecated": false,
@@ -1570,6 +1570,19 @@
       "surface": "evidence",
       "tags": []
     },
+    "GET /exposure/advisories/{cve_id}": {
+      "deprecated": false,
+      "operation_id": "exposure_advisory_exposure_advisories__cve_id__get",
+      "parameters_sha256": "d65a83179d51f1cda3e70bb74398b140a6eeb0f2f5bf2b46754c351cf2dafc58",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": null,
+      "tags": []
+    },
     "GET /exposure/assets": {
       "deprecated": false,
       "operation_id": "exposure_assets_exposure_assets_get",
@@ -1612,7 +1625,20 @@
     "GET /exposure/services": {
       "deprecated": false,
       "operation_id": "exposure_services_exposure_services_get",
-      "parameters_sha256": "924b41be9d9c3d7e3314b21a7b485b7e6c16e89efce508814fd789dc17e547c4",
+      "parameters_sha256": "14f8d18de26fbd669459f1b6f112d87d0db0aa41403465aa88b7882761575e0b",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": null,
+      "tags": []
+    },
+    "GET /exposure/targets/{target_id}": {
+      "deprecated": false,
+      "operation_id": "exposure_target_exposure_targets__target_id__get",
+      "parameters_sha256": "ec1d2f208f196e8f90f7b55fcbc4e0b95f846a310ef4cda3dc97b63e96c2386f",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",

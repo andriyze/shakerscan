@@ -2066,8 +2066,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 495 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 413 | `api/**/*.py` |
+| Public REST operations | 497 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 415 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 85 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2239,10 +2239,12 @@ for the profile contract, invocation, limits and acceptance gates.
 | `POST` | `/evidence/retention/sweep` | `evidence_retention_sweep` |
 | `GET` | `/evidence/{evidence_id}` | `get_evidence_object` |
 | `POST` | `/experiments/workflows/{workflow_id}/cancel` | `cancel_workflow_experiment` |
+| `GET` | `/exposure/advisories/{cve_id}` | `exposure_advisory` |
 | `GET` | `/exposure/assets` | `exposure_assets` |
 | `GET` | `/exposure/changes` | `exposure_changes` |
 | `GET` | `/exposure/graph` | `exposure_graph` |
 | `GET` | `/exposure/services` | `exposure_services` |
+| `GET` | `/exposure/targets/{target_id}` | `exposure_target` |
 | `GET` | `/finding-exceptions` | `list_finding_exceptions` |
 | `POST` | `/finding-exceptions` | `create_finding_exception` |
 | `POST` | `/finding-exceptions/lifecycle/sweep` | `finding_exception_lifecycle_sweep` |

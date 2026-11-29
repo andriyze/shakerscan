@@ -71,6 +71,13 @@ def load_service_intelligence() -> tuple[dict[str, Any], Callable[..., Any]]:
         if CVE_ID.fullmatch(aid):
             references.setdefault(aid, []).append(row)
     snapshot["_advisories_by_id"] = references
+    # The same selection by advisory id, for the uncapped per-advisory evaluation (advisory_lookup).
+    snapshot["_advisory_index"] = {
+        "products": {key: {str(records[i].get("advisory_id") or records[i].get("cve") or "").upper() for i in rows}
+                     for key, rows in products.items()},
+        "identities": {key: {str(records[i].get("advisory_id") or records[i].get("cve") or "").upper() for i in rows}
+                       for key, rows in identities.items()},
+    }
 
     @lru_cache(maxsize=256)
     def lookup(cpe, product, version, limit):

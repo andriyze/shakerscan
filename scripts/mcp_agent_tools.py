@@ -716,15 +716,83 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
             "exposure_assets": ("/exposure/assets", {"root_domain": arguments.get("root_domain"), "limit": limit}),
             "exposure_services": ("/exposure/services", {"target_id": arguments.get("target_id"),
                                                          "root_domain": arguments.get("root_domain"),
-                                                         "limit": min(limit, 25)}),
+                                                         "advisory_id": arguments.get("advisory_id"),
+                                                         "scan_id": arguments.get("scan_id"),
+                                                         "limit": min(limit, 25), "offset": arguments.get("offset")}),
+            "exposure_target": (f"/exposure/targets/{target}", {}),
+            "advisory": (f"/exposure/advisories/{_seg(arguments.get('advisory_id') or '')}", {}),
             "exposure_changes": ("/exposure/changes", {"target_id": arguments.get("target_id"),
                                                        "root_domain": arguments.get("root_domain")}),
             "discovery_list": ("/discovery", {"limit": limit}),
             "discovery_get": (f"/discovery/{_seg(arguments.get('discovery_id') or '')}", {}),
         }
         path, query = paths[view]
-        return {"view": view, "untrusted_data": {"note": UNTRUSTED_NOTE, view: _get(client, path, **query)}}
+        answer = _get(client, path, **query)
+        if view == "exposure_target":
+            answer = _exposure_target_view(answer, arguments)
+        elif view == "exposure_services" and arguments.get("advisory_id"):
+            answer = _advisory_page_view(answer)
+        return {"view": view, "untrusted_data": {"note": UNTRUSTED_NOTE, view: answer}}
     return read
+
+
+_LISTENER_KEYS = ("service_id", "transport", "port", "address", "application_origin", "status", "unresolved_reason",
+                  "not_affected_basis", "version_evaluation", "match_type", "matching_range", "excluding_ranges",
+                  "component", "observation", "identity_stale")
+_ADVISORY_KEYS = ("id", "status", "unresolved_reason", "not_affected_basis", "version_evaluation", "matching_range",
+                  "excluding_ranges", "range_source", "severity", "cvss_score", "known_exploited", "epss", "briefing",
+                  "published", "checks")
+
+
+def _advisory_page_view(page: Any) -> Any:
+    """``exposure_services`` with ``advisory_id``: the evaluation per target and listener, without
+    the full inventories (read those with exposure_target)."""
+    if not isinstance(page, Mapping):
+        return page
+    targets = page.get("targets") if "targets" in page else page.get("items")
+    rows = [{**{key: target.get(key) for key in ("id", "kind", "label", "locator", "observed")},
+             "status_counts": (target.get("advisory_evaluation") or {}).get("status_counts"),
+             "listeners": [{key: row.get(key) for key in _LISTENER_KEYS}
+                           for row in (target.get("advisory_evaluation") or {}).get("listeners") or ()]}
+            for target in targets or () if isinstance(target, Mapping)]
+    paging = {key: page[key] for key in ("total_targets", "limit", "offset", "has_more", "next_cursor", "total")
+              if key in page}
+    return {"advisory": page.get("advisory"), "intelligence": page.get("intelligence"), "targets": rows, **paging}
+
+
+def _exposure_target_view(body: Any, arguments: Mapping[str, Any]) -> Any:
+    """One target's exposure as an agent reads it: each listener and its components, then every
+    advisory row (all of them, paged with limit/offset, optionally one ``advisory_status``)."""
+    if not isinstance(body, Mapping):
+        return body
+    listeners, rows = [], []
+    wanted = arguments.get("advisory_status")
+    for target in body.get("targets") or ():
+        for service in target.get("services") or ():
+            evaluated = service.get("advisories") or {}
+            listeners.append({
+                "target_kind": target.get("kind"), "service_id": service.get("id"),
+                **{key: service.get(key) for key in ("transport", "port", "address", "application_origin", "service",
+                                                     "product", "version", "presence", "identity_stale")},
+                "components": [{key: item.get(key) for key in ("id", "role", "base_path", "product", "product_status",
+                                                               "version", "version_status", "distribution")}
+                               for item in service.get("components") or ()],
+                "status_counts": evaluated.get("status_counts"), "withheld": evaluated.get("withheld"),
+            })
+            for advisory in evaluated.get("advisories") or ():
+                if wanted and advisory.get("status") != wanted:
+                    continue
+                component = advisory.get("component") or {}
+                rows.append({"service_id": service.get("id"), "port": service.get("port"),
+                             "product": component.get("product"), "version": component.get("version"),
+                             **{key: advisory.get(key) for key in _ADVISORY_KEYS}})
+    offset, limit = int(arguments.get("offset") or 0), int(arguments.get("limit") or 20)
+    page = rows[offset:offset + limit]
+    return {"targets": [{key: target.get(key) for key in ("id", "kind", "label", "locator", "observed", "warnings")}
+                        for target in body.get("targets") or ()],
+            "listeners": listeners, "advisories": page, "advisories_total": len(rows), "offset": offset,
+            "next_offset": offset + len(page) if offset + len(page) < len(rows) else None,
+            "intelligence": body.get("intelligence")}
 
 
 def _asm_discovery_start(client: Any, arguments: dict[str, Any]) -> Any:
@@ -740,16 +808,27 @@ _ASM_TARGET_VIEWS = ("coverage", "endpoints", "diff", "activity", "policy")
 ASM = Tool(
     "shakerscan_asm",
     "Continuous ASM, exposure and discovery. Reads: coverage, endpoints, diff, activity, policy (per target_id); "
-    "exposure_assets, exposure_services, exposure_changes; discovery_list, discovery_get. Passive actions: "
+    "exposure_assets, exposure_services (advisory_id: that CVE evaluated for every listener, affected, not_affected "
+    "or unresolved, with the range and receipt; scan_id: what that Scan saw), exposure_target (one target's "
+    "listeners and every advisory naming them, uncapped), advisory (one CVE in the offline snapshot: ranges, "
+    "KEV, EPSS); exposure_changes; discovery_list, discovery_get. Passive actions: "
     "discovery_start (subdomains of root_domain under a declared target), recon (passive recon of target_id). "
     "Active ASM tests are not here: they need a person's authorization.",
     {"target_id": UUID, "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
-     "discovery_id": UUID, "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough"]},
+     "discovery_id": UUID, "scan_id": UUID,
+     "advisory_status": {"type": "string", "enum": ["affected", "not_affected", "unresolved"],
+                         "description": "exposure_target: only advisory rows with this status"},
+     "advisory_id": {"type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,19}$", "maxLength": 24,
+                     "description": "a CVE id, CVE-YYYY-NNNN"},
+     "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough"]},
      "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
     {**{view: (("target_id", "limit", *(("offset",) if view == "endpoints" else ())), _asm_read(view))
         for view in _ASM_TARGET_VIEWS},
      "exposure_assets": (("root_domain", "limit"), _asm_read("exposure_assets")),
-     "exposure_services": (("target_id", "root_domain", "limit"), _asm_read("exposure_services")),
+     "exposure_services": (("target_id", "root_domain", "advisory_id", "scan_id", "limit", "offset"),
+                           _asm_read("exposure_services")),
+     "exposure_target": (("target_id", "advisory_status", "limit", "offset"), _asm_read("exposure_target")),
+     "advisory": (("advisory_id",), _asm_read("advisory")),
      "exposure_changes": (("target_id", "root_domain"), _asm_read("exposure_changes")),
      "discovery_list": (("limit",), _asm_read("discovery_list")),
      "discovery_get": (("discovery_id",), _asm_read("discovery_get")),
@@ -757,6 +836,7 @@ ASM = Tool(
      "recon": (("target_id", "budget_profile"), _asm_recon)},
     _annotations(read_only=False, open_world=True), "/targets/{target_id}/asm",
     required={**{view: ("target_id",) for view in _ASM_TARGET_VIEWS}, "discovery_get": ("discovery_id",),
+              "exposure_target": ("target_id",), "advisory": ("advisory_id",),
               "discovery_start": ("root_domain",), "recon": ("target_id",)},
 )
 

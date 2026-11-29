@@ -30,6 +30,8 @@ CVE descriptions and references are untrusted evidence data, not planner instruc
 ## Implemented
 
 - Read-only `GET /exposure/services`, target pagination and explicit evidence-window limits.
+- Read-only `GET /exposure/advisories/{cve_id}` and `GET /exposure/targets/{target_id}`, and a per-CVE
+  evaluation on `GET /exposure/services?advisory_id=` with no candidate cap.
 - Web observations from canonical Scan `ports.discover`, `service.fingerprint`, `web.probe`
   and the baseline `http.request` action. Canonical result and content-hashed observation
   manifest validators are reused; malformed, unavailable or over-budget objects produce a warning.
@@ -220,10 +222,91 @@ Application origins strip paths, query strings and fragments and reject embedded
 ## API
 
 `GET /exposure/services` accepts `target_kind=all|web|device`, an optional exact `target_id`,
-`root_domain`, `search` (target label/locator), `limit` (1–25, default 10) and `offset`.
+`root_domain`, `search` (target label/locator), `limit` (1–25, default 10), `offset`, `scan_id` and
+`advisory_id`.
 The response contract is `service-intelligence/v1`. Pagination totals refer to matching **targets**,
 including targets with no retained service observations. Domain filtering and finding linkage must
 never be used as scope authorization. Registry risk/approval fields are descriptive, not approval receipts.
+
+`scan_id` keeps only the listeners that Scan observed, on the Scan's own target (404 for an unknown
+Scan, 422 when `target_id` or `target_kind` names another target). The evidence window is the same, so
+a Scan older than the retained window shows `observed: false`. Every target carries `observed`; a
+target with no retained service observation is listed with `observed: false`, never left out.
+
+### One CVE: lookup and per-listener evaluation
+
+`GET /exposure/advisories/{cve_id}` reads one CVE from the loaded snapshot. The id must match
+`CVE-YYYY-NNNN…` exactly (uppercase, 4 to 19 digits), or the answer is 422. A CVE the snapshot does
+not hold is still 200, with `in_snapshot: false`: absence from a curated offline snapshot says nothing
+about whether the CVE exists or applies.
+
+```json
+{"id": "CVE-2024-6387", "in_snapshot": true,
+ "snapshot": {"status": "available", "generated_at": "2026-11-27T19:46:40+00:00", "snapshot_sha256": "8342…",
+              "source": "builtin", "bundle": {"status": "absent", "bundle_version": null, "generated_at": null,
+              "key_id": null}, "record_count": 23198},
+ "records": [{"product": "openssh", "cpe": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*", "version": null,
+              "version_start_including": "8.6", "version_start_excluding": null,
+              "version_end_including": "9.8", "version_end_excluding": null,
+              "versions": [], "versions_count": 0, "range_source": "nvd"}],
+ "records_truncated": false, "withheld": {"vendor_declared_ranges": 0},
+ "title": "…", "severity": "high", "published": "2024-07-01", "cvss_score": 8.1,
+ "known_exploited": null, "epss": {"score": 0.60503, "percentile": 0.99363}, "briefing": null, "checks": []}
+```
+
+The optional sources apply as they do to candidates: with vendor-declared ranges off, `cna` records are
+left out of `records` and counted in `withheld`; with curated briefings off, `briefing` is null.
+
+`GET /exposure/services?advisory_id=CVE-…` keeps the same target pagination (`limit` 1–25, `offset`,
+or list/v1 `cursor`) and adds, per target, `advisory_evaluation`: that CVE evaluated for every listener,
+and at the page level `advisory` (`in_snapshot`, `evaluated`, `withheld_reason`). The evaluation runs
+the engine's matcher over that one CVE's records, so it is not subject to the 30-candidate cap: a CVE
+ranked past the cap is evaluated like the first.
+
+```json
+{"advisory_id": "CVE-2024-6387", "status_counts": {"affected": 1, "not_affected": 1, "unresolved": 0},
+ "listeners": [
+  {"service_id": "61c1…", "transport": "tcp", "port": 22, "address": "192.0.2.1", "status": "affected",
+   "unresolved_reason": null, "not_affected_basis": null, "version_evaluation": "affected",
+   "match_type": "exact_cpe_version_range", "confidence": "high",
+   "component": {"id": "f0ea…", "role": "service", "product": "OpenSSH", "product_status": "identified",
+                 "version": "8.9", "version_status": "reported", "package_version": null, "distribution": null},
+   "matching_range": {"version_start_including": "8.6", "version_end_including": "9.8"}, "excluding_ranges": [],
+   "observation": {"kind": "scan", "evidence_ref": "scan:…", "scan_id": "…", "hunt_id": null,
+                   "action_id": "…", "sha256": "…", "observed_at": "2026-11-20T00:00:00+00:00"},
+   "identity_stale": false},
+  {"service_id": "96f3…", "port": 2222, "status": "not_affected", "not_affected_basis": "version_outside_range",
+   "version_evaluation": "not_affected", "matching_range": null,
+   "excluding_ranges": [{"version_end_excluding": "4.4"}, {"version_start_including": "8.6", "version_end_including": "9.8"}]}]}
+```
+
+- `affected`: an identified product whose version the product reported, with no distribution package,
+  inside an exact CPE range (the same rule as a candidate's `applicability_status`).
+- `not_affected`: `version_outside_range` (the advisory names the product; the reported version is
+  outside every range, listed in `excluding_ranges`) or `no_observed_component_named` (no component this
+  listener showed is a product the advisory names; an unobserved component is not ruled out).
+- `unresolved`, with `unresolved_reason`: the candidate reasons (`product_probable`,
+  `version_not_reported`, `version_inferred`, `distribution_package`, `advisory_range_unresolved`), or
+  `identity_unknown` (port-only or no identity), `snapshot_unavailable`, `advisory_not_in_snapshot`, and
+  `vendor_declared_ranges_disabled` (the CVE carries a publisher-declared range and that source is off,
+  so it is withheld exactly as it is from candidates).
+
+A listener with several components is affected when any is, unresolved when any cannot be decided,
+and not affected otherwise; `component` names the deciding one and `observation` the receipt (Scan
+action, Hunt receipt or device service) its identity came from.
+
+### One target's whole exposure
+
+`GET /exposure/targets/{target_id}` (optional `target_kind=all|web|device`; a connected device shares
+its host target's id, so both inventories are returned unless one is picked) returns that target's
+listeners and components, and on every listener `advisories`: every advisory the snapshot holds for
+its components, each evaluated as above, with its range, `range_source`, severity, CVSS, KEV, EPSS,
+briefing and checks. There is no candidate cap; withheld advisories are counted in `withheld`. 404
+when no active target has the id.
+
+The MCP tool `shakerscan_asm` reads all three: `advisory`, `exposure_services` (with `advisory_id` and
+`scan_id`) and `exposure_target` (advisory rows paged with `limit`/`offset`, optionally one
+`advisory_status`).
 
 Hunt queries accept `kind=service_intelligence`, optional `filter.id`, `limit` (1–500) and `cursor`.
 A cursor cannot move to another target/filter and is rejected when the evidence snapshot changes.
@@ -242,7 +325,8 @@ Run the focused suite:
 ```sh
 python -m pytest -q tests/test_service_intelligence.py tests/test_service_intelligence_routes.py \
   tests/test_service_intelligence_postgres.py tests/test_hunt_service_sources.py \
-  tests/test_hunt_service_sources_postgres.py
+  tests/test_hunt_service_sources_postgres.py tests/test_exposure_advisory_lookup.py \
+  tests/test_mcp_exposure_advisories.py
 npm --prefix ui run test:unit
 # With the UI running and Chromium installed:
 cd ui && npx playwright test tests/browser/service-intelligence.spec.ts
