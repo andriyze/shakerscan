@@ -3,7 +3,8 @@
 
 ``pr_scope`` decides which pull-request jobs run at all:
 
-* ``docs``: only prose (``docs/**`` outside ``docs/generated/``, and top-level ``*.md``). The
+* ``docs``: only prose (``docs/**`` outside ``docs/generated/``, and top-level ``*.md`` the
+  installer does not ship: README.md and AGENTS.md are in install/MANIFEST.sha256). The
   static gates (documentation policy, generated files, repository hygiene) and every test that
   reads documentation run; the Python shards, PostgreSQL suite, smoke shards, CodeQL and the
   acceptance jobs are skipped.
@@ -157,9 +158,27 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
     return {"backend": backend, "ui": ui, "stack": stack}
 
 
+def _installed_files(repo_root: Path) -> frozenset[str]:
+    """Files the installer ships (install/MANIFEST.sha256): README.md and AGENTS.md among them."""
+    manifest = repo_root / "install" / "MANIFEST.sha256"
+    if not manifest.is_file():
+        return frozenset()
+    return frozenset(
+        line.split(maxsplit=1)[1].strip()
+        for line in manifest.read_text(encoding="utf-8").splitlines()
+        if len(line.split(maxsplit=1)) == 2
+    )
+
+
+INSTALLED_FILES = _installed_files(Path(__file__).resolve().parents[1])
+
+
 def path_kind(path: str) -> str:
     """Return ``docs``, ``workflows`` or ``code`` for one changed path."""
-    if path in BACKEND_FILES or path in UI_CONTRACT_FILES or path in SCOPED_CI_FILES:
+    if (
+        path in BACKEND_FILES or path in UI_CONTRACT_FILES or path in SCOPED_CI_FILES
+        or path in INSTALLED_FILES
+    ):
         return "code"
     if path.startswith(".github/"):
         return "workflows" if path.startswith(WORKFLOW_ROOTS) or path in WORKFLOW_FILES else "code"

@@ -19,7 +19,8 @@ report on every pull request:
 | `smoke` | `e2e-pr.yml` | Backend pull requests run the relevant E2E area when its ownership is isolated, or all five for shared and mixed changes, plus real-stack browser acceptance and the five-image vulnerability gate. UI source-only pull requests run UI unit/build and mocked browser contracts without building the scanner stack. UI image or dependency changes keep the stack and image gate. The merge queue checks combined source with UI unit/build and mocked browser contracts. The work runs as four parallel shards (`dast`, `core`, `browser`, `images`), each on its own stack built by `./scanner.sh build` with layers restored from the Actions cache main keeps warm; this job passes only when every shard passed and the union of their E2E scorecards meets the same completeness requirements. |
 
 Pull requests and merge groups are scoped first by a `changes` job (`scripts/ci_smoke_scope.py`,
-`pr_scope`). A change limited to `docs/**` (outside `docs/generated/`) and top-level `*.md` is
+`pr_scope`). A change limited to `docs/**` (outside `docs/generated/`) and top-level `*.md` that
+the installer does not ship (`README.md` and `AGENTS.md` are in `install/MANIFEST.sha256`) is
 `docs`: `commit-policy`, the static gates, the public repository hygiene check and every test that
 reads the changed files run, and the Python shards, the PostgreSQL job, the smoke shards, CodeQL,
 `ssh-runtime` and the data lifecycle `acceptance` are skipped. Adding workflow metadata
