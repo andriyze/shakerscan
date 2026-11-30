@@ -1583,6 +1583,18 @@ def _strip_capability_bookkeeping(compact: dict[str, Any], reduced: dict[str, st
     if isinstance(lifecycle, dict) and "phases" in lifecycle:
         lifecycle.pop("phases")
         left.append("lifecycle.phases")
+    open_cov = compact.get("open_coverage")
+    if isinstance(open_cov, dict) and any(
+        k in open_cov for k in ("next", "next_calls", "sweep", "sweep_checks", "list")
+    ):
+        pending = open_cov.get("discovery_pending")
+        compact["open_coverage"] = {
+            "pairs_open": int(open_cov.get("pairs_open") or 0),
+            "endpoints_open": int(open_cov.get("endpoints_open") or 0),
+            "endpoints_known": int(open_cov.get("endpoints_known") or 0),
+            "discovery_pending_count": len(pending) if isinstance(pending, list) else 0,
+        }
+        left.append("open_coverage.next/next_calls")
     if left:
         reduced["bookkeeping"] = "left out " + ", ".join(left)
     return left
