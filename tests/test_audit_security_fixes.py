@@ -271,3 +271,55 @@ def test_scan_orchestrator_runs_independent_sibling_actions_concurrently() -> No
     asyncio.run(scenario())
 
 
+def test_wave2_open_coverage_compaction_and_targeted_finish_guard() -> None:
+    import scripts.shakerscan_mcp as mcp
+    from api.hunt.coverage_map import finish_guard
+
+    raw = {
+        "capability": "request.verify",
+        "result": {"status": "completed"},
+        "action_result": {"observations": []},
+        "open_coverage": {
+            "pairs_open": 12,
+            "endpoints_open": 4,
+            "endpoints_known": 10,
+            "discovery_pending": ["crawl", "templates"],
+            "next": ["/a: sqli", "/b: xss"],
+            "next_calls": [{"capability": "sqli.verify"}],
+            "list": "POST /hunts/h1/query kind=coverage",
+        },
+    }
+    compacted = mcp._compact_capability_answer(raw, idempotency_key="k2")
+    assert compacted["open_coverage"] == {
+        "pairs_open": 12,
+        "endpoints_open": 4,
+        "endpoints_known": 10,
+        "discovery_pending_count": 2,
+    }
+
+    report = {"pairs_open": 5, "endpoints_open": 2, "endpoints": 5, "open": [], "discovery": {"pending": ["crawl"]}}
+    targeted_run = {"id": "h1", "target_kind": "web", "seed_finding_ids": ["f1"], "policy_json": {}}
+    assert finish_guard(targeted_run, report, force=False, force_reason=None) is None
+    skip_run = {"id": "h2", "target_kind": "web", "policy_json": {"skip_auto_discovery": True}}
+    assert finish_guard(skip_run, report, force=False, force_reason=None) is None
+
+
+def test_wave2_browser_active_interaction_and_http_raw_body_schema() -> None:
+    from api.capabilities.browser import (
+        BrowserCapabilityInputError,
+        _validate_read_only_interaction,
+    )
+    from api.runtime.capability_registry import CAPABILITY_REGISTRY
+
+    http_spec = CAPABILITY_REGISTRY.require("http.request")
+    props = http_spec.input_schema["properties"]
+    assert "raw_body" in props and "content_type" in props
+
+    prepared = types.SimpleNamespace(origin="https://app.example.test")
+    submit_btn = {"tag": "button", "type": "submit", "semantics": "Submit Order"}
+    with pytest.raises(BrowserCapabilityInputError):
+        _validate_read_only_interaction(prepared, submit_btn, allow_state_changing=False)
+    assert _validate_read_only_interaction(prepared, submit_btn, allow_state_changing=True) == "authorized_action_control"
+
+
+

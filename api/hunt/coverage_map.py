@@ -825,6 +825,11 @@ def finish_guard(run: Mapping[str, Any], report: Mapping[str, Any] | None, *, fo
         return None
     if not can_test or engine_deferred:
         return None
+    policy = _json(run.get("policy_json"), {})
+    if policy.get("skip_auto_discovery") is True or bool(
+        run.get("seed_finding_ids") or policy.get("seed_finding_ids")
+    ):
+        return None
     if force:
         if len(str(force_reason or "").strip()) < MIN_FORCE_REASON_CHARS:
             return ("force=true needs force_reason: say in a sentence why the open coverage is left "
