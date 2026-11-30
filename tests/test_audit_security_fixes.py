@@ -322,4 +322,45 @@ def test_wave2_browser_active_interaction_and_http_raw_body_schema() -> None:
     assert _validate_read_only_interaction(prepared, submit_btn, allow_state_changing=True) == "authorized_action_control"
 
 
+def test_hunt_and_dast_limits_and_guardrails_cleanup() -> None:
+    from api import agent_tools
+    from api.capabilities.authz import _normalized_routes
+    from api.hunt import server_sweep
+    from api.runtime.capability_registry import CAPABILITY_REGISTRY
+    from api.scan.contracts import BUDGET_PROFILES
+
+    assert BUDGET_PROFILES["fast"].max_http_requests == 15_000
+    assert BUDGET_PROFILES["balanced"].max_http_requests == 40_000
+    assert BUDGET_PROFILES["thorough"].max_tool_wall_seconds == 10_800
+
+    replay_active = CAPABILITY_REGISTRY.require("collections.replay_active")
+    assert replay_active.budget_cost["http_requests"] == 25
+    assert replay_active.budget_cost["state_changing_requests"] == 25
+
+    assert server_sweep.MAX_FIELDS_PER_BODY == 12
+    assert server_sweep.MAX_HEADER_CHECK_ROUTES == 20
+    assert server_sweep.LONG_SLOT_RETRY_SECONDS == 5.0
+
+    sqlmap_lab = agent_tools._tmpl_sqlmap("https://lab.example/items?id=1", {"lab_environment": True})
+    assert "--threads" in sqlmap_lab and sqlmap_lab[sqlmap_lab.index("--threads") + 1] == "4"
+    assert "--delay" in sqlmap_lab and sqlmap_lab[sqlmap_lab.index("--delay") + 1] == "0"
+
+    target = types.SimpleNamespace(
+        allowed_origins=("https://app.example.test",),
+        canonical_host="app.example.test",
+    )
+    routes = ["GET /items", "POST /orders", "DELETE /orders/1"]
+    assert _normalized_routes("https://app.example.test", routes, target=target) == [
+        "https://app.example.test/items"
+    ]
+    assert _normalized_routes(
+        "https://app.example.test", routes, target=target, allow_state_changing=True
+    ) == [
+        "https://app.example.test/items",
+        "https://app.example.test/orders",
+        "https://app.example.test/orders/1",
+    ]
+
+
+
 

@@ -48,11 +48,17 @@ def _normalized_routes(
     routes: Sequence[Any],
     *,
     target: TargetBinding,
+    allow_state_changing: bool = False,
 ) -> list[str]:
     if not target.allowed_origins or not target.canonical_host:
         raise AuthzVerificationContractError(
             "authorization proof requires a frozen web target"
         )
+    allowed_methods = (
+        {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}
+        if allow_state_changing
+        else {"GET"}
+    )
     base_origin = target.allowed_origins[0]
     normalized: list[str] = []
     for item in routes:
@@ -65,7 +71,7 @@ def _normalized_routes(
             prefix, remainder = item.strip().split(" ", 1)
             if prefix.upper() in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
                 method, raw = prefix.upper(), remainder
-        if method != "GET" or not isinstance(raw, str) or not raw.strip():
+        if method not in allowed_methods or not isinstance(raw, str) or not raw.strip():
             continue
         candidate = urllib.parse.urljoin(base_url.rstrip("/") + "/", raw.strip())
         try:

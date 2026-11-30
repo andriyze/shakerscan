@@ -197,7 +197,7 @@ def _apply_nuclei_state_changing_hard_budget(
 # is deliberately not bound by these.
 # The reviewed katana crawl rate. The argv template documents 5 requests per
 # second; the enforced plan may go up to it but never past the reservation.
-_KATANA_MAX_RATE_PER_SECOND = 5
+_KATANA_MAX_RATE_PER_SECOND = max(1, int(os.environ.get("SHAKERSCAN_KATANA_MAX_RATE", "5") or 5))
 # The time box a crawl may hold when its reservation funds one. The rate ceiling
 # above is the politeness control; this is only how long that polite rate runs,
 # and every run stays bounded by the reservation the operator authorized.
@@ -352,7 +352,7 @@ _BATCH_ATTEMPT_REQUEST_HEADROOM = BATCH_ATTEMPT_REQUEST_HEADROOM
 # resumable SQLi verification (scan/sqli_stages.py), or all four together.
 SQLMAP_TECHNIQUES = frozenset({"B", "E", "U", "T", "BEUT"})
 # nuclei's global request rate, as fixed in its argv; batch pacing may lower it, never raise it.
-_NUCLEI_RATE_CEILING = 10
+_NUCLEI_RATE_CEILING = max(1, int(os.environ.get("SHAKERSCAN_NUCLEI_MAX_RATE", "10") or 10))
 # The tool-keyed view of the shared per-attempt floors, so argv enforcement can
 # reason in tool terms. scan.external_process owns the numbers: duplicating them
 # is how the planner and the adapter drifted apart in the first place.
@@ -644,7 +644,10 @@ def _tmpl_dalfox(url: str, opts: dict[str, Any]) -> list[str]:
     # request ceiling, while this measured profile lets the browser terminate
     # and return its verdict inside that reservation.
     headless = opts.get("deep_domxss") is True
-    delay_ms, workers = ("0", "10") if headless else ("1000", "3")
+    lab_fast = opts.get("lab_environment") is True
+    default_delay = "0" if (headless or lab_fast) else os.environ.get("SHAKERSCAN_DALFOX_DELAY_MS", "1000")
+    default_workers = "10" if (headless or lab_fast) else os.environ.get("SHAKERSCAN_DALFOX_WORKERS", "3")
+    delay_ms, workers = str(default_delay), str(default_workers)
     # The credential profile's own sign-in endpoint (scan/auth_endpoint_probe.py): one worker, so
     # the batch pacing is the endpoint's whole rate, Dalfox's own payloads for the request's
     # body, and a stop at the first verified finding (every request there is a failed sign-in).
@@ -707,8 +710,11 @@ def _tmpl_sqlmap(url: str, opts: dict[str, Any]) -> list[str]:
         technique = "BEUT"
     # The credential profile's own sign-in endpoint keeps this ladder; only its pace and its
     # probe set differ (scan/auth_endpoint_probe.py, the delay floor in build_enforced_scanner_plan).
+    lab_fast = opts.get("lab_environment") is True
+    sqlmap_threads = "4" if lab_fast else str(max(1, int(os.environ.get("SHAKERSCAN_SQLMAP_THREADS", "1") or 1)))
+    sqlmap_delay = "0" if lab_fast else str(max(0, int(os.environ.get("SHAKERSCAN_SQLMAP_DELAY", "1") or 1)))
     args = ["-u", url, "--batch", "--technique", technique, "--level", "2", "--risk", "2",
-            "--threads", "1", "--timeout", "8", "--retries", "0", "--delay", "1",
+            "--threads", sqlmap_threads, "--timeout", "8", "--retries", "0", "--delay", sqlmap_delay,
             "--flush-session", "--output-dir", "/tmp/shakerscan-sqlmap",
             # -t logs every HTTP transaction sqlmap sends. The worker binds it into the
             # job's private scratch directory and settles the wire reservation from its

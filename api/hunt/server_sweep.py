@@ -81,13 +81,13 @@ LONG_CONCURRENCY = 2
 SHORT_CONCURRENCY = 8
 MAX_READS = 800
 MAX_INJECTION_TARGETS = 400
-MAX_FIELDS_PER_BODY = 4
+MAX_FIELDS_PER_BODY = 12
 MAX_AUTHZ_ROUTES = 50
 # request.verify calls one sweep may queue (measured: about 3-40 requests and 1-20 s each).
 MAX_REQUEST_CHECKS = 1_200
 REQUEST_CONCURRENCY = 4
 # CORS is usually one policy per origin: the root and a few API answers show it.
-MAX_HEADER_CHECK_ROUTES = 5
+MAX_HEADER_CHECK_ROUTES = 20
 # Routes that refuse GET (405) the sweep sends one empty JSON POST to learn their inputs.
 MAX_SHAPE_PROBES = 200
 # Parameter discovery: routes per Hunt, and requests per route (one, plus halving when an answer
@@ -107,9 +107,9 @@ COMMON_PARAMETERS: tuple[str, ...] = (
 # An unrendered client-side template expression in a path (``/{{href}}``, ``/${id}``, ``/<%= x %>``).
 _TEMPLATE_ARTIFACT = re.compile(r"\{\{|%7B%7B|\$\{|%24%7B|<%|%3C%25", re.I)
 _STATIC_ROUTE = re.compile(r"\.(?:js|css|png|jpe?g|gif|svg|ico|woff2?|ttf|map|txt|xml|json|pdf|zip|gz)$", re.I)
-MAX_SCRIPTS = 40
+MAX_SCRIPTS = 80
 # HTML pages whose inline scripts the sweep analyzes for routes (one request each).
-MAX_HTML_PAGES = 60
+MAX_HTML_PAGES = 120
 # Rounds of read-record-test; each round only tests what earlier rounds did not.
 MAX_ROUNDS = 8
 # Once its own rounds find nothing new the sweep follows the Hunt: it re-reads the coverage report
@@ -118,7 +118,9 @@ MAX_ROUNDS = 8
 MAX_FOLLOW_ROUNDS = 60
 FOLLOW_POLL_SECONDS = 15.0
 FOLLOW_POLL_MAX_SECONDS = 120.0
-DEFAULT_CREDENTIAL_PACE_SECONDS = 2.2
+DEFAULT_CREDENTIAL_PACE_SECONDS = max(
+    0.1, float(os.environ.get("SHAKERSCAN_CREDENTIAL_PACE_SECONDS", "0.5") or 0.5)
+)
 # Sign-ins the sweep tries the default pairs on; the rest of the default-credential module's bound
 # per Hunt (12) is left to the planner's own attempts.
 MAX_SWEEP_LOGINS = 8
@@ -127,7 +129,7 @@ MAX_SWEEP_LOGINS = 8
 # measured Hunts had 23 and 30 template refusals (one Hunt's every state-changing check among
 # them) and 17-18 verifier refusals. Such a call waits for a slot instead: admission says retry
 # after 60 s, and a verifier holds a slot for up to about 20 minutes.
-LONG_SLOT_RETRY_SECONDS = 30.0
+LONG_SLOT_RETRY_SECONDS = 5.0
 LONG_SLOT_WAIT_SECONDS = 1_800.0
 _LONG_SLOTS_TAKEN = re.compile(r"long actions in flight", re.I)
 # The target asked to wait (429 Retry-After, a ban) for longer than a request waits inside its own
