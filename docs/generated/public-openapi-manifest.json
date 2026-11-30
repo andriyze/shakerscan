@@ -115,7 +115,7 @@
     "HuntCapabilityRequest": "0048d34cbebc4635761f66c0b54ca394a513e170ad6b043fc394ed4b4398414b",
     "HuntCoverageAngleRequest": "5eaaf84f357a8edfd4aee9b03494cdcf2d02c594b2bb95fc136f99b7b5f8f45d",
     "HuntFinishRequest": "fa30ec855178d031bdca313c1cadbeaa351d5491693698ad35130f22a38bb766",
-    "HuntQueryRequest": "e3b4d9794c43aa67c7aa43633c227d2438a5f24defd851244615b2505c67da94",
+    "HuntQueryRequest": "a57e7dc9da28e0f5bc3c5a10d966e5142f18b275b848c647755df49250245804",
     "HuntSkillBindRequest": "89c12e18f3f55a126cb209590bca6163c97e3300b987c1173fafeff762ed13ac",
     "HuntSkillSuggestionRequest": "12f4bced74b87bcfaa23c429aaa6c8851a80d6325a57706dafb2614952e49487",
     "HuntSkillUsageRequest": "9a1b268fd05dfd816f0295f80103c06e6e6b0f52104085cbacba08ccdb88e5af",
@@ -223,7 +223,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "91869218a1e78f2ef36cb3a90223d9d98398c191fa6eba2d9f46e89462a064b0",
+  "contract_sha256": "f1f1c1c1699a7c21fb6b081fafc3333bf039e9b99be2246c8127fa82048d8d7d",
   "openapi": "3.1.0",
   "operation_count": 487,
   "operations": {
