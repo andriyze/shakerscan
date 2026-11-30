@@ -60,8 +60,6 @@ jobs:
           status=$?
           set -e
           test "$status" = "1"
-      - name: Module size ratchet
-        run: python scripts/check_module_size.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

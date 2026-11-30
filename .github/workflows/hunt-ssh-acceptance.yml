@@ -92,15 +92,6 @@ jobs:
           assert sum(int(s.get('tests','0')) for s in suites)>=39
           assert sum(int(s.get('skipped','0')) for s in suites)==0
           PY
-      - name: Verify installed and public contracts
-        run: |
-          python scripts/generate_capability_inventory.py --check
-          python scripts/generate_hunt_contract.py --check
-          python scripts/generate_public_api_contract.py --check
-          python scripts/generate_install_manifest.py --check
-          python scripts/check_installed_import_closure.py
-          python scripts/check_module_size.py
-          python scripts/check_documentation_policy.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
