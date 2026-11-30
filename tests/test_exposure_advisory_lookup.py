@@ -127,6 +127,19 @@ def test_affected_carries_the_matching_range_component_and_receipt():
     assert row["identity_stale"] is False and row["port"] == 8443
 
 
+def test_a_claim_whose_receipt_is_gone_keeps_its_own_reference_not_the_latest_evidence():
+    gone = component(claims={"version": {"evidence_ref": "hunt:h1:a7", "observed_at": "2026-11-19T00:00:00+00:00"}})
+    row = evaluate(listener(gone), snapshot(BOUNDED))
+    assert row["status"] == "affected"
+    assert row["observation"] == {"kind": "hunt", "evidence_ref": "hunt:h1:a7", "scan_id": None, "hunt_id": None,
+                                  "action_id": None, "sha256": None, "observed_at": None}
+    odd = component(claims={"product": {"evidence_ref": "other:x"}})
+    assert evaluate(listener(odd), snapshot(BOUNDED))["observation"]["kind"] == "unknown"
+    # No claim reference at all: the listener's latest receipt is still the fallback.
+    bare = component(claims={})
+    assert evaluate(listener(bare), snapshot(BOUNDED))["observation"]["evidence_ref"] == "scan:s:fingerprint"
+
+
 def test_not_affected_names_the_excluding_range():
     fixed = component(version="2.5.1", cpes=["cpe:2.3:a:acme:server:2.5.1:*:*:*:*:*:*:*"])
     row = evaluate(listener(fixed), snapshot(BOUNDED))

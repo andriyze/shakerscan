@@ -164,3 +164,22 @@ export function severeFindingsAction({ critical, high }) {
     href, action_label: 'Review findings', count: c + h,
   }
 }
+
+/**
+ * Timeline kinds that are always work on one target (api/operations/router.py). One that has
+ * lost its target link (a historical command result whose scan is gone) cannot be placed in a
+ * cohort, so a scoped view leaves it out instead of showing it everywhere.
+ */
+const TARGET_WORK_KINDS = new Set([
+  'command_result', 'campaign_action', 'scan', 'schedule', 'evidence_instance', 'refuter_review', 'export_event',
+])
+
+/**
+ * Whether an activity event with neither target id nor target URL is install-wide, and so shown
+ * in every cohort view. Target work is never install-wide.
+ * @param {{ kind?: string | null }} event
+ * @returns {boolean}
+ */
+export function isInstallWideActivity(event) {
+  return !TARGET_WORK_KINDS.has(String(event?.kind || ''))
+}

@@ -159,11 +159,20 @@ def evaluate_component(component: Mapping[str, Any], records: list[Mapping[str, 
 
 def _observation(service: Mapping[str, Any], component: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """The receipt the decisive identity came from: the component's version (else product)
-    claim, else the listener's latest evidence."""
+    claim, else the listener's latest evidence. A claim whose receipt is no longer on the
+    listener keeps its own reference; unrelated evidence is never cited in its place."""
     claims = (component or {}).get("claims") or {}
     ref = ((claims.get("version") or {}).get("evidence_ref") or (claims.get("product") or {}).get("evidence_ref"))
     evidence = list(service.get("evidence") or ())
-    chosen = next((item for item in evidence if ref and item.get("ref") == ref), evidence[-1] if evidence else None)
+    if ref:
+        chosen = next((item for item in evidence if item.get("ref") == ref), None)
+        if chosen is None:
+            prefix = str(ref).split(":", 1)[0]
+            kind = {"hunt": "hunt", "scan": "scan", "device-service": "device_service"}.get(prefix, "unknown")
+            return {"kind": kind, "evidence_ref": str(ref), "scan_id": None, "hunt_id": None,
+                    "action_id": None, "sha256": None, "observed_at": None}
+    else:
+        chosen = evidence[-1] if evidence else None
     if chosen is None:
         return None
     reference = str(chosen.get("ref") or "")

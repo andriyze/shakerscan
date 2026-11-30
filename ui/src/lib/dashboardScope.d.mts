@@ -34,3 +34,4 @@ export function rankActions<T extends { priority?: string }>(items: ReadonlyArra
 export function severeFindingsAction(input: { critical: number | null | undefined; high: number | null | undefined }): {
   id: string; priority: string; category: string; title: string; detail: string; href: string; action_label: string; count: number
 } | null
+export function isInstallWideActivity(event: { kind?: string | null }): boolean

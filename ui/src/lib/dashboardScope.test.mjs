@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { cohortScopingNote, coverageScope, postureState } from './dashboardScope.mjs'
+import { cohortScopingNote, coverageScope, isInstallWideActivity, postureState } from './dashboardScope.mjs'
 
 test('a failed exposure read is unavailable, never an empty (all-clear) posture', () => {
   assert.equal(postureState({ enabled: true, exposure: null, failed: true }), 'unavailable')
@@ -103,4 +103,11 @@ test('Top actions follow the findings list: open critical and high findings firs
     { id: 'unverified', priority: 'high' }, { id: 'odd', priority: 'whatever' },
   ])
   assert.deepEqual(ranked.map((item) => item.id), ['blockers', 'failed', 'unverified', 'stale', 'odd'])
+})
+
+test('unattributed target work is never install-wide activity', () => {
+  for (const kind of ['command_result', 'campaign_action', 'scan', 'schedule', 'evidence_instance', 'refuter_review', 'export_event']) {
+    assert.equal(isInstallWideActivity({ kind }), false, kind)
+  }
+  assert.equal(isInstallWideActivity({ kind: 'install_notice' }), true)
 })
