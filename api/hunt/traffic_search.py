@@ -124,4 +124,116 @@ async def target_traffic(conn: Any, target_id: Any, *, filters: Mapping[str, Any
                      "export holds the redacted exchange; narrow the filters to see older calls.")}
 
 
-__all__ = ["FILTERS", "MAX_ROWS", "TrafficQueryError", "target_traffic"]
+MAX_TRAFFIC_BODY_EXCERPT_CHARS = 8_192
+_SENSITIVE_RESPONSE_HEADERS = frozenset({
+    "set-cookie", "authorization", "proxy-authorization", "x-api-key",
+    "x-auth-token", "x-csrf-token", "x-xsrf-token", "cookie",
+})
+
+
+def _mask_headers_json(raw: Any) -> dict[str, str]:
+    import json
+    parsed = raw
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", errors="replace")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+    if not isinstance(parsed, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in list(parsed.items())[:60]:
+        name = str(k).strip()
+        if not name:
+            continue
+        if name.lower() in _SENSITIVE_RESPONSE_HEADERS:
+            out[name] = "[REDACTED]"
+        else:
+            out[name] = str(v)[:300]
+    return out
+
+
+def _redact_excerpt(raw: Any) -> tuple[str, bool]:
+    if raw is None:
+        return "", False
+    if isinstance(raw, (bytes, bytearray)):
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = str(raw)
+    try:
+        from scanner.redaction import redact_text
+    except ImportError:
+        try:
+            from redaction import redact_text
+        except ImportError:
+            redact_text = lambda s: s  # noqa: E731
+    cleaned = str(redact_text(text))
+    truncated = len(cleaned) > MAX_TRAFFIC_BODY_EXCERPT_CHARS
+    return cleaned[:MAX_TRAFFIC_BODY_EXCERPT_CHARS], truncated
+
+
+async def target_traffic_body(
+    conn: Any,
+    target_id: Any,
+    *,
+    filters: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read one archived transaction's redacted response headers and bounded body excerpt."""
+    supplied = dict(filters or {})
+    unknown = set(supplied) - {"transaction_id"}
+    if unknown:
+        raise TrafficQueryError("Unsupported traffic_body filters: " + ", ".join(sorted(unknown)))
+    raw_tx = supplied.get("transaction_id")
+    if not isinstance(raw_tx, str) or not raw_tx.strip():
+        raise TrafficQueryError("traffic_body requires filter.transaction_id (UUID)")
+    try:
+        tx_uuid = uuid.UUID(raw_tx.strip())
+    except ValueError as exc:
+        raise TrafficQueryError("transaction_id must be a UUID") from exc
+
+    target = uuid.UUID(str(target_id))
+    row = await conn.fetchrow(
+        f"""SELECT t.id, t.plane, t.method, t.search_url, t.status_code,
+                   t.response_body_bytes, t.truncated,
+                   rh.payload_json AS response_headers_json,
+                   rh.content_text AS response_headers_text,
+                   rb.content_text AS response_body_text,
+                   rb.payload_json AS response_body_json
+            FROM http_transactions t
+            LEFT JOIN evidence_objects rh ON rh.id = t.response_headers_object_id
+            LEFT JOIN evidence_objects rb ON rb.id = t.response_body_object_id
+            WHERE t.id = $1
+              AND ({asset_scope('t.target_id', '$2')} OR {asset_scope('t.device_target_id', '$2')})
+              AND t.plane IN ('scan','hunt')
+              AND NOT EXISTS (SELECT 1 FROM hunt_runs r WHERE r.id = t.hunt_run_id
+                              AND COALESCE(r.notes,'[]'::jsonb) @> '[{{"kind":"entries_retracted"}}]'::jsonb)""",
+        tx_uuid,
+        target,
+    )
+    if not row:
+        raise TrafficQueryError("archived transaction not found for this target")
+
+    headers_raw = row.get("response_headers_json") if row.get("response_headers_json") is not None else row.get("response_headers_text")
+    body_raw = row.get("response_body_text") if row.get("response_body_text") is not None else row.get("response_body_json")
+    excerpt, excerpt_truncated = _redact_excerpt(body_raw)
+    item = {
+        "transaction_id": str(row["id"]),
+        "plane": row["plane"],
+        "method": row["method"],
+        "url": row["search_url"],
+        "status_code": row["status_code"],
+        "response_headers": _mask_headers_json(headers_raw),
+        "response_body_excerpt": excerpt,
+        "response_body_bytes": row["response_body_bytes"],
+        "truncated": bool(row["truncated"] or excerpt_truncated),
+        "redacted": True,
+    }
+    return {
+        "kind": "traffic_body", "supported": True, "count": 1, "rows": [item],
+        "has_more": False, "next_cursor": None, "is_proof": False,
+    }
+
+
+__all__ = ["FILTERS", "MAX_ROWS", "TrafficQueryError", "target_traffic", "target_traffic_body"]
