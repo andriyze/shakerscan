@@ -176,6 +176,14 @@ async def query_knowledge_page(
                                         current_hunt_id=current_hunt_id)
         except TrafficQueryError as exc:
             raise KnowledgeQueryError(str(exc)) from exc
+    if kind == "traffic_body":
+        from .traffic_search import TrafficQueryError, target_traffic_body
+        if cursor is not None:
+            raise KnowledgeQueryError("traffic_body reads one archived transaction; it has no cursor")
+        try:
+            return await target_traffic_body(conn, target_id, filters=filters)
+        except TrafficQueryError as exc:
+            raise KnowledgeQueryError(str(exc)) from exc
     if kind == "changes":
         from .knowledge_changes import ChangeQueryError, target_changes
         supplied = dict(filters or {})

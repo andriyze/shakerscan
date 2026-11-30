@@ -13,11 +13,11 @@ support: partial
 target_kinds:
 - web
 - api
-capabilities: []
+capabilities:
+- artifact.inspect
 optional_capabilities:
 - templates.scan
 missing_capabilities:
-- artifact.inspect
 - dependency.analyze
 server_enforced:
 - policy.evaluate

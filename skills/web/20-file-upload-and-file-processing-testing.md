@@ -16,9 +16,9 @@ capabilities:
 - http.request
 - browser.navigate
 - candidate.verify
+- artifact.inspect
 optional_capabilities: []
 missing_capabilities:
-- artifact.inspect
 - file.generate_canary
 - file.upload
 server_enforced:
