@@ -49,7 +49,8 @@ def _require_fleet_operator(request: Request) -> None:
         peer_is_loopback = bool(peer) and ipaddress.ip_address(peer).is_loopback
     except ValueError:
         peer_is_loopback = False
-    if peer_is_loopback:
+    expected = os.environ.get("FLEET_OPERATOR_TOKEN", "")
+    if peer_is_loopback and len(expected) < 32:
         return
     try:
         configured_bind_ip = ipaddress.ip_address(configured_bind) if configured_bind else None
@@ -62,12 +63,16 @@ def _require_fleet_operator(request: Request) -> None:
         and isinstance(configured_bind_ip, ipaddress.IPv4Address)
         and configured_bind_ip in ipaddress.ip_network("100.64.0.0/10")
     )
-    if request.url.scheme != "https" and not host_publish_is_loopback and not trusted_tailscale_http:
+    if (
+        request.url.scheme != "https"
+        and not peer_is_loopback
+        and not host_publish_is_loopback
+        and not trusted_tailscale_http
+    ):
         raise HTTPException(
             status_code=403,
             detail="fleet operator access requires loopback, verified Tailscale, or authenticated HTTPS",
         )
-    expected = os.environ.get("FLEET_OPERATOR_TOKEN", "")
     if len(expected) < 32:
         raise HTTPException(status_code=403, detail="fleet operator access is not enabled remotely")
     presented = _fleet_bearer_credential(request, principal="fleet operator")

@@ -9,6 +9,7 @@ until an operator confirms the exact immutable commands elsewhere.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import re
@@ -124,14 +125,15 @@ async def local_agents(
     probe_versions: bool = Query(False, description="Run short read-only version probes for detected local agent CLIs."),
 ):
     """Read-only local-agent capability matrix. Does not read auth artifacts or execute prompts."""
-    return describe_local_agents(probe_versions=bool(probe_versions))
+    return await asyncio.to_thread(describe_local_agents, probe_versions=bool(probe_versions))
 
 
 @router.post("/agents/local/test")
 async def local_agent_test(req: LocalAgentTestRequest):
     """Run a harmless local-agent capability ping with no prompt or planner execution."""
     try:
-        return test_local_agent_capability(
+        return await asyncio.to_thread(
+            test_local_agent_capability,
             req.agent,
             timeout_seconds=req.timeout_seconds,
             max_output_bytes=req.max_output_bytes,

@@ -7,6 +7,7 @@ import { findingFreshness } from '@/lib/findingFreshness'
 import { findingLink } from '@/lib/copyText'
 import { CopyButton } from '@/components/CopyButton'
 import { SEVERITY_BADGE_STYLES, type SeverityLevel } from '@/lib/constants'
+import { safeHttpUrl } from '@/lib/safeUrl'
 
 interface Finding {
   id?: string
@@ -159,17 +160,19 @@ function UrlList({ urls, parameter }: { urls: string[]; parameter?: string }) {
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <CopyButton text={url} label="Copy full URL" size="md" stopPropagation />
-              <a
-                href={url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-1.5 rounded-sm hover:bg-gray-700 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500"
-                title="Open in new tab"
-                aria-label="Open in new tab"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <ExternalLink className="w-4 h-4 text-gray-400 hover:text-white" />
-              </a>
+              {safeHttpUrl(url) && (
+                <a
+                  href={safeHttpUrl(url)!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-1.5 rounded-sm hover:bg-gray-700 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500"
+                  title="Open in new tab"
+                  aria-label="Open in new tab"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <ExternalLink className="w-4 h-4 text-gray-400 hover:text-white" />
+                </a>
+              )}
             </div>
           </div>
         )

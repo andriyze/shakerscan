@@ -1887,7 +1887,7 @@ async def arsenal_tools(
     probe_versions: bool = Query(False, description="Run short read-only version probes for installed tools."),
 ):
     """Read-only status catalog for already-integrated tool adapters."""
-    return describe_arsenal_tools(probe_versions=bool(probe_versions))
+    return await asyncio.to_thread(describe_arsenal_tools, probe_versions=bool(probe_versions))
 class ScopePreviewRequest(BaseModel):
     url: str
     target_id: Optional[str] = None

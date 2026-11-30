@@ -1135,7 +1135,7 @@ configure_docker_apt_repository() {
     run_with_sudo apt-get update
     run_with_sudo apt-get install -y ca-certificates curl
     run_with_sudo install -m 0755 -d /etc/apt/keyrings
-    run_with_sudo curl -fsSL "$repo_url/gpg" -o /etc/apt/keyrings/docker.asc
+    run_with_sudo curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$repo_url/gpg" -o /etc/apt/keyrings/docker.asc
     run_with_sudo chmod a+r /etc/apt/keyrings/docker.asc
 
     arch="$(dpkg --print-architecture)"
@@ -1260,7 +1260,7 @@ configure_docker_dnf_repository() {
     fi
 
     run_with_sudo install -m 0755 -d /etc/yum.repos.d
-    run_with_sudo curl -fsSL "$repo_url" -o /etc/yum.repos.d/docker-ce.repo
+    run_with_sudo curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$repo_url" -o /etc/yum.repos.d/docker-ce.repo
 }
 
 install_docker_from_dnf_repository() {
@@ -1478,7 +1478,7 @@ install_homebrew_if_missing() {
         return 1
     fi
 
-    NONINTERACTIVE=1 /bin/bash -c "$("$curl_bin" -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    NONINTERACTIVE=1 /bin/bash -c "$("$curl_bin" --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
     ensure_homebrew_in_path
 
     if ! command_exists brew; then
@@ -3426,18 +3426,21 @@ resolve_built_image_id() {
     local attempts="${SHAKERSCAN_IMAGE_RESOLVE_ATTEMPTS:-15}"
     local image_id error
     local attempt=1
+    local err_file
+    err_file="$(mktemp)"
     while [ "$attempt" -le "$attempts" ]; do
         error=""
-        image_id="$(docker_cli image inspect --format '{{.Id}}' "$image" 2>/tmp/.shakerscan-inspect.$$ || true)"
-        error="$(cat /tmp/.shakerscan-inspect.$$ 2>/dev/null || true)"
-        rm -f /tmp/.shakerscan-inspect.$$
+        image_id="$(docker_cli image inspect --format '{{.Id}}' "$image" 2>"$err_file" || true)"
+        error="$(cat "$err_file" 2>/dev/null || true)"
         if [[ "$image_id" =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+            rm -f "$err_file"
             printf '%s\n' "$image_id"
             return 0
         fi
         attempt=$((attempt + 1))
         sleep 1
     done
+    rm -f "$err_file"
     echo -e "${RED}Image ${image} is not resolvable after ${attempts} attempts: ${error:-no image ID returned}${NC}" >&2
     return 1
 }
