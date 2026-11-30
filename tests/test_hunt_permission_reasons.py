@@ -285,11 +285,15 @@ def test_d37_attached_credentials_without_the_verifier_capability_are_not_missin
 
 def test_the_hunt_postgres_workflow_runs_the_permission_tests():
     from pathlib import Path
+    from scripts.run_postgres_suite import discover
 
-    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/hunt-record-integrity.yml").read_text()
-    assert "tests/test_hunt_permission_requests_postgres.py" in workflow
-    assert "tests/test_hunt_refusal_retry_postgres.py" in workflow
-    assert "tests/test_public_retry_conflict_postgres.py" in workflow
+    root = Path(__file__).resolve().parents[1]
+    discovered = {p.relative_to(root).as_posix() for p in discover(root)}
+    assert "tests/test_hunt_permission_requests_postgres.py" in discovered
+    assert "tests/test_hunt_refusal_retry_postgres.py" in discovered
+    assert "tests/test_public_retry_conflict_postgres.py" in discovered
+    workflow = (root / ".github/workflows/python-suite.yml").read_text()
+    assert "scripts/run_postgres_suite.py" in workflow
 
 
 @pytest.mark.parametrize("name", ["shell.exec", "made.up"])

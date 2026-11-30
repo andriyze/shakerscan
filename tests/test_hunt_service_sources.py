@@ -206,10 +206,15 @@ async def test_actual_reservation_store_persists_the_receipt_used_by_the_shared_
 
 def test_service_sql_acceptance_is_wired_into_the_provisioned_ci_database():
     from pathlib import Path
-    source = (Path(__file__).resolve().parents[1] / ".github/workflows/hunt-record-integrity.yml").read_text()
-    assert "HUNT_TEST_POSTGRES_DSN: postgresql://" in source
-    assert "tests/test_hunt_service_sources_postgres.py" in source
-    assert "SERVICE_INTELLIGENCE_TEST_DATABASE_URL:" in source
+    from scripts.run_postgres_suite import POSTGRES_DATABASES, discover
+
+    root = Path(__file__).resolve().parents[1]
+    discovered = {p.relative_to(root).as_posix() for p in discover(root)}
+    assert "HUNT_TEST_POSTGRES_DSN" in POSTGRES_DATABASES
+    assert "SERVICE_INTELLIGENCE_TEST_DATABASE_URL" in POSTGRES_DATABASES
+    assert "tests/test_hunt_service_sources_postgres.py" in discovered
+    source = (root / ".github/workflows/python-suite.yml").read_text()
+    assert "scripts/run_postgres_suite.py" in source
     assert "continue-on-error" not in source
 
 

@@ -25,8 +25,7 @@ def test_pr_browser_jobs_install_chromium_without_system_packages():
                      if "playwright install" in line]
     assert {name for name, _ in installs} >= {
         "browser-login-qa.yml", "data-lifecycle.yml", "e2e-pr.yml", "e2e.yml",
-        "hunt-aisvs-regressions.yml", "maintenance-regressions.yml", "python-suite.yml",
-        "v2-contracts.yml",
+        "python-suite.yml", "v2-contracts.yml",
     }
     for name, command in installs:
         assert "--with-deps" not in command, (name, command)
