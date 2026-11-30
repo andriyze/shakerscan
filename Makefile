@@ -4,7 +4,30 @@ UV ?= uv
 UVX ?= uvx
 
 .PHONY: e2e e2e-model-intake e2e-model-intake-fixture e2e-ai-gate e2e-dast e2e-hunt e2e-hunt-ssh e2e-platform e2e-scan-parity e2e-wire e2e-api-overlay test \
-	release-gates dependency-lock dependency-audit installer-smoke installer-upgrade-smoke installed-stack-smoke upgrade-smoke fleet-acceptance
+	regen check release-gates dependency-lock dependency-audit installer-smoke installer-upgrade-smoke installed-stack-smoke upgrade-smoke fleet-acceptance
+
+## Regenerate all derived contracts, inventories, and the installer manifest in one command.
+regen:
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_capability_inventory.py
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_scan_contract.py
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_hunt_contract.py
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_public_api_contract.py
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_install_manifest.py
+
+## Run all static contract, hygiene, module-size, documentation, and TypeScript gates locally.
+check:
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_capability_inventory.py --check
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_scan_contract.py --check
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_hunt_contract.py --check
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_public_api_contract.py --check
+	PYTHONPATH=api:scanner:. $(PY) scripts/generate_install_manifest.py --check
+	PYTHONPATH=api:scanner:. $(PY) scripts/check_public_repo_hygiene.py
+	PYTHONPATH=api:scanner:. $(PY) scripts/check_module_size.py
+	PYTHONPATH=api:scanner:. $(PY) scripts/check_documentation_policy.py
+	PYTHONPATH=api:scanner:. $(PY) scripts/check_surface_dispositions.py
+	PYTHONPATH=api:scanner:. $(PY) scripts/check_scan_target_transport.py
+	cd posture && npx tsc --noEmit
+	cd ui && npx tsc --noEmit
 
 ## Regenerate the cross-platform Python 3.12 runtime lock consumed by scanner/Dockerfile.
 dependency-lock:

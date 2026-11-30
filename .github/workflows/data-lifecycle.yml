@@ -105,11 +105,7 @@ jobs:
       - name: Verify publication and API contracts
         run: |
           python scripts/check_public_repo_hygiene.py
-          python scripts/generate_capability_inventory.py --check
           python scripts/generate_public_api_contract.py --check
-          python scripts/check_documentation_policy.py
-          python scripts/check_module_size.py
-          python scripts/check_surface_dispositions.py
       - name: Create the disposable evidence integrity database
         run: |
           # The evidence JSONB round-trip test resets its own database, separate from lifecycle's.
