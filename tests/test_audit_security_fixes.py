@@ -77,3 +77,197 @@ def test_client_save_profile_replaces_symlink_without_following(tmp_path) -> Non
     assert not token_path.is_symlink()
     assert token_path.read_text(encoding="utf-8").strip() == "secret-token-value"
     assert (os.stat(token_path).st_mode & 0o777) == 0o600
+
+
+def test_graph_projection_exposes_safe_structural_attributes_only() -> None:
+    from api.hunt.graph_projection import project_graph_node
+
+    ep = project_graph_node({
+        "node_type": "endpoint",
+        "attributes": {
+            "method": "post",
+            "path": "/api/v2/orders/{id}",
+            "status_code": 200,
+            "auth_required": True,
+            "param_names": ["order_id", "bad param; drop"],
+            "raw_body": "secret-token",
+        },
+    })
+    assert ep["attributes"] == {
+        "method": "POST",
+        "path": "/api/v2/orders/{id}",
+        "status_code": 200,
+        "auth_required": True,
+        "param_names": ["order_id"],
+    }
+    assert ep["attributes_omitted"] is True
+
+
+def test_mcp_compacts_non_http_capability_bookkeeping_and_describes_request_verify() -> None:
+    import scripts.shakerscan_mcp as mcp
+
+    assert "request.verify" in mcp.DESCRIBED_CAPABILITIES
+    raw = {
+        "capability": "request.verify",
+        "result": {
+            "receipt": {"receipt_id": "rcpt-1", "heavy": "blob"},
+            "job_id": "job-1",
+            "budget_reservation_id": "res-1",
+            "used_after_reconciliation": {"http_requests": 2},
+            "status": "completed",
+        },
+        "action_result": {
+            "observations": [{"kind": "verification", "verified": True}],
+            "redacted_execution": {"noise": True},
+            "parser_version": "1",
+        },
+        "lifecycle": {"state": "completed", "phases": ["queued", "running", "completed"]},
+    }
+    compacted = mcp._compact_capability_answer(raw, idempotency_key="k1")
+    assert compacted["result"]["receipt_id"] == "rcpt-1"
+    assert "receipt" not in compacted["result"]
+    assert "budget_reservation_id" not in compacted["result"]
+    assert "redacted_execution" not in compacted["action_result"]
+    assert "phases" not in compacted["lifecycle"]
+    assert compacted["action_result"]["observations"] == [{"kind": "verification", "verified": True}]
+
+
+def test_auto_discovery_skips_targeted_seed_finding_hunts() -> None:
+    import asyncio
+    from api.hunt.auto_discovery import DiscoveryRunner
+
+    executed: list[str] = []
+
+    async def load_run(_hunt_id: str):
+        return {
+            "id": "hunt-1",
+            "status": "active",
+            "target_kind": "web",
+            "seed_finding_ids": ["finding-1"],
+            "policy_json": {"active_testing": True, "approval_receipt_id": "appr-1", "allowed_capabilities": ["web.crawl"]},
+        }
+
+    async def execute(*args):
+        executed.append(str(args))
+        return {}
+
+    runner = DiscoveryRunner("hunt-1", load_run=load_run, execute=execute)
+    state = asyncio.run(runner.run())
+    assert executed == []
+    assert any("targeted hunt" in note for note in state.get("notes") or [])
+
+
+def test_scan_orchestrator_runs_independent_sibling_actions_concurrently() -> None:
+    import asyncio
+    import hashlib
+    import uuid
+    from api.runtime.observation_manifests import ObservationManifest
+    from api.scan.action_plan import ScanAction, ScanActionPlan
+    from api.scan.capability_result import (
+        CapabilityReceiptReference,
+        CapabilityResultReference,
+        CapabilityResultStatus,
+    )
+    from api.scan.execution_backend import ActionLease
+    from api.scan.orchestrator import ScanOrchestrator
+
+    scan_id = "30000000-0000-4000-8000-000000000002"
+
+    def mk_action(aid: str, ordinal: int, deps: tuple[str, ...] = ()) -> ScanAction:
+        return ScanAction(
+            action_id=aid,
+            stage="deterministic_baseline",
+            ordinal=ordinal,
+            capability_name="http.request",
+            capability_args={"method": "GET"},
+            target_binding_digest="a" * 64,
+            input_binding_digest=hashlib.sha256(aid.encode()).hexdigest(),
+            requested_budget={"http_requests": 1, "tool_wall_seconds": 2},
+            placement={"eligible_backends": ["local"], "adapter_name": "httpx", "adapter_version": "1"},
+            dependencies=deps,
+            required=True,
+            supporting=False,
+            output_schema="http-observation/v1",
+        )
+
+    plan = ScanActionPlan(
+        scan_id=scan_id,
+        execution_plan_digest="b" * 64,
+        target_binding_digest="a" * 64,
+        actions=(mk_action("a1", 0), mk_action("a2", 1), mk_action("a3", 2, ("a1", "a2"))),
+    )
+
+    async def scenario():
+        started: set[str] = set()
+        both_started = asyncio.Event()
+
+        class Backend:
+            async def load_result(self, action_id: str):
+                return None
+
+            async def cancellation_requested(self) -> bool:
+                return False
+
+            async def acquire_action(self, action: ScanAction) -> ActionLease:
+                return ActionLease(
+                    lease_id=str(uuid.uuid4()),
+                    lease_token=hashlib.sha256(action.action_id.encode()).hexdigest(),
+                    scan_id=scan_id,
+                    plan_digest=str(plan.plan_digest),
+                    execution_plan_digest=plan.execution_plan_digest,
+                    target_binding_digest=plan.target_binding_digest,
+                    action=action,
+                    backend="local",
+                    worker_id="w1",
+                    lease_seconds=60,
+                    attempt=1,
+                )
+
+            async def heartbeat(self, lease: ActionLease):
+                return None
+
+            async def settle(self, lease: ActionLease, result: CapabilityResultReference):
+                return result
+
+        class Executor:
+            async def execute(self, action: ScanAction, lease: ActionLease, heartbeat):
+                if action.action_id in {"a1", "a2"}:
+                    started.add(action.action_id)
+                    if len(started) == 2:
+                        both_started.set()
+                    await asyncio.wait_for(both_started.wait(), timeout=2.0)
+                manifest = ObservationManifest(
+                    manifest_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"manifest:{action.action_id}")),
+                    owner_id=scan_id,
+                    action_id=action.action_id,
+                    capability_name=action.capability_name,
+                    output_schema=action.output_schema,
+                    observation_count=0,
+                    content_sha256=hashlib.sha256(b"").hexdigest(),
+                    size_bytes=0,
+                    object_key=f"scans/{scan_id}/{action.action_id}.jsonl",
+                ).reference()
+                return CapabilityResultReference(
+                    action_id=action.action_id,
+                    action_digest=action.action_digest,
+                    capability_name=action.capability_name,
+                    adapter_name="httpx",
+                    adapter_version="1",
+                    output_schema=action.output_schema,
+                    status=CapabilityResultStatus.SUCCESS,
+                    partial=False,
+                    timed_out=False,
+                    reason_code=None,
+                    receipt_ref=CapabilityReceiptReference(receipt_id=str(uuid.uuid4()), receipt_hash="c" * 64),
+                    observation_manifest_ref=manifest,
+                    budget_reserved=action.requested_budget,
+                    budget_consumed={},
+                )
+
+        res = await ScanOrchestrator(backend=Backend(), executor=Executor(), max_concurrency=4).run(plan)
+        assert list(res.action_ids) == ["a1", "a2", "a3"]
+        assert all(v == "success" for v in res.status_matrix.values())
+
+    asyncio.run(scenario())
+
+

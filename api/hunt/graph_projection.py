@@ -21,7 +21,52 @@ _FIELDS = {
     "authorization_candidate_link": {"hunt_id", "proposal_id", "action_id", "candidate_id", "candidate_fingerprint"},
     "authorization_decision": {"hunt_id", "proposal_id"},
 }
-_ENUMS = {"baseline_kind": {"collection", "own_object"}, "expected_access": {"unknown", "denied", "allowed"}}
+_ENUMS = {
+    "baseline_kind": {"collection", "own_object"},
+    "expected_access": {"unknown", "denied", "allowed"},
+    "method": {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"},
+    "scheme": {"http", "https", "ssh", "tcp", "udp"},
+    "transport": {"tcp", "udp"},
+    "principal_slot": {"primary", "secondary", "service", "anonymous"},
+}
+_STRUCTURAL_FIELDS = {
+    "endpoint": {"method", "path", "status_code", "content_type", "auth_required", "param_names"},
+    "route": {"method", "path", "status_code", "content_type", "auth_required", "param_names"},
+    "service": {"scheme", "port", "transport", "service_name", "product", "version"},
+    "technology": {"product", "version", "category", "role"},
+    "component": {"product", "version", "category", "role"},
+    "principal": {"principal_slot", "role", "auth_kind"},
+    "object_type": {"name", "id_param"},
+}
+_SAFE_IDENT_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,128}$")
+_SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~/{}:-]{0,256}$")
+
+
+def _safe_structural_value(key: str, value: Any) -> Any:
+    if key in _ENUMS:
+        if isinstance(value, str):
+            norm = value.upper() if key == "method" else value.lower()
+            if norm in _ENUMS[key]:
+                return norm
+        return None
+    if key == "status_code":
+        return value if type(value) is int and 100 <= value <= 599 else None
+    if key == "port":
+        return value if type(value) is int and 1 <= value <= 65535 else None
+    if key == "auth_required":
+        return value if isinstance(value, bool) else None
+    if key == "path":
+        if isinstance(value, str) and _SAFE_PATH_RE.fullmatch(value):
+            return value
+        return None
+    if key == "param_names":
+        if isinstance(value, list):
+            cleaned = [item for item in value[:30] if isinstance(item, str) and _SAFE_IDENT_RE.fullmatch(item)]
+            return cleaned if cleaned else None
+        return None
+    if isinstance(value, str) and _SAFE_IDENT_RE.fullmatch(value.strip()):
+        return value.strip()
+    return None
 
 
 def project_graph_node(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -33,8 +78,9 @@ def project_graph_node(row: Mapping[str, Any]) -> dict[str, Any]:
         except (TypeError, ValueError):
             raw = {}
     attributes = raw if isinstance(raw, Mapping) else {}
+    node_type = str(row.get("node_type") or "")
     safe: dict[str, Any] = {}
-    for key in _FIELDS.get(str(row.get("node_type")), set()):
+    for key in _FIELDS.get(node_type, set()):
         value = attributes.get(key)
         if key == "attempt":
             if type(value) is int and 1 <= value <= 20:
@@ -50,6 +96,11 @@ def project_graph_node(row: Mapping[str, Any]) -> dict[str, Any]:
                 safe[key] = str(uuid.UUID(str(value)))
             except ValueError:
                 pass
+    for key in _STRUCTURAL_FIELDS.get(node_type, set()):
+        if key in attributes:
+            cleaned = _safe_structural_value(key, attributes[key])
+            if cleaned is not None:
+                safe[key] = cleaned
     result["attributes"] = safe
     result["attributes_omitted"] = set(attributes) != set(safe)
     result["attributes_are_references_only"] = True

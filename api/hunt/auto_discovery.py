@@ -529,13 +529,17 @@ class DiscoveryRunner:
         if not testing_authority(run):
             _note(self.state, "engine discovery runs only in a Hunt with active testing authority")
             return self.state
+        policy = _json(run.get("policy_json"), {})
+        seed_findings = run.get("seed_finding_ids") or policy.get("seed_finding_ids") or ()
+        if policy.get("skip_auto_discovery") is True or bool(seed_findings):
+            _note(self.state, "automatic discovery skipped for targeted hunt")
+            return self.state
         steps, skipped = plan_steps(run)
         for reason in skipped:
             _note(self.state, reason)
         self.state["running"] = True
         for step in steps:
             self.state[step.name] = "queued"
-        policy = _json(run.get("policy_json"), {})
         probes = "http.request" in set(policy.get("allowed_capabilities") or ())
         if probes:
             self.state["probes"] = "queued"
