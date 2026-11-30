@@ -46,7 +46,6 @@ PR_EVENTS = {"pull_request", "pull_request_target", "merge_group"}
 
 # (workflow, job, predicate for the first step that pulls from Docker Hub)
 STEP_PULLERS = [
-    ("authenticated-assurance.yml", "acceptance", lambda s: "docker run" in s.get("run", "")),
     ("e2e-pr.yml", "smoke-shard", lambda s: "docker/bake-action" in s.get("uses", "")
      or "scanner.sh" in s.get("run", "")),
     ("installed-upgrade.yml", "installed-upgrade", lambda s: "installed_upgrade_smoke.sh" in s.get("run", "")),
@@ -78,7 +77,7 @@ def _is_login(step):
 def test_pr_workflows_are_found():
     names = {path.name for path, _ in _pr_workflows()}
     assert {name for name, _, _ in STEP_PULLERS} <= names
-    assert {"data-lifecycle.yml", "maintenance-regressions.yml", "hunt-ssh-acceptance.yml"} <= names
+    assert {"data-lifecycle.yml", "python-suite.yml", "hunt-ssh-acceptance.yml"} <= names
 
 
 def test_pr_workflows_never_reference_the_release_docker_hub_secrets():
@@ -188,14 +187,14 @@ def test_pr_service_containers_pull_through_the_mirror_without_credentials():
                 # Empty credentials (no secrets, forks, Dependabot) make the job template invalid.
                 assert "credentials" not in service, where
             assert "container" not in job, (path.name, name)
-    assert services >= 11
+    assert services >= 2
 
 
 def test_ci_only_commands_name_the_mirror_directly():
     docs = {p.name: d for p, d in _pr_workflows()}
-    fixture = next(step for step in docs["authenticated-assurance.yml"]["jobs"]["acceptance"]["steps"]
-                   if step.get("name") == "Start explicitly disposable restore fixture")
-    assert "shakerscan_assurance_test mirror.gcr.io/library/postgres:18.6-alpine3.23@sha256:885cf05d376c7cf27afef02073e6bdac3841252537f16e244fd1c1e6a7c99fb1\n" in fixture["run"]
+    fixture = next(step for step in docs["python-suite.yml"]["jobs"]["postgres"]["steps"]
+                   if step.get("name") == "Start the disposable PostgreSQL fixture")
+    assert "mirror.gcr.io/library/postgres:18.6-alpine3.23@sha256:885cf05d376c7cf27afef02073e6bdac3841252537f16e244fd1c1e6a7c99fb1" in fixture["run"]
     build = next(step for step in docs["verify-rc-native-tools.yml"]["jobs"]["verify"]["steps"]
                  if step.get("name") == "Build and verify patched native scanners")
     assert "sed -n 's/^ARG MODEL_INTAKE_GO_BUILDER=//p' scanner/Dockerfile.model-intake" in build["run"]

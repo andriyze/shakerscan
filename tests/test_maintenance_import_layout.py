@@ -11,9 +11,13 @@ import yaml
 def test_maintenance_pythonpath_resolves_both_source_package_roots(tmp_path):
     root = Path(__file__).resolve().parents[1]
     workflow = yaml.safe_load(
-        (root / ".github/workflows/maintenance-regressions.yml").read_text()
+        (root / ".github/workflows/python-suite.yml").read_text()
     )
-    configured = workflow["jobs"]["metadata"]["env"].get("PYTHONPATH", "")
+    step = next(
+        s for s in workflow["jobs"]["static-gates"]["steps"]
+        if isinstance(s.get("env"), dict) and "PYTHONPATH" in s["env"]
+    )
+    configured = step["env"]["PYTHONPATH"]
     # An isolated checkout layout prevents an installed package or earlier test
     # from masking the missing path that broke maintenance test collection.
     for relative in ("api/schedules/__init__.py", "api/retest_contract.py",

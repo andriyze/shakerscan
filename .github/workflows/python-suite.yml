@@ -163,6 +163,19 @@ jobs:
           python scripts/check_documentation_policy.py
           python scripts/check_surface_dispositions.py
           python scripts/check_scan_target_transport.py
+      - name: Verify AI boundary alpha CLI smoke contract
+        if: steps.changes.outputs.python_mode == 'full'
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/api:${{ github.workspace }}/scanner
+        run: |
+          mkdir -p artifacts
+          python scripts/ai_boundary_alpha.py validate examples/ai-boundary/customer-read-contract.json
+          python scripts/ai_boundary_alpha.py demo --mode secure --output artifacts/boundary-secure.json
+          set +e
+          python scripts/ai_boundary_alpha.py demo --mode vulnerable --nested --output artifacts/boundary-vulnerable.json
+          status=$?
+          set -e
+          test "$status" = "1"
       # A name used but never imported raises only when its line runs, so tests miss the ones on
       # paths they do not reach. pyflakes is a gate tool, not a runtime dependency: its own lock.
       - name: Reject undefined names
