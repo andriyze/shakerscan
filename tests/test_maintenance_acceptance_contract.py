@@ -103,7 +103,6 @@ def test_pr_ci_summary_rejects_missing_selected_evidence(selected_area, tmp_path
 
 
 @pytest.mark.parametrize('workflow,job,flag,suite', [
-    ('maintenance-regressions', 'collection-upload-postgres', 'COLLECTION_POSTGRES_REQUIRED', 'test_collection_atomic_retry_postgres.py'),
     ('data-lifecycle', 'acceptance', 'LIFECYCLE_POSTGRES_REQUIRED', 'test_data_lifecycle_postgres.py'),
 ])
 def test_database_acceptance_is_required_not_silently_skipped(workflow, job, flag, suite):
@@ -114,3 +113,14 @@ def test_database_acceptance_is_required_not_silently_skipped(workflow, job, fla
     assert 'testcase' in run and "'skipped'" in run
     assert '--junitxml=' in run
     assert job['services']['postgres']['env']['POSTGRES_DB'].startswith('shakerscan_')
+
+
+def test_collection_postgres_acceptance_is_required_in_python_suite():
+    from scripts.run_postgres_suite import POSTGRES_DATABASES, discover, required_flags
+
+    discovered = {p.relative_to(ROOT).as_posix() for p in discover(ROOT)}
+    assert 'tests/test_collection_atomic_retry_postgres.py' in discovered
+    assert 'COLLECTION_POSTGRES_REQUIRED' in required_flags(ROOT)
+    assert 'COLLECTION_TEST_DATABASE_URL' in POSTGRES_DATABASES
+    suite = (ROOT / '.github/workflows/python-suite.yml').read_text()
+    assert 'scripts/run_postgres_suite.py' in suite
