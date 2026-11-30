@@ -247,6 +247,17 @@ async def update_ai_settings(request: AISettingsUpdate):
         else:
             updates[field] = normalized
 
+    if "ai_url" in updates and "ai_api_key" not in updates:
+        try:
+            from egress_guard import origin_tuple
+        except ImportError:
+            from api.egress_guard import origin_tuple
+        existing_url = (_load_effective_ai_settings().get("ai_url") or "").strip()
+        if existing_url and origin_tuple(existing_url) != origin_tuple(updates["ai_url"]):
+            # Never carry a saved provider key across an origin change; the new host
+            # must receive an explicitly supplied key so it cannot exfiltrate the old one.
+            deletes.append("ai_api_key")
+
     # Always remove legacy per-verify provider keys from runtime settings.
     deletes.extend([
         "ai_verify_url",

@@ -17,6 +17,7 @@ import {
 } from '@/lib/api'
 import { gradeTextColor } from '@/components/ui'
 import { SEVERITY_BADGE_STYLES, type SeverityLevel } from '@/lib/constants'
+import { safeHttpUrl } from '@/lib/safeUrl'
 import { AlertTriangle, CheckCircle2, Download } from 'lucide-react'
 import { normalizeSkipReasons } from '@/lib/deferredWorkContracts'
 import { authorizationStopNotice } from '@/lib/authorizationStop'
@@ -1279,7 +1280,7 @@ export default function ReportView({ scan, shareControls, isAuthenticated, remed
                         <tr key={`${service.transport}-${service.port}`}>
                           <td className="py-2 pr-3 font-mono text-gray-200">{service.port}/{service.transport}</td>
                           <td className="py-2 pr-3 text-white">
-                            {service.web_origin ? <a href={service.web_origin} target="_blank" rel="noreferrer" className="text-blue-300 hover:text-blue-200">{service.service_name || 'unknown'}</a> : service.service_name || 'unknown'}
+                            {safeHttpUrl(service.web_origin) ? <a href={safeHttpUrl(service.web_origin)!} target="_blank" rel="noopener noreferrer" className="text-blue-300 hover:text-blue-200">{service.service_name || 'unknown'}</a> : service.service_name || 'unknown'}
                           </td>
                           <td className="py-2 pr-3 text-gray-400">{[service.product, service.version].filter(Boolean).join(' ') || '—'}</td>
                           <td className="py-2 text-gray-300">{String(service.policy_disposition || 'unreviewed').replace(/_/g, ' ')}</td>

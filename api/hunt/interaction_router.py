@@ -309,6 +309,9 @@ class HuntQueryRequest(BaseModel):
         # call metadata (filter: path_contains, method, status_code, status_class, capability,
         # plane, principal_slot, by).
         "traffic",
+        # Redacted response headers and bounded body excerpt for one archived transaction
+        # (filter: transaction_id).
+        "traffic_body",
         # The application graph's auth boundaries by the state of the authorization coverage on
         # their route across this target's Hunts, untested first (filter: coverage, path_contains).
         "coverage_gaps",

@@ -446,7 +446,7 @@ async def validate_target_connectivity(target: str, timeout: int = 15) -> dict[s
         if not dns_ok:
             # Fallback to socket resolution
             try:
-                result = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC)
+                result = await asyncio.get_running_loop().getaddrinfo(hostname, None, family=socket.AF_UNSPEC)
                 ip_addresses = list(set([r[4][0] for r in result]))
                 dns_ok = len(ip_addresses) > 0
                 details["ip_addresses"] = ip_addresses

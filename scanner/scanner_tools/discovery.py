@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import sys
+import time
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any
@@ -489,7 +490,9 @@ def build_response_signature(
     )
 
 
-_BASELINE_SIGNATURE_CACHE: dict[str, ResponseSignature] = {}
+_BASELINE_SIGNATURE_CACHE_MAX = 512
+_BASELINE_SIGNATURE_CACHE_TTL_SECONDS = 300.0
+_BASELINE_SIGNATURE_CACHE: dict[str, tuple[float, ResponseSignature]] = {}
 
 
 async def get_baseline_signature(
@@ -498,9 +501,13 @@ async def get_baseline_signature(
     timeout: float = 5.0
 ) -> ResponseSignature | None:
     cache_key = base_url.rstrip("/")
-    cached = _BASELINE_SIGNATURE_CACHE.get(cache_key)
-    if cached:
-        return cached
+    now = time.monotonic()
+    cached_entry = _BASELINE_SIGNATURE_CACHE.get(cache_key)
+    if cached_entry is not None:
+        cached_at, cached_sig = cached_entry
+        if now - cached_at < _BASELINE_SIGNATURE_CACHE_TTL_SECONDS:
+            return cached_sig
+        _BASELINE_SIGNATURE_CACHE.pop(cache_key, None)
 
     baseline_path = f"/__probe_{secrets.token_hex(4)}"
     baseline_url = urllib.parse.urljoin(base_url, baseline_path)
@@ -517,7 +524,10 @@ async def get_baseline_signature(
         redirect_status=redirect_status,
         redirect_location=redirect_location,
     )
-    _BASELINE_SIGNATURE_CACHE[cache_key] = signature
+    if len(_BASELINE_SIGNATURE_CACHE) >= _BASELINE_SIGNATURE_CACHE_MAX:
+        # Evict oldest entry (insertion-ordered dict)
+        _BASELINE_SIGNATURE_CACHE.pop(next(iter(_BASELINE_SIGNATURE_CACHE)), None)
+    _BASELINE_SIGNATURE_CACHE[cache_key] = (time.monotonic(), signature)
     return signature
 
 

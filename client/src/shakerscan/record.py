@@ -100,9 +100,12 @@ class ApiClient:
     """JSON over the client's connection; a token goes only to https or a loopback address, and
     never follows a redirect."""
 
+    MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
     def __init__(self, base_url: str, token: str | None, *, timeout: float = 60.0, opener: Any = None) -> None:
         parts = urllib.parse.urlsplit(base_url)
-        loopback = (parts.hostname or "") in {"localhost", "127.0.0.1", "::1"}
+        host = (parts.hostname or "").lower().rstrip(".")
+        loopback = host in {"localhost", "127.0.0.1", "::1"}
         if token and parts.scheme != "https" and not loopback:
             raise RecordError("refusing to send the API token over plain http; connect over https")
         self.base_url = base_url.rstrip("/")
@@ -122,7 +125,9 @@ class ApiClient:
         })
         try:
             with self.opener.open(request, timeout=self.timeout) as response:
-                body = response.read()
+                body = response.read(self.MAX_RESPONSE_BYTES + 1)
+                if len(body) > self.MAX_RESPONSE_BYTES:
+                    raise UploadError(f"{method} {path}: response exceeded {self.MAX_RESPONSE_BYTES} bytes")
         except urllib.error.HTTPError as exc:
             raw = exc.read(64 * 1024)
             retry_after = _retry_after(exc.headers.get("Retry-After") if exc.headers else None)

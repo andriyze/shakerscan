@@ -998,7 +998,9 @@ HUNT_TOOL_BY_NAME = {tool.name: tool for tool in HUNT_TOOLS}
 # The verifiers whose compact contract keeps each field's description: what leaving a field out
 # means decides what they test (2026-11: "method: one of POST|PUT|PATCH" alone read as "a body
 # only", and agents never tested a URL parameter with sqli.verify).
-DESCRIBED_CAPABILITIES = frozenset({"sqli.verify", "xss.verify", "candidate.verify", "authz.verify"})
+DESCRIBED_CAPABILITIES = frozenset({
+    "sqli.verify", "xss.verify", "candidate.verify", "authz.verify", "request.verify",
+})
 FIELD_DESCRIPTION_CHARS = 200
 
 
@@ -1509,6 +1511,8 @@ def _compact_capability_answer(result: Any, *, idempotency_key: str) -> Any:
             reduced["result.receipt.observations"] = "the same list as action_result.observations"
     if compact.get("capability") == "http.request":
         _compact_http_request(compact, reduced)
+    else:
+        _strip_capability_bookkeeping(compact, reduced, keep_action_id=True)
     if _size(compact) > MCP_ANSWER_BYTES:
         _shorten_strings(compact, (), reduced)
     if _size(compact) > MCP_ANSWER_BYTES and isinstance(action.get("observations"), list):
@@ -1560,13 +1564,14 @@ HTTP_ACTION_LEFT_OUT = ("redacted_execution", "parser_version", "placement", "sc
                         "action_id", "capability", "execution_started", "target_kind")
 
 
-def _compact_http_request(compact: dict[str, Any], reduced: dict[str, str]) -> None:
-    """Cut an http.request answer down to what the target said, in place, and say what went."""
+def _strip_capability_bookkeeping(
+    compact: dict[str, Any],
+    reduced: dict[str, str],
+    *,
+    keep_action_id: bool = False,
+) -> list[str]:
+    """Strip server-accounting metadata from any compacted capability answer, keeping receipt_id."""
     action = compact.get("action_result") if isinstance(compact.get("action_result"), dict) else {}
-    observations = action.get("observations")
-    if not isinstance(observations, list) or not any(
-            isinstance(item, dict) and item.get("kind") == "http_observation" for item in observations):
-        return
     raw = compact.get("result") if isinstance(compact.get("result"), dict) else {}
     left: list[str] = []
     for key in HTTP_RESULT_LEFT_OUT:
@@ -1576,6 +1581,8 @@ def _compact_http_request(compact: dict[str, Any], reduced: dict[str, str]) -> N
                 raw.setdefault("receipt_id", receipt["receipt_id"])
             left.append(f"result.{key}")
     for key in HTTP_ACTION_LEFT_OUT:
+        if keep_action_id and key == "action_id":
+            continue
         if key in action:
             action.pop(key)
             left.append(f"action_result.{key}")
@@ -1583,6 +1590,32 @@ def _compact_http_request(compact: dict[str, Any], reduced: dict[str, str]) -> N
     if isinstance(lifecycle, dict) and "phases" in lifecycle:
         lifecycle.pop("phases")
         left.append("lifecycle.phases")
+    open_cov = compact.get("open_coverage")
+    if isinstance(open_cov, dict) and any(
+        k in open_cov for k in ("next", "next_calls", "sweep", "sweep_checks", "list")
+    ):
+        pending = open_cov.get("discovery_pending")
+        compact["open_coverage"] = {
+            "pairs_open": int(open_cov.get("pairs_open") or 0),
+            "endpoints_open": int(open_cov.get("endpoints_open") or 0),
+            "endpoints_known": int(open_cov.get("endpoints_known") or 0),
+            "discovery_pending_count": len(pending) if isinstance(pending, list) else 0,
+        }
+        left.append("open_coverage.next/next_calls")
+    if left:
+        reduced["bookkeeping"] = "left out " + ", ".join(left)
+    return left
+
+
+def _compact_http_request(compact: dict[str, Any], reduced: dict[str, str]) -> None:
+    """Cut an http.request answer down to what the target said, in place, and say what went."""
+    action = compact.get("action_result") if isinstance(compact.get("action_result"), dict) else {}
+    observations = action.get("observations")
+    if not isinstance(observations, list) or not any(
+            isinstance(item, dict) and item.get("kind") == "http_observation" for item in observations):
+        return
+    left = _strip_capability_bookkeeping(compact, reduced)
+    reduced.pop("bookkeeping", None)
     for index, item in enumerate(observations):
         if not isinstance(item, dict) or item.get("kind") != "http_observation":
             continue

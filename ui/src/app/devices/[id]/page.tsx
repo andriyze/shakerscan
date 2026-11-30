@@ -17,6 +17,7 @@ import { isNotFoundError } from '@/lib/fetchLayer.mjs'
 import { authorizedByPhrase } from '@/lib/assetAuthorization.mjs'
 import { devicePortCoverage, deviceReachabilityServiceSummary, deviceScorePresentation, deviceServiceDetails, deviceTargetScorePresentation } from '@/lib/deviceScanPresentation.mjs'
 import { networkScanTcpHints } from '@/lib/networkScanHints.mjs'
+import { safeHttpUrl } from '@/lib/safeUrl'
 import { usePoll } from '@/lib/usePoll'
 
 const DEVICE_LIVE_REFRESH_MS = 10_000
@@ -576,7 +577,7 @@ function DeviceDetailContent() {
                 {details.extraInfo && <span className="block text-xs text-gray-500">{details.extraInfo}</span>}
                 {details.cpe && <span className="block font-mono text-xs text-gray-600">{details.cpe}</span>}
               </>
-            })()}</td><td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-xs ${policyBadgeClass[service.policy_disposition || ''] || 'bg-gray-700 text-gray-300'}`}>{service.policy_disposition || 'unreviewed'}</span></td><td className="px-4 py-3">{service.web_origin ? <a href={service.web_origin} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-blue-300 hover:text-blue-200"><Globe className="h-3.5 w-3.5" /> {service.web_origin}</a> : <span className="text-gray-600">—</span>}</td><td className="px-4 py-3 text-xs text-gray-500">{formatDate(service.last_seen_at)}</td></tr>
+            })()}</td><td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-xs ${policyBadgeClass[service.policy_disposition || ''] || 'bg-gray-700 text-gray-300'}`}>{service.policy_disposition || 'unreviewed'}</span></td><td className="px-4 py-3">{safeHttpUrl(service.web_origin) ? <a href={safeHttpUrl(service.web_origin)!} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-300 hover:text-blue-200"><Globe className="h-3.5 w-3.5" /> {service.web_origin}</a> : <span className="text-gray-600">—</span>}</td><td className="px-4 py-3 text-xs text-gray-500">{formatDate(service.last_seen_at)}</td></tr>
           ))}</tbody></table></div></div>
         )}
       </section>

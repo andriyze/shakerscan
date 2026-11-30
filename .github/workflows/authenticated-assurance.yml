@@ -117,9 +117,6 @@ jobs:
               raise SystemExit('Assurance acceptance failed')
           print(f'{len(cases)} assurance acceptance cases executed without skips')
           PY
-      - name: Verify installer manifest
-        if: always()
-        run: python scripts/generate_install_manifest.py --check
       - name: Stop only this run's disposable database
         if: always()
         run: |

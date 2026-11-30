@@ -683,6 +683,20 @@ async def execute_bound_http_request(
         args.get("form_body")
         if isinstance(args.get("form_body"), dict) else None
     )
+    raw_body = (
+        args.get("raw_body")
+        if isinstance(args.get("raw_body"), str) else None
+    )
+    if sum(1 for item in (json_body, form_body, raw_body) if item is not None) > 1:
+        return {"ok": False, "error": "invalid_input: json_body, form_body, and raw_body are mutually exclusive"}
+    if raw_body is not None and len(raw_body.encode("utf-8")) > 65_536:
+        return {"ok": False, "error": "invalid_input: raw_body exceeds 65536 bytes"}
+    if raw_body is not None:
+        raw_ct = str(args.get("content_type") or "").strip()
+        if raw_ct and not any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_ct) and "content-type" not in {
+            str(name).strip().lower() for name in headers
+        }:
+            headers["Content-Type"] = raw_ct[:200]
     url = urllib.parse.urljoin(request_origin + "/", path.lstrip("/"))
     if _origin_key(url) != _origin_key(request_origin):
         # urljoin resolves a path whose first segment names a scheme ("/http://...") to another
@@ -725,7 +739,8 @@ async def execute_bound_http_request(
         "as_principal": str(principal_slot or "anonymous")[:80],
         "body_kind": (
             "json" if json_body is not None
-            else "form" if form_body is not None else None
+            else "form" if form_body is not None
+            else "raw" if raw_body is not None else None
         ),
         # Values remain hidden.  Reporting the decision prevents a planner from treating a
         # silently filtered experiment as one that reached the target as proposed.
@@ -768,6 +783,7 @@ async def execute_bound_http_request(
             current_query = query
             current_json_body = json_body
             current_form_body = form_body
+            current_raw_body = raw_body
             while True:
                 final_url = current_url
                 # The Hunt's aggregate rate at this origin (runtime/origin_pace; no-op outside Hunts).
@@ -806,6 +822,10 @@ async def execute_bound_http_request(
                         data=(
                             current_form_body
                             if current_form_body is not None else None
+                        ),
+                        content=(
+                            current_raw_body.encode("utf-8")
+                            if current_raw_body is not None else None
                         ),
                     )
                     request.extensions["sni_hostname"] = sni_hostname
@@ -954,6 +974,7 @@ async def execute_bound_http_request(
                 current_query = None
                 current_json_body = None
                 current_form_body = None
+                current_raw_body = None
                 current_url = next_url
                 hops_followed += 1
     except (httpx.InvalidURL, httpx.HTTPError, UnicodeError, ValueError) as exc:
