@@ -33,12 +33,10 @@ COPY . .
 # Build-time app version (exposed to client)
 ARG NEXT_PUBLIC_APP_VERSION=dev
 ARG NEXT_PUBLIC_EXPECTED_API_BUILD_FINGERPRINT=unknown
-ARG UI_SOURCE_REVISION=unknown
 ENV NEXT_PUBLIC_APP_VERSION=$NEXT_PUBLIC_APP_VERSION
 ENV NEXT_PUBLIC_EXPECTED_API_BUILD_FINGERPRINT=$NEXT_PUBLIC_EXPECTED_API_BUILD_FINGERPRINT
 RUN printf '%s\n' "$NEXT_PUBLIC_APP_VERSION" > /app/UI_BUILD_VERSION
 RUN printf '%s\n' "$NEXT_PUBLIC_EXPECTED_API_BUILD_FINGERPRINT" > /app/UI_EXPECTED_API_BUILD_FINGERPRINT
-RUN printf '%s\n' "$UI_SOURCE_REVISION" > /app/UI_SOURCE_REVISION
 
 # Build
 RUN npm run build
@@ -75,11 +73,16 @@ COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/UI_BUILD_VERSION ./UI_BUILD_VERSION
 COPY --from=builder /app/UI_EXPECTED_API_BUILD_FINGERPRINT ./UI_EXPECTED_API_BUILD_FINGERPRINT
-COPY --from=builder /app/UI_SOURCE_REVISION ./UI_SOURCE_REVISION
 
 # Serve as the image's unprivileged `node` user. The application files stay root-owned and
 # read-only to the server; only Next.js's runtime cache directory is writable.
 RUN mkdir -p .next/cache && chown -R node:node .next/cache
+
+# The commit this image was built from, as the LAST layer. Declared here and not in the builder:
+# an ARG in scope is part of every later RUN's cache key, so a new commit used to rebuild
+# `npm run build` (a new Next.js build id) even when no UI input changed.
+ARG UI_SOURCE_REVISION=unknown
+RUN printf '%s\n' "$UI_SOURCE_REVISION" > ./UI_SOURCE_REVISION
 USER node
 
 EXPOSE 3000

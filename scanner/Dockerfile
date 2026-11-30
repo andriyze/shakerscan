@@ -400,9 +400,15 @@ RUN --network=none /opt/tools/nuclei -duc -silent -no-color -tl >/dev/null && \
     test -s /tmp/.cache/nuclei/index.gob && \
     chmod -R a+rX /tmp/.cache
 
-# Bake the human release/build identity into the image itself. Keep this late
-# in the Dockerfile: a new source revision must not invalidate OS packages,
-# Python dependencies, scanner tools, and vulnerability databases. Standalone
+# Entry point
+COPY scanner/entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+
+# Bake the human release/build identity into the image itself. Keep this the
+# LAST layer: a new source revision must not invalidate OS packages, Python
+# dependencies, scanner tools, vulnerability databases or the entry point, so a
+# commit that changes no image input leaves every earlier layer's content as it
+# was and only release-manifest.json differs between two builds. Standalone
 # Compose overrides this at runtime, while broker-fleet workers deliberately
 # receive no operator-authored environment file; without the baked default a
 # released remote worker stamped every scan as "dev".
@@ -414,9 +420,5 @@ ENV SHAKERSCAN_SOURCE_REVISION=${SCANNER_SOURCE_REVISION}
 RUN mkdir -p /opt/shakerscan && \
     python3 -c 'import json, os, pathlib; p=pathlib.Path("/opt/shakerscan/release-manifest.json"); p.write_text(json.dumps({"schema_version":"shakerscan-release-identity/v1","version":os.environ["SHAKERSCAN_BUILD_VERSION"],"source_revision":os.environ["SHAKERSCAN_SOURCE_REVISION"]},sort_keys=True)+"\n")' && \
     chmod 0444 /opt/shakerscan/release-manifest.json
-
-# Entry point
-COPY scanner/entrypoint.sh /app/entrypoint.sh
-RUN chmod +x /app/entrypoint.sh
 
 ENTRYPOINT ["/app/entrypoint.sh"]

@@ -279,13 +279,12 @@ def test_api_image_bakes_the_same_release_identity_environment_as_the_runtime():
     assert 'SCANNER_EXPECTED_VERSION="$SCANNER_VERSION"' in api_dockerfile
     assert 'SCANNER_EXPECTED_REVISION="$SHAKERSCAN_SOURCE_REVISION"' in api_dockerfile
     assert api_dockerfile.count("release_identity.py --verify") == 1
-    # Declared after the heavy layers and after the manifest it is checked against.
+    # Declared after the heavy layers; the manifest it is checked against is copied after it.
     version_arg = api_dockerfile.index("ARG SCANNER_VERSION=dev")
     assert version_arg > api_dockerfile.index("install -m 0755 /tmp/docker/docker")
     assert version_arg > api_dockerfile.index("pip uninstall")
-    assert version_arg > api_dockerfile.index(
-        "COPY --from=scanner-runtime /opt/shakerscan/release-manifest.json"
-    )
+    manifest_copy = api_dockerfile.index("COPY --from=scanner-runtime /opt/shakerscan/release-manifest.json")
+    assert version_arg < manifest_copy < api_dockerfile.index("release_identity.py --verify")
 
     reusable = ROOT / ".github" / "workflows" / "_build-images.yml"
     candidate = ROOT / ".github" / "workflows" / "release-candidate.yml"
@@ -358,3 +357,51 @@ def test_release_compose_has_dedicated_agent_tool_fast_lane():
         assert "agent-tool-worker:" in compose
         assert "AGENT_TOOL_ONLY_WORKER=true" in compose
         assert "AGENT_TOOL_QUEUE_NAME=" in compose
+
+
+def _instructions(dockerfile: str) -> list[str]:
+    """Dockerfile instructions with continuation lines joined and comments dropped."""
+    out: list[str] = []
+    pending = ""
+    for line in dockerfile.splitlines():
+        stripped = line.strip()
+        if not pending and (not stripped or stripped.startswith("#")):
+            continue
+        if stripped.startswith("#"):
+            continue
+        pending += " " + stripped.rstrip("\\").strip() if pending else stripped.rstrip("\\").strip()
+        if not stripped.endswith("\\"):
+            out.append(pending)
+            pending = ""
+    return out
+
+
+def _layer_instructions(dockerfile: str) -> list[str]:
+    """The last stage's instructions that add file content (RUN, COPY, ADD)."""
+    stages = "\n".join(_instructions(dockerfile)).split("\nFROM ")
+    return [i for i in stages[-1].splitlines() if i.split(" ", 1)[0] in {"RUN", "COPY", "ADD"}]
+
+
+def test_the_commit_bearing_content_is_the_last_layer_of_each_image():
+    """A test- or docs-only commit must leave every layer but the last unchanged in content: the
+    release manifest (scanner, API) and UI_SOURCE_REVISION (UI) name the commit, so they come last,
+    and the commit is not in scope (an ARG) for any earlier build step, whose cache key it would be."""
+    scanner = (ROOT / "scanner" / "Dockerfile").read_text()
+    layers = _layer_instructions(scanner)
+    assert "release-manifest.json" in layers[-1] and "SCANNER_SOURCE_REVISION" not in " ".join(layers[:-1])
+    assert scanner.index("ARG SCANNER_SOURCE_REVISION=unknown") > scanner.index("COPY scanner/entrypoint.sh /app/entrypoint.sh")
+
+    api = (ROOT / "scanner" / "Dockerfile.api").read_text()
+    layers = _layer_instructions(api)
+    assert layers[-2] == "COPY --from=scanner-runtime /opt/shakerscan/release-manifest.json /opt/shakerscan/release-manifest.json"
+    # the last RUN only verifies (it writes nothing)
+    assert layers[-1].startswith("RUN test -n \"$SCANNER_VERSION\"") and layers[-1].endswith("release_identity.py --verify")
+    assert api.index("ARG SCANNER_SOURCE_REVISION=unknown") > api.index("COPY scanner/api-entrypoint.sh")
+
+    ui = (ROOT / "ui" / "Dockerfile").read_text()
+    builder = ui.split("\nFROM ", 2)[1]
+    assert "UI_SOURCE_REVISION" not in builder  # else every commit rebuilds `npm run build` (a new build id)
+    layers = _layer_instructions(ui)
+    assert layers[-1] == "RUN printf '%s\\n' \"$UI_SOURCE_REVISION\" > ./UI_SOURCE_REVISION"
+    # the build-identity route still reads the file from the server's working directory
+    assert "join(process.cwd(), 'UI_SOURCE_REVISION')" in (ROOT / "ui" / "src" / "app" / "api" / "build-identity" / "route.ts").read_text()
