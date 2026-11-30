@@ -90,6 +90,22 @@ def test_target_exposure_pages_every_advisory_row():
     assert [row["status"] for row in first["advisories"][:31]] == ["affected"] * 30 + ["not_affected"]
 
 
+def test_target_exposure_puts_affected_rows_from_every_listener_on_the_first_page():
+    engine = Engine()
+    body = {"targets": [{"id": TARGET, "kind": "device", "observed": True, "services": [
+        {"id": "s1", "port": 22, "advisories": {"advisories": [advisory(n, "not_affected") for n in range(25)]}},
+        {"id": "s2", "port": 80, "advisories": {"advisories": [
+            advisory(900, "unresolved"), {**advisory(901, "affected"), "cvss_score": 5.0},
+            {**advisory(902, "affected"), "cvss_score": 9.8}, {**advisory(903, "affected"), "known_exploited": True}]}}]}]}
+    engine.request_json = lambda method, path, payload=None: body
+    first = call(engine, action="exposure_target", target_id=TARGET, limit=5)["untrusted_data"]["exposure_target"]
+    assert [row["id"] for row in first["advisories"][:4]] == [
+        "CVE-2026-0903", "CVE-2026-0902", "CVE-2026-0901", "CVE-2026-0900"]
+    assert first["advisories"][3]["status"] == "unresolved" and first["advisories"][4]["status"] == "not_affected"
+    assert all(row["service_id"] == "s2" for row in first["advisories"][:4])
+    assert first["advisories_total"] == 29 and first["next_offset"] == 5
+
+
 @pytest.mark.parametrize("arguments", [
     {"action": "advisory"},
     {"action": "advisory", "advisory_id": "cve-2024-6387"},

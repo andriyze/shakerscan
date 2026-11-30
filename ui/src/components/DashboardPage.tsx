@@ -16,7 +16,7 @@ import {
 import { isAbortError } from '@/lib/fetchLayer.mjs'
 import { totalLabel, type ListV1Page } from '@/lib/listPage.mjs'
 import { usePoll } from '@/lib/usePoll'
-import { cohortScopingNote, coverageScope as describeCoverageScope, hiddenResultsNote, outOfScopeSummary, parseCohortView, postureState, rankActions, scopeExcludes, severeFindingsAction, type CoverageScope, type HiddenResultsNote, type OutOfScopeSummary, type PostureState } from '@/lib/dashboardScope.mjs'
+import { cohortScopingNote, coverageScope as describeCoverageScope, hiddenResultsNote, isInstallWideActivity, outOfScopeSummary, parseCohortView, postureState, rankActions, scopeExcludes, severeFindingsAction, type CoverageScope, type HiddenResultsNote, type OutOfScopeSummary, type PostureState } from '@/lib/dashboardScope.mjs'
 import { useUrlFilters } from '@/lib/useUrlFilters'
 import {
   Badge,
@@ -330,7 +330,7 @@ function DashboardContent() {
   const meaningfulActivity = useMemo(
     () => timeline.filter((event) => isMeaningfulActivity(event) && (
       rowMatchesCohort(event.target_id, event.target_url, rowView, scopedTargetIds, scopedUrls)
-      || isGlobalActivity(event.target_id, event.target_url)
+      || (!event.target_id && !event.target_url && isInstallWideActivity(event))
     )).slice(0, 5),
     [timeline, rowView, scopedTargetIds, scopedUrls],
   )
@@ -619,13 +619,6 @@ function rowMatchesCohort(
   if (view === 'all') return true
   if (targetId) return targetIds.has(targetId)
   return Boolean(targetUrl && locators.has(normalizeScopeLocator(targetUrl)))
-}
-
-function isGlobalActivity(
-  targetId: string | null | undefined,
-  targetUrl: string | null | undefined,
-): boolean {
-  return !targetId && !targetUrl
 }
 
 function scopeTargetGroups(groups: GroupedDomain[], view: CohortView): GroupedDomain[] {

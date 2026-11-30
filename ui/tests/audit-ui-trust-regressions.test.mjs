@@ -115,12 +115,14 @@ test('scan submission titles follow the live execution status', () => {
   assert.doesNotMatch(timeline, /'Scan\.submit': 'Scan queued'/)
 })
 
-test('scoped dashboard keeps global activity visible without attributing it to a cohort', () => {
+test('scoped dashboard keeps install-wide activity visible and hides unattributed target work', () => {
   const dashboard = read('src/components/DashboardPage.tsx')
   const targets = read('src/components/targets/inventory/TargetRow.tsx')
   assert.match(dashboard, /rowMatchesCohort\(scan\.target_id, scan\.target_url/)
-  assert.match(dashboard, /isGlobalActivity\(event\.target_id, event\.target_url\)/)
-  assert.match(dashboard, /return !targetId && !targetUrl/)
+  // An event with no target link is shown in every cohort only when its kind is install-wide; a
+  // command result or scan that lost its target cannot be placed in a cohort, so it is hidden there.
+  assert.match(dashboard, /\|\| \(!event\.target_id && !event\.target_url && isInstallWideActivity\(event\)\)/)
+  assert.doesNotMatch(dashboard, /isGlobalActivity/)
   assert.match(dashboard, /Recent changes are shown per cohort/)
   assert.match(dashboard, /Observed posture \{grade\.letter\}/)
   assert.match(dashboard, /assurance\.label.*assurance\.score/)

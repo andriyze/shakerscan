@@ -796,6 +796,18 @@ def _advisory_page_view(page: Any) -> Any:
     return {"advisory": page.get("advisory"), "intelligence": page.get("intelligence"), "targets": rows, **paging}
 
 
+_STATUS_RANK = {"affected": 0, "unresolved": 1, "not_affected": 2}  # api/exposure/advisory_lookup.py
+
+
+def _advisory_row_order(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The order the engine gives one listener's advisories (status, then
+    service_intel.candidate_priority), applied to the whole target."""
+    epss = row.get("epss") if isinstance(row.get("epss"), Mapping) else {}
+    return (_STATUS_RANK.get(str(row.get("status")), len(_STATUS_RANK)),
+            0 if row.get("known_exploited") else 1, 0 if row.get("briefing") else 1,
+            -float(epss.get("score") or 0.0), -float(row.get("cvss_score") or 0.0), str(row.get("id") or ""))
+
+
 def _exposure_target_view(body: Any, arguments: Mapping[str, Any]) -> Any:
     """One target's exposure as an agent reads it: each listener and its components, then every
     advisory row (all of them, affected first, paged with limit/offset)."""
@@ -819,6 +831,7 @@ def _exposure_target_view(body: Any, arguments: Mapping[str, Any]) -> Any:
                 rows.append({"service_id": service.get("id"), "port": service.get("port"),
                              "product": component.get("product"), "version": component.get("version"),
                              **{key: advisory.get(key) for key in _ADVISORY_KEYS}})
+    rows.sort(key=_advisory_row_order)  # across listeners too, so page 1 carries every affected row first
     offset, limit = int(arguments.get("offset") or 0), int(arguments.get("limit") or 20)
     page = rows[offset:offset + limit]
     return {"targets": [{key: target.get(key) for key in ("id", "kind", "label", "locator", "observed", "warnings")}
