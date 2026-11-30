@@ -1,5 +1,7 @@
 # UI guidelines: motion and interaction
 
+**Status:** maintained UI guideline for every change under `ui/src`; written 2026-11-29.
+
 Small details decide whether the UI feels solid or cheap. These rules apply to every change under
 `ui/src`; `ui/tests/ui-motion.test.mjs` checks the ones a source scan can see.
 
