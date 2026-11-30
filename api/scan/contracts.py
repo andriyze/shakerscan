@@ -39,8 +39,8 @@ from .execution import ScanExecutionPlan
 # the former 6,000 (0.81 of it), less than twice the headroom every work limit keeps, while its
 # requests used 13% of their ceiling.
 BUDGET_PROFILES: Mapping[str, ScanBudget] = {
-    "fast": ScanBudget(1_800, 15_000, 5_000, 500, 15_000, 1_800, 4, 15_000, 100),
-    "balanced": ScanBudget(3_600, 40_000, 20_000, 2_000, 40_000, 3_600, 6, 40_000, 300),
+    "fast": ScanBudget(1_800, 5_000, 2_500, 250, 5_000, 1_500, 2, 5_000, 50),
+    "balanced": ScanBudget(3_600, 20_000, 10_000, 1_000, 20_000, 3_600, 4, 20_000, 200),
     "thorough": ScanBudget(10_800, 60_000, 30_000, 3_000, 60_000, 10_800, 8, 60_000, 1_000),
     "deep": ScanBudget(21_600, 150_000, 75_000, 7_500, 150_000, 21_600, 16, 150_000, 2_500),
 }

@@ -248,7 +248,10 @@ async def update_ai_settings(request: AISettingsUpdate):
             updates[field] = normalized
 
     if "ai_url" in updates and "ai_api_key" not in updates:
-        from runtime.egress_guard import origin_tuple
+        try:
+            from egress_guard import origin_tuple
+        except ImportError:
+            from api.egress_guard import origin_tuple
         existing_url = (_load_effective_ai_settings().get("ai_url") or "").strip()
         if existing_url and origin_tuple(existing_url) != origin_tuple(updates["ai_url"]):
             # Never carry a saved provider key across an origin change; the new host
@@ -371,12 +374,6 @@ async def test_ai_settings(request: AISettingsProbeRequest):
         raise HTTPException(status_code=400, detail="AI API key is required for probe")
     if not ai_model:
         raise HTTPException(status_code=400, detail="AI model is required for probe")
-
-    from runtime.egress_guard import validate_egress_url
-    try:
-        validate_egress_url(ai_url)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
 
     probe = await _probe_ai_provider(
         ai_url=ai_url,

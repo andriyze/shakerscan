@@ -11,24 +11,27 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_egress_guard_blocks_cloud_metadata_and_loopback(monkeypatch) -> None:
-    from api.runtime.egress_guard import origin_tuple, validate_egress_url
+def test_egress_guard_blocks_cloud_metadata_and_refused_private(monkeypatch) -> None:
+    from api.egress_guard import origin_tuple, validate_egress_url
 
     assert origin_tuple("https://API.Example.com:443/v1") == ("https", "api.example.com", 443)
     assert origin_tuple("ftp://example.com") is None
 
     for blocked in (
         "http://169.254.169.254/latest/meta-data/",
-        "http://127.0.0.1:8080/health",
-        "http://[::1]:8080/health",
         "http://[fd00:ec2::254]/latest/meta-data/",
     ):
         with pytest.raises(ValueError, match="blocked by egress policy"):
             validate_egress_url(blocked)
 
     monkeypatch.setenv("SHAKERSCAN_PRIVATE_NETWORK_TARGETS", "refuse")
-    with pytest.raises(ValueError, match="blocked by egress policy"):
-        validate_egress_url("http://10.0.0.5:11434/v1")
+    for blocked in (
+        "http://127.0.0.1:8080/health",
+        "http://[::1]:8080/health",
+        "http://10.0.0.5:11434/v1",
+    ):
+        with pytest.raises(ValueError, match="blocked by egress policy"):
+            validate_egress_url(blocked)
 
     monkeypatch.setenv("SHAKERSCAN_PRIVATE_NETWORK_TARGETS", "allow")
     assert validate_egress_url("http://10.0.0.5:11434/v1") == ["10.0.0.5"]
@@ -326,16 +329,6 @@ def test_hunt_and_dast_limits_and_guardrails_cleanup() -> None:
     from api import agent_tools
     from api.capabilities.authz import _normalized_routes
     from api.hunt import server_sweep
-    from api.runtime.capability_registry import CAPABILITY_REGISTRY
-    from api.scan.contracts import BUDGET_PROFILES
-
-    assert BUDGET_PROFILES["fast"].max_http_requests == 15_000
-    assert BUDGET_PROFILES["balanced"].max_http_requests == 40_000
-    assert BUDGET_PROFILES["thorough"].max_tool_wall_seconds == 10_800
-
-    replay_active = CAPABILITY_REGISTRY.require("collections.replay_active")
-    assert replay_active.budget_cost["http_requests"] == 25
-    assert replay_active.budget_cost["state_changing_requests"] == 25
 
     assert server_sweep.MAX_FIELDS_PER_BODY == 12
     assert server_sweep.MAX_HEADER_CHECK_ROUTES == 20

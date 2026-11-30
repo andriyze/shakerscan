@@ -2077,7 +2077,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 435 | Python sources + Compose manifests |
+| Runtime environment keys | 443 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 140 | `scanner/scanner_tools/` |
 | UI pages | 39 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -3226,9 +3226,12 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_CORS_ALLOW_ORIGINS` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_CORS_ALLOW_ORIGIN_REGEX` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_CRAWLER_MEMORY_LIMIT_MB` | `api/deployment_policy.py` |
+| `SHAKERSCAN_CREDENTIAL_PACE_SECONDS` | `api/hunt/server_sweep.py` |
 | `SHAKERSCAN_CREDENTIAL_TMP_DIR` | `api/runtime/credential_resolver.py` |
 | `SHAKERSCAN_CT_MONITOR_DAILY_CAP` | `api/gungnir_worker.py` |
 | `SHAKERSCAN_CUSTOM_WORDLIST` | `scanner/scanner_tools/discovery.py` |
+| `SHAKERSCAN_DALFOX_DELAY_MS` | `api/agent_tools.py` |
+| `SHAKERSCAN_DALFOX_WORKERS` | `api/agent_tools.py` |
 | `SHAKERSCAN_DATA_BIND_HOST` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_DEBUG_POST_INFER` | `scanner/scanner.py` |
 | `SHAKERSCAN_DELETION_ENFORCE_HOLDS` | `api/data_lifecycle/inventory.py` |
@@ -3261,6 +3264,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_INSTALL_KIND` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_INTEL_BUNDLE_DIR` | `scanner/scanner_tools/intel_bundle.py` |
 | `SHAKERSCAN_INTEL_TRUSTED_KEYS` | `scanner/scanner_tools/intel_bundle.py` |
+| `SHAKERSCAN_KATANA_MAX_RATE` | `api/agent_tools.py` |
 | `SHAKERSCAN_MAX_ACTIVE_SCANS` | `api/api.py`, `api/worker.py` |
 | `SHAKERSCAN_MAX_WORKERS` | `api/api.py`, `docker-compose.yml` |
 | `SHAKERSCAN_MCP_ACTION_WAIT_SECONDS` | `scripts/shakerscan_mcp.py` |
@@ -3274,6 +3278,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_NETWORK_WORKER_ENABLED` | `api/devices/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_NODE_ID` | `api/artifact_storage.py`, `api/broker_worker.py`, `api/fleet_worker_entrypoint.py`, `api/worker.py` |
 | `SHAKERSCAN_NODE_LABELS_JSON` | `api/worker.py` |
+| `SHAKERSCAN_NUCLEI_MAX_RATE` | `api/agent_tools.py` |
 | `SHAKERSCAN_PAYLOAD_PACK_MAX` | `scanner/scanner_tools/active_checks.py` |
 | `SHAKERSCAN_PER_WORKER_MEM_GB` | `api/api.py`, `docker-compose.yml` |
 | `SHAKERSCAN_PLATFORM_MEMORY_RESERVE_GB` | `api/api.py`, `docker-compose.yml` |
@@ -3283,7 +3288,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_POSTURE_NODE` | `api/public_check.py` |
 | `SHAKERSCAN_POSTURE_RESOLVER` | `api/public_check.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_PREAUTHORIZATION_ID` | `scripts/v2_cli.py` |
-| `SHAKERSCAN_PRIVATE_NETWORK_TARGETS` | `api/deployment_policy.py`, `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.worker.yml`, `docker-compose.yml`, `scanner/scanner_tools/device_posture.py` |
+| `SHAKERSCAN_PRIVATE_NETWORK_TARGETS` | `api/deployment_policy.py`, `api/egress_guard.py`, `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.worker.yml`, `docker-compose.yml`, `scanner/scanner_tools/device_posture.py` |
 | `SHAKERSCAN_PUBLIC_API_URL` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_PUBLIC_HOST` | `api/api.py`, `api/host_guard.py`, `api/hunt/start_contract.py`, `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_QUEUE_CONSUMER_GROUP` | `api/job_queue.py`, `docker-compose.release.yml`, `docker-compose.worker.yml`, `docker-compose.yml` |
@@ -3300,12 +3305,15 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_REQUEST_BUDGET_MODE` | `api/worker.py`, `scanner/scanner.py` |
 | `SHAKERSCAN_REQUEST_BUDGET_RESERVED` | `scanner/scanner.py` |
 | `SHAKERSCAN_RUNTIME_DIR` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_SCAN_DAG_CONCURRENCY` | `api/scan/orchestrator.py` |
 | `SHAKERSCAN_SCAN_SLOT_MAX_WAIT_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_SCAN_SLOT_TTL_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_SCHEDULE_DISPATCH_ORIGIN` | `api/schedules/managed_options.py`, `api/schedules/managed_runner.py` |
 | `SHAKERSCAN_SCHEDULE_DISPATCH_TOKEN` | `api/schedules/managed_options.py`, `api/schedules/managed_runner.py` |
 | `SHAKERSCAN_SECRET_TRY_DENY` | `api/hunt/secret_try.py` |
 | `SHAKERSCAN_SKILLS_DIR` | `api/hunt/skills.py` |
+| `SHAKERSCAN_SQLMAP_DELAY` | `api/agent_tools.py` |
+| `SHAKERSCAN_SQLMAP_THREADS` | `api/agent_tools.py` |
 | `SHAKERSCAN_STALE_DURATION_GRACE_MIN` | `api/api.py` |
 | `SHAKERSCAN_STALE_FAIL_AFTER_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_STREAM_SCANNER_LOGS` | `api/worker.py` |

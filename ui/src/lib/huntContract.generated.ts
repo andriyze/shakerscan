@@ -1725,6 +1725,8 @@ export const HUNT_START_CONTRACT = {
           "request_bindings",
           "json_body",
           "form_body",
+          "raw_body",
+          "content_type",
           "origin",
           "path",
           "query",

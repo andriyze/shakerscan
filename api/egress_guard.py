@@ -2,9 +2,10 @@
 
 Shares ``scanner.scanner_tools.address_classes`` so API-side probes
 (AI provider tests, AI target connectivity checks, Honey registry fetches,
-and principal auto-provisioning) enforce the same cloud-metadata,
-deployment-fenced (loopback + ``SHAKERSCAN_DEVICE_DENY_CIDRS``), and
-``SHAKERSCAN_PRIVATE_NETWORK_TARGETS=refuse`` rules as the worker tier.
+and principal auto-provisioning) always refuse cloud metadata, link-local,
+multicast, broadcast, unspecified, and ``SHAKERSCAN_DEVICE_DENY_CIDRS``
+addresses, and refuse private/loopback ranges when
+``SHAKERSCAN_PRIVATE_NETWORK_TARGETS=refuse``.
 """
 from __future__ import annotations
 
@@ -15,11 +16,17 @@ from urllib.parse import urlsplit
 
 try:
     from scanner_tools.address_classes import (
-        destination_block_reason,
+        always_refused,
+        deployment_deny_networks,
+        judged_addresses,
+        private_class,
     )
 except ImportError:  # pragma: no cover - package import layout
     from scanner.scanner_tools.address_classes import (
-        destination_block_reason,
+        always_refused,
+        deployment_deny_networks,
+        judged_addresses,
+        private_class,
     )
 
 
@@ -45,13 +52,28 @@ def _private_networks_allowed_by_env() -> bool:
     return os.environ.get("SHAKERSCAN_PRIVATE_NETWORK_TARGETS", "").strip().lower() != "refuse"
 
 
-def validate_egress_url(url: str, *, allow_private: bool | None = None) -> list[str]:
-    """Validate scheme and every resolved IP of ``url`` against destination policy.
+def _egress_block_reason(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_private: bool,
+) -> str | None:
+    candidates = judged_addresses(address)
+    if any(always_refused(candidate) for candidate in candidates):
+        return "always_refused_destination"
+    deny_networks = deployment_deny_networks()
+    if any(
+        candidate.version == net.version and candidate in net
+        for candidate in candidates
+        for net in deny_networks
+    ):
+        return "deployment_deny_cidr"
+    if not allow_private and any(private_class(candidate) for candidate in candidates):
+        return "loopback_or_private_range"
+    return None
 
-    Raises ``ValueError`` when the URL scheme is unsupported, hostname is missing,
-    DNS fails, or any resolved IP is refused by ``address_classes.destination_block_reason``.
-    Returns the deduplicated list of validated IP strings.
-    """
+
+def validate_egress_url(url: str, *, allow_private: bool | None = None) -> list[str]:
+    """Validate scheme and every resolved IP of ``url`` against egress policy."""
     origin = origin_tuple(url)
     if origin is None:
         raise ValueError("URL must be a valid http:// or https:// address")
@@ -84,7 +106,7 @@ def validate_egress_url(url: str, *, allow_private: bool | None = None) -> list[
 
     validated: list[str] = []
     for addr in addresses:
-        reason = destination_block_reason(addr, lab=False, allow_private=effective_allow_private)
+        reason = _egress_block_reason(addr, allow_private=effective_allow_private)
         if reason is not None:
             raise ValueError(
                 f"Destination '{host}' ({addr}) is blocked by egress policy ({reason})"
