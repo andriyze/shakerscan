@@ -3680,7 +3680,10 @@ async def _auto_provision_principals(conn, target_uuid, target_url: str, config:
     async def bounded_request(
         client, url: str, body: Any, *, method: str = "POST", headers: dict[str, str] | None = None,
     ) -> tuple[int, Any]:
-        from runtime.egress_guard import validate_egress_url
+        try:
+            from egress_guard import validate_egress_url
+        except ImportError:
+            from api.egress_guard import validate_egress_url
         try:
             validate_egress_url(url)
         except ValueError as exc:

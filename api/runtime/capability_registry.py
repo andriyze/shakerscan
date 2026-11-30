@@ -2131,9 +2131,9 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
             "http", "active", frozenset({"web", "api", "network", "device"}), "collections.replay", "1",
             "state_changing_http",
             {
-                "http_requests": 25,
-                "state_changing_requests": 25,
-                "tool_wall_seconds": 60,
+                "http_requests": 2_000,
+                "state_changing_requests": 2_000,
+                "tool_wall_seconds": 300,
             },
             {
                 "network_reachability": True,

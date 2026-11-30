@@ -1512,7 +1512,7 @@ def _compact_capability_answer(result: Any, *, idempotency_key: str) -> Any:
     if compact.get("capability") == "http.request":
         _compact_http_request(compact, reduced)
     else:
-        _strip_capability_bookkeeping(compact, reduced)
+        _strip_capability_bookkeeping(compact, reduced, keep_action_id=True)
     if _size(compact) > MCP_ANSWER_BYTES:
         _shorten_strings(compact, (), reduced)
     if _size(compact) > MCP_ANSWER_BYTES and isinstance(action.get("observations"), list):
@@ -1564,7 +1564,12 @@ HTTP_ACTION_LEFT_OUT = ("redacted_execution", "parser_version", "placement", "sc
                         "action_id", "capability", "execution_started", "target_kind")
 
 
-def _strip_capability_bookkeeping(compact: dict[str, Any], reduced: dict[str, str]) -> list[str]:
+def _strip_capability_bookkeeping(
+    compact: dict[str, Any],
+    reduced: dict[str, str],
+    *,
+    keep_action_id: bool = False,
+) -> list[str]:
     """Strip server-accounting metadata from any compacted capability answer, keeping receipt_id."""
     action = compact.get("action_result") if isinstance(compact.get("action_result"), dict) else {}
     raw = compact.get("result") if isinstance(compact.get("result"), dict) else {}
@@ -1576,6 +1581,8 @@ def _strip_capability_bookkeeping(compact: dict[str, Any], reduced: dict[str, st
                 raw.setdefault("receipt_id", receipt["receipt_id"])
             left.append(f"result.{key}")
     for key in HTTP_ACTION_LEFT_OUT:
+        if keep_action_id and key == "action_id":
+            continue
         if key in action:
             action.pop(key)
             left.append(f"action_result.{key}")

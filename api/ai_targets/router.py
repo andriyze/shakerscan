@@ -3256,7 +3256,10 @@ def _run_ai_target_connectivity_probe(target: dict[str, Any], *, prompt: str, ti
     request = urllib.request.Request(request_url, data=data, headers=headers, method=method)
     started = utc_now()
     try:
-        from runtime.egress_guard import validate_egress_url
+        try:
+            from egress_guard import validate_egress_url
+        except ImportError:
+            from api.egress_guard import validate_egress_url
         validate_egress_url(request_url)
     except ValueError as exc:
         elapsed_ms = round((utc_now() - started).total_seconds() * 1000, 1)
@@ -3753,7 +3756,10 @@ def _ai_target_run_kind(target_type: str) -> str:
 
 
 def _fetch_json_url(url: str, *, timeout: int = 15) -> dict[str, Any]:
-    from runtime.egress_guard import validate_egress_url
+    try:
+        from egress_guard import validate_egress_url
+    except ImportError:
+        from api.egress_guard import validate_egress_url
     try:
         validate_egress_url(url)
     except ValueError as exc:
