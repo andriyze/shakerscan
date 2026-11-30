@@ -72,7 +72,12 @@ def _egress_block_reason(
     return None
 
 
-def validate_egress_url(url: str, *, allow_private: bool | None = None) -> list[str]:
+def validate_egress_url(
+    url: str,
+    *,
+    allow_private: bool | None = None,
+    allow_unresolved_hostname: bool = False,
+) -> list[str]:
     """Validate scheme and every resolved IP of ``url`` against egress policy."""
     origin = origin_tuple(url)
     if origin is None:
@@ -89,6 +94,8 @@ def validate_egress_url(url: str, *, allow_private: bool | None = None) -> list[
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError as exc:
+            if allow_unresolved_hostname:
+                return []
             raise ValueError(f"Unable to resolve host '{host}': {exc}") from exc
         seen: set[str] = set()
         for info in infos:

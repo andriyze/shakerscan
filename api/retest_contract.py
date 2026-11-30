@@ -1488,9 +1488,43 @@ async def _migrate_evidence_scan_identity(conn) -> None:
     )
 
 
+async def _ensure_retention_indexes_and_baseline_fk(pool) -> None:
+    """Keep upgraded databases in sync with db/init.sql FK indexes and baseline cascade."""
+    async with pool.acquire() as conn:
+        for idx_sql in (
+            """CREATE INDEX IF NOT EXISTS idx_http_transactions_req_headers_obj
+               ON http_transactions(request_headers_object_id)
+               WHERE request_headers_object_id IS NOT NULL""",
+            """CREATE INDEX IF NOT EXISTS idx_http_transactions_req_body_obj
+               ON http_transactions(request_body_object_id)
+               WHERE request_body_object_id IS NOT NULL""",
+            """CREATE INDEX IF NOT EXISTS idx_http_transactions_resp_headers_obj
+               ON http_transactions(response_headers_object_id)
+               WHERE response_headers_object_id IS NOT NULL""",
+            """CREATE INDEX IF NOT EXISTS idx_http_transactions_resp_body_obj
+               ON http_transactions(response_body_object_id)
+               WHERE response_body_object_id IS NOT NULL""",
+        ):
+            await conn.execute(idx_sql)
+        fk_def = await conn.fetchval(
+            """SELECT pg_get_constraintdef(c.oid)
+               FROM pg_constraint c
+               WHERE c.conname = 'scans_baseline_scan_id_fkey'
+                 AND c.conrelid = 'public.scans'::regclass"""
+        )
+        if fk_def and "ON DELETE SET NULL" not in str(fk_def):
+            await conn.execute(
+                """ALTER TABLE scans
+                   DROP CONSTRAINT IF EXISTS scans_baseline_scan_id_fkey,
+                   ADD CONSTRAINT scans_baseline_scan_id_fkey
+                       FOREIGN KEY (baseline_scan_id) REFERENCES scans(id) ON DELETE SET NULL"""
+            )
+
+
 async def _run_unified_schema_migrations_once(pool, redis_provider=None) -> None:
     from targets.asset_migration import run_unified_startup
     await run_unified_startup(pool, _run_schema_migrations_once, redis_provider=redis_provider)
+    await _ensure_retention_indexes_and_baseline_fk(pool)
 
 
 async def run_schema_migrations(pool, redis_provider=None) -> None:

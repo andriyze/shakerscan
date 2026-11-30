@@ -1131,7 +1131,7 @@ async def call_ai_provider(
                             from egress_guard import validate_egress_url
                         except ImportError:
                             from api.egress_guard import validate_egress_url
-                        validate_egress_url(post_url)
+                        validate_egress_url(post_url, allow_unresolved_hostname=True)
                     except ValueError as exc:
                         mode_error = str(exc)
                         break
