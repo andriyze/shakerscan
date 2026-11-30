@@ -170,7 +170,7 @@ jobs:
       # toomanyrequests). Skipped, so pulls stay anonymous, when the read secrets are absent.
       - name: Log in to Docker Hub for read-only pulls
         if: env.HAS_DH_READ == 'true'
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           username: ${{ secrets.DOCKERHUB_READ_USERNAME }}
           password: ${{ secrets.DOCKERHUB_READ_TOKEN }}
