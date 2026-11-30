@@ -3256,6 +3256,24 @@ def _run_ai_target_connectivity_probe(target: dict[str, Any], *, prompt: str, ti
     request = urllib.request.Request(request_url, data=data, headers=headers, method=method)
     started = utc_now()
     try:
+        from runtime.egress_guard import validate_egress_url
+        validate_egress_url(request_url)
+    except ValueError as exc:
+        elapsed_ms = round((utc_now() - started).total_seconds() * 1000, 1)
+        return {
+            "ok": False,
+            "supported": True,
+            "stage": "destination_policy",
+            "error": str(exc),
+            "request": {
+                "method": method,
+                "url": request_url,
+                "headers": _mask_ai_headers_for_preview(headers),
+                "body": body if method != "GET" else None,
+            },
+            "latency_ms": elapsed_ms,
+        }
+    try:
         # This runs inside the API process: a redirect off the configured origin is reported, not followed.
         with same_origin_opener().open(request, timeout=timeout_seconds) as response:  # noqa: S310 - user-configured local scanner target
             raw_bytes = response.read(100_000)
@@ -3735,10 +3753,18 @@ def _ai_target_run_kind(target_type: str) -> str:
 
 
 def _fetch_json_url(url: str, *, timeout: int = 15) -> dict[str, Any]:
+    from runtime.egress_guard import validate_egress_url
+    try:
+        validate_egress_url(url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8")
+        with same_origin_opener().open(request, timeout=timeout) as response:
+            raw = response.read(4_000_001)
+            if len(raw) > 4_000_000:
+                raise HTTPException(status_code=502, detail="Honey registry response exceeded 4 MB")
+            body = raw.decode("utf-8")
             return json.loads(body) if body else {}
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")

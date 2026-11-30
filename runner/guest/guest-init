@@ -26,9 +26,9 @@ export HF_MODULES_CACHE=/tmp/modelrunner/huggingface/modules
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 mount -o ro /dev/vdb /input
-mount /dev/vdc /output
-mkdir -p /output/traces /output/work
-chmod 0700 /output/traces /output/work
+mount -o nosuid,nodev,noexec /dev/vdc /output
+mkdir -p /output/traces /output/state /output/work
+chmod 0700 /output/traces /output/state /output/work
 chown 65532:65532 /output/work
 
 /opt/venv/bin/python /opt/shakerscan/guest_worker.py --inventory > /output/interfaces.json
@@ -44,25 +44,42 @@ else
 fi
 for phase in $phases; do
   [ "$status" -eq 0 ] || break
+  phase_status=0
   /usr/bin/strace -ff -tt -T -s 256 -yy \
-    -e trace=%network,execve,openat,clone,fork,vfork \
+    -e trace=%network,execve,execveat,openat,openat2,open,clone,clone3,fork,vfork,memfd_create,io_uring_setup \
     -o "/output/traces/trace.${phase}" \
-    /usr/bin/setpriv --reuid=65532 --regid=65532 --clear-groups \
-    /opt/venv/bin/python /opt/shakerscan/guest_worker.py --phase "$phase" || status=$?
-  [ "$status" -eq 0 ] || break
+    /usr/bin/setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
+    /opt/venv/bin/python /opt/shakerscan/guest_worker.py --phase "$phase" || phase_status=$?
+  if [ "$phase" = "deserialize_convert" ] && [ "$phase_status" -eq 0 ] && [ -d /output/work/converted ]; then
+    chown -R 0:0 /output/work/converted
+    chmod -R a-w /output/work/converted
+  fi
+  /opt/venv/bin/python /opt/shakerscan/guest_worker.py --commit-phase "$phase" "$phase_status" || true
+  if [ "$phase_status" -ne 0 ]; then
+    status="$phase_status"
+    break
+  fi
 done
 # Teardown is evidence too. Run it even when an earlier phase fails, while
 # preserving the first non-zero phase status for the final verdict.
 teardown_status=0
 /usr/bin/strace -ff -tt -T -s 256 -yy \
-  -e trace=%network,execve,openat,clone,fork,vfork \
+  -e trace=%network,execve,execveat,openat,openat2,open,clone,clone3,fork,vfork,memfd_create,io_uring_setup \
   -o "/output/traces/trace.teardown" \
-  /usr/bin/setpriv --reuid=65532 --regid=65532 --clear-groups \
+  /usr/bin/setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
   /opt/venv/bin/python /opt/shakerscan/guest_worker.py --phase teardown || teardown_status=$?
+/opt/venv/bin/python /opt/shakerscan/guest_worker.py --commit-phase teardown "$teardown_status" || true
 if [ "$status" -eq 0 ] && [ "$teardown_status" -ne 0 ]; then
   status="$teardown_status"
 fi
+# Terminate any lingering untrusted processes so open FDs cannot block umount.
+for pid_dir in /proc/[0-9]*; do
+  [ -r "$pid_dir/status" ] || continue
+  if grep -q '^Uid:[[:space:]]*65532[[:space:]]' "$pid_dir/status" 2>/dev/null; then
+    kill -9 "${pid_dir#/proc/}" 2>/dev/null || true
+  fi
+done
 /opt/venv/bin/python /opt/shakerscan/guest_worker.py --finalize "$status"
 sync
-umount /output
+umount /output || true
 /bin/busybox reboot -f

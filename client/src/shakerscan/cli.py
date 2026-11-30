@@ -228,17 +228,24 @@ def save_profile(url: str, token: str | None, environ: Mapping[str, str] | None 
     rather than left to be sent to an engine that never issued it.
     """
     directory = config_dir(environ)
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(directory, 0o700)
     token_path = directory / "token"
     record: dict[str, str] = {"url": url}
     if token is None:
         token_path.unlink(missing_ok=True)
     else:
-        fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(token + "\n")
-        os.chmod(token_path, 0o600)
+        tmp_path = directory / f".token.{os.getpid()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(tmp_path, flags, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(token + "\n")
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, token_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
         record["token_file"] = str(token_path)
     (directory / "config.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return directory
@@ -1358,7 +1365,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     if getattr(args, "remote", None):
         return mcp_remote(args)
     url = apply_default_connection(args)
-    if urllib.parse.urlsplit(url).hostname == "pub.shakerscan.com":
+    if (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".") == "pub.shakerscan.com":
         os.environ.pop(ENV_TOKEN, None)
         os.environ.pop(ENV_TOKEN_FILE, None)
     mcp = load("_mcp")

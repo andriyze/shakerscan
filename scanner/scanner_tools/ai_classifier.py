@@ -1126,9 +1126,9 @@ async def call_ai_provider(
                         if provider_kind == "chat_completions"
                         else ai_url
                     )
-                    async with aiohttp.ClientSession(timeout=timeout) as sess:
+                    async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as sess:
                         attempt_route["request_sent"] = True
-                        async with sess.post(post_url, json=body, headers=headers) as resp:
+                        async with sess.post(post_url, json=body, headers=headers, allow_redirects=False) as resp:
                             latency_ms = int((time.time() - start) * 1000)
                             cumulative_latency_ms += latency_ms
 

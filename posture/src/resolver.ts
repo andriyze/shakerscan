@@ -18,11 +18,21 @@ export function systemNameserver(conf = '/etc/resolv.conf'): string | null {
 function udp(server: string, port: number, query: Uint8Array, signal: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const socket = dgram.createSocket(net.isIP(server) === 6 ? 'udp6' : 'udp4');
-    const done = (error?: Error, reply?: Buffer) => { signal.removeEventListener('abort', abort); socket.close(); error ? reject(error) : resolve(reply!); };
+    let finished = false;
+    const done = (error?: Error, reply?: Buffer) => {
+      if (finished) return;
+      finished = true;
+      signal.removeEventListener('abort', abort);
+      try { socket.close(); } catch { /* already closed */ }
+      error ? reject(error) : resolve(reply!);
+    };
     const abort = () => done(new Error('dns_timeout'));
     signal.addEventListener('abort', abort, { once: true });
     socket.on('error', error => done(error));
-    socket.on('message', reply => { if (reply.length >= 2 && reply[0] === query[0] && reply[1] === query[1]) done(undefined, reply); });
+    socket.on('message', (reply, rinfo) => {
+      if (rinfo.address !== server || rinfo.port !== port) return;
+      if (reply.length >= 2 && reply[0] === query[0] && reply[1] === query[1]) done(undefined, reply);
+    });
     socket.send(query, port, server);
   });
 }
@@ -31,7 +41,16 @@ function tcp(server: string, port: number, query: Uint8Array, signal: AbortSigna
   return new Promise((resolve, reject) => {
     const socket = net.connect({ host: server, port });
     const chunks: Buffer[] = [];
-    const done = (error?: Error, reply?: Buffer) => { signal.removeEventListener('abort', abort); socket.destroy(); error ? reject(error) : resolve(reply!); };
+    let totalBytes = 0;
+    let expectedLength: number | null = null;
+    let finished = false;
+    const done = (error?: Error, reply?: Buffer) => {
+      if (finished) return;
+      finished = true;
+      signal.removeEventListener('abort', abort);
+      socket.destroy();
+      error ? reject(error) : resolve(reply!);
+    };
     const abort = () => done(new Error('dns_timeout'));
     signal.addEventListener('abort', abort, { once: true });
     socket.on('error', error => done(error));
@@ -39,12 +58,20 @@ function tcp(server: string, port: number, query: Uint8Array, signal: AbortSigna
     socket.on('end', () => done(new Error('dns_truncated')));
     socket.on('connect', () => socket.end(Buffer.concat([Buffer.from([query.length >> 8, query.length & 255]), query])));
     socket.on('data', chunk => {
-      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-      const all = Buffer.concat(chunks);
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      chunks.push(buf);
+      totalBytes += buf.length;
+      if (expectedLength === null && totalBytes >= 2) {
+        const header = chunks[0]!.length >= 2 ? chunks[0]! : Buffer.concat(chunks, totalBytes);
+        expectedLength = header.readUInt16BE(0);
+      }
       // The two-byte prefix bounds a frame at 65537 bytes, so a complete frame is always taken
       // before more is buffered. Checking size first refused a 65535-byte reply whose last
       // byte arrived together with any following byte.
-      if (all.length >= 2 && all.length >= 2 + all.readUInt16BE(0)) done(undefined, all.subarray(2, 2 + all.readUInt16BE(0)));
+      if (expectedLength !== null && totalBytes >= 2 + expectedLength) {
+        const all = Buffer.concat(chunks, totalBytes);
+        done(undefined, all.subarray(2, 2 + expectedLength));
+      }
     });
   });
 }

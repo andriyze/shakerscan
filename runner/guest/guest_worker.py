@@ -13,8 +13,25 @@ import traceback
 
 INPUT = Path("/input")
 OUTPUT = Path("/output")
+STATE_DIR = OUTPUT / "state"
 WORK = OUTPUT / "work"
-STATE = WORK / "state.json"
+STATE = STATE_DIR / "state.json"
+
+_PHASE_ALLOWED_FIELDS: dict[str, tuple[str, ...]] = {
+    "import": (),
+    "tokenizer": ("tokenizer_class",),
+    "model_load": ("model_class",),
+    "warmup": (),
+    "inference": ("embedding_output_sha256", "embedding_shape", "embedding_known_answers_status"),
+    "deserialize_convert": ("source_artifact_sha256", "target_artifact_sha256", "tensor_count"),
+    "tensor_equivalence": ("tensor_inventory_equivalent", "numeric_max_abs_difference", "numeric_equivalence_status"),
+    "embedding_equivalence": (
+        "embedding_max_abs_difference",
+        "embedding_min_cosine_similarity",
+        "embedding_equivalence_status",
+    ),
+    "teardown": (),
+}
 
 # A known-answer digest is byte-exact evidence. Keep all CPU reduction
 # libraries single-threaded before PyTorch imports so large embedding models
@@ -41,7 +58,16 @@ def _load_state() -> dict:
 
 
 def _save(state: dict) -> None:
+    STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(state, sort_keys=True, separators=(",", ":")))
+
+
+def _phase_output_path(phase: str) -> Path:
+    return WORK / f"phase.{phase}.json"
+
+
+def _save_phase_output(phase: str, payload: dict) -> None:
+    _phase_output_path(phase).write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")))
 
 
 def _source_bin(model_path: Path) -> Path:
@@ -214,7 +240,7 @@ def inventory() -> None:
 
 
 def run_phase(phase: str) -> None:
-    state = _load_state()
+    state: dict = {"phases": {}, "errors": []}
     job = json.loads((INPUT / "job.json").read_text())
     model_path = INPUT / "model"
     profile_id = str(job.get("profile_id") or "")
@@ -376,11 +402,64 @@ def run_phase(phase: str) -> None:
         else:
             raise ValueError("unsupported phase")
     except Exception as exc:
-        state["phases"][phase] = "FAIL"
+        if not (phase == "inference" and state.get("embedding_known_answers_status") == "NOT_CONFIGURED"):
+            state["phases"][phase] = "FAIL"
         state["errors"].append({"phase": phase, "type": type(exc).__name__, "message": str(exc)[:2000]})
         (WORK / f"error.{phase}.txt").write_text(traceback.format_exc()[-8000:])
-        _save(state)
+        _save_phase_output(phase, state)
         raise
+    _save_phase_output(phase, state)
+
+
+def commit_phase(phase: str, exit_code: int) -> None:
+    """Merge one phase's bounded output into root-owned state.json."""
+    state = _load_state()
+    state.setdefault("phases", {})
+    state.setdefault("errors", [])
+    raw_output: dict = {}
+    phase_file = _phase_output_path(phase)
+    try:
+        if phase_file.is_file() and not phase_file.is_symlink():
+            parsed = json.loads(phase_file.read_text())
+            if isinstance(parsed, dict):
+                raw_output = parsed
+    except (OSError, json.JSONDecodeError):
+        raw_output = {}
+
+    for key in _PHASE_ALLOWED_FIELDS.get(phase, ()):
+        if key in raw_output:
+            state[key] = raw_output[key]
+
+    raw_errors = raw_output.get("errors")
+    if isinstance(raw_errors, list):
+        for err in raw_errors[:5]:
+            if isinstance(err, dict):
+                state["errors"].append({
+                    "phase": phase,
+                    "type": str(err.get("type") or "Error")[:200],
+                    "message": str(err.get("message") or "")[:2000],
+                })
+
+    if phase == "deserialize_convert" and exit_code == 0:
+        # Root recomputes source/target digests directly from the read-only artifacts
+        # so untrusted code in subsequent phases can never forge artifact provenance.
+        try:
+            source = _source_bin(INPUT / "model")
+            converted_target = WORK / "converted" / "model.safetensors"
+            if converted_target.is_file() and not converted_target.is_symlink():
+                state["source_artifact_sha256"] = _sha256(source)
+                state["target_artifact_sha256"] = _sha256(converted_target)
+        except Exception:
+            exit_code = 1
+
+    if exit_code == 0:
+        reported_status = raw_output.get("phases", {}).get(phase) if isinstance(raw_output.get("phases"), dict) else None
+        state["phases"][phase] = "PASS" if reported_status == "PASS" else "FAIL"
+    elif phase == "inference" and state.get("embedding_known_answers_status") == "NOT_CONFIGURED":
+        state["phases"][phase] = "NOT_CONFIGURED"
+    else:
+        state["phases"][phase] = "FAIL"
+
     _save(state)
 
 
@@ -428,12 +507,18 @@ def main() -> int:
         "import", "tokenizer", "model_load", "warmup", "inference", "teardown",
         "deserialize_convert", "tensor_equivalence", "embedding_equivalence",
     ))
+    parser.add_argument("--commit-phase", nargs=2, metavar=("PHASE", "EXIT_CODE"))
     parser.add_argument("--finalize", type=int)
     args = parser.parse_args()
     if args.inventory:
         inventory()
     elif args.phase:
         run_phase(args.phase)
+    elif args.commit_phase is not None:
+        phase_name, exit_code_raw = args.commit_phase
+        if phase_name not in _PHASE_ALLOWED_FIELDS:
+            parser.error("unsupported commit phase")
+        commit_phase(phase_name, int(exit_code_raw))
     elif args.finalize is not None:
         finalize(args.finalize)
     else:

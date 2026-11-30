@@ -1111,9 +1111,9 @@ async def dns_fallback_query(host: str, qtype: str) -> str:
     if qtype == "A":
         try:
             import socket
-            result = socket.gethostbyname(host)
-            if result:
-                return result
+            infos = await asyncio.get_running_loop().getaddrinfo(host, None, family=socket.AF_INET)
+            if infos and infos[0][4]:
+                return str(infos[0][4][0])
         except Exception:
             pass
 
