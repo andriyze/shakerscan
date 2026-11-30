@@ -183,6 +183,14 @@ jobs:
             --bundle "${archive}.sigstore.json" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
           test "$(find release-sbom-archive -type f | wc -l | tr -d ' ')" = 3
+          # The archive is the only SBOM asset, so the reader's path in docs/sbom.md is run here on
+          # an extracted copy: the signed index, its signature and every indexed file are inside.
+          extracted="$(mktemp -d)"
+          tar -xzf "$archive" -C "$extracted"
+          gh attestation verify "$extracted/sbom-index.json" --repo "$GITHUB_REPOSITORY" \
+            --bundle "$extracted/sbom-index.sigstore.json" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          python3 scripts/release_sbom.py verify --directory "$extracted" --receipt release-candidate-receipt.json
 
       - name: Verify registry digests and publish immutable version tags
         env:
@@ -270,13 +278,16 @@ jobs:
           # downstream release consumers fetch them directly.
           # --verify-tag attaches to the annotated tag created above; --target keeps the exact
           # candidate SHA as the release's target commit (promote-stable reads it back).
-          # Transition: the 2.15.x line still attaches the individual SBOM files (release-sbom/*)
-          # next to the archive, for readers of the old download instructions. Starting with
-          # 2.16.0 the archive is the only SBOM asset: drop `release-sbom/*` below then.
+          # Since 2.15.2 the SBOM archive, its checksum and its signature are the only SBOM assets:
+          # the individual catalogs and sbom-* files are inside the archive, not attached beside
+          # it. With public-smoke-receipt.json (attached by published-check) a release carries
+          # exactly six assets.
           gh release create "v${VERSION}" --verify-tag --target "$CANDIDATE_SHA" \
             --title "ShakerScan v${VERSION}" --notes-file release-notes.md \
             release-image-lock.env release-candidate-receipt.json \
-            release-sbom-archive/* release-sbom/*
+            "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz" \
+            "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz.sha256" \
+            "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz.sigstore.json"
 
   # The published tags are checked, not retested: they must resolve to the certified digests and
   # be pullable, the scanner/API images must report this version and commit, and the public

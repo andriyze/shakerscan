@@ -1,5 +1,7 @@
 from pathlib import Path
+import fnmatch
 import re
+import shlex
 
 import yaml
 
@@ -100,11 +102,97 @@ def test_promotion_signs_and_attaches_the_candidates_sboms_without_regenerating_
         assert text.index(bind) < text.index(later), later
     assert text.index("Attest release SBOM index") < text.index("Pack the SBOM archive")
     assert text.index("Attest the SBOM archive") < text.index("Verify registry digests and publish immutable version tags")
-    assert text.count('--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"') == 2
+    # The index, the archive, and the index again from an extracted copy of the archive.
+    assert text.count('--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"') == 3
     assert "--archive \"release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz\" --receipt release-candidate-receipt.json" in text
     # The two files code reads stay loose, under their exact names.
     assert "release-image-lock.env release-candidate-receipt.json \\\n" in text
-    assert "release-sbom-archive/* release-sbom/*" in text
+    assert "release-sbom/*" not in text.split("- name: Create provenance-rich GitHub release", 1)[1]
+    # The archive is checked the way docs/sbom.md tells a reader to, on an extracted copy, before
+    # anything is tagged or attached.
+    document = yaml.safe_load(text)
+    steps = {step.get("name"): step.get("run", "") for step in document["jobs"]["promote"]["steps"]}
+    reader = steps["Preserve and verify the SBOM archive signature bundle"]
+    for command in ('sha256sum --check --strict "shakerscan-${VERSION}-sbom.tar.gz.sha256"',
+                    'tar -xzf "$archive" -C "$extracted"',
+                    'gh attestation verify "$extracted/sbom-index.json"',
+                    '--bundle "$extracted/sbom-index.sigstore.json"',
+                    'release_sbom.py verify --directory "$extracted" --receipt release-candidate-receipt.json'):
+        assert command in reader, command
+    assert reader.index('tar -xzf "$archive"') < reader.index('gh attestation verify "$extracted/sbom-index.json"')
+
+
+# What a release carries. The installer reads the lock; promote-stable reads the lock and the
+# published-release receipt; downstream consumers read the lock and the certified receipt as loose
+# assets. Every SBOM file travels inside the one signed archive.
+RELEASE_ASSETS = {
+    "release-image-lock.env",
+    "release-candidate-receipt.json",
+    "public-smoke-receipt.json",
+    "shakerscan-${VERSION}-sbom.tar.gz",
+    "shakerscan-${VERSION}-sbom.tar.gz.sha256",
+    "shakerscan-${VERSION}-sbom.tar.gz.sigstore.json",
+}
+_GH_RELEASE_VALUE_OPTIONS = {"--target", "--title", "--notes", "--notes-file", "--repo", "-R", "--generate-notes-start-tag"}
+
+
+def _uploaded_release_files(workflow: Path, *, tag: str) -> list[str]:
+    """Every file path a workflow passes to `gh release create` or `gh release upload`."""
+    document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    files = []
+    for job in document["jobs"].values():
+        for step in job.get("steps", []):
+            run = step.get("run", "").replace("\\\n", " ")
+            for line in run.splitlines():
+                words = shlex.split(line.strip(), comments=True) if "gh release" in line else []
+                if words[:3] not in (["gh", "release", "create"], ["gh", "release", "upload"]):
+                    continue
+                arguments, skip = [], False
+                for word in words[3:]:
+                    if skip:
+                        skip = False
+                    elif word in _GH_RELEASE_VALUE_OPTIONS:
+                        skip = True
+                    elif not word.startswith("-"):
+                        arguments.append(word)
+                assert arguments[0] == tag, arguments
+                files.extend(arguments[1:])
+    return files
+
+
+def test_a_release_attaches_exactly_six_assets_and_no_loose_sbom_file():
+    uploaded = _uploaded_release_files(PROMOTION, tag="v${VERSION}")
+    names = [path.rsplit("/", 1)[-1] for path in uploaded]
+    assert len(names) == len(set(names)) == 6, names
+    assert set(names) == RELEASE_ASSETS
+    for path in uploaded:
+        assert not any(character in path for character in "*?["), f"globbed release asset: {path}"
+        assert not path.startswith("release-sbom/"), path
+        name = path.rsplit("/", 1)[-1]
+        for pattern in ("*.spdx.json", "*.cdx.json", "sbom-*"):
+            assert not fnmatch.fnmatch(name, pattern), f"loose SBOM file attached: {path}"
+    # The archive files come from the directory whose three files were verified above.
+    archive_paths = [path for path in uploaded if path.startswith("shakerscan-") or "/shakerscan-" in path]
+    assert archive_paths and all(path.startswith("release-sbom-archive/") for path in archive_paths)
+
+
+def test_a_client_release_attaches_its_distributions_and_the_sbom_archive_only():
+    uploaded = _uploaded_release_files(CLIENT_PUBLISH, tag="$GITHUB_REF_NAME")
+    assert uploaded == [
+        "dist/*",
+        "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz",
+        "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz.sha256",
+        "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz.sigstore.json",
+    ]
+    text = CLIENT_PUBLISH.read_text(encoding="utf-8")
+    assert "release-sbom/*" not in text
+    assert '--archive "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz" --dist dist' in text
+    assert text.count('--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish-client.yml"') == 3
+    assert 'release_sbom.py verify --directory "$extracted" --dist dist' in text
+    # Packed, signed and checked before anything reaches PyPI.
+    for step in ("Pack the client SBOM archive", "Attest the client SBOM archive",
+                 "Preserve and verify the client SBOM archive signature bundle"):
+        assert text.index("Attest client SBOM index") < text.index(step) < text.index("- name: Publish to PyPI"), step
 
 
 def test_the_published_release_check_runs_after_promotion_and_attaches_its_receipt():

@@ -1,11 +1,13 @@
 # Release SBOMs
 
 **Status:** Implemented release tooling, stages one and two. Coverage remains explicitly partial.
-**Updated:** 2026-11-28.
+**Updated:** 2026-11-29.
 
-Official publishing pipelines attach artifact-specific inventories and a signed index. An engine
-release carries them in one archive, `shakerscan-<version>-sbom.tar.gz`, with its checksum and its
-own signature (see [Verification](#verification)).
+Official publishing pipelines produce artifact-specific inventories and a signed index. A release
+carries them in one archive, `shakerscan-<version>-sbom.tar.gz`, with its checksum and its own
+signature (see [Verification](#verification)). From engine 2.15.2 and the client release after
+0.15.1 on, these three files are the only SBOM assets: the individual catalogs and `sbom-*` files
+are inside the archive and no longer attached beside it.
 An SBOM is a contents inventory, not a vulnerability scan, certification or assurance
 that every statically linked/minified library has been attributed.
 
@@ -70,11 +72,22 @@ The CLI/MCP copies and agent kit are included in archive file inventories.
 Python, its standard library, pip/pipx/uv/Homebrew and external agents are not bundled.
 The client version and source commit are independent of the engine release.
 
+Release assets:
+
 | File | Purpose |
 | --- | --- |
-| `shakerscan-<version>-sbom.tar.gz` | Engine releases: every file below in one flat archive. |
+| `shakerscan-<version>-sbom.tar.gz` | Every file of the second table in one flat archive. |
 | `shakerscan-<version>-sbom.tar.gz.sha256` | Its SHA-256, for `sha256sum --check`. |
 | `shakerscan-<version>-sbom.tar.gz.sigstore.json` | Detached attestation of the archive by the publishing workflow. |
+
+An engine release attaches exactly six files: these three, `release-image-lock.env`,
+`release-candidate-receipt.json` and `public-smoke-receipt.json`. A client release attaches its
+wheel and sdist and these three.
+
+Inside the archive:
+
+| File | Purpose |
+| --- | --- |
 | `*.spdx.json`, `*.cdx.json` | Artifact catalogs, with build inputs distinguished by name and scope. |
 | `sbom-index.json` | Artifact identities, source/exporter commits, document hashes, generator identity and coverage. |
 | `sbom-source-inputs.json` | Source lock hashes, image inventory and supporting-service defaults/profile mapping. |
@@ -142,9 +155,10 @@ image is not a valid substitute. This remains an explicit runtime coverage gap.
 
 ## Verification
 
-For an engine release from 2.15.1 on, download the archive, its checksum and its signature into a
-new directory, authenticate the archive before extracting it, then verify the signed index and
-the contents:
+For an engine release from 2.15.2 on, the archive is the only SBOM asset. Download it with its
+checksum and its signature into a new directory, check the checksum, optionally authenticate the
+archive before extracting it, then verify the signed index and the contents. Run the last command
+from a checkout of this repository (it needs only the Python standard library):
 
 ```sh
 gh release download vX.Y.Z --repo andriyze/shakerscan \
@@ -152,6 +166,7 @@ gh release download vX.Y.Z --repo andriyze/shakerscan \
 cd sbom-download
 sha256sum --check --strict shakerscan-X.Y.Z-sbom.tar.gz.sha256
 
+# Optional: authenticate the archive itself before extracting anything.
 gh attestation verify shakerscan-X.Y.Z-sbom.tar.gz --repo andriyze/shakerscan \
   --signer-workflow andriyze/shakerscan/.github/workflows/release.yml \
   --bundle shakerscan-X.Y.Z-sbom.tar.gz.sigstore.json
@@ -165,6 +180,8 @@ gh attestation verify release-sbom/sbom-index.json --repo andriyze/shakerscan \
 python3 scripts/release_sbom.py verify --directory release-sbom
 ```
 
+The publishing workflow runs these same checks on an extracted copy before it attaches anything.
+
 `python3 scripts/release_sbom.py verify --archive shakerscan-X.Y.Z-sbom.tar.gz` checks the same
 contents without extracting them yourself: it accepts only flat regular files, each once, and
 requires the archive to hold exactly the files the signed index names, its checksum list and
@@ -172,20 +189,27 @@ signature. Add `--receipt release-candidate-receipt.json` (a release asset) to e
 require every indexed image digest, the version and the source commit to match the certified
 receipt.
 
-2.15.x releases also attach the same files individually; for those and for releases up to 2.15.0,
-download them directly:
+Releases up to 2.15.1 attach the SBOM files individually (2.15.1 also attaches the archive,
+which can be verified as above). Download them directly:
 
 ```sh
 gh release download vX.Y.Z --repo andriyze/shakerscan \
   --pattern '*.spdx.json' --pattern '*.cdx.json' --pattern 'sbom-*' --dir release-sbom
+gh attestation verify release-sbom/sbom-index.json --repo andriyze/shakerscan \
+  --signer-workflow andriyze/shakerscan/.github/workflows/release.yml \
+  --bundle release-sbom/sbom-index.sigstore.json
+python3 scripts/release_sbom.py verify --directory release-sbom
 ```
 
-and continue with the index attestation and `verify --directory` above. Historical
-v2.4.0/client-v0.6.0 assets are not backfilled.
+Historical v2.4.0/client-v0.6.0 assets are not backfilled.
 
 For a client tag use `client-vX.Y.Z` and signer workflow
-`andriyze/shakerscan/.github/workflows/publish-client.yml`; pass `--dist downloaded-dist`
-to the integrity verifier to compare actual distribution hashes. Independently check
+`andriyze/shakerscan/.github/workflows/publish-client.yml`. Client releases after 0.15.1 carry the
+same archive (named after the client version) and follow the archive commands; client-v0.15.1 and
+earlier attach the files individually and follow the per-file commands. Download the wheel and
+sdist into their own directory (`--pattern 'shakerscan-X.Y.Z-py3-none-any.whl' --pattern
+'shakerscan-X.Y.Z.tar.gz'`) and pass `--dist downloaded-dist` to the integrity verifier to compare
+actual distribution hashes. Independently check
 the desired version, source commit and artifact digest; authenticity alone does not
 choose the version you intended. `verify` checks bundle hashes, relationships, coverage
 and subjects, **not signatures or a repeat of complete JSON-schema validation**.
@@ -199,13 +223,14 @@ an unsigned workflow artifact; a catalog/schema/coverage failure fails the candi
 `promotable` job publishes the promotion-ready receipt only after this export matched the
 certified receipt. Engine publication (`release.yml`) re-verifies candidate provenance,
 downloads that export, verifies it again and binds it to the certified receipt
-(`verify --receipt`), signs the index, packs and signs the archive, then publishes version tags
-and GitHub assets. It regenerates nothing, so promotion takes minutes. Both candidate build
-paths are covered without rebuilding images.
+(`verify --receipt`), signs the index, packs and signs the archive, checks the extracted archive
+the way a reader does, then publishes version tags and the GitHub release. It regenerates nothing,
+so promotion takes minutes. Both candidate build paths are covered without rebuilding images.
 
 The client build inventories the exact wheel/sdist, validates the expanded bundle and
-uploads it separately as `client-sbom`; the publish job verifies artifact hashes and signs
-before PyPI publication. Only `dist/` is sent to PyPI. All SBOMs go to GitHub release assets.
+uploads it separately as `client-sbom`; the publish job verifies artifact hashes, signs the index,
+packs and signs the archive before PyPI publication. Only `dist/` is sent to PyPI; the SBOM archive
+goes to the GitHub release.
 Manual non-publishing builds retain unsigned workflow artifacts; use tagged releases for
 long-lived public assets. This work does not bump either product version.
 

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -343,6 +344,38 @@ class EngineExpansion(unittest.TestCase):
             archive = root / "out" / sbom.archive_name(INDEX["version"])
             sbom.write_archive(expanded, archive)
             self.assertEqual(sbom.verify_archive(archive, receipt=receipt)["source_sha"], SHA)
+
+    def test_the_archive_holds_every_file_a_release_used_to_attach_loose(self):
+        """Releases attach only the archive, its .sha256 and its .sigstore.json. Every SPDX and
+        CycloneDX catalog and every sbom-* file of an expanded engine bundle, with the index
+        signature, is inside it, and extracting it yields a directory `verify --directory` and
+        the receipt binding accept."""
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            _, expanded, receipt = self.expand(root)
+            (expanded / sbom.BUNDLE).write_text('{"fixture": "signature"}')
+            loose = {path.name for path in expanded.iterdir()}
+            self.assertTrue({"sbom-index.json", "sbom-index.sigstore.json", "sbom-SHA256SUMS", "sbom-source-inputs.json",
+                             "sbom-coverage.json", "sbom-README.md"} <= loose)
+            self.assertTrue(any(name.endswith(".spdx.json") for name in loose))
+            self.assertTrue(any(name.endswith(".cdx.json") for name in loose))
+            archive = root / "out" / sbom.archive_name(INDEX["version"])
+            digest = sbom.write_archive(expanded, archive)
+            self.assertEqual(sorted(path.name for path in archive.parent.iterdir()),
+                             [archive.name, archive.name + ".sha256"])
+            self.assertEqual((archive.parent / (archive.name + ".sha256")).read_text(), f"{digest}  {archive.name}\n")
+            self.assertEqual(sbom.sha256(archive.read_bytes()), digest)
+            extracted = root / "extracted"
+            extracted.mkdir()
+            with tarfile.open(archive, "r:gz") as bundle:
+                self.assertEqual({member.name for member in bundle.getmembers()}, loose)
+                for member in bundle.getmembers():
+                    (extracted / member.name).write_bytes(bundle.extractfile(member).read())
+            for name in loose:
+                self.assertEqual((extracted / name).read_bytes(), (expanded / name).read_bytes(), name)
+            receipt = dict(receipt, schema_version="shakerscan-release-candidate/v2",
+                           certification={"status": "pass", "source_sha": SHA, "images": dict(receipt["images"])})
+            sbom.bind_receipt(sbom.verify_bundle(extracted), receipt)
 
     def test_a_registry_catalog_entry_must_say_so_and_keep_its_hash(self):
         for mutate, message in ((lambda a: a.pop("sbom_location"), "location differs"),

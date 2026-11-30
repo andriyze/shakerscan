@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -198,6 +199,33 @@ class ArchiveTests(unittest.TestCase):
         again = self.root / "again" / self.archive.name
         self.assertEqual(sbom.write_archive(self.bundle, again), digest)
         self.assertEqual(sbom.verify_archive(self.archive)["version"], "2.4.0")
+
+    def test_the_archive_replaces_every_loose_sbom_asset(self):
+        """A release attaches only the archive, its .sha256 and its .sigstore.json, so the archive
+        must carry every file that used to be attached loose: each catalog, every sbom-* file and
+        the index signature, and nothing else. A reader who checks the .sha256 and extracts it gets
+        a directory `verify --directory` accepts."""
+        loose = {path.name for path in self.bundle.iterdir()}
+        self.assertTrue({sbom.INDEX, sbom.SUMS, sbom.BUNDLE, "sbom-README.md"} <= loose)
+        self.assertTrue(any(name.endswith(".spdx.json") for name in loose))
+        digest = sbom.write_archive(self.bundle, self.archive)
+        published = sorted(path.name for path in self.archive.parent.iterdir())
+        self.assertEqual(published, [self.archive.name, self.archive.name + ".sha256"])
+        checker = ["sha256sum"] if shutil.which("sha256sum") else ["shasum", "-a", "256"]
+        check = subprocess.run([*checker, "--check", "--strict", self.archive.name + ".sha256"],
+                               cwd=self.archive.parent, capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertEqual((self.archive.parent / (self.archive.name + ".sha256")).read_text().split(), [digest, self.archive.name])
+        with tarfile.open(self.archive, "r:gz") as archive:
+            self.assertEqual({member.name for member in archive.getmembers()}, loose)
+            extracted = self.root / "extracted"
+            extracted.mkdir()
+            for member in archive.getmembers():
+                (extracted / member.name).write_bytes(archive.extractfile(member).read())
+        for name in loose:
+            self.assertEqual((extracted / name).read_bytes(), (self.bundle / name).read_bytes(), name)
+        self.assertEqual(sbom.main(["verify", "--directory", str(extracted)]), 0)
+        self.assertEqual(sbom.main(["verify", "--archive", str(self.archive)]), 0)
 
     def test_archive_refuses_stray_files_and_wrong_names(self):
         (self.bundle / "notes.txt").write_text("not indexed")
@@ -721,7 +749,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(text.index("Download and bind the candidate's release SBOMs"), text.index("Verify registry digests and publish immutable version tags"))
         self.assertLess(text.index("Attest release SBOM index"), text.index("gh release create"))
         self.assertLess(text.index("Attest the SBOM archive"), text.index("gh release create"))
-        self.assertIn("release-sbom-archive/* release-sbom/*", text)
+        self.assertNotIn("release-sbom/*", text.split("- name: Create provenance-rich GitHub release", 1)[1])
+        self.assertIn('"release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz.sigstore.json"', text)
         self.assertIn('--source-digest "$CANDIDATE_SHA"', text)
         self.assertIn("attestations: write", text)
         self.assertIn("id-token: write", text)
@@ -736,7 +765,8 @@ class WorkflowTests(unittest.TestCase):
         text = (ROOT / ".github/workflows/publish-client.yml").read_text()
         self.assertIn("name: client-sbom\n          path: release-sbom/", text)
         self.assertIn("packages-dir: dist/", text)
-        self.assertIn("dist/* release-sbom/* --repo", text)
+        self.assertNotIn("release-sbom/*", text)
+        self.assertIn('gh release create "$GITHUB_REF_NAME" dist/* \\\n', text)
         self.assertIn("verify --directory release-sbom --dist dist", text)
         self.assertLess(text.index("Attest client SBOM index"), text.index("- name: Publish to PyPI"))
         self.assertIn("--latest=false", text)

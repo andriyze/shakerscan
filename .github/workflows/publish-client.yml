@@ -275,6 +275,44 @@ jobs:
           gh attestation verify release-sbom/sbom-index.json --repo "$GITHUB_REPOSITORY" \
             --bundle release-sbom/sbom-index.sigstore.json \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish-client.yml"
+      # As for engine releases, one archive holds every SBOM file, the signed index and its
+      # signature; it and its checksum and own attestation are the only SBOM release assets.
+      # Packed and verified before PyPI, so a failure here publishes nothing.
+      - name: Pack the client SBOM archive
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          mkdir release-sbom-archive
+          python3 scripts/release_sbom.py archive --directory release-sbom \
+            --output "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz"
+          python3 scripts/release_sbom.py verify \
+            --archive "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz" --dist dist
+      - name: Attest the client SBOM archive
+        id: sbom_archive_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: release-sbom-archive/shakerscan-${{ needs.build.outputs.version }}-sbom.tar.gz
+          create-storage-record: false
+      - name: Preserve and verify the client SBOM archive signature bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ARCHIVE_BUNDLE: ${{ steps.sbom_archive_attestation.outputs.bundle-path }}
+        shell: bash
+        run: |
+          archive="release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz"
+          cp "$ARCHIVE_BUNDLE" "${archive}.sigstore.json"
+          (cd release-sbom-archive && sha256sum --check --strict "shakerscan-${VERSION}-sbom.tar.gz.sha256")
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --bundle "${archive}.sigstore.json" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish-client.yml"
+          test "$(find release-sbom-archive -type f | wc -l | tr -d ' ')" = 3
+          extracted="$(mktemp -d)"
+          tar -xzf "$archive" -C "$extracted"
+          gh attestation verify "$extracted/sbom-index.json" --repo "$GITHUB_REPOSITORY" \
+            --bundle "$extracted/sbom-index.sigstore.json" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish-client.yml"
+          python3 scripts/release_sbom.py verify --directory "$extracted" --dist dist
       - name: Publish to PyPI (trusted publishing)
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
@@ -282,13 +320,20 @@ jobs:
       - name: GitHub release with the built files
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
           # Never the repository's "latest" release: that badge belongs to the engine (vX.Y.Z),
           # which the installer channel and humans read; client releases sit beside it.
-          gh release create "$GITHUB_REF_NAME" dist/* release-sbom/* --repo "$GITHUB_REPOSITORY" --latest=false \
-            --title "ShakerScan client ${{ needs.build.outputs.version }}" \
-            --notes "The shakerscan client: MCP adapter and Hunt CLI without the engine. Install: pipx install shakerscan==${{ needs.build.outputs.version }} (or uv tool install, or brew install andriyze/shakerscan/shakerscan). Documentation: docs/client.md. Artifact SBOMs, signed index and checksums are attached; coverage and verification: docs/sbom.md."
+          # The wheel, the sdist and the SBOM archive with its checksum and signature: the
+          # individual catalogs and sbom-* files are inside the archive, not attached beside it.
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz" \
+            "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz.sha256" \
+            "release-sbom-archive/shakerscan-${VERSION}-sbom.tar.gz.sigstore.json" \
+            --repo "$GITHUB_REPOSITORY" --latest=false \
+            --title "ShakerScan client ${VERSION}" \
+            --notes "The shakerscan client: MCP adapter and Hunt CLI without the engine. Install: pipx install shakerscan==${VERSION} (or uv tool install, or brew install andriyze/shakerscan/shakerscan). Documentation: docs/client.md. SBOMs: shakerscan-${VERSION}-sbom.tar.gz (every SPDX and CycloneDX catalog, the signed sbom-index.json, checksums and signature bundle) with its .sha256 and .sigstore.json; coverage and verification: docs/sbom.md."
 
   homebrew:
     needs: [build, publish]
