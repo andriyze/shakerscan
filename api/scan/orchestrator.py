@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import sys
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -96,10 +98,18 @@ class ScanOrchestrator:
         event_callback: Callable[
             [ScanAction, str, CapabilityResultReference | None], Awaitable[None]
         ] | None = None,
+        max_concurrency: int | None = None,
     ) -> None:
         self._backend = backend
         self._executor = executor
         self._event_callback = event_callback
+        if max_concurrency is None:
+            raw_conc = os.environ.get("SHAKERSCAN_SCAN_DAG_CONCURRENCY", "4").strip()
+            try:
+                max_concurrency = int(raw_conc)
+            except ValueError:
+                max_concurrency = 4
+        self._max_concurrency = max(1, min(int(max_concurrency), 16))
 
     async def _emit(
         self,
@@ -304,11 +314,22 @@ class ScanOrchestrator:
                     )
                 break
 
-            progressed = False
+            ready: list[tuple[ScanAction, list[CapabilityResultReference]]] = []
             for action in pending:
                 dependencies = [results.get(item) for item in action.dependencies]
                 if any(item is None for item in dependencies):
                     continue
+                ready.append((action, [item for item in dependencies if item is not None]))
+
+            if not ready:
+                raise ScanOrchestrationError(
+                    "Scan action graph cannot progress from its durable terminal state"
+                )
+
+            async def _run_one(
+                action: ScanAction,
+                dependencies: list[CapabilityResultReference],
+            ) -> tuple[ScanAction, CapabilityResultReference]:
                 if action.admission_status == "skipped":
                     reason = CapabilityResultReason(str(action.reason_code))
                     result = await self._settle_without_execution(
@@ -333,32 +354,21 @@ class ScanOrchestrator:
                 elif action.action_id != "finalize.report" and (unmet := [
                     (dependency_id, item)
                     for dependency_id, item in zip(action.dependencies, dependencies)
-                    if item is not None and (
+                    if (
                         item.status not in _DEPENDENCY_SATISFIED or (
                             dependency_id in health_actions
                             and item.status != CapabilityResultStatus.SUCCESS
                         )
                     )
                 ]):
-                    # A verifier that had no candidate settles skipped and not
-                    # applicable. Its escalation then has nothing to prove: that
-                    # is the same clean outcome, not a failed prerequisite. Calling
-                    # it dependency_failed marked every family, shard and grade
-                    # unreliable on any target without a parameterised route.
                     nothing_to_do = all(
                         dependency_id not in health_actions
                         and item.status is CapabilityResultStatus.SKIPPED
                         and item.reason_code is CapabilityResultReason.NOT_APPLICABLE
                         for dependency_id, item in unmet
                     )
-                    # A proof step depends on every verify slice of its family.
-                    # One slice with nothing to do does not cancel the work of
-                    # a sibling that produced observations: the step runs over
-                    # what the satisfied siblings settled, and settles skipped
-                    # only when every prerequisite had nothing to do.
                     satisfied_sibling = nothing_to_do and any(
-                        item is not None
-                        and item.status in _DEPENDENCY_SATISFIED
+                        item.status in _DEPENDENCY_SATISFIED
                         and (dependency_id not in health_actions
                              or item.status is CapabilityResultStatus.SUCCESS)
                         for dependency_id, item in zip(action.dependencies, dependencies)
@@ -382,15 +392,28 @@ class ScanOrchestrator:
                     result = await self._execute_action(
                         plan=plan, action=action,
                     )
+                return action, result
+
+            if len(ready) == 1 or self._max_concurrency <= 1:
+                wave_results = [await _run_one(ready[0][0], ready[0][1])]
+            else:
+                semaphore = asyncio.Semaphore(self._max_concurrency)
+
+                async def _bounded(
+                    action: ScanAction,
+                    dependencies: list[CapabilityResultReference],
+                ) -> tuple[ScanAction, CapabilityResultReference]:
+                    async with semaphore:
+                        return await _run_one(action, dependencies)
+
+                wave_results = list(
+                    await asyncio.gather(*(_bounded(a, deps) for a, deps in ready))
+                )
+
+            for action, result in wave_results:
                 self._validate_result(action, result)
                 results[action.action_id] = result
                 await self._emit(action, "settled", result)
-                progressed = True
-                break
-            if not progressed:
-                raise ScanOrchestrationError(
-                    "Scan action graph cannot progress from its durable terminal state"
-                )
 
         ordered = {
             action.action_id: results[action.action_id] for action in plan.actions
