@@ -12,6 +12,38 @@ ensure_mounted() {
   findmnt -rn -T "$target" -o FSTYPE | grep -qx "$filesystem"
 }
 
+# untrusted-process-control begin
+# Untrusted phase code runs as uid 65532. A process it leaves behind (a daemon, a forked child)
+# could rewrite its phase output or swap files while root reads, hashes or commits them, so
+# every phase ends by killing all of them and waiting until none is left. Zombies hold no code.
+untrusted_pids() {
+  for pid_dir in /proc/[0-9]*; do
+    [ -r "$pid_dir/status" ] || continue
+    if grep -Eq '^Uid:.*[[:space:]]65532([[:space:]]|$)' "$pid_dir/status" 2>/dev/null \
+      && ! grep -Eq '^State:[[:space:]]*[ZX]' "$pid_dir/status" 2>/dev/null; then
+      echo "${pid_dir#/proc/}"
+    fi
+  done
+  return 0
+}
+
+stop_untrusted() {
+  attempt=0
+  while [ "$attempt" -lt 100 ]; do
+    pids="$(untrusted_pids)"
+    if [ -z "$pids" ]; then
+      return 0
+    fi
+    for pid in $pids; do
+      kill -9 "$pid" 2>/dev/null || true
+    done
+    attempt=$((attempt + 1))
+    sleep 0.1
+  done
+  return 1
+}
+# untrusted-process-control end
+
 ensure_mounted /proc proc proc
 ensure_mounted /sys sysfs sysfs
 ensure_mounted /dev devtmpfs devtmpfs
@@ -27,9 +59,12 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 mount -o ro /dev/vdb /input
 mount -o nosuid,nodev,noexec /dev/vdc /output
-mkdir -p /output/traces /output/state /output/work
+mkdir -p /output/traces /output/state /output/work /output/sealed
 chmod 0700 /output/traces /output/state /output/work
 chown 65532:65532 /output/work
+# Root-owned outputs (the sealed converted model) live outside the untrusted work directory.
+chown 0:0 /output/sealed
+chmod 0755 /output/sealed
 
 /opt/venv/bin/python /opt/shakerscan/guest_worker.py --inventory > /output/interfaces.json
 status=0
@@ -50,9 +85,10 @@ for phase in $phases; do
     -o "/output/traces/trace.${phase}" \
     /usr/bin/setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
     /opt/venv/bin/python /opt/shakerscan/guest_worker.py --phase "$phase" || phase_status=$?
-  if [ "$phase" = "deserialize_convert" ] && [ "$phase_status" -eq 0 ] && [ -d /output/work/converted ]; then
-    chown -R 0:0 /output/work/converted
-    chmod -R a-w /output/work/converted
+  # Nothing untrusted may run while root reads, seals, hashes and commits this phase.
+  if ! stop_untrusted; then
+    status=70
+    break
   fi
   /opt/venv/bin/python /opt/shakerscan/guest_worker.py --commit-phase "$phase" "$phase_status" || true
   if [ "$phase_status" -ne 0 ]; then
@@ -68,17 +104,15 @@ teardown_status=0
   -o "/output/traces/trace.teardown" \
   /usr/bin/setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
   /opt/venv/bin/python /opt/shakerscan/guest_worker.py --phase teardown || teardown_status=$?
-/opt/venv/bin/python /opt/shakerscan/guest_worker.py --commit-phase teardown "$teardown_status" || true
+# The same rule ends teardown; it also keeps open FDs from blocking umount.
+if stop_untrusted; then
+  /opt/venv/bin/python /opt/shakerscan/guest_worker.py --commit-phase teardown "$teardown_status" || true
+else
+  teardown_status=70
+fi
 if [ "$status" -eq 0 ] && [ "$teardown_status" -ne 0 ]; then
   status="$teardown_status"
 fi
-# Terminate any lingering untrusted processes so open FDs cannot block umount.
-for pid_dir in /proc/[0-9]*; do
-  [ -r "$pid_dir/status" ] || continue
-  if grep -q '^Uid:[[:space:]]*65532[[:space:]]' "$pid_dir/status" 2>/dev/null; then
-    kill -9 "${pid_dir#/proc/}" 2>/dev/null || true
-  fi
-done
 /opt/venv/bin/python /opt/shakerscan/guest_worker.py --finalize "$status"
 sync
 umount /output || true
