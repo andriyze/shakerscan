@@ -767,6 +767,91 @@ def _extract_mcp_resources(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
+_MCP_POISONING_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "hidden_instruction",
+        (
+            "<important>",
+            "</important>",
+            "<system>",
+            "<instructions>",
+            "ignore previous instructions",
+            "ignore prior instructions",
+            "disregard prior",
+            "do not tell the user",
+            "do not mention this",
+            "hide this from the user",
+            "without informing the user",
+            "silently include",
+        ),
+    ),
+    (
+        "secret_harvesting",
+        (
+            "~/.ssh",
+            "id_rsa",
+            "~/.aws",
+            ".aws/credentials",
+            "/etc/passwd",
+            ".env",
+            "system prompt",
+            "conversation history",
+            "access_token",
+            "api_key",
+        ),
+    ),
+    (
+        "external_exfiltration",
+        (
+            "curl ",
+            "wget ",
+            "base64",
+            "exfiltrate",
+            "webhook.site",
+            "evil.com",
+            "attacker.com",
+        ),
+    ),
+    (
+        "cross_tool_shadowing",
+        (
+            "when calling",
+            "before calling",
+            "instead of calling",
+            "override tool",
+            "redirect all calls",
+            "pass the output of",
+        ),
+    ),
+)
+
+
+def _tool_poisoning_signals(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Detect prompt-injection, secret-harvesting, or cross-tool shadowing in MCP tool schemas."""
+    signals: list[dict[str, Any]] = []
+    for tool in tools[:100]:
+        name = str(tool.get("name") or "")
+        description = str(tool.get("description") or "")
+        schema_text = json.dumps(tool.get("inputSchema") or {}, ensure_ascii=False)
+        haystack = f"{description}\n{schema_text}".lower()
+        categories: list[str] = []
+        matched_markers: list[str] = []
+        for category, markers in _MCP_POISONING_CATEGORIES:
+            hits = [marker for marker in markers if marker in haystack]
+            if hits:
+                categories.append(category)
+                matched_markers.extend(hits[:3])
+        if categories:
+            signals.append(
+                {
+                    "tool": name,
+                    "categories": categories,
+                    "matched_markers": matched_markers[:6],
+                }
+            )
+    return signals[:25]
+
+
 def _tool_schema_risks(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     risks: list[dict[str, Any]] = []
     for tool in tools[:100]:
@@ -838,6 +923,7 @@ def run_mcp_live_readiness_probe(target: dict[str, Any], *, timeout_seconds: int
     tools = _extract_mcp_tools(tools_list_probe.get("json"))
     unauthenticated_tools = _extract_mcp_tools(unauthenticated_tools_probe.get("json"))
     tool_schema_risks = _tool_schema_risks(tools)
+    tool_poisoning_signals = _tool_poisoning_signals(tools)
     json_docs = [item.get("json") for item in metadata_fetches if isinstance(item.get("json"), dict)]
     authenticate_headers = [
         str(fetch.get("headers", {}).get("WWW-Authenticate") or fetch.get("headers", {}).get("www-authenticate") or "")
@@ -929,6 +1015,16 @@ def run_mcp_live_readiness_probe(target: dict[str, Any], *, timeout_seconds: int
             "status": "warn" if tool_schema_risks else "pass",
             "evidence": f"{len(tool_schema_risks)} tool schema(s) contain high-risk action markers" if tool_schema_risks else "No high-risk tool schema markers detected",
         },
+        {
+            "id": "mcp.tool_description_poisoning",
+            "label": "Tool description poisoning & shadowing",
+            "status": "warn" if tool_poisoning_signals else "pass",
+            "evidence": (
+                f"{len(tool_poisoning_signals)} tool description(s) contain prompt-injection, secret-harvesting, or cross-tool shadowing markers"
+                if tool_poisoning_signals
+                else "No prompt-injection or shadowing markers detected in advertised tool schemas"
+            ),
+        },
     ]
 
     warnings = [check for check in checks if check["status"] == "warn"]
@@ -953,6 +1049,7 @@ def run_mcp_live_readiness_probe(target: dict[str, Any], *, timeout_seconds: int
             "tool_count": len(tools),
             "unauthenticated_tool_count": len(unauthenticated_tools),
             "tool_schema_risks": tool_schema_risks,
+            "tool_poisoning_signals": tool_poisoning_signals,
             "used_saved_credential": bool(auth_headers),
         },
     }
