@@ -5,7 +5,7 @@ import Link from '@/components/WorkspaceLink'
 import { getServiceIntelligence, submitVerifyScan, type ListenerGroup, type ServiceCandidate, type ServiceComponent, type ServicePage, type ServiceRecord, type ServiceTarget } from '@/lib/serviceIntelligence'
 import { useUrlFilters } from '@/lib/useUrlFilters'
 import { safeHttpUrl } from '@/lib/safeUrl'
-import { Button, Card, EmptyState, ErrorState } from '@/components/ui'
+import { Button, Card, EmptyState, ErrorState, Select } from '@/components/ui'
 
 const PAGE_SIZE = 10
 const readable = (value: string) => value.replaceAll('_', ' ')
@@ -307,7 +307,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
         <h2 className="font-semibold text-white">Service Intelligence</h2>
         <p className="mt-1 text-sm text-gray-400">Domain → target → listener → service/version → candidate weaknesses → investigation activities.</p>
         <form className="mt-4 flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); updateFilters({ service_query: search.trim() || undefined }) }}>
-          <label className="text-xs text-gray-400">Target kind<select aria-label="Service target kind" value={kind} onChange={(event) => updateFilters({ service_kind: event.target.value === 'all' ? undefined : event.target.value })} className="mt-1 block min-w-[10.5rem] whitespace-nowrap rounded-sm border border-gray-700 bg-gray-900 px-2.5 py-2 text-sm text-white"><option value="all">Web and devices</option><option value="web">Web targets</option><option value="device">Devices</option></select></label>
+          <label className="text-xs text-gray-400">Target kind<div className="mt-1"><Select fullWidth={false} aria-label="Service target kind" value={kind} onChange={(event) => updateFilters({ service_kind: event.target.value === 'all' ? undefined : event.target.value })} className="min-w-[10.5rem]"><option value="all">Web and devices</option><option value="web">Web targets</option><option value="device">Devices</option></Select></div></label>
           <label className="text-xs text-gray-400">Target name or locator<input aria-label="Search service targets" value={search} maxLength={200} onChange={(event) => setSearch(event.target.value)} className="mt-1 block w-64 rounded-sm border border-gray-700 bg-gray-900 p-2 text-sm text-white" placeholder="Search targets" /></label>
           <Button type="submit">Search</Button>
         </form>

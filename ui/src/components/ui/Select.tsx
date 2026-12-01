@@ -14,7 +14,7 @@ export interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElemen
 // Native <select> styled to match Input, with a consistent chevron so it reads
 // as the same control family across pages instead of the OS default arrow.
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(
-  { error, fullWidth = true, className = '', children, ...props },
+  { error, fullWidth = true, className = '', style, children, ...props },
   ref
 ) {
   return (
@@ -22,6 +22,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
       <select
         ref={ref}
         aria-invalid={error || undefined}
+        style={{ WebkitAppearance: 'none', appearance: 'none', ...style }}
         className={cn(fieldClasses(error), 'appearance-none pr-9', fullWidth && 'w-full', className)}
         {...props}
       >
