@@ -1488,43 +1488,156 @@ async def _migrate_evidence_scan_identity(conn) -> None:
     )
 
 
-async def _ensure_retention_indexes_and_baseline_fk(pool) -> None:
-    """Keep upgraded databases in sync with db/init.sql FK indexes and baseline cascade."""
+#: The http_transactions foreign-key indexes the evidence retention deletes walk through:
+#: (index name, table, definition after "ON"). http_transactions is the largest table, so a
+#: plain CREATE INDEX at startup blocked its writers and delayed readiness on an upgraded
+#: install; they are built CONCURRENTLY by the API in the background, on fresh and upgraded
+#: databases alike (db/init.sql leaves them to this builder).
+RETENTION_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
+    (
+        "idx_http_transactions_req_headers_obj",
+        "http_transactions",
+        "http_transactions (request_headers_object_id) WHERE request_headers_object_id IS NOT NULL",
+    ),
+    (
+        "idx_http_transactions_req_body_obj",
+        "http_transactions",
+        "http_transactions (request_body_object_id) WHERE request_body_object_id IS NOT NULL",
+    ),
+    (
+        "idx_http_transactions_resp_headers_obj",
+        "http_transactions",
+        "http_transactions (response_headers_object_id) WHERE response_headers_object_id IS NOT NULL",
+    ),
+    (
+        "idx_http_transactions_resp_body_obj",
+        "http_transactions",
+        "http_transactions (response_body_object_id) WHERE response_body_object_id IS NOT NULL",
+    ),
+)
+
+#: The retention index build's own try-lock, beside the loop-index build lock in the same
+#: namespace (runtime/loop_scale_indexes.py).
+_RETENTION_INDEX_LOCK = (0x53534C50, 0x2B11_1D6)
+RETENTION_INDEX_RETRY_DELAYS_SECONDS: tuple[float, ...] = (5.0, 30.0, 120.0)
+
+
+async def ensure_retention_indexes(
+    pool, *, progress: Any = None, retry_delays: tuple[float, ...] | None = None,
+) -> list[str]:
+    """Build any missing retention index concurrently; return the names built (or rebuilt).
+
+    CREATE INDEX CONCURRENTLY cannot run inside a transaction, so a caller's transaction is
+    left alone. The first process to take the try-lock builds; another returns at once. An
+    index an interrupted concurrent build left INVALID is dropped and rebuilt. A failed build
+    is retried, then logged and left to the next start: retention is correct without these
+    indexes, only slower.
+    """
+    try:
+        from runtime.loop_scale_indexes import _build_one
+    except ModuleNotFoundError:  # package import layout
+        from api.runtime.loop_scale_indexes import _build_one
+
+    report = progress if callable(progress) else (lambda _message: None)
+    delays = (
+        RETENTION_INDEX_RETRY_DELAYS_SECONDS if retry_delays is None else retry_delays
+    )
+    built: list[str] = []
     async with pool.acquire() as conn:
-        for idx_sql in (
-            """CREATE INDEX IF NOT EXISTS idx_http_transactions_req_headers_obj
-               ON http_transactions(request_headers_object_id)
-               WHERE request_headers_object_id IS NOT NULL""",
-            """CREATE INDEX IF NOT EXISTS idx_http_transactions_req_body_obj
-               ON http_transactions(request_body_object_id)
-               WHERE request_body_object_id IS NOT NULL""",
-            """CREATE INDEX IF NOT EXISTS idx_http_transactions_resp_headers_obj
-               ON http_transactions(response_headers_object_id)
-               WHERE response_headers_object_id IS NOT NULL""",
-            """CREATE INDEX IF NOT EXISTS idx_http_transactions_resp_body_obj
-               ON http_transactions(response_body_object_id)
-               WHERE response_body_object_id IS NOT NULL""",
+        in_transaction = getattr(conn, "is_in_transaction", None)
+        if callable(in_transaction) and in_transaction():
+            return built
+        if not await conn.fetchval(
+            "SELECT pg_try_advisory_lock($1::int, $2::int)", *_RETENTION_INDEX_LOCK,
         ):
-            await conn.execute(idx_sql)
-        fk_def = await conn.fetchval(
-            """SELECT pg_get_constraintdef(c.oid)
-               FROM pg_constraint c
-               WHERE c.conname = 'scans_baseline_scan_id_fkey'
-                 AND c.conrelid = 'public.scans'::regclass"""
+            return built  # another process is building them
+        previous_timeout = await conn.fetchval("SHOW statement_timeout")
+        try:
+            await conn.execute("SET statement_timeout = 0")
+            pending = list(RETENTION_SCALE_INDEXES)
+            for attempt in range(len(delays) + 1):
+                if attempt:
+                    await asyncio.sleep(delays[attempt - 1])
+                failed = []
+                for item in pending:
+                    try:
+                        if await _build_one(conn, *item, {}, report):
+                            built.append(item[0])
+                    except Exception as exc:  # never stop the API over a performance index
+                        print(
+                            f"[schema] could not build {item[0]} (attempt {attempt + 1}): "
+                            f"{type(exc).__name__}",
+                            flush=True,
+                        )
+                        failed.append(item)
+                pending = failed
+                if not pending:
+                    break
+        finally:
+            try:
+                await conn.execute(f"SET statement_timeout = '{previous_timeout}'")
+            finally:
+                await conn.execute(
+                    "SELECT pg_advisory_unlock($1::int, $2::int)", *_RETENTION_INDEX_LOCK,
+                )
+    return built
+
+
+async def build_retention_indexes_in_background(pool, *, delay: float = 10.0) -> None:
+    """The API lifespan's background task: wait until the API serves, then build; never fatal."""
+    await asyncio.sleep(delay)
+    try:
+        built = await ensure_retention_indexes(
+            pool, progress=lambda message: print(f"[schema] {message}", flush=True),
         )
-        if fk_def and "ON DELETE SET NULL" not in str(fk_def):
-            await conn.execute(
-                """ALTER TABLE scans
-                   DROP CONSTRAINT IF EXISTS scans_baseline_scan_id_fkey,
-                   ADD CONSTRAINT scans_baseline_scan_id_fkey
-                       FOREIGN KEY (baseline_scan_id) REFERENCES scans(id) ON DELETE SET NULL"""
+    except asyncio.CancelledError:
+        print("[schema] retention index build interrupted (rebuilt on the next start)", flush=True)
+        raise
+    except Exception as exc:
+        print(f"[schema] retention index build skipped: {type(exc).__name__}", flush=True)
+        return
+    print(f"[schema] retention index build done ({len(built)} built)", flush=True)
+
+
+async def _ensure_baseline_scan_fk_set_null(pool) -> None:
+    """Make scans.baseline_scan_id cascade to NULL, as db/init.sql declares it.
+
+    It runs under the startup migration lock, so the API and a worker starting together
+    cannot both swap it. The constraint is re-added NOT VALID (no scan of scans under the
+    exclusive lock the swap takes) and then validated, which only blocks other DDL.
+    """
+    async with pool.acquire() as conn:
+        await conn.execute("SELECT pg_advisory_lock(8675309)")
+        try:
+            row = await conn.fetchrow(
+                """SELECT pg_get_constraintdef(c.oid) AS definition, c.convalidated
+                   FROM pg_constraint c
+                   WHERE c.conname = 'scans_baseline_scan_id_fkey'
+                     AND c.conrelid = 'public.scans'::regclass"""
             )
+            if row is None:
+                return
+            if "ON DELETE SET NULL" not in str(row["definition"]):
+                await conn.execute(
+                    """ALTER TABLE scans
+                       DROP CONSTRAINT IF EXISTS scans_baseline_scan_id_fkey,
+                       ADD CONSTRAINT scans_baseline_scan_id_fkey
+                           FOREIGN KEY (baseline_scan_id) REFERENCES scans(id)
+                           ON DELETE SET NULL NOT VALID"""
+                )
+            elif row["convalidated"]:
+                return
+            await conn.execute(
+                "ALTER TABLE scans VALIDATE CONSTRAINT scans_baseline_scan_id_fkey"
+            )
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock(8675309)")
 
 
 async def _run_unified_schema_migrations_once(pool, redis_provider=None) -> None:
     from targets.asset_migration import run_unified_startup
     await run_unified_startup(pool, _run_schema_migrations_once, redis_provider=redis_provider)
-    await _ensure_retention_indexes_and_baseline_fk(pool)
+    await _ensure_baseline_scan_fk_set_null(pool)
 
 
 async def run_schema_migrations(pool, redis_provider=None) -> None:
@@ -1539,8 +1652,9 @@ async def run_schema_migrations(pool, redis_provider=None) -> None:
             if exc.__class__.__name__ != "DeadlockDetectedError" or attempt >= 2:
                 raise
             await asyncio.sleep(0.2 * (attempt + 1))
-    # The loop indexes are built later, in the background, once the API serves
-    # (runtime/loop_scale_indexes.py, started by the API lifespan).
+    # The loop and retention indexes are built later, in the background, once the API
+    # serves (runtime/loop_scale_indexes.py and build_retention_indexes_in_background,
+    # started by the API lifespan).
 
 
 class MissingBaseSchemaError(RuntimeError):
