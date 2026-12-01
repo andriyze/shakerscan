@@ -181,7 +181,8 @@ async def query_knowledge_page(
         if cursor is not None:
             raise KnowledgeQueryError("traffic_body reads one archived transaction; it has no cursor")
         try:
-            return await target_traffic_body(conn, target_id, filters=filters)
+            return await target_traffic_body(conn, target_id, filters=filters,
+                                             current_hunt_id=current_hunt_id)
         except TrafficQueryError as exc:
             raise KnowledgeQueryError(str(exc)) from exc
     if kind == "changes":

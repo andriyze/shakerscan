@@ -12,16 +12,20 @@ def test_target_traffic_body_masks_sensitive_headers_and_redacts_excerpt() -> No
 
     tx_id = str(uuid.uuid4())
     target_id = str(uuid.uuid4())
+    hunt_id = str(uuid.uuid4())
 
     class FakeConn:
         async def fetchrow(self, sql, *args):
-            assert "$1" in sql and "$2" in sql
+            assert "$1" in sql and "$2" in sql and "$3" in sql
             assert "sh.content AS response_headers" in sql
             assert "sb.content AS response_body" in sql
-            assert str(args[0]) == tx_id and str(args[1]) == target_id
+            assert str(args[0]) == tx_id and str(args[1]) == target_id and str(args[2]) == hunt_id
             return {
                 "id": uuid.UUID(tx_id),
-                "plane": "scan",
+                "plane": "hunt",
+                "hunt_run_id": uuid.UUID(hunt_id),
+                "capability_name": "http.request",
+                "metadata_json": None,
                 "method": "GET",
                 "search_url": "https://app.example.test/api/profile",
                 "status_code": 200,
@@ -42,17 +46,27 @@ def test_target_traffic_body_masks_sensitive_headers_and_redacts_excerpt() -> No
                 "response_body_size_bytes": 42,
             }
 
-    res = asyncio.run(target_traffic_body(FakeConn(), target_id, filters={"transaction_id": tx_id}))
+        async def fetch(self, sql, *args):
+            return []
+
+        async def fetchval(self, sql, *args):
+            return None
+
+    res = asyncio.run(target_traffic_body(FakeConn(), target_id, filters={"transaction_id": tx_id},
+                                          current_hunt_id=hunt_id))
     assert res["count"] == 1
     row = res["rows"][0]
     assert row["redacted"] is True
     assert row["response_headers"]["Content-Type"] == "application/json"
-    assert row["response_headers"]["Set-Cookie"] == "[REDACTED]"
-    assert row["response_headers"]["Authorization"] == "[REDACTED]"
+    # The archive export's shared mask, not a value of the header.
+    assert "supersecret123" not in row["response_headers"]["Set-Cookie"]
+    assert "eyJ.secret.token" not in row["response_headers"]["Authorization"]
+    assert row["response_headers"]["Set-Cookie"] == row["response_headers"]["Authorization"] == "***"
     assert "alice" in row["response_body_excerpt"]
 
     with pytest.raises(TrafficQueryError, match="UUID"):
-        asyncio.run(target_traffic_body(FakeConn(), target_id, filters={"transaction_id": "bad"}))
+        asyncio.run(target_traffic_body(FakeConn(), target_id, filters={"transaction_id": "bad"},
+                                        current_hunt_id=hunt_id))
 
 
 def test_execute_http_batch_differential_and_concurrent_burst() -> None:
