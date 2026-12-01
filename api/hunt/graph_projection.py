@@ -10,6 +10,11 @@ import re
 from typing import Any, Mapping
 import uuid
 
+try:
+    from redaction import redact_sensitive
+except ModuleNotFoundError:  # package import layout
+    from scanner.redaction import redact_sensitive
+
 
 _FIELDS = {
     "authorization_proposal": {
@@ -40,6 +45,39 @@ _STRUCTURAL_FIELDS = {
 }
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,128}$")
 _SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~/{}:-]{0,256}$")
+# A path segment that can be a secret or an object's own identifier rather than a route name: a
+# UUID, a long hex or digit run, a JWT, or a long base64/base64url-looking run mixing letters
+# and digits. Such a segment is shown as ``{redacted}``: the projection describes the route,
+# never a value (a reset token, an API key or a session id carried in a path).
+_TOKEN_SEGMENT_RE = re.compile(
+    r"^(?:[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
+    r"|[0-9a-fA-F]{16,}|[0-9]{10,}"
+    r"|eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.?[A-Za-z0-9_-]*)$"
+)
+_LONG_RUN_RE = re.compile(r"^[A-Za-z0-9_~-]{20,}$")
+_TEMPLATE_RE = re.compile(r"^(?:\{[^/{}]{1,64}\}|:[A-Za-z_][A-Za-z0-9_]{0,63})$")
+REDACTED_SEGMENT = "{redacted}"
+
+
+def _token_like(segment: str) -> bool:
+    if not segment or _TEMPLATE_RE.fullmatch(segment):
+        return False
+    if _TOKEN_SEGMENT_RE.fullmatch(segment):
+        return True
+    if _LONG_RUN_RE.fullmatch(segment) and re.search(r"[A-Za-z]", segment):
+        digits = sum(char.isdigit() for char in segment)
+        mixed_case = re.search(r"[a-z]", segment) and re.search(r"[A-Z]", segment)
+        # Random-looking: mixed case with a digit, or many digits (a word route like
+        # ``user_profile_settings2`` stays readable).
+        if (mixed_case and digits) or digits >= 4:
+            return True
+    # The shared secret detector (provider key prefixes, bearer/api-key shapes).
+    return redact_sensitive(f"/{segment}", redact_strings=True, scrub_text=True) != f"/{segment}"
+
+
+def mask_path(path: str) -> str:
+    """``path`` with every token-like segment replaced by ``{redacted}``."""
+    return "/".join(REDACTED_SEGMENT if _token_like(segment) else segment for segment in path.split("/"))
 
 
 def _safe_structural_value(key: str, value: Any) -> Any:
@@ -57,7 +95,7 @@ def _safe_structural_value(key: str, value: Any) -> Any:
         return value if isinstance(value, bool) else None
     if key == "path":
         if isinstance(value, str) and _SAFE_PATH_RE.fullmatch(value):
-            return value
+            return mask_path(value)
         return None
     if key == "param_names":
         if isinstance(value, list):
@@ -96,12 +134,19 @@ def project_graph_node(row: Mapping[str, Any]) -> dict[str, Any]:
                 safe[key] = str(uuid.UUID(str(value)))
             except ValueError:
                 pass
+    structural: list[str] = []
     for key in _STRUCTURAL_FIELDS.get(node_type, set()):
         if key in attributes:
             cleaned = _safe_structural_value(key, attributes[key])
             if cleaned is not None:
                 safe[key] = cleaned
+                structural.append(key)
     result["attributes"] = safe
     result["attributes_omitted"] = set(attributes) != set(safe)
-    result["attributes_are_references_only"] = True
+    # True only when every attribute is a reference to another record. A structural node also
+    # carries allowlisted shape (method, a path with token-like segments masked, a product name);
+    # it says so rather than claiming references only.
+    result["attributes_are_references_only"] = not structural
+    if structural:
+        result["structural_attributes"] = sorted(structural)
     return result
