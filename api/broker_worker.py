@@ -48,7 +48,7 @@ from scan.broker_backend import (
     BrokerActionHTTPError,
     BrokerScanExecutionBackend,
 )
-from scan.orchestrator import ScanOrchestrator
+from scan.orchestrator import ScanOrchestrator, scan_wave_worker_ceiling
 from scan.private_inputs import (
     BrokerPrivateScanInputError,
     BrokerPrivateScanInputs,
@@ -722,9 +722,13 @@ async def _execute_broker_action_plan(
     initial_has_finalizer = any(
         action.action_id == "finalize.report" for action in plan.actions
     )
+    # The Scan budget's worker ceiling (one for force_single_worker and for every
+    # shard) bounds how many ready actions run at once.
+    wave_max_workers = scan_wave_worker_ceiling(options)
     orchestration = await ScanOrchestrator(
         backend=backend,
         executor=executor,
+        max_workers=wave_max_workers,
         event_callback=action_activity_callback(
             plan,
             progress_start=5,
@@ -842,6 +846,7 @@ async def _execute_broker_action_plan(
         orchestration = await ScanOrchestrator(
             backend=backend,
             executor=executor,
+            max_workers=wave_max_workers,
             event_callback=action_activity_callback(
                 plan,
                 progress_start=progress_start,
