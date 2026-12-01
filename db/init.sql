@@ -2592,14 +2592,9 @@ CREATE INDEX IF NOT EXISTS idx_http_transactions_scan
     ON http_transactions(scan_id, sequence) WHERE scan_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_http_transactions_hunt
     ON http_transactions(hunt_run_id, sequence) WHERE hunt_run_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_http_transactions_req_headers_obj
-    ON http_transactions(request_headers_object_id) WHERE request_headers_object_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_http_transactions_req_body_obj
-    ON http_transactions(request_body_object_id) WHERE request_body_object_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_http_transactions_resp_headers_obj
-    ON http_transactions(response_headers_object_id) WHERE response_headers_object_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_http_transactions_resp_body_obj
-    ON http_transactions(response_body_object_id) WHERE response_body_object_id IS NOT NULL;
+-- The four evidence-object FK indexes (idx_http_transactions_{req,resp}_{headers,body}_obj)
+-- are built CONCURRENTLY by the API in the background on fresh and upgraded databases alike
+-- (retest_contract.RETENTION_SCALE_INDEXES), so both converge without a blocking build.
 CREATE INDEX IF NOT EXISTS idx_http_transactions_target
     ON http_transactions(target_id, started_at DESC) WHERE target_id IS NOT NULL;
 

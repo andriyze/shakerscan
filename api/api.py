@@ -447,6 +447,7 @@ from retest_contract import (
     VerificationPolicy,
     backfill_campaign_scan_finding_links,
     build_replay_commands,
+    build_retention_indexes_in_background,
     build_retest_job_payload,
     extract_auth_context,
     infer_retest_inputs,
@@ -3991,6 +3992,7 @@ lifespan = create_api_lifespan(ApiLifecycleDependencies(
     ),
     background_maintenance=(
         ("loop_scale_indexes", lambda pool: build_loop_scale_indexes_in_background(pool)),
+        ("retention_indexes", lambda pool: build_retention_indexes_in_background(pool)),
         ("findings_severity_rank_repair", lambda pool: repair_severity_rank_in_background(pool)),
         ("scans_assessment_projection", lambda pool: project_scan_assessment_in_background(pool)),
     ),
