@@ -12,6 +12,11 @@
   workflow contract tests and CodeQL's Actions analysis to the docs set.
 * ``code``: anything else, alone or mixed with the above. Every check runs, as before.
 
+A file the installer ships (install/MANIFEST.sha256) or an image build copies (every COPY/ADD
+source in the repository's Dockerfiles) is code even when it is Markdown: ``python_mode`` is
+``full`` for it, so the static gates (install manifest, documentation policy) run, and an image
+source outside ui/ also selects the backend image and smoke checks.
+
 A workflow that defines a scoped job is code: changing it must exercise the jobs it defines.
 The finer ``python_mode``/``e2e_area``/stack outputs still select work inside a code run.
 """
@@ -19,7 +24,9 @@ The finer ``python_mode``/``e2e_area``/stack outputs still select work inside a 
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
+import shlex
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
@@ -91,6 +98,79 @@ SCOPED_ALWAYS_TESTS = (
 PR_SCOPES = ("docs", "workflows", "code")
 
 
+def _installed_files(repo_root: Path) -> frozenset[str]:
+    """Files the installer ships (install/MANIFEST.sha256): README.md and AGENTS.md among them."""
+    manifest = repo_root / "install" / "MANIFEST.sha256"
+    if not manifest.is_file():
+        return frozenset()
+    return frozenset(
+        line.split(maxsplit=1)[1].strip()
+        for line in manifest.read_text(encoding="utf-8").splitlines()
+        if len(line.split(maxsplit=1)) == 2
+    )
+
+
+INSTALLED_FILES = _installed_files(Path(__file__).resolve().parents[1])
+
+
+# Image build contexts: every Dockerfile builds from the repository root except the UI's.
+DOCKERFILE_CONTEXTS = {"ui/Dockerfile": "ui"}
+
+
+def _dockerfiles(repo_root: Path) -> list[Path]:
+    return sorted(
+        path for pattern in ("**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile")
+        for path in repo_root.glob(pattern)
+        if path.is_file() and "node_modules" not in path.parts
+    )
+
+
+def image_copy_sources(repo_root: Path) -> frozenset[str]:
+    """Build-context sources (files, directories or globs) every Dockerfile COPYs or ADDs.
+
+    Sources are repository-relative. ``COPY --from`` copies from another stage, not from the
+    repository, and is ignored. A context root (``COPY . .``) is the context directory itself.
+    """
+    sources: set[str] = set()
+    for dockerfile in _dockerfiles(repo_root):
+        relative = dockerfile.relative_to(repo_root).as_posix()
+        context = DOCKERFILE_CONTEXTS.get(relative, "")
+        for line in dockerfile.read_text(encoding="utf-8").splitlines():
+            words = line.strip().split(None, 1)
+            if len(words) != 2 or words[0].upper() not in {"COPY", "ADD"}:
+                continue
+            tokens = shlex.split(words[1])
+            if any(token.startswith("--from") for token in tokens):
+                continue
+            arguments = [token for token in tokens if not token.startswith("--")]
+            for source in arguments[:-1]:
+                source = source.strip("/").removeprefix("./")
+                if source in {"", "."}:
+                    source = context
+                elif context:
+                    source = f"{context}/{source}"
+                sources.add(source or ".")
+    return frozenset(sources)
+
+
+IMAGE_COPY_SOURCES = image_copy_sources(Path(__file__).resolve().parents[1])
+
+
+def copied_into_image(path: str) -> bool:
+    """True when an image build copies ``path`` from the build context."""
+    for source in IMAGE_COPY_SOURCES:
+        if source == "." or path == source or path.startswith(f"{source}/"):
+            return True
+        if any(char in source for char in "*?[") and fnmatch.fnmatchcase(path, source):
+            return True
+    return False
+
+
+def shipped(path: str) -> bool:
+    """The installer or an image build ships ``path``: a change to it is never only prose."""
+    return path in INSTALLED_FILES or copied_into_image(path)
+
+
 def isolated_e2e_area(path: str) -> str | None:
     """Return one area only for paths with an unambiguous product owner."""
     if (
@@ -131,7 +211,7 @@ def python_mode(paths: Iterable[str]) -> str:
     changed = set(paths)
     relevant = {
         path for path in changed
-        if path in PYTHON_FULL_METADATA or path.startswith("docs/releases/")
+        if path in PYTHON_FULL_METADATA or path.startswith("docs/releases/") or shipped(path)
         or not (
             path.startswith("docs/") or path.endswith(".md")
             or path.startswith(".github/rulesets/") or path in PYTHON_SKIP_FILES
@@ -148,6 +228,7 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
     changed = set(paths)
     backend = any(
         path in BACKEND_FILES or path.startswith(BACKEND_ROOTS)
+        or (copied_into_image(path) and not path.startswith("ui/"))
         for path in changed
     )
     ui = backend or any(
@@ -158,26 +239,11 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
     return {"backend": backend, "ui": ui, "stack": stack}
 
 
-def _installed_files(repo_root: Path) -> frozenset[str]:
-    """Files the installer ships (install/MANIFEST.sha256): README.md and AGENTS.md among them."""
-    manifest = repo_root / "install" / "MANIFEST.sha256"
-    if not manifest.is_file():
-        return frozenset()
-    return frozenset(
-        line.split(maxsplit=1)[1].strip()
-        for line in manifest.read_text(encoding="utf-8").splitlines()
-        if len(line.split(maxsplit=1)) == 2
-    )
-
-
-INSTALLED_FILES = _installed_files(Path(__file__).resolve().parents[1])
-
-
 def path_kind(path: str) -> str:
     """Return ``docs``, ``workflows`` or ``code`` for one changed path."""
     if (
         path in BACKEND_FILES or path in UI_CONTRACT_FILES or path in SCOPED_CI_FILES
-        or path in INSTALLED_FILES
+        or shipped(path)
     ):
         return "code"
     if path.startswith(".github/"):
