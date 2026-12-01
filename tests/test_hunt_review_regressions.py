@@ -305,8 +305,9 @@ def test_sqlmap_settings_are_numbers_or_the_default(monkeypatch, name, flag, def
 def test_an_unparsable_sweep_setting_keeps_the_default(monkeypatch):
     monkeypatch.setenv("SHAKERSCAN_SWEEP_CALLS_IN_FLIGHT", "lots")
     assert server_sweep._env_number("SHAKERSCAN_SWEEP_CALLS_IN_FLIGHT", 4) == 4
-    monkeypatch.setenv("SHAKERSCAN_CREDENTIAL_PACE_SECONDS", "slow")
-    assert server_sweep.credential_pace_seconds() == 2.2
+    for raw in ("slow", "inf", "nan"):
+        monkeypatch.setenv("SHAKERSCAN_CREDENTIAL_PACE_SECONDS", raw)
+        assert server_sweep.credential_pace_seconds() == 2.2
 
 
 # --- 7. the lab tool profile is never planner input ------------------------------------------

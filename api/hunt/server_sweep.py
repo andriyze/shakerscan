@@ -52,6 +52,7 @@ import hashlib
 import heapq
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -83,10 +84,13 @@ def _env_number(name: str, default: Any, *, cast: Callable[[str], Any] = int) ->
     if raw is None or not raw.strip():
         return default
     try:
-        return cast(raw.strip())
+        value = cast(raw.strip())
     except ValueError:
+        value = None
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
         logger.warning("%s=%r is not a number; using %s", name, raw[:40], default)
         return default
+    return value
 
 
 KEY_PREFIX = "auto-sweep"
