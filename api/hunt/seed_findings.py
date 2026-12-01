@@ -41,6 +41,9 @@ SCHEMA_VERSION = "hunt-seed-findings/v1"
 #: the whole section inside its share of the briefing (``SECTION_BUDGET_BYTES``) with room to spare.
 MAX_SEED_FINDINGS = 20
 REASON_CODE = "seed_finding_unavailable"
+#: The goal a seeded start gets when it names none. A Hunt with seeds and this goal is a targeted
+#: Hunt (``coverage_map.targeted_seed_routes``): its operator asked about the seeds, not the whole target.
+SEEDED_DEFAULT_GOAL = "Confirm or refute the seed findings with evidence, then deepen them."
 #: Serialized size the section may take before later findings lose their quoted detail.
 SECTION_BUDGET_BYTES = 14_000
 TITLE_CHARACTERS = 160

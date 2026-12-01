@@ -367,7 +367,22 @@ Recorder = Callable[[str, list[str], str], Awaitable[int]]
 
 
 class _Refused(Exception):
-    pass
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _retry_after_of(exc: BaseException) -> float | None:
+    """The refusal's own ``Retry-After`` in seconds (a HuntRefusal carries it), or None."""
+    headers = getattr(exc, "headers", None)
+    if not isinstance(headers, Mapping):
+        return None
+    value = next((v for k, v in headers.items() if str(k).lower() == "retry-after"), None)
+    try:
+        seconds = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return seconds if 0 <= seconds <= 86_400 else None
 
 
 # Wired by the composition root (``configure_auto_discovery``): this module imports no router.
@@ -520,7 +535,7 @@ class DiscoveryRunner:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a refused step is skipped, never fatal
-            raise _Refused(_refusal_text(exc)) from exc
+            raise _Refused(_refusal_text(exc), retry_after=_retry_after_of(exc)) from exc
 
     async def run(self) -> dict[str, Any]:
         run = await self._load_run(self.hunt_id)
@@ -530,9 +545,11 @@ class DiscoveryRunner:
             _note(self.state, "engine discovery runs only in a Hunt with active testing authority")
             return self.state
         policy = _json(run.get("policy_json"), {})
-        seed_findings = run.get("seed_finding_ids") or policy.get("seed_finding_ids") or ()
-        if policy.get("skip_auto_discovery") is True or bool(seed_findings):
-            _note(self.state, "automatic discovery skipped for targeted hunt")
+        # A targeted Hunt (seeds and the seeded default goal) works on its seeds' routes; mapping the
+        # whole target is left to a Hunt with a broad goal. Its finish guard is narrowed the same way.
+        from .coverage_map import targeted_seed_routes
+        if targeted_seed_routes(run):
+            _note(self.state, "automatic discovery skipped: a targeted Hunt works on its seed findings' routes")
             return self.state
         steps, skipped = plan_steps(run)
         for reason in skipped:
@@ -569,7 +586,7 @@ class DiscoveryRunner:
             try:
                 return await self._call(capability, values, key)
             except _Refused as exc:
-                raise Refused(str(exc)) from exc
+                raise Refused(str(exc), retry_after=exc.retry_after) from exc
 
         async def live() -> bool:
             return _live(await self._load_run(self.hunt_id))

@@ -825,11 +825,6 @@ def finish_guard(run: Mapping[str, Any], report: Mapping[str, Any] | None, *, fo
         return None
     if not can_test or engine_deferred:
         return None
-    policy = _json(run.get("policy_json"), {})
-    if policy.get("skip_auto_discovery") is True or bool(
-        run.get("seed_finding_ids") or policy.get("seed_finding_ids")
-    ):
-        return None
     if force:
         if len(str(force_reason or "").strip()) < MIN_FORCE_REASON_CHARS:
             return ("force=true needs force_reason: say in a sentence why the open coverage is left "
@@ -844,7 +839,56 @@ def finish_guard(run: Mapping[str, Any], report: Mapping[str, Any] | None, *, fo
         return None
     if not http_budget_left(run):
         return None
+    seed_routes = targeted_seed_routes(run)
+    if seed_routes:
+        # A targeted Hunt answers for its seeds' routes, not the whole target's map: it finishes
+        # unforced once nothing on those routes is open (anything else needs force_reason).
+        return _open_refusal(run, seeded_report(report, seed_routes), remaining)
     return _open_refusal(run, report, remaining)
+
+
+def targeted_seed_routes(run: Mapping[str, Any]) -> frozenset[str]:
+    """The seed findings' routes when the Hunt is targeted, else empty.
+
+    Targeted means the operator started the Hunt from findings (``seed_finding_ids``) and gave it
+    no wider goal than the seeded default (``SEEDED_DEFAULT_GOAL``), and every seed names a route.
+    A broad goal with a seed, or a seed whose route is unknown (withheld from the briefing, or not
+    a web location), keeps the whole-target behaviour: discovery and the full finish guard."""
+    from .seed_findings import SEEDED_DEFAULT_GOAL
+
+    context = _json(run.get("context_pack"), {})
+    context = context if isinstance(context, Mapping) else {}
+    contract = context.get("hunt_start_contract")
+    contract = contract if isinstance(contract, Mapping) else {}
+    if not contract.get("seed_finding_ids"):
+        return frozenset()
+    goal = str(run.get("objective") or contract.get("goal") or "").strip()
+    if goal != SEEDED_DEFAULT_GOAL:
+        return frozenset()
+    section = context.get("seed_findings")
+    items = section.get("items") if isinstance(section, Mapping) else None
+    if not isinstance(items, list) or not items:
+        return frozenset()
+    routes: set[str] = set()
+    for item in items:
+        quoted = item.get("untrusted_data") if isinstance(item, Mapping) else None
+        route = normalize_path(quoted.get("location")) if isinstance(quoted, Mapping) else None
+        if not route:
+            return frozenset()
+        routes.add(route)
+    return frozenset(routes)
+
+
+def seeded_report(report: Mapping[str, Any], routes: Iterable[str]) -> dict[str, Any]:
+    """``report`` narrowed to the open items on ``routes`` (a targeted Hunt's seed routes)."""
+    wanted = set(routes)
+    items = [item for item in report.get("open") or ()
+             if isinstance(item, Mapping)
+             and str(item.get("endpoint") or "").partition(" ")[2] in wanted]
+    discovery = dict(report.get("discovery") or {})
+    discovery["pending"] = []
+    return {**report, "open": items, "pairs_open": sum(len(item.get("untested") or ()) for item in items),
+            "endpoints_open": len(items), "discovery": discovery}
 
 
 def _open_refusal(run: Mapping[str, Any], report: Mapping[str, Any], remaining: float | None) -> str | None:

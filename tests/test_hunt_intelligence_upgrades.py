@@ -1,4 +1,4 @@
-"""Unit tests for Hunt intelligence upgrades (traffic_body, http_batch, skill manifests)."""
+"""Unit tests for Hunt intelligence upgrades (traffic_body, skill manifests)."""
 from __future__ import annotations
 
 import asyncio
@@ -69,65 +69,9 @@ def test_target_traffic_body_masks_sensitive_headers_and_redacts_excerpt() -> No
                                         current_hunt_id=hunt_id))
 
 
-def test_execute_http_batch_differential_and_concurrent_burst() -> None:
-    from api.capabilities.http_batch import HttpBatchInputError, execute_http_batch
+def test_unwired_http_batch_helper_is_gone() -> None:
+    # It sent requests past admission, budget reservation and receipts, and returned redirect
+    # Locations unredacted; nothing called it.
+    import importlib.util
 
-    # State-changing method blocked when allow_state_changing=False
-    with pytest.raises(HttpBatchInputError, match="allow_state_changing_http"):
-        asyncio.run(execute_http_batch(
-            "https://app.example.test",
-            [{"method": "POST", "path": "/api/transfer", "json_body": {"amount": 10}}],
-            target=object(),
-            allow_state_changing=False,
-        ))
-
-    # Concurrent differential replay across principals
-    started: set[str] = set()
-    both_started = asyncio.Event()
-
-    async def fake_send(base_url, args, *, target, trusted_headers, cookies, principal_slot, timeout_seconds):
-        started.add(principal_slot)
-        if len(started) == 2:
-            both_started.set()
-        await asyncio.wait_for(both_started.wait(), timeout=2.0)
-        if principal_slot == "primary":
-            return {
-                "ok": True,
-                "response": {
-                    "status": 200,
-                    "body_bytes": 32,
-                    "body_sha256": "a" * 64,
-                    "body_sample": '{"owner":"alice","secret":"MARKER_A"}',
-                    "headers": {"Content-Type": "application/json"},
-                },
-            }
-        return {
-            "ok": True,
-            "response": {
-                "status": 403,
-                "body_bytes": 16,
-                "body_sha256": "b" * 64,
-                "body_sample": '{"error":"denied"}',
-                "headers": {"Content-Type": "application/json"},
-            },
-        }
-
-    result = asyncio.run(execute_http_batch(
-        "https://app.example.test",
-        [
-            {"label": "owner", "method": "GET", "path": "/api/orders/1", "as_principal": "primary"},
-            {"label": "other", "method": "GET", "path": "/api/orders/1", "as_principal": "secondary"},
-        ],
-        target=object(),
-        concurrent=True,
-        markers=["MARKER_A"],
-        executor=fake_send,
-    ))
-    assert result["ok"] is True
-    assert result["concurrent"] is True
-    assert result["total_requests"] == 2
-    assert result["unique_status_codes"] == [200, 403]
-    assert result["any_diff_from_first"] is True
-    assert result["entries"][0]["matched_markers"] == ["MARKER_A"]
-    assert result["entries"][0]["differs_from_first"] is False
-    assert result["entries"][1]["differs_from_first"] is True
+    assert importlib.util.find_spec("api.capabilities.http_batch") is None

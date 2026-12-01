@@ -15,6 +15,10 @@ import re
 from typing import Any, Mapping, Sequence
 import uuid
 
+# Re-exported: the goal a seeded start gets when it names none (seed_findings owns it, so the
+# coverage guard can recognise a targeted Hunt without importing the start contract).
+from .seed_findings import SEEDED_DEFAULT_GOAL
+
 
 HUNT_START_SCHEMA = "hunt-start/v2"
 HUNT_BUDGET_SCHEMA = "hunt-budget/v3"
@@ -1054,8 +1058,6 @@ def normalize_hunt_start_payload(value: Mapping[str, Any]) -> HuntStartContract:
         **_allow_fields(payload),
     )
 
-
-SEEDED_DEFAULT_GOAL = "Confirm or refute the seed findings with evidence, then deepen them."
 
 
 def _seed_finding_ids(payload: Mapping[str, Any]) -> tuple[str, ...]:
