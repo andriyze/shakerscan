@@ -127,17 +127,22 @@ def test_mcp_compacts_non_http_capability_bookkeeping_and_describes_request_veri
         "lifecycle": {"state": "completed", "phases": ["queued", "running", "completed"]},
     }
     compacted = mcp._compact_capability_answer(raw, idempotency_key="k1")
-    assert compacted["result"]["receipt_id"] == "rcpt-1"
-    assert "receipt" not in compacted["result"]
+    # A non-HTTP answer keeps its receipt, job and execution record (they can name a parser
+    # failure); only the budget and timing accounting is left out, and the answer says so.
+    assert compacted["result"]["receipt"] == {"receipt_id": "rcpt-1", "heavy": "blob"}
+    assert compacted["result"]["job_id"] == "job-1"
     assert "budget_reservation_id" not in compacted["result"]
-    assert "redacted_execution" not in compacted["action_result"]
+    assert "used_after_reconciliation" not in compacted["result"]
+    assert "parser_version" in compacted["action_result"]
     assert "phases" not in compacted["lifecycle"]
+    assert "view=full" in compacted["mcp_view"]["reduced"]["bookkeeping"]
     assert compacted["action_result"]["observations"] == [{"kind": "verification", "verified": True}]
 
 
 def test_auto_discovery_skips_targeted_seed_finding_hunts() -> None:
     import asyncio
     from api.hunt.auto_discovery import DiscoveryRunner
+    from api.hunt.seed_findings import SEEDED_DEFAULT_GOAL
 
     executed: list[str] = []
 
@@ -146,7 +151,12 @@ def test_auto_discovery_skips_targeted_seed_finding_hunts() -> None:
             "id": "hunt-1",
             "status": "active",
             "target_kind": "web",
-            "seed_finding_ids": ["finding-1"],
+            "objective": SEEDED_DEFAULT_GOAL,
+            "context_pack": {
+                "hunt_start_contract": {"seed_finding_ids": ["finding-1"]},
+                "seed_findings": {"items": [{"finding_id": "finding-1",
+                                             "untrusted_data": {"location": "https://app.example.test/api/orders/1"}}]},
+            },
             "policy_json": {"active_testing": True, "approval_receipt_id": "appr-1", "allowed_capabilities": ["web.crawl"]},
         }
 
@@ -157,7 +167,7 @@ def test_auto_discovery_skips_targeted_seed_finding_hunts() -> None:
     runner = DiscoveryRunner("hunt-1", load_run=load_run, execute=execute)
     state = asyncio.run(runner.run())
     assert executed == []
-    assert any("targeted hunt" in note for note in state.get("notes") or [])
+    assert any("targeted Hunt" in note for note in state.get("notes") or [])
 
 
 def test_scan_orchestrator_runs_independent_sibling_actions_concurrently() -> None:
@@ -293,18 +303,16 @@ def test_wave2_open_coverage_compaction_and_targeted_finish_guard() -> None:
         },
     }
     compacted = mcp._compact_capability_answer(raw, idempotency_key="k2")
-    assert compacted["open_coverage"] == {
-        "pairs_open": 12,
-        "endpoints_open": 4,
-        "endpoints_known": 10,
-        "discovery_pending_count": 2,
-    }
+    # The coverage guidance is what the agent sends next: it stays whole.
+    assert compacted["open_coverage"] == raw["open_coverage"]
 
     report = {"pairs_open": 5, "endpoints_open": 2, "endpoints": 5, "open": [], "discovery": {"pending": ["crawl"]}}
-    targeted_run = {"id": "h1", "target_kind": "web", "seed_finding_ids": ["f1"], "policy_json": {}}
-    assert finish_guard(targeted_run, report, force=False, force_reason=None) is None
+    # Seeds without the context a targeted Hunt is recognised by, or a bare policy flag, never
+    # lift the guard.
+    seeded_only = {"id": "h1", "target_kind": "web", "seed_finding_ids": ["f1"], "policy_json": {}}
+    assert finish_guard(seeded_only, report, force=False, force_reason=None) is not None
     skip_run = {"id": "h2", "target_kind": "web", "policy_json": {"skip_auto_discovery": True}}
-    assert finish_guard(skip_run, report, force=False, force_reason=None) is None
+    assert finish_guard(skip_run, report, force=False, force_reason=None) is not None
 
 
 def test_wave2_browser_active_interaction_and_http_raw_body_schema() -> None:
@@ -332,7 +340,7 @@ def test_hunt_and_dast_limits_and_guardrails_cleanup() -> None:
 
     assert server_sweep.MAX_FIELDS_PER_BODY == 12
     assert server_sweep.MAX_HEADER_CHECK_ROUTES == 20
-    assert server_sweep.LONG_SLOT_RETRY_SECONDS == 5.0
+    assert server_sweep.LONG_SLOT_RETRY_SECONDS >= 30.0
 
     sqlmap_lab = agent_tools._tmpl_sqlmap("https://lab.example/items?id=1", {"lab_environment": True})
     assert "--threads" in sqlmap_lab and sqlmap_lab[sqlmap_lab.index("--threads") + 1] == "4"
@@ -350,8 +358,8 @@ def test_hunt_and_dast_limits_and_guardrails_cleanup() -> None:
         "https://app.example.test", routes, target=target, allow_state_changing=True
     ) == [
         "https://app.example.test/items",
-        "https://app.example.test/orders",
-        "https://app.example.test/orders/1",
+        "POST https://app.example.test/orders",
+        "DELETE https://app.example.test/orders/1",
     ]
 
 
