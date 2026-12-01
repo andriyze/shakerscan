@@ -283,3 +283,67 @@ def test_heavy_jobs_run_for_code_and_required_checks_always_report():
     assert "sha256sum -c -" in lint["run"]
     assert "commit-policy" in _jobs("commit-policy.yml")
     assert "if" not in _jobs("commit-policy.yml")["commit-policy"]
+
+
+def test_installed_markdown_runs_the_static_gates():
+    # The static gates (install manifest check among them) run only for python_mode 'full' or a
+    # non-code scope. Installed Markdown is code scope, so it must select 'full', not 'skip'.
+    for path in ("README.md", "AGENTS.md", "skills/README.md", "skills/content-discovery/SKILL.md",
+                 ".claude/commands/scan.md"):
+        assert path in scope.INSTALLED_FILES, path
+        assert scope.pr_scope([path]) == "code", path
+        assert scope.python_mode([path]) == "full", path
+    suite = _jobs("python-suite.yml")
+    gates = next(step for step in suite["static-gates"]["steps"]
+                 if step.get("name", "").startswith("Verify generated inventories"))
+    assert "generate_install_manifest.py --check" in gates["run"]
+    assert "steps.changes.outputs.python_mode == 'full'" in gates["if"]
+
+
+def test_a_skills_markdown_change_runs_the_static_gates_and_the_image_checks():
+    path = "skills/web/01-scope-authorization-and-agent-safety.md"
+    assert (ROOT / path).is_file()
+    assert scope.pr_scope([path]) == "code"
+    assert scope.python_mode([path]) == "full"
+    assert scope.classify_paths([path])["stack"]
+
+
+def _dockerfile_copy_sources() -> dict[str, set[str]]:
+    """Every build-context COPY/ADD source per Dockerfile, read independently of the script."""
+    contexts = {"ui/Dockerfile": "ui"}
+    found: dict[str, set[str]] = {}
+    for dockerfile in subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split():
+        if "Dockerfile" not in Path(dockerfile).name:
+            continue
+        context = contexts.get(dockerfile, "")
+        for line in (ROOT / dockerfile).read_text(encoding="utf-8").splitlines():
+            words = line.split()
+            if not words or words[0] not in {"COPY", "ADD"} or any(
+                    word.startswith("--from") for word in words):
+                continue
+            for source in [word for word in words[1:] if not word.startswith("--")][:-1]:
+                found.setdefault(dockerfile, set()).add(
+                    context if source in {".", "./"} else "/".join(filter(None, (context, source))))
+    return found
+
+
+def test_every_file_copied_into_an_image_is_code_and_runs_the_image_checks():
+    sources = _dockerfile_copy_sources()
+    assert "THIRD_PARTY_NOTICES.md" in sources["scanner/Dockerfile"]
+    tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split()
+    checked = 0
+    for dockerfile, patterns in sources.items():
+        for pattern in patterns:
+            matched = [path for path in tracked if path == pattern or path.startswith(f"{pattern}/")
+                       or (any(c in pattern for c in "*?[") and Path(path).match(pattern))]
+            assert matched, (dockerfile, pattern)
+            for path in matched[:25]:
+                checked += 1
+                assert scope.path_kind(path) == "code", (dockerfile, path)
+                assert scope.python_mode([path]) != "skip", (dockerfile, path)
+                if not dockerfile.startswith("ui/"):
+                    assert scope.classify_paths([path])["stack"], (dockerfile, path)
+    assert checked > 50
+    # Prose that no image or installer ships stays docs.
+    assert scope.pr_scope(["CONTRIBUTING.md"]) == "docs"
+    assert scope.python_mode(["docs/overview.md"]) == "skip"

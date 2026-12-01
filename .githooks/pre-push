@@ -2,6 +2,9 @@
 # Fast local pre-push gate for ShakerScan (install with scripts/install_git_hooks.sh).
 # Catches the generated-contract, installer-closure, index.sh/index.html, and MCP tools/list
 # budget checks locally in seconds before CI runs. Skip deliberately with SKIP_LOCAL_GATE=1.
+#
+# The checks run against the commits being pushed, not the working tree: when the pushed tip is
+# not the clean checked-out HEAD, it is checked out into a temporary worktree and checked there.
 set -euo pipefail
 if [ "${SKIP_LOCAL_GATE:-0}" = "1" ]; then
   exit 0
@@ -15,25 +18,74 @@ if [ -x "$ROOT/.venv/bin/python" ] && "$ROOT/.venv/bin/python" -c 'import sys' >
   PYTHON_BIN="$ROOT/.venv/bin/python"
 fi
 
-export PYTHONPATH="$ROOT/api:$ROOT/scanner:$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+run_checks() {
+  local dir="$1"
+  (
+    cd "$dir"
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    export PYTHONPATH="$dir/api:$dir/scanner:$dir${PYTHONPATH:+:$PYTHONPATH}"
+    echo "==> shakerscan pre-push: static contracts & manifest checks"
+    "$PYTHON_BIN" scripts/generate_capability_inventory.py --check
+    "$PYTHON_BIN" scripts/generate_install_manifest.py --check
+    "$PYTHON_BIN" scripts/generate_scan_contract.py --check
+    "$PYTHON_BIN" scripts/generate_hunt_contract.py --check
+    "$PYTHON_BIN" scripts/check_installed_import_closure.py
+    "$PYTHON_BIN" scripts/check_module_size.py
+    "$PYTHON_BIN" scripts/check_documentation_policy.py
+    "$PYTHON_BIN" scripts/check_surface_dispositions.py
+    "$PYTHON_BIN" scripts/check_scan_target_transport.py
 
-echo "==> shakerscan pre-push: static contracts & manifest checks"
-"$PYTHON_BIN" scripts/generate_capability_inventory.py --check
-"$PYTHON_BIN" scripts/generate_install_manifest.py --check
-"$PYTHON_BIN" scripts/generate_scan_contract.py --check
-"$PYTHON_BIN" scripts/generate_hunt_contract.py --check
-"$PYTHON_BIN" scripts/check_installed_import_closure.py
-"$PYTHON_BIN" scripts/check_module_size.py
-"$PYTHON_BIN" scripts/check_documentation_policy.py
-"$PYTHON_BIN" scripts/check_surface_dispositions.py
-"$PYTHON_BIN" scripts/check_scan_target_transport.py
+    if "$PYTHON_BIN" -m pytest --version >/dev/null 2>&1; then
+      echo "==> shakerscan pre-push: MCP tools/list budget & install manifest tests"
+      "$PYTHON_BIN" -m pytest -q -p no:cacheprovider \
+        tests/test_mcp_agent_catalog.py -k budget
+      "$PYTHON_BIN" -m pytest -q -p no:cacheprovider \
+        tests/test_install_manifest.py
+    else
+      echo "note: pytest not available in $PYTHON_BIN; skipped MCP budget and manifest tests" >&2
+    fi
+  )
+}
 
-if "$PYTHON_BIN" -m pytest --version >/dev/null 2>&1; then
-  echo "==> shakerscan pre-push: MCP tools/list budget & install manifest tests"
-  "$PYTHON_BIN" -m pytest -q -p no:cacheprovider \
-    tests/test_mcp_agent_catalog.py -k budget
-  "$PYTHON_BIN" -m pytest -q -p no:cacheprovider \
-    tests/test_install_manifest.py
-else
-  echo "note: pytest not available in $PYTHON_BIN; skipped MCP budget and manifest tests" >&2
+tips=()
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+  [ -n "${local_sha:-}" ] || continue
+  # A deleted ref pushes no commit to check.
+  [ "${local_sha//0/}" = "" ] && continue
+  case " ${tips[*]:-} " in *" $local_sha "*) ;; *) tips+=("$local_sha") ;; esac
+done
+if [ "${#tips[@]}" -eq 0 ]; then
+  exit 0
 fi
+
+HEAD_SHA="$(git rev-parse --verify -q HEAD || true)"
+CLEAN=0
+if [ -z "$(git status --porcelain --untracked-files=normal)" ]; then
+  CLEAN=1
+fi
+
+TMP_TREES=()
+cleanup() {
+  local tree
+  for tree in "${TMP_TREES[@]:-}"; do
+    [ -n "$tree" ] || continue
+    git -C "$ROOT" worktree remove --force "$tree" >/dev/null 2>&1 || rm -rf "$tree"
+  done
+  git -C "$ROOT" worktree prune >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+for sha in "${tips[@]}"; do
+  if [ "$CLEAN" = 1 ] && [ "$sha" = "$HEAD_SHA" ]; then
+    echo "==> shakerscan pre-push: checking $sha (the clean checkout)"
+    run_checks "$ROOT"
+    continue
+  fi
+  echo "==> shakerscan pre-push: checking pushed commit $sha in a temporary worktree"
+  echo "    (the working tree differs from the pushed commit; its changes are not checked)"
+  tree="$(mktemp -d "${TMPDIR:-/tmp}/shakerscan-pre-push.XXXXXX")"
+  rmdir "$tree"
+  TMP_TREES+=("$tree")
+  git -C "$ROOT" worktree add --detach --quiet "$tree" "$sha"
+  run_checks "$tree"
+done
