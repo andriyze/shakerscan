@@ -20,10 +20,12 @@ export default function GlobalRouteError({
         <p className="text-sm text-gray-400">
           This view encountered an unexpected error. You can retry rendering the page or reload.
         </p>
-        {error?.message && (
-          <pre className="text-xs text-red-200/80 bg-gray-950/70 rounded-sm p-3 overflow-auto max-h-32">
-            {error.message}
-          </pre>
+        {/* Never the raw message: it can carry server paths, query text or response bodies. The
+            digest matches the server log entry for this error without revealing it. */}
+        {error?.digest && (
+          <p className="text-xs text-gray-500">
+            Error reference: <code className="font-mono text-gray-300 select-all">{error.digest}</code>
+          </p>
         )}
         <div className="flex items-center gap-3">
           <button
