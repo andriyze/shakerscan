@@ -141,8 +141,25 @@ def _mask_headers_json(raw: Any) -> dict[str, str]:
             parsed = json.loads(raw)
         except ValueError:
             return {}
+    if isinstance(parsed, list):
+        out_list: dict[str, str] = {}
+        for item in parsed[:60]:
+            if isinstance(item, Mapping):
+                name = str(item.get("name") or item.get("key") or "").strip()
+                val = item.get("value", "")
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                name = str(item[0]).strip()
+                val = item[1]
+            else:
+                continue
+            if not name:
+                continue
+            out_list[name] = "[REDACTED]" if name.lower() in _SENSITIVE_RESPONSE_HEADERS else str(val)[:300]
+        return out_list
     if not isinstance(parsed, Mapping):
         return {}
+    if isinstance(parsed.get("headers"), (Mapping, list)) and len(parsed) <= 2:
+        return _mask_headers_json(parsed["headers"])
     out: dict[str, str] = {}
     for k, v in list(parsed.items())[:60]:
         name = str(k).strip()
@@ -158,8 +175,23 @@ def _mask_headers_json(raw: Any) -> dict[str, str]:
 def _redact_excerpt(raw: Any) -> tuple[str, bool]:
     if raw is None:
         return "", False
+    if isinstance(raw, Mapping):
+        for key in ("text", "body", "content", "value"):
+            if key in raw and raw[key] is not None:
+                raw = raw[key]
+                break
     if isinstance(raw, (bytes, bytearray)):
         text = raw.decode("utf-8", errors="replace")
+    elif isinstance(raw, str):
+        text = raw
+        if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+            import json
+            try:
+                decoded = json.loads(text)
+                if isinstance(decoded, str):
+                    text = decoded
+            except ValueError:
+                pass
     else:
         text = str(raw)
     try:
@@ -196,14 +228,18 @@ async def target_traffic_body(
     target = uuid.UUID(str(target_id))
     row = await conn.fetchrow(
         f"""SELECT t.id, t.plane, t.method, t.search_url, t.status_code,
-                   t.response_body_bytes, t.truncated,
-                   rh.payload_json AS response_headers_json,
-                   rh.content_text AS response_headers_text,
-                   rb.content_text AS response_body_text,
-                   rb.payload_json AS response_body_json
+                   t.response_body_sha256, t.response_body_bytes, t.truncated,
+                   sh.content AS response_headers,
+                   sh.storage_uri AS response_headers_storage_uri,
+                   sh.content_sha256 AS response_headers_content_sha256,
+                   sh.size_bytes AS response_headers_size_bytes,
+                   sb.content AS response_body,
+                   sb.storage_uri AS response_body_storage_uri,
+                   sb.content_sha256 AS response_body_content_sha256,
+                   sb.size_bytes AS response_body_size_bytes
             FROM http_transactions t
-            LEFT JOIN evidence_objects rh ON rh.id = t.response_headers_object_id
-            LEFT JOIN evidence_objects rb ON rb.id = t.response_body_object_id
+            LEFT JOIN evidence_objects sh ON sh.id = t.response_headers_object_id
+            LEFT JOIN evidence_objects sb ON sb.id = t.response_body_object_id
             WHERE t.id = $1
               AND ({asset_scope('t.target_id', '$2')} OR {asset_scope('t.device_target_id', '$2')})
               AND t.plane IN ('scan','hunt')
@@ -215,19 +251,36 @@ async def target_traffic_body(
     if not row:
         raise TrafficQueryError("archived transaction not found for this target")
 
-    headers_raw = row.get("response_headers_json") if row.get("response_headers_json") is not None else row.get("response_headers_text")
-    body_raw = row.get("response_body_text") if row.get("response_body_text") is not None else row.get("response_body_json")
+    record = dict(row)
+    fields = ("response_headers", "response_body")
+    try:
+        from runtime.http_archive_reader import _load_external_payloads, _reveal_payloads
+    except ModuleNotFoundError:
+        from api.runtime.http_archive_reader import _load_external_payloads, _reveal_payloads
+    import os
+    from pathlib import Path
+    loaded, omitted, _used = await _load_external_payloads(
+        [record],
+        fields,
+        results_dir=Path(os.environ.get("RESULTS_DIR") or "/results"),
+        budget=None,
+    )
+    unavailable: set[str] = set()
+    _reveal_payloads(record, fields, loaded, omitted, unavailable)
+
+    headers_raw = record.get("response_headers")
+    body_raw = record.get("response_body")
     excerpt, excerpt_truncated = _redact_excerpt(body_raw)
     item = {
-        "transaction_id": str(row["id"]),
-        "plane": row["plane"],
-        "method": row["method"],
-        "url": row["search_url"],
-        "status_code": row["status_code"],
+        "transaction_id": str(record["id"]),
+        "plane": record["plane"],
+        "method": record["method"],
+        "url": record["search_url"],
+        "status_code": record["status_code"],
         "response_headers": _mask_headers_json(headers_raw),
         "response_body_excerpt": excerpt,
-        "response_body_bytes": row["response_body_bytes"],
-        "truncated": bool(row["truncated"] or excerpt_truncated),
+        "response_body_bytes": record["response_body_bytes"],
+        "truncated": bool(record["truncated"] or excerpt_truncated),
         "redacted": True,
     }
     return {
