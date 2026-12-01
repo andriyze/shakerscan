@@ -35,6 +35,7 @@ import urllib.parse
 import uuid
 
 from .knowledge_scope import _scope_where
+from .route_paths import normalize_path
 
 SCHEMA_VERSION = "hunt-seed-findings/v1"
 #: The most findings one start may seed. Each one is a few hundred bytes of briefing; twenty keep
@@ -42,7 +43,7 @@ SCHEMA_VERSION = "hunt-seed-findings/v1"
 MAX_SEED_FINDINGS = 20
 REASON_CODE = "seed_finding_unavailable"
 #: The goal a seeded start gets when it names none. A Hunt with seeds and this goal is a targeted
-#: Hunt (``coverage_map.targeted_seed_routes``): its operator asked about the seeds, not the whole target.
+#: Hunt (``targeted_seed_routes``): its operator asked about the seeds, not the whole target.
 SEEDED_DEFAULT_GOAL = "Confirm or refute the seed findings with evidence, then deepen them."
 #: Serialized size the section may take before later findings lose their quoted detail.
 SECTION_BUDGET_BYTES = 14_000
@@ -313,3 +314,43 @@ def briefing_section(context: Mapping[str, Any]) -> dict[str, Any] | None:
     """The snapshotted section for the briefing, or None when the Hunt was not started from findings."""
     section = context.get("seed_findings")
     return dict(section) if isinstance(section, Mapping) and section.get("present") else None
+
+def _json_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8", "replace")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def targeted_seed_routes(run: Mapping[str, Any]) -> frozenset[str]:
+    """The seed findings' routes when the Hunt is targeted, else empty.
+
+    Targeted means the operator started the Hunt from findings (``seed_finding_ids``) and gave it
+    no wider goal than the seeded default (``SEEDED_DEFAULT_GOAL``), and every seed names a route.
+    A broad goal with a seed, or a seed whose route is unknown (withheld from the briefing, or not
+    a web location), keeps the whole-target behaviour: discovery and the full finish guard."""
+    context = _json_object(run.get("context_pack"))
+    context = context if isinstance(context, Mapping) else {}
+    contract = context.get("hunt_start_contract")
+    contract = contract if isinstance(contract, Mapping) else {}
+    if not contract.get("seed_finding_ids"):
+        return frozenset()
+    goal = str(run.get("objective") or contract.get("goal") or "").strip()
+    if goal != SEEDED_DEFAULT_GOAL:
+        return frozenset()
+    section = context.get("seed_findings")
+    items = section.get("items") if isinstance(section, Mapping) else None
+    if not isinstance(items, list) or not items:
+        return frozenset()
+    routes: set[str] = set()
+    for item in items:
+        quoted = item.get("untrusted_data") if isinstance(item, Mapping) else None
+        route = normalize_path(quoted.get("location")) if isinstance(quoted, Mapping) else None
+        if not route:
+            return frozenset()
+        routes.add(route)
+    return frozenset(routes)

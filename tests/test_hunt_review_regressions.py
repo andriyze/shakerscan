@@ -82,7 +82,10 @@ def test_a_policy_flag_no_longer_lifts_the_guard():
     assert finish_guard(run, _report(OTHER_ITEM), force=False, force_reason=None) is not None
 
 
-def _discovery(run):
+def _discovery(run, monkeypatch):
+    # Only the start of the run matters here: no report loader or candidate writer from the
+    # composition root, so a broad Hunt stops after its first discovery step.
+    monkeypatch.setattr(auto_discovery, "_DEFAULTS", {})
     executed = []
 
     async def load_run(_hunt_id):
@@ -99,10 +102,10 @@ def _discovery(run):
     return executed, state
 
 
-def test_discovery_is_skipped_only_for_a_targeted_hunt():
-    executed, state = _discovery(_seeded_run())
+def test_discovery_is_skipped_only_for_a_targeted_hunt(monkeypatch):
+    executed, state = _discovery(_seeded_run(), monkeypatch)
     assert executed == [] and any("targeted Hunt" in note for note in state.get("notes") or [])
-    _executed, state = _discovery(_seeded_run(goal="Map and test the whole application."))
+    _executed, state = _discovery(_seeded_run(goal="Map and test the whole application."), monkeypatch)
     assert not any("targeted Hunt" in note for note in state.get("notes") or [])
 
 

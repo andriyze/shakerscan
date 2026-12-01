@@ -36,6 +36,8 @@ from typing import Any
 import urllib.parse
 
 from .auto_discovery import COVERAGE_TARGET_KINDS, discovery_state, key_digest, probe_key_digests
+from .route_paths import _ID_SEGMENT, _TEMPLATE_SEGMENT, normalize_path  # noqa: F401 - re-exported
+from .seed_findings import targeted_seed_routes  # noqa: F401 - re-exported
 
 SCHEMA = "hunt-open-coverage/v1"
 # Bounds: the inventory read, the routes kept (inventory first, then this Hunt's own), one listed page.
@@ -84,11 +86,6 @@ DISCOVERY_STEPS: Mapping[str, str] = {
     "content_discovery": "web.content_discover",
 }
 
-_ID_SEGMENT = re.compile(
-    r"^(?:\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-    r"|[0-9a-fA-F]{24,})$"
-)
-_TEMPLATE_SEGMENT = re.compile(r"^(?:\{[^/{}]{1,64}\}|:[A-Za-z_][A-Za-z0-9_]{0,63}|<[^/<>]{1,64}>)$")
 _LOGIN = re.compile(r"(?:^|/)(?:log-?in|sign-?in|auth(?:enticate)?|session|token|oauth/token|"
                     r"j_security_check|wp-login\.php|user/login|account/login)(?:/|$|\.)", re.I)
 _LOGIN_EXCLUDE = re.compile(r"(?:logout|signout|refresh|verify|callback|register|reset|forgot)", re.I)
@@ -130,25 +127,6 @@ def _json(value: Any, default: Any) -> Any:
         except ValueError:
             return default
     return value if isinstance(value, type(default)) else default
-
-
-def normalize_path(path: Any) -> str | None:
-    """A route path: no scheme/host, query or fragment; id-shaped segments templated as ``{id}``."""
-    text = str(path or "").strip()
-    if not text:
-        return None
-    if text.startswith(("http://", "https://")):
-        text = urllib.parse.urlsplit(text).path or "/"
-    text = text.split("?", 1)[0].split("#", 1)[0]
-    if not text.startswith("/") or len(text) > 2048 or any(ch.isspace() for ch in text):
-        return None
-    segments = []
-    for segment in text.split("/"):
-        if segment and (_ID_SEGMENT.match(segment) or _TEMPLATE_SEGMENT.match(segment)):
-            segments.append("{id}")
-        else:
-            segments.append(segment)
-    return "/".join(segments) or "/"
 
 
 def _query_names(path: Any) -> set[str]:
@@ -845,38 +823,6 @@ def finish_guard(run: Mapping[str, Any], report: Mapping[str, Any] | None, *, fo
         # unforced once nothing on those routes is open (anything else needs force_reason).
         return _open_refusal(run, seeded_report(report, seed_routes), remaining)
     return _open_refusal(run, report, remaining)
-
-
-def targeted_seed_routes(run: Mapping[str, Any]) -> frozenset[str]:
-    """The seed findings' routes when the Hunt is targeted, else empty.
-
-    Targeted means the operator started the Hunt from findings (``seed_finding_ids``) and gave it
-    no wider goal than the seeded default (``SEEDED_DEFAULT_GOAL``), and every seed names a route.
-    A broad goal with a seed, or a seed whose route is unknown (withheld from the briefing, or not
-    a web location), keeps the whole-target behaviour: discovery and the full finish guard."""
-    from .seed_findings import SEEDED_DEFAULT_GOAL
-
-    context = _json(run.get("context_pack"), {})
-    context = context if isinstance(context, Mapping) else {}
-    contract = context.get("hunt_start_contract")
-    contract = contract if isinstance(contract, Mapping) else {}
-    if not contract.get("seed_finding_ids"):
-        return frozenset()
-    goal = str(run.get("objective") or contract.get("goal") or "").strip()
-    if goal != SEEDED_DEFAULT_GOAL:
-        return frozenset()
-    section = context.get("seed_findings")
-    items = section.get("items") if isinstance(section, Mapping) else None
-    if not isinstance(items, list) or not items:
-        return frozenset()
-    routes: set[str] = set()
-    for item in items:
-        quoted = item.get("untrusted_data") if isinstance(item, Mapping) else None
-        route = normalize_path(quoted.get("location")) if isinstance(quoted, Mapping) else None
-        if not route:
-            return frozenset()
-        routes.add(route)
-    return frozenset(routes)
 
 
 def seeded_report(report: Mapping[str, Any], routes: Iterable[str]) -> dict[str, Any]:
