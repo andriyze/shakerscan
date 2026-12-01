@@ -11,27 +11,25 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_egress_guard_blocks_cloud_metadata_and_refused_private(monkeypatch) -> None:
+def test_egress_guard_blocks_cloud_metadata_and_loopback(monkeypatch) -> None:
     from api.egress_guard import origin_tuple, validate_egress_url
 
     assert origin_tuple("https://API.Example.com:443/v1") == ("https", "api.example.com", 443)
     assert origin_tuple("ftp://example.com") is None
 
+    monkeypatch.setenv("SHAKERSCAN_PRIVATE_NETWORK_TARGETS", "allow")
     for blocked in (
         "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:8080/health",
+        "http://[::1]:8080/health",
         "http://[fd00:ec2::254]/latest/meta-data/",
     ):
         with pytest.raises(ValueError, match="blocked by egress policy"):
             validate_egress_url(blocked)
 
     monkeypatch.setenv("SHAKERSCAN_PRIVATE_NETWORK_TARGETS", "refuse")
-    for blocked in (
-        "http://127.0.0.1:8080/health",
-        "http://[::1]:8080/health",
-        "http://10.0.0.5:11434/v1",
-    ):
-        with pytest.raises(ValueError, match="blocked by egress policy"):
-            validate_egress_url(blocked)
+    with pytest.raises(ValueError, match="blocked by egress policy"):
+        validate_egress_url("http://10.0.0.5:11434/v1")
 
     monkeypatch.setenv("SHAKERSCAN_PRIVATE_NETWORK_TARGETS", "allow")
     assert validate_egress_url("http://10.0.0.5:11434/v1") == ["10.0.0.5"]

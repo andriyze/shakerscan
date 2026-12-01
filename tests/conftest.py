@@ -32,6 +32,80 @@ def _hermetic_target_resolution(monkeypatch):
                 monkeypatch.setattr(module, "system_answer", _resolver_unavailable)
 
 
+# --- egress-guard name resolution from a fixture table ------------------------------------------
+
+def _egress_guard_modules() -> list:
+    """Both import spellings of the API egress guard (``egress_guard`` with ``api/`` on the path,
+    ``api.egress_guard`` from the repository root): each is its own module object."""
+    import importlib
+    import importlib.util
+
+    modules = []
+    for name in ("egress_guard", "api.egress_guard"):
+        if name in sys.modules:
+            modules.append(sys.modules[name])
+            continue
+        if name.startswith("api."):
+            # Import the package spelling only when ``api`` is the package: with ``api/`` first
+            # on sys.path, ``import api`` would load api/api.py and shadow the package for the
+            # rest of the session.
+            loaded = sys.modules.get("api")
+            spec = None if loaded is not None else importlib.util.find_spec("api")
+            is_package = (getattr(loaded, "__path__", None) is not None if loaded is not None
+                          else spec is not None and spec.submodule_search_locations is not None)
+            if not is_package:
+                continue
+        try:
+            modules.append(importlib.import_module(name))
+        except ImportError:
+            continue
+    return modules
+
+
+@pytest.fixture
+def egress_dns(monkeypatch):
+    """Answer the egress guard's DNS lookups from a table the test fills (name -> addresses).
+
+    API-side probes refuse a name that does not resolve, and unit tests must not depend on the
+    machine's resolver, so a test that sends a provider call to a fixture host (for example
+    ``provider.example``) names the address it should resolve to. A name missing from the table
+    does not resolve. Production has no equivalent switch: this replaces the resolver function.
+    """
+    table: dict[str, list[str]] = {}
+
+    def lookup(host, port):
+        addresses = table.get(str(host).lower().rstrip("."))
+        if not addresses:
+            raise socket.gaierror(socket.EAI_NONAME, "name is not in the test's egress_dns table")
+        return [
+            (socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_STREAM, 6, "",
+             (address, port))
+            for address in addresses
+        ]
+
+    for module in _egress_guard_modules():
+        monkeypatch.setattr(module, "_getaddrinfo", lookup)
+    return table
+
+
+@pytest.fixture
+def egress_admits_loopback_test_servers(monkeypatch):
+    """Let API-side probes reach loopback, for tests whose fixture servers listen on 127.0.0.1.
+
+    Loopback is one of this deployment's own addresses and production never admits it; this
+    replaces the guard's decision for loopback addresses only, in this test.
+    """
+    for module in _egress_guard_modules():
+        original = module.address_block_reason
+
+        def decide(address, *, lab, allow_private, _original=original):
+            if address.is_loopback:
+                return None
+            return _original(address, lab=lab, allow_private=allow_private)
+
+        monkeypatch.setattr(module, "address_block_reason", decide)
+
+
 # --- the client's files stay out of the real home ------------------------------------------------
 
 # Read once, before any test can move HOME: the home the guard below protects.

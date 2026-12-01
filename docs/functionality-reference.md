@@ -1930,6 +1930,18 @@ concurrency-limited with per-tool timeouts and a global deadline.
   32, 40, 48, 56, 64 or 96; empty by default; set on the API and the workers). The API and the
   workers parse it at startup and refuse to start on an invalid entry, with an error naming the
   setting; `/health` reports it under `deployment_policy.nat64_prefixes`.
+- **API-side outbound probes**: the AI provider calls and the Settings connection test, the AI
+  target connectivity check, the Honey registry fetch and target principal auto-provisioning
+  (`api/egress_guard.py`) apply the same destination classes: cloud metadata, link-local,
+  multicast and this deployment's own addresses (loopback and `SHAKERSCAN_DEVICE_DENY_CIDRS`) are
+  refused under every setting, and private space follows `SHAKERSCAN_PRIVATE_NETWORK_TARGETS`
+  (auto-provisioning judges it under the target's environment, so a Lab target is admitted as a
+  Scan of it is). A name that does not resolve is refused. Each request connects only to the
+  addresses that were validated (TLS still verifies the hostname), so a second DNS answer cannot
+  redirect it, and redirects are not followed off the origin. AI provider calls honour an
+  operator-configured `HTTPS_PROXY`/`HTTP_PROXY` (with `NO_PROXY`): the connection then goes to
+  the proxy, which resolves the provider itself; a provider name that resolves locally is still
+  judged, and one that does not is left to the proxy. The other probes connect directly.
 - **Coverage honesty**: an endpoint is only counted `tested` when scanner telemetry proves it was
   attempted/completed; timeouts/partials never inflate coverage.
 - **Local binding**: laptop mode binds to `127.0.0.1`; remote mode binds to a Tailscale IP. Exposing
@@ -3288,7 +3300,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_POSTURE_NODE` | `api/public_check.py` |
 | `SHAKERSCAN_POSTURE_RESOLVER` | `api/public_check.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_PREAUTHORIZATION_ID` | `scripts/v2_cli.py` |
-| `SHAKERSCAN_PRIVATE_NETWORK_TARGETS` | `api/deployment_policy.py`, `api/egress_guard.py`, `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.worker.yml`, `docker-compose.yml`, `scanner/scanner_tools/device_posture.py` |
+| `SHAKERSCAN_PRIVATE_NETWORK_TARGETS` | `api/deployment_policy.py`, `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.worker.yml`, `docker-compose.yml`, `scanner/scanner_tools/device_posture.py` |
 | `SHAKERSCAN_PUBLIC_API_URL` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_PUBLIC_HOST` | `api/api.py`, `api/host_guard.py`, `api/hunt/start_contract.py`, `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_QUEUE_CONSUMER_GROUP` | `api/job_queue.py`, `docker-compose.release.yml`, `docker-compose.worker.yml`, `docker-compose.yml` |
