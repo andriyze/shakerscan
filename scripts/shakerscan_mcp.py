@@ -1512,7 +1512,7 @@ def _compact_capability_answer(result: Any, *, idempotency_key: str) -> Any:
     if compact.get("capability") == "http.request":
         _compact_http_request(compact, reduced)
     else:
-        _strip_capability_bookkeeping(compact, reduced, keep_action_id=True)
+        _strip_capability_accounting(compact, reduced)
     if _size(compact) > MCP_ANSWER_BYTES:
         _shorten_strings(compact, (), reduced)
     if _size(compact) > MCP_ANSWER_BYTES and isinstance(action.get("observations"), list):
@@ -1564,13 +1564,51 @@ HTTP_ACTION_LEFT_OUT = ("redacted_execution", "parser_version", "placement", "sc
                         "action_id", "capability", "execution_started", "target_kind")
 
 
-def _strip_capability_bookkeeping(
-    compact: dict[str, Any],
-    reduced: dict[str, str],
-    *,
-    keep_action_id: bool = False,
-) -> list[str]:
-    """Strip server-accounting metadata from any compacted capability answer, keeping receipt_id."""
+# What a non-HTTP capability answer loses: only the server's budget and timing accounting. Its
+# receipt, typed_output, job_id and the action's execution record stay: they can carry a parser
+# failure or records unlike the observations (one equal to the observations is already a pointer).
+CAPABILITY_RESULT_ACCOUNTING = ("budget_reservation_id", "budget_reservation_state", "reservation_id",
+                                "durable_budget_settled", "used_after_reconciliation", "network_binding",
+                                "started_at", "finished_at")
+CAPABILITY_ACTION_ECHO = ("placement", "schema_version", "hunt_id", "capability", "execution_started",
+                          "target_kind")
+# Bulk in the open-coverage block an answer carries. Its guidance (next, next_calls, list,
+# discovery_not_run, sweep, the totals and the pending steps) always stays: it is what the agent
+# sends next.
+OPEN_COVERAGE_BULK = ("sweep_checks",)
+BOOKKEEPING_HOW_TO_READ = ("the whole record (receipt, budget, timings): call again with view=full and "
+                           "the same idempotency_key; nothing runs again")
+
+
+def _strip_open_coverage_bulk(compact: dict[str, Any]) -> list[str]:
+    open_cov = compact.get("open_coverage")
+    left: list[str] = []
+    if isinstance(open_cov, dict):
+        for key in OPEN_COVERAGE_BULK:
+            if key in open_cov:
+                open_cov.pop(key)
+                left.append(f"open_coverage.{key}")
+    return left
+
+
+def _strip_capability_accounting(compact: dict[str, Any], reduced: dict[str, str]) -> list[str]:
+    """Strip budget and timing accounting from a non-HTTP capability answer, and say so."""
+    action = compact.get("action_result") if isinstance(compact.get("action_result"), dict) else {}
+    raw = compact.get("result") if isinstance(compact.get("result"), dict) else {}
+    left = [f"result.{key}" for key in CAPABILITY_RESULT_ACCOUNTING if raw.pop(key, None) is not None]
+    left += [f"action_result.{key}" for key in CAPABILITY_ACTION_ECHO if action.pop(key, None) is not None]
+    lifecycle = compact.get("lifecycle")
+    if isinstance(lifecycle, dict) and "phases" in lifecycle:
+        lifecycle.pop("phases")
+        left.append("lifecycle.phases")
+    left += _strip_open_coverage_bulk(compact)
+    if left:
+        reduced["bookkeeping"] = "left out " + ", ".join(left) + "; " + BOOKKEEPING_HOW_TO_READ
+    return left
+
+
+def _strip_capability_bookkeeping(compact: dict[str, Any], reduced: dict[str, str]) -> list[str]:
+    """Strip server-accounting metadata from an http.request answer, keeping receipt_id."""
     action = compact.get("action_result") if isinstance(compact.get("action_result"), dict) else {}
     raw = compact.get("result") if isinstance(compact.get("result"), dict) else {}
     left: list[str] = []
@@ -1581,8 +1619,6 @@ def _strip_capability_bookkeeping(
                 raw.setdefault("receipt_id", receipt["receipt_id"])
             left.append(f"result.{key}")
     for key in HTTP_ACTION_LEFT_OUT:
-        if keep_action_id and key == "action_id":
-            continue
         if key in action:
             action.pop(key)
             left.append(f"action_result.{key}")
@@ -1590,20 +1626,7 @@ def _strip_capability_bookkeeping(
     if isinstance(lifecycle, dict) and "phases" in lifecycle:
         lifecycle.pop("phases")
         left.append("lifecycle.phases")
-    open_cov = compact.get("open_coverage")
-    if isinstance(open_cov, dict) and any(
-        k in open_cov for k in ("next", "next_calls", "sweep", "sweep_checks", "list")
-    ):
-        pending = open_cov.get("discovery_pending")
-        compact["open_coverage"] = {
-            "pairs_open": int(open_cov.get("pairs_open") or 0),
-            "endpoints_open": int(open_cov.get("endpoints_open") or 0),
-            "endpoints_known": int(open_cov.get("endpoints_known") or 0),
-            "discovery_pending_count": len(pending) if isinstance(pending, list) else 0,
-        }
-        left.append("open_coverage.next/next_calls")
-    if left:
-        reduced["bookkeeping"] = "left out " + ", ".join(left)
+    left += _strip_open_coverage_bulk(compact)
     return left
 
 
@@ -1615,7 +1638,6 @@ def _compact_http_request(compact: dict[str, Any], reduced: dict[str, str]) -> N
             isinstance(item, dict) and item.get("kind") == "http_observation" for item in observations):
         return
     left = _strip_capability_bookkeeping(compact, reduced)
-    reduced.pop("bookkeeping", None)
     for index, item in enumerate(observations):
         if not isinstance(item, dict) or item.get("kind") != "http_observation":
             continue
@@ -1653,7 +1675,8 @@ def _compact_http_request(compact: dict[str, Any], reduced: dict[str, str]) -> N
             html["links"] = html["links"][:HTTP_LINKS_KEPT]
     if left:
         reduced["bookkeeping"] = ("left out: " + ", ".join(sorted(set(left)))
-                                  + ". The whole body: artifact.inspect on the same path")
+                                  + ". The whole body: artifact.inspect on the same path; "
+                                  + BOOKKEEPING_HOW_TO_READ)
 
 
 def _shorten_strings(value: Any, path: tuple[Any, ...], reduced: dict[str, str]) -> None:
