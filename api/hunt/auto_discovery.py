@@ -530,9 +530,11 @@ class DiscoveryRunner:
             _note(self.state, "engine discovery runs only in a Hunt with active testing authority")
             return self.state
         policy = _json(run.get("policy_json"), {})
-        seed_findings = run.get("seed_finding_ids") or policy.get("seed_finding_ids") or ()
-        if policy.get("skip_auto_discovery") is True or bool(seed_findings):
-            _note(self.state, "automatic discovery skipped for targeted hunt")
+        # A targeted Hunt (seeds and the seeded default goal) works on its seeds' routes; mapping the
+        # whole target is left to a Hunt with a broad goal. Its finish guard is narrowed the same way.
+        from .coverage_map import targeted_seed_routes
+        if targeted_seed_routes(run):
+            _note(self.state, "automatic discovery skipped: a targeted Hunt works on its seed findings' routes")
             return self.state
         steps, skipped = plan_steps(run)
         for reason in skipped:
