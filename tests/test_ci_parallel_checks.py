@@ -282,3 +282,13 @@ def test_the_image_build_step_fails_with_the_background_build_status(tmp_path):
                             env={**os.environ, "RUNNER_TEMP": str(tmp_path)}, timeout=10)
     assert result.returncode == 1
     assert b"build failed in model_intake_overlay" in result.stdout
+
+
+def test_target_instruction_editor_spec_runs_without_the_real_stack():
+    """The instruction editor spec is fully mocked; it must run on every UI change, not only
+    when the real stack is built (its former dedicated workflow was retired)."""
+    spec = (ROOT / "ui" / "tests" / "browser" / "target-skill.spec.ts").read_text(encoding="utf-8")
+    assert "pinMockApiOrigin(page)" in spec and "page.route(`${MOCK_API_ORIGIN}/**`" in spec
+    shard_job = _workflow("e2e-pr.yml")["jobs"]["smoke-shard"]
+    mocked = _step(shard_job, "Run mocked browser contracts")
+    assert "target-skill.spec.ts" in mocked["run"].split()
