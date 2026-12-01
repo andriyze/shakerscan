@@ -16,6 +16,8 @@ def test_target_traffic_body_masks_sensitive_headers_and_redacts_excerpt() -> No
     class FakeConn:
         async def fetchrow(self, sql, *args):
             assert "$1" in sql and "$2" in sql
+            assert "sh.content AS response_headers" in sql
+            assert "sb.content AS response_body" in sql
             assert str(args[0]) == tx_id and str(args[1]) == target_id
             return {
                 "id": uuid.UUID(tx_id),
@@ -23,16 +25,21 @@ def test_target_traffic_body_masks_sensitive_headers_and_redacts_excerpt() -> No
                 "method": "GET",
                 "search_url": "https://app.example.test/api/profile",
                 "status_code": 200,
+                "response_body_sha256": None,
                 "response_body_bytes": 42,
                 "truncated": False,
-                "response_headers_json": {
+                "response_headers": {
                     "Content-Type": "application/json",
                     "Set-Cookie": "session=supersecret123; HttpOnly",
                     "Authorization": "Bearer eyJ.secret.token",
                 },
-                "response_headers_text": None,
-                "response_body_text": '{"user":"alice","role":"member"}',
-                "response_body_json": None,
+                "response_headers_storage_uri": "inline:evidence_objects",
+                "response_headers_content_sha256": None,
+                "response_headers_size_bytes": 100,
+                "response_body": '{"user":"alice","role":"member"}',
+                "response_body_storage_uri": "inline:evidence_objects",
+                "response_body_content_sha256": None,
+                "response_body_size_bytes": 42,
             }
 
     res = asyncio.run(target_traffic_body(FakeConn(), target_id, filters={"transaction_id": tx_id}))

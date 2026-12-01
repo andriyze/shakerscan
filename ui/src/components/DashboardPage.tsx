@@ -375,7 +375,7 @@ function DashboardContent() {
                 >
                   <span className={`h-2 w-2 rounded-full bg-blue-500 ${queueRunning !== '--' && queueRunning > 0 ? 'animate-pulse' : ''}`} />
                   <span className="font-medium tabular-nums">{queueRunning}</span>
-                  <span className="text-gray-500">scan{queueRunning === 1 ? '' : 's'} running</span>
+                  <span className="text-gray-500">{queueRunning === 1 ? 'scan running' : 'scans running'}</span>
                 </Link>
                 {(workPending !== queuePending || workRunning !== queueRunning) && (
                   <span
@@ -689,7 +689,7 @@ function ActionCenter({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-medium text-white">Top actions</h2>
-          <p className="mt-1 text-sm text-gray-400">The three highest-impact things to address next</p>
+          <p className="mt-1 text-sm text-gray-400">Highest-impact items to address next</p>
         </div>
         <Link href="/exposure" className={`inline-flex items-center gap-1 text-xs text-blue-300 hover:text-blue-200 ${FOCUS_RING}`}>
           View all priorities <ArrowRight className="h-3.5 w-3.5" />
