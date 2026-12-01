@@ -13,6 +13,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scanner"))
 
 from scanner_tools import ai_classifier  # noqa: E402
 
+import pytest  # noqa: E402
+
+# A public address the fixture provider names resolve to (the provider calls below go to a fake
+# aiohttp session; the address is only what the egress guard judges and pins).
+FIXTURE_PROVIDER_ADDRESS = "93.184.215.14"
+
+
+@pytest.fixture(autouse=True)
+def _fixture_provider_names_resolve(egress_dns):
+    egress_dns["provider.example"] = [FIXTURE_PROVIDER_ADDRESS]
+    egress_dns["api.anthropic.com"] = [FIXTURE_PROVIDER_ADDRESS]
+    return egress_dns
+
 
 class _FakeAIResponse:
     def __init__(self, body, status=200):

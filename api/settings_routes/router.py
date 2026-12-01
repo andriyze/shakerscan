@@ -375,6 +375,18 @@ async def test_ai_settings(request: AISettingsProbeRequest):
     if not ai_model:
         raise HTTPException(status_code=400, detail="AI model is required for probe")
 
+    # The probe runs in the API process: refuse a destination the egress policy refuses (cloud
+    # metadata, this deployment's own loopback, a private range under refuse) before any key is
+    # sent. The provider call itself validates again and pins the connection to the addresses.
+    try:
+        from egress_guard import aresolve_aiohttp_destination
+    except ImportError:
+        from api.egress_guard import aresolve_aiohttp_destination
+    try:
+        await aresolve_aiohttp_destination(ai_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
     probe = await _probe_ai_provider(
         ai_url=ai_url,
         ai_api_key=ai_api_key,

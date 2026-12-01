@@ -54,6 +54,7 @@ try:
     from targets.insert_race import fetch_target_upsert
     from list_contract import CURSOR_MAX_LENGTH, ListSpec, SortKey, SqlParams, count_total, snapshot_time
     import invariant_contracts
+    import egress_guard
     import target_authorization
     import target_resolution
     import target_dns_alias
@@ -104,6 +105,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from . import grouped_list
     from .insert_race import fetch_target_upsert
     from ..list_contract import CURSOR_MAX_LENGTH, ListSpec, SortKey, SqlParams, count_total, snapshot_time
+    from .. import egress_guard
     from .. import target_authorization
     from .. import target_resolution
     from .. import target_dns_alias
@@ -1291,7 +1293,12 @@ async def auto_provision_target_principals(target_id: str, request: TargetPrinci
                 created_by=request.created_by,
                 always_require_receipt=True,
             )
-            provisioned = await _auto_provision_principals(conn, target_uuid, str(target["url"]), _auto_provisioning_config(dict(target)))
+            provisioned = await _auto_provision_principals(
+                conn, target_uuid, str(target["url"]), _auto_provisioning_config(dict(target)),
+                environment=target_authorization.effective_target_environment(
+                    _decode_json_value(target["metadata_json"]) or {},
+                ),
+            )
             command_result = await _record_command_result(
                 conn,
                 command="target.principals.auto_provision",
@@ -3637,7 +3644,14 @@ def _auto_provisioning_config(target_row: Any) -> dict[str, Any]:
     return config if isinstance(config, dict) else {}
 
 
-async def _auto_provision_principals(conn, target_uuid, target_url: str, config: dict[str, Any]) -> list[dict[str, Any]]:
+async def _auto_provision_principals(
+    conn, target_uuid, target_url: str, config: dict[str, Any], *, environment: str | None = None,
+) -> list[dict[str, Any]]:
+    """Provision managed principals through the target's own signup and login flow.
+
+    ``environment`` is the target's policy environment (``effective_target_environment``); the
+    provisioning requests are judged under it exactly as a Scan of the target is.
+    """
     import httpx  # container-local; api.py has no top-level httpx dependency
 
     if not config.get("enabled"):
@@ -3678,31 +3692,35 @@ async def _auto_provision_principals(conn, target_uuid, target_url: str, config:
             raise HTTPException(status_code=400, detail=f"auto_provisioning {recipe_name} method must be POST")
 
     async def bounded_request(
-        client, url: str, body: Any, *, method: str = "POST", headers: dict[str, str] | None = None,
+        url: str, body: Any, *, method: str = "POST", headers: dict[str, str] | None = None,
     ) -> tuple[int, Any]:
+        # The same destination policy the scan scope guard applies to this target's environment
+        # (a Lab target admits private space; loopback, metadata and link-local never), resolved
+        # off the event loop. The client connects only to the addresses validated here (TLS
+        # still verifies the hostname), so a second DNS answer cannot rebind the request.
         try:
-            from egress_guard import validate_egress_url
-        except ImportError:
-            from api.egress_guard import validate_egress_url
-        try:
-            validate_egress_url(url)
+            destination = await egress_guard.aresolve_egress_destination(url, environment=environment)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        request = client.build_request(
-            method, url, json=body or None,
-            headers={"Content-Type": "application/json", **(headers or {})},
-        )
-        response = await client.send(request, stream=True)
-        chunks: list[bytes] = []
-        received = 0
-        try:
-            async for chunk in response.aiter_bytes():
-                received += len(chunk)
-                if received > _MAX_AUTO_PROVISION_RESPONSE_BYTES:
-                    raise HTTPException(status_code=502, detail="auto_provisioning upstream response exceeded 64 KiB")
-                chunks.append(chunk)
-        finally:
-            await response.aclose()
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(15), follow_redirects=False, trust_env=False,
+            transport=egress_guard.pinned_httpx_transport(destination),
+        ) as client:
+            request = client.build_request(
+                method, url, json=body or None,
+                headers={"Content-Type": "application/json", **(headers or {})},
+            )
+            response = await client.send(request, stream=True)
+            chunks: list[bytes] = []
+            received = 0
+            try:
+                async for chunk in response.aiter_bytes():
+                    received += len(chunk)
+                    if received > _MAX_AUTO_PROVISION_RESPONSE_BYTES:
+                        raise HTTPException(status_code=502, detail="auto_provisioning upstream response exceeded 64 KiB")
+                    chunks.append(chunk)
+            finally:
+                await response.aclose()
         payload: Any = None
         if chunks:
             try:
@@ -3711,157 +3729,156 @@ async def _auto_provision_principals(conn, target_uuid, target_url: str, config:
                 payload = None
         return response.status_code, payload
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(15), follow_redirects=False, trust_env=False) as client:
-        for spec in normalized_specs:
-            label = spec["label"]
-            auth_state = spec["auth_state"]
-            existing = await conn.fetchrow(
-                """
-                SELECT p.label, p.auth_state, p.credential_profile
-                FROM target_principals p
-                JOIN target_credential_profiles cp
-                  ON cp.target_id=p.target_id AND lower(cp.name)=lower(p.credential_profile)
-                WHERE p.target_id=$1 AND p.auth_state=$2 AND p.is_active=true
-                  AND cp.is_active=true AND (cp.expires_at IS NULL OR cp.expires_at > NOW())
-                ORDER BY p.updated_at DESC LIMIT 1
-                """,
-                target_uuid, auth_state,
-            )
-            if existing:
-                provisioned.append({
-                    "label": str(existing["label"]), "auth_state": str(existing["auth_state"]),
-                    "credential_profile": str(existing["credential_profile"]), "reused": True,
-                })
+    for spec in normalized_specs:
+        label = spec["label"]
+        auth_state = spec["auth_state"]
+        existing = await conn.fetchrow(
+            """
+            SELECT p.label, p.auth_state, p.credential_profile
+            FROM target_principals p
+            JOIN target_credential_profiles cp
+              ON cp.target_id=p.target_id AND lower(cp.name)=lower(p.credential_profile)
+            WHERE p.target_id=$1 AND p.auth_state=$2 AND p.is_active=true
+              AND cp.is_active=true AND (cp.expires_at IS NULL OR cp.expires_at > NOW())
+            ORDER BY p.updated_at DESC LIMIT 1
+            """,
+            target_uuid, auth_state,
+        )
+        if existing:
+            provisioned.append({
+                "label": str(existing["label"]), "auth_state": str(existing["auth_state"]),
+                "credential_profile": str(existing["credential_profile"]), "reused": True,
+            })
+            continue
+        # Persist random account material BEFORE the first external request.  A retry after a
+        # successful signup but failed login/DB write must reuse the same identity and password.
+        seed = secrets.token_hex(32)
+        generated_variables = {
+            "email": f"sk{seed[:10]}@shaker.test",
+            "password": f"ShakerHunt!{seed[10:26]}Aa1",
+            "number": str(int(seed[26:42], 16) % 10_000_000_000).zfill(10),
+            "name": f"Shaker {label}",
+            "label": label,
+        }
+        encrypted_variables = encrypt_secret(json.dumps(generated_variables, sort_keys=True))
+        if not str(encrypted_variables or "").startswith("enc:fernet:"):
+            raise HTTPException(status_code=409, detail="auto_provisioning could not encrypt retry material")
+        await conn.execute(
+            """
+            INSERT INTO target_principal_provisioning_attempts (
+                target_id, principal_label, auth_state, encrypted_variables, status, attempt_count
+            ) VALUES ($1,$2,$3,$4,'pending',1)
+            ON CONFLICT (target_id, auth_state) DO UPDATE SET
+                attempt_count=target_principal_provisioning_attempts.attempt_count+1,
+                updated_at=NOW()
+            """,
+            target_uuid, label, auth_state, encrypted_variables,
+        )
+        attempt = await conn.fetchrow(
+            """
+            SELECT encrypted_variables FROM target_principal_provisioning_attempts
+            WHERE target_id=$1 AND auth_state=$2
+            """,
+            target_uuid, auth_state,
+        )
+        try:
+            variables = json.loads(str(decrypt_secret(attempt["encrypted_variables"])))
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=500, detail="stored provisioning retry material is unavailable") from exc
+        # 1) Register through the app's own signup flow (real account, same origin only).
+        signup_url = _provision_same_origin_url(target_url, signup.get("path"))
+        signup_body = _render_provision_template(signup.get("json") or {}, variables)
+        signup_status, _signup_payload = await bounded_request(signup_url, signup_body)
+        if not (200 <= signup_status < 300 or signup_status == 409):
+            raise HTTPException(status_code=502, detail=f"signup failed for {label}: {signup_status}")
+        # 2) Log in to capture the managed token.
+        login_url = _provision_same_origin_url(target_url, login.get("path"))
+        login_body = _render_provision_template(login.get("json") or {}, variables)
+        login_status, login_payload = await bounded_request(login_url, login_body)
+        token = _provision_json_path(login_payload, token_path) if 200 <= login_status < 300 else None
+        if not token:
+            raise HTTPException(status_code=502, detail=f"login returned no token for {label} (status {login_status})")
+        secret = _render_provision_template(header_format, {"token": str(token)})
+        # Capture stable object refs from the login response (e.g. a basket id) so a read-existing
+        # BOLA can target an object the owner already holds when there is no list endpoint.
+        captured: dict[str, str] = {}
+        capture_config = login.get("capture") if isinstance(login.get("capture"), dict) else {}
+        for cap_name, cap_path in capture_config.items():
+            if is_sensitive_key(str(cap_name)):
+                logger.warning("ignored sensitive captured ref name %s for %s", cap_name, label)
                 continue
-            # Persist random account material BEFORE the first external request.  A retry after a
-            # successful signup but failed login/DB write must reuse the same identity and password.
-            seed = secrets.token_hex(32)
-            generated_variables = {
-                "email": f"sk{seed[:10]}@shaker.test",
-                "password": f"ShakerHunt!{seed[10:26]}Aa1",
-                "number": str(int(seed[26:42], 16) % 10_000_000_000).zfill(10),
-                "name": f"Shaker {label}",
-                "label": label,
-            }
-            encrypted_variables = encrypt_secret(json.dumps(generated_variables, sort_keys=True))
-            if not str(encrypted_variables or "").startswith("enc:fernet:"):
-                raise HTTPException(status_code=409, detail="auto_provisioning could not encrypt retry material")
-            await conn.execute(
-                """
-                INSERT INTO target_principal_provisioning_attempts (
-                    target_id, principal_label, auth_state, encrypted_variables, status, attempt_count
-                ) VALUES ($1,$2,$3,$4,'pending',1)
-                ON CONFLICT (target_id, auth_state) DO UPDATE SET
-                    attempt_count=target_principal_provisioning_attempts.attempt_count+1,
-                    updated_at=NOW()
-                """,
-                target_uuid, label, auth_state, encrypted_variables,
+            cap_value = _provision_json_path(login_payload, str(cap_path))
+            if cap_value is not None:
+                captured[str(cap_name)[:60]] = str(cap_value)[:120]
+        profile_name = f"auto-{label}"
+        values = _target_credential_profile_values(
+            name=profile_name, auth_kind=auth_kind, secret=secret, expires_at=None,
+            metadata_json={
+                "auto_provisioned": True, "source": "self_registration",
+                "principal_identity": variables["email"],
+            },
+        )
+        await conn.execute(
+            """
+            INSERT INTO target_credential_profiles (
+                target_id, name, auth_kind, secret_value, secret_preview, expires_at, metadata_json, rotated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,NOW())
+            ON CONFLICT (target_id, lower(name)) DO UPDATE SET
+                auth_kind=EXCLUDED.auth_kind, secret_value=EXCLUDED.secret_value,
+                secret_preview=EXCLUDED.secret_preview, is_active=true,
+                metadata_json=target_credential_profiles.metadata_json || EXCLUDED.metadata_json,
+                rotated_at=NOW(), updated_at=NOW()
+            """,
+            target_uuid, values["name"], values["auth_kind"], values["secret_value"],
+            values["secret_preview"], values["expires_at"], json.dumps(values["metadata_json"]),
+        )
+        await conn.execute(
+            """
+            INSERT INTO target_principals (
+                target_id, label, role, tenant_id, auth_state, credential_profile, is_active, metadata_json
+            ) VALUES ($1,$2,'user',NULL,$3,$4,true,$5::jsonb)
+            ON CONFLICT (target_id, lower(label), COALESCE(tenant_id, ''), COALESCE(auth_state, ''))
+            DO UPDATE SET credential_profile=EXCLUDED.credential_profile, is_active=true,
+                metadata_json=target_principals.metadata_json || EXCLUDED.metadata_json, updated_at=NOW()
+            """,
+            target_uuid, label, auth_state, profile_name,
+            json.dumps({"auto_provisioned": True, "principal_identity": variables["email"], "captured_refs": captured}),
+        )
+        try:
+            await sync_legacy_web_credential_by_name(
+                conn, target_id=target_uuid, profile_name=profile_name,
             )
-            attempt = await conn.fetchrow(
-                """
-                SELECT encrypted_variables FROM target_principal_provisioning_attempts
-                WHERE target_id=$1 AND auth_state=$2
-                """,
-                target_uuid, auth_state,
-            )
+        except (LegacyCredentialMigrationError, CredentialStoreError) as exc:
+            raise _legacy_credential_migration_http_error(exc) from exc
+        await conn.execute(
+            """
+            UPDATE target_principal_provisioning_attempts
+            SET status='completed', last_error=NULL, updated_at=NOW()
+            WHERE target_id=$1 AND auth_state=$2
+            """,
+            target_uuid, auth_state,
+        )
+        # Optional object creation is POST-only, same-origin and response-capped.  It runs after
+        # the principal is durable, so retries cannot duplicate seeds after a partial failure.
+        seed_header = {"Authorization": secret} if auth_kind == "authorization_header" else {"Cookie": secret}
+        for seed_request in (config.get("seed_requests") or [])[:4]:
+            if not isinstance(seed_request, dict):
+                continue
+            method = str(seed_request.get("method") or "POST").upper()
+            if method != "POST":
+                logger.warning("ignored non-POST seed request for %s on target %s", label, target_uuid)
+                continue
             try:
-                variables = json.loads(str(decrypt_secret(attempt["encrypted_variables"])))
-            except (TypeError, ValueError, json.JSONDecodeError) as exc:
-                raise HTTPException(status_code=500, detail="stored provisioning retry material is unavailable") from exc
-            # 1) Register through the app's own signup flow (real account, same origin only).
-            signup_url = _provision_same_origin_url(target_url, signup.get("path"))
-            signup_body = _render_provision_template(signup.get("json") or {}, variables)
-            signup_status, _signup_payload = await bounded_request(client, signup_url, signup_body)
-            if not (200 <= signup_status < 300 or signup_status == 409):
-                raise HTTPException(status_code=502, detail=f"signup failed for {label}: {signup_status}")
-            # 2) Log in to capture the managed token.
-            login_url = _provision_same_origin_url(target_url, login.get("path"))
-            login_body = _render_provision_template(login.get("json") or {}, variables)
-            login_status, login_payload = await bounded_request(client, login_url, login_body)
-            token = _provision_json_path(login_payload, token_path) if 200 <= login_status < 300 else None
-            if not token:
-                raise HTTPException(status_code=502, detail=f"login returned no token for {label} (status {login_status})")
-            secret = _render_provision_template(header_format, {"token": str(token)})
-            # Capture stable object refs from the login response (e.g. a basket id) so a read-existing
-            # BOLA can target an object the owner already holds when there is no list endpoint.
-            captured: dict[str, str] = {}
-            capture_config = login.get("capture") if isinstance(login.get("capture"), dict) else {}
-            for cap_name, cap_path in capture_config.items():
-                if is_sensitive_key(str(cap_name)):
-                    logger.warning("ignored sensitive captured ref name %s for %s", cap_name, label)
-                    continue
-                cap_value = _provision_json_path(login_payload, str(cap_path))
-                if cap_value is not None:
-                    captured[str(cap_name)[:60]] = str(cap_value)[:120]
-            profile_name = f"auto-{label}"
-            values = _target_credential_profile_values(
-                name=profile_name, auth_kind=auth_kind, secret=secret, expires_at=None,
-                metadata_json={
-                    "auto_provisioned": True, "source": "self_registration",
-                    "principal_identity": variables["email"],
-                },
-            )
-            await conn.execute(
-                """
-                INSERT INTO target_credential_profiles (
-                    target_id, name, auth_kind, secret_value, secret_preview, expires_at, metadata_json, rotated_at
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,NOW())
-                ON CONFLICT (target_id, lower(name)) DO UPDATE SET
-                    auth_kind=EXCLUDED.auth_kind, secret_value=EXCLUDED.secret_value,
-                    secret_preview=EXCLUDED.secret_preview, is_active=true,
-                    metadata_json=target_credential_profiles.metadata_json || EXCLUDED.metadata_json,
-                    rotated_at=NOW(), updated_at=NOW()
-                """,
-                target_uuid, values["name"], values["auth_kind"], values["secret_value"],
-                values["secret_preview"], values["expires_at"], json.dumps(values["metadata_json"]),
-            )
-            await conn.execute(
-                """
-                INSERT INTO target_principals (
-                    target_id, label, role, tenant_id, auth_state, credential_profile, is_active, metadata_json
-                ) VALUES ($1,$2,'user',NULL,$3,$4,true,$5::jsonb)
-                ON CONFLICT (target_id, lower(label), COALESCE(tenant_id, ''), COALESCE(auth_state, ''))
-                DO UPDATE SET credential_profile=EXCLUDED.credential_profile, is_active=true,
-                    metadata_json=target_principals.metadata_json || EXCLUDED.metadata_json, updated_at=NOW()
-                """,
-                target_uuid, label, auth_state, profile_name,
-                json.dumps({"auto_provisioned": True, "principal_identity": variables["email"], "captured_refs": captured}),
-            )
-            try:
-                await sync_legacy_web_credential_by_name(
-                    conn, target_id=target_uuid, profile_name=profile_name,
+                seed_url = _provision_same_origin_url(target_url, seed_request.get("path"))
+                seed_body = _render_provision_template(seed_request.get("json") or {}, variables)
+                seed_status, _ = await bounded_request(
+                    seed_url, seed_body, method="POST", headers=seed_header,
                 )
-            except (LegacyCredentialMigrationError, CredentialStoreError) as exc:
-                raise _legacy_credential_migration_http_error(exc) from exc
-            await conn.execute(
-                """
-                UPDATE target_principal_provisioning_attempts
-                SET status='completed', last_error=NULL, updated_at=NOW()
-                WHERE target_id=$1 AND auth_state=$2
-                """,
-                target_uuid, auth_state,
-            )
-            # Optional object creation is POST-only, same-origin and response-capped.  It runs after
-            # the principal is durable, so retries cannot duplicate seeds after a partial failure.
-            seed_header = {"Authorization": secret} if auth_kind == "authorization_header" else {"Cookie": secret}
-            for seed_request in (config.get("seed_requests") or [])[:4]:
-                if not isinstance(seed_request, dict):
-                    continue
-                method = str(seed_request.get("method") or "POST").upper()
-                if method != "POST":
-                    logger.warning("ignored non-POST seed request for %s on target %s", label, target_uuid)
-                    continue
-                try:
-                    seed_url = _provision_same_origin_url(target_url, seed_request.get("path"))
-                    seed_body = _render_provision_template(seed_request.get("json") or {}, variables)
-                    seed_status, _ = await bounded_request(
-                        client, seed_url, seed_body, method="POST", headers=seed_header,
-                    )
-                    if not 200 <= seed_status < 300:
-                        logger.warning("seed request returned %s for %s on target %s", seed_status, label, target_uuid)
-                except Exception:  # noqa: BLE001 - seeding is optional and must not revoke valid auth
-                    logger.warning("seed request failed for %s on target %s", label, target_uuid, exc_info=True)
-            provisioned.append({"label": label, "auth_state": auth_state, "credential_profile": profile_name, "reused": False})
+                if not 200 <= seed_status < 300:
+                    logger.warning("seed request returned %s for %s on target %s", seed_status, label, target_uuid)
+            except Exception:  # noqa: BLE001 - seeding is optional and must not revoke valid auth
+                logger.warning("seed request failed for %s on target %s", label, target_uuid, exc_info=True)
+        provisioned.append({"label": label, "auth_state": auth_state, "credential_profile": profile_name, "reused": False})
     return provisioned
 
 

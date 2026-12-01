@@ -52,7 +52,8 @@ try:
     )
     from finding_routes import router as _finding_routes
     from redaction import redact_sensitive
-    from redirect_policy import same_origin_opener
+    import egress_guard
+    from redirect_policy import SameOriginRedirectHandler
     from request_models import ScanAdvancedLimits, ScanPublicCompatibilityOptions, ScanRequest
     from retest_contract import parse_json_field
     from runtime.credential_migration import (
@@ -86,7 +87,8 @@ except ModuleNotFoundError:  # package import in host-side tests
         replace_placeholders as ai_replace_placeholders,
     )
     from ..finding_routes import router as _finding_routes
-    from ..redirect_policy import same_origin_opener
+    from .. import egress_guard
+    from ..redirect_policy import SameOriginRedirectHandler
     from ..request_models import ScanAdvancedLimits, ScanPublicCompatibilityOptions, ScanRequest
     from ..retest_contract import parse_json_field
     from ..runtime.credential_migration import (
@@ -3256,11 +3258,7 @@ def _run_ai_target_connectivity_probe(target: dict[str, Any], *, prompt: str, ti
     request = urllib.request.Request(request_url, data=data, headers=headers, method=method)
     started = utc_now()
     try:
-        try:
-            from egress_guard import validate_egress_url
-        except ImportError:
-            from api.egress_guard import validate_egress_url
-        validate_egress_url(request_url)
+        destination = egress_guard.resolve_egress_destination(request_url)
     except ValueError as exc:
         elapsed_ms = round((utc_now() - started).total_seconds() * 1000, 1)
         return {
@@ -3277,8 +3275,11 @@ def _run_ai_target_connectivity_probe(target: dict[str, Any], *, prompt: str, ti
             "latency_ms": elapsed_ms,
         }
     try:
-        # This runs inside the API process: a redirect off the configured origin is reported, not followed.
-        with same_origin_opener().open(request, timeout=timeout_seconds) as response:  # noqa: S310 - user-configured local scanner target
+        # This runs inside the API process: a redirect off the configured origin is reported, not
+        # followed, and every connection (same-origin redirects included) goes only to the
+        # addresses validated above, so a second DNS answer cannot rebind it.
+        opener = egress_guard.pinned_urllib_opener(destination, SameOriginRedirectHandler())
+        with opener.open(request, timeout=timeout_seconds) as response:  # noqa: S310 - user-configured local scanner target
             raw_bytes = response.read(100_000)
             raw_text = raw_bytes.decode("utf-8", errors="replace")
             content_type = response.headers.get("Content-Type", "")
@@ -3757,16 +3758,13 @@ def _ai_target_run_kind(target_type: str) -> str:
 
 def _fetch_json_url(url: str, *, timeout: int = 15) -> dict[str, Any]:
     try:
-        from egress_guard import validate_egress_url
-    except ImportError:
-        from api.egress_guard import validate_egress_url
-    try:
-        validate_egress_url(url)
+        destination = egress_guard.resolve_egress_destination(url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
-        with same_origin_opener().open(request, timeout=timeout) as response:
+        opener = egress_guard.pinned_urllib_opener(destination, SameOriginRedirectHandler())
+        with opener.open(request, timeout=timeout) as response:
             raw = response.read(4_000_001)
             if len(raw) > 4_000_000:
                 raise HTTPException(status_code=502, detail="Honey registry response exceeded 4 MB")

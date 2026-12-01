@@ -22,6 +22,16 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+def _egress_guard():
+    """The API's egress guard (``api/egress_guard.py``; the scanner image ships it beside the
+    scanner modules). An ImportError propagates so the caller can refuse the request."""
+    try:
+        import egress_guard
+    except ImportError:
+        from api import egress_guard
+    return egress_guard
+
 # ---------------------------------------------------------------------------
 # Retry Configuration for AI Provider Calls
 # ---------------------------------------------------------------------------
@@ -1127,19 +1137,40 @@ async def call_ai_provider(
                         else ai_url
                     )
                     try:
-                        try:
-                            from egress_guard import validate_egress_url
-                        except ImportError:
-                            from api.egress_guard import validate_egress_url
-                        validate_egress_url(post_url, allow_unresolved_hostname=True)
+                        egress = _egress_guard()
+                    except ImportError as exc:
+                        # Fail closed: without the guard the destination cannot be judged.
+                        mode_error = f"AI provider egress policy unavailable: {exc}"
+                        break
+                    try:
+                        session_options, request_options = await egress.aiohttp_egress_options(post_url)
+                    except egress.EgressResolutionError as exc:
+                        latency_ms = int((time.time() - start) * 1000)
+                        cumulative_latency_ms += latency_ms
+                        mode_error = f"Network error: {exc}"
+                        if attempt < AI_RETRY_ATTEMPTS - 1:
+                            delay = min(AI_RETRY_BASE_DELAY * (2 ** attempt), AI_RETRY_MAX_DELAY)
+                            if not await _sleep_with_budget(delay, budget_deadline_monotonic):
+                                mode_error = f"AI provider budget exceeded {effective_budget_seconds}s"
+                                budget_error = mode_error
+                                break
+                            continue
+                        break
                     except ValueError as exc:
                         mode_error = str(exc)
                         break
-                    except ImportError:
-                        pass
-                    async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as sess:
+                    # The connector is pinned to the addresses just validated, so aiohttp cannot
+                    # resolve the name again to a different (rebound) address. trust_env stays off
+                    # (no .netrc credentials for the provider); an operator-configured
+                    # HTTPS_PROXY/HTTP_PROXY (honouring NO_PROXY) is passed explicitly instead.
+                    async with aiohttp.ClientSession(
+                        timeout=timeout, trust_env=False, **session_options,
+                    ) as sess:
                         attempt_route["request_sent"] = True
-                        async with sess.post(post_url, json=body, headers=headers, allow_redirects=False) as resp:
+                        async with sess.post(
+                            post_url, json=body, headers=headers, allow_redirects=False,
+                            **request_options,
+                        ) as resp:
                             latency_ms = int((time.time() - start) * 1000)
                             cumulative_latency_ms += latency_ms
 
