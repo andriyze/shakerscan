@@ -2,6 +2,7 @@
 
 import { forwardRef } from 'react'
 import { Spinner } from './Spinner'
+import { withoutTransitionProperty } from '@/lib/pressClasses.mjs'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost'
 export type ButtonSize = 'sm' | 'md'
@@ -44,7 +45,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type={type}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
-      className={`${buttonClasses(variant, size)} ${className}`}
+      className={`${buttonClasses(variant, size)} ${withoutTransitionProperty(className)}`}
       {...props}
     >
       {loading && <Spinner className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'} />}
