@@ -271,10 +271,12 @@ def environment_variables() -> list[dict[str, str]]:
     references: dict[str, set[str]] = {}
     call_pattern = re.compile(r"os\.(?:getenv|environ\.get)\(\s*['\"]([A-Z][A-Z0-9_]*)['\"]")
     index_pattern = re.compile(r"os\.environ\[\s*['\"]([A-Z][A-Z0-9_]*)['\"]\s*\]")
+    # Safe-parse helpers (_env_int, _env_number, ...) read the process environment too.
+    helper_pattern = re.compile(r"\b_env_[a-z_]+\(\s*['\"]([A-Z][A-Z0-9_]*)['\"]")
     for base in (ROOT / "api", ROOT / "scanner", ROOT / "scripts", ROOT / "scheduler"):
         for path in sorted(base.rglob("*.py")):
             text = path.read_text(encoding="utf-8")
-            for name in set(call_pattern.findall(text) + index_pattern.findall(text)):
+            for name in set(call_pattern.findall(text) + index_pattern.findall(text) + helper_pattern.findall(text)):
                 references.setdefault(name, set()).add(source_link(path))
 
     # Compose substitutions are also public deployment configuration even when no Python file reads them.

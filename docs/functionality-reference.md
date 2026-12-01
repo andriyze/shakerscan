@@ -2089,7 +2089,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 22 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 443 | Python sources + Compose manifests |
+| Runtime environment keys | 454 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 140 | `scanner/scanner_tools/` |
 | UI pages | 39 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -2996,7 +2996,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `COVERAGE_ALLOCATION_DEFAULT` | `api/parallel_scan.py` |
 | `DASHBOARD_CACHE_SECONDS` | `api/operations/dashboard_data.py` |
 | `DATABASE_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/model_intake_signer_service.py`, `api/operations/router.py`, `api/worker.py`, `scanner/gungnir_worker.py`, `scanner/scanner_tools/intel_bundle.py`, `scripts/model_intake_workflow_smoke.py`, `scripts/upgrade_schema_smoke.py` |
-| `DB_STATEMENT_TIMEOUT_MS` | `docker-compose.release.yml`, `docker-compose.yml` |
+| `DB_STATEMENT_TIMEOUT_MS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `DEFAULT_ASM_ENABLED` | `api/api.py` |
 | `DEVICE_INTEL_DB_PATH` | `api/device_agent.py`, `api/devices/router.py`, `api/exposure/service_intel.py`, `api/finding_detail/other.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
 | `DEVICE_INTEL_DB_SHA256` | `api/device_agent.py`, `api/devices/router.py`, `api/exposure/service_intel.py`, `api/finding_detail/other.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
@@ -3015,7 +3015,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `EVIDENCE_S3_ACCESS_KEY_ID` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `EVIDENCE_S3_BUCKET` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `EVIDENCE_S3_ENDPOINT_URL` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `EVIDENCE_S3_FORCE_PATH_STYLE` | `docker-compose.release.yml`, `docker-compose.yml` |
+| `EVIDENCE_S3_FORCE_PATH_STYLE` | `api/evidence_storage.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `EVIDENCE_S3_REGION` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `EVIDENCE_S3_SECRET_ACCESS_KEY` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `EVIDENCE_S3_SESSION_TOKEN` | `docker-compose.release.yml`, `docker-compose.yml` |
@@ -3202,19 +3202,19 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_AGENT_TOOL_RESULT_TTL_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_ALLOWED_HOSTS` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_API_BASE` | `scripts/agent_catalog.py` |
-| `SHAKERSCAN_API_EXPORT_RESPONSE_MAX_BYTES` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_API_EXPORT_STATEMENT_TIMEOUT_MS` | `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_EXPORT_RESPONSE_MAX_BYTES` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_EXPORT_STATEMENT_TIMEOUT_MS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_API_GID` | `docker-compose.release.yml` |
-| `SHAKERSCAN_API_HEAVY_ADMISSION_WAIT_SECONDS` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_API_HEAVY_CONCURRENCY` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_API_HEAVY_RETRY_AFTER_SECONDS` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_API_HEAVY_SEND_TIMEOUT_SECONDS` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_API_HEAVY_STATEMENT_TIMEOUT_MS` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_API_MAX_IN_FLIGHT_REQUESTS` | `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_HEAVY_ADMISSION_WAIT_SECONDS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_HEAVY_CONCURRENCY` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_HEAVY_RETRY_AFTER_SECONDS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_HEAVY_SEND_TIMEOUT_SECONDS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_HEAVY_STATEMENT_TIMEOUT_MS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_MAX_IN_FLIGHT_REQUESTS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_API_MEMORY_LIMIT` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_API_PORT` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_API_READ_STATEMENT_TIMEOUT_MS` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_API_RESPONSE_MAX_BYTES` | `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_READ_STATEMENT_TIMEOUT_MS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_API_RESPONSE_MAX_BYTES` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_API_SANDBOX_GROUP_GID` | `docker-compose.release.yml` |
 | `SHAKERSCAN_API_TOKEN` | `scripts/scan_cli.py`, `scripts/v2_cli.py` |
 | `SHAKERSCAN_API_TOKEN_FILE` | `scripts/agent_catalog.py`, `scripts/scan_cli.py` |
@@ -3222,7 +3222,9 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_API_URL` | `api/model_intake_admission_webhook.py`, `scripts/agent_catalog.py`, `scripts/shakerscan_mcp.py` |
 | `SHAKERSCAN_ASM_DISPATCH_INTERVAL` | `api/api.py` |
 | `SHAKERSCAN_AUTHENTICATED_ASSURANCE` | `api/authenticated_assurance/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_AUTH_STATE_MAX_SHARDS` | `api/parallel_scan.py` |
 | `SHAKERSCAN_BIND_HOST` | `api/authenticated_assurance/router.py`, `api/fleet_routes/router.py`, `api/hunt/start_contract.py`, `api/operator_auth.py`, `api/runtime/http_archive_router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_BOLA_DYNAMIC_PHASE4_SECONDS` | `api/parallel_scan.py` |
 | `SHAKERSCAN_BROKER_LEASE` | `api/broker_worker.py`, `api/worker.py` |
 | `SHAKERSCAN_BROKER_LEASE_SECONDS` | `api/fleet_routes/router.py` |
 | `SHAKERSCAN_BROKER_MAX_ACTIVE_SCANS` | `api/fleet_routes/router.py` |
@@ -3237,6 +3239,13 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_CONFIG_DIR` | `scripts/person_decision.py` |
 | `SHAKERSCAN_CORS_ALLOW_ORIGINS` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_CORS_ALLOW_ORIGIN_REGEX` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_COVERAGE_ACTIVE_MIX_PER_SHARD_CAP` | `api/parallel_scan.py` |
+| `SHAKERSCAN_COVERAGE_DYNAMIC_BATCH_SIZE` | `api/parallel_scan.py` |
+| `SHAKERSCAN_COVERAGE_EXPLOIT_DEPTH_PER_SHARD_CAP` | `api/parallel_scan.py` |
+| `SHAKERSCAN_COVERAGE_MAX_DYNAMIC_BATCHES` | `api/parallel_scan.py` |
+| `SHAKERSCAN_COVERAGE_MAX_SHARDS` | `api/parallel_scan.py` |
+| `SHAKERSCAN_COVERAGE_MAX_TOTAL_SHARDS` | `api/parallel_scan.py` |
+| `SHAKERSCAN_COVERAGE_PULL_WORKERS_PER_WORKER` | `api/parallel_scan.py` |
 | `SHAKERSCAN_CRAWLER_MEMORY_LIMIT_MB` | `api/deployment_policy.py` |
 | `SHAKERSCAN_CREDENTIAL_PACE_SECONDS` | `api/hunt/server_sweep.py` |
 | `SHAKERSCAN_CREDENTIAL_TMP_DIR` | `api/runtime/credential_resolver.py` |
@@ -3278,6 +3287,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_INTEL_TRUSTED_KEYS` | `scanner/scanner_tools/intel_bundle.py` |
 | `SHAKERSCAN_KATANA_MAX_RATE` | `api/agent_tools.py` |
 | `SHAKERSCAN_MAX_ACTIVE_SCANS` | `api/api.py`, `api/worker.py` |
+| `SHAKERSCAN_MAX_SHARDS` | `api/parallel_scan.py` |
 | `SHAKERSCAN_MAX_WORKERS` | `api/api.py`, `docker-compose.yml` |
 | `SHAKERSCAN_MCP_ACTION_WAIT_SECONDS` | `scripts/shakerscan_mcp.py` |
 | `SHAKERSCAN_MCP_ALLOW_REMOTE_API` | `scripts/shakerscan_mcp.py` |
@@ -3345,6 +3355,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_WORKER_MEM_LIMIT_GB` | `api/api.py` |
 | `SIGNER_IMAGE` | `docker-compose.release.yml` |
 | `SMART_BOLA_LANE_MAX_SECONDS` | `scanner/scanner.py` |
+| `SUMMARY_COMPACT_INTERVAL_SECONDS` | `api/targets/scale_summary.py` |
 | `TESTSSL_BIN` | `scanner/scanner_tools/tls_scanner.py` |
 | `UI_IMAGE` | `docker-compose.release.yml` |
 | `VERIFICATION_MIN_SEVERITY` | `api/api.py`, `api/retest_contract.py`, `api/worker.py`, `scanner/scanner.py` |
