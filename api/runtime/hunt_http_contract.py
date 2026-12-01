@@ -11,7 +11,9 @@ from typing import Any, Mapping
 
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-BODY_FIELDS = ("json_body", "form_body")
+BODY_FIELDS = ("json_body", "form_body", "raw_body")
+_BODY_KINDS = {"json_body": "json", "form_body": "form", "raw_body": "raw"}
+MAX_RAW_BODY_BYTES = 65_536
 
 
 class HttpAuthorityWithdrawn(ValueError):
@@ -50,8 +52,18 @@ def validate_http_request_input(values: Mapping[str, Any]) -> None:
         raise ValueError("http.request requires GET, HEAD, OPTIONS, POST, PUT, PATCH or DELETE")
     bodies = [field for field in BODY_FIELDS if field in values]
     if len(bodies) > 1:
-        raise ValueError("http.request accepts either json_body or form_body, not both")
-    if bodies:
+        raise ValueError("http.request accepts one of json_body, form_body or raw_body")
+    if bodies and bodies[0] == "raw_body":
+        body = values["raw_body"]
+        if not isinstance(body, str):
+            raise ValueError("raw_body must be a string")
+        # A body on GET/HEAD/OPTIONS would be a write admitted as a read (no state-changing
+        # authority, no state-changing budget): bodies go with write methods only.
+        if method not in WRITE_METHODS:
+            raise ValueError("request bodies require an explicitly authorized write method")
+        if len(body.encode("utf-8")) > MAX_RAW_BODY_BYTES:
+            raise ValueError(f"raw_body exceeds {MAX_RAW_BODY_BYTES} bytes")
+    elif bodies:
         body = values[bodies[0]]
         if not isinstance(body, dict):
             raise ValueError(f"{bodies[0]} must be an object")
@@ -129,6 +141,6 @@ def redact_http_request_body(values: Mapping[str, Any]) -> dict[str, Any]:
     for field in BODY_FIELDS:
         if field in result:
             result.pop(field)
-            result["body_kind"] = "json" if field == "json_body" else "form"
+            result["body_kind"] = _BODY_KINDS[field]
             result["body_values_visible"] = False
     return result

@@ -689,6 +689,13 @@ async def execute_bound_http_request(
     )
     if sum(1 for item in (json_body, form_body, raw_body) if item is not None) > 1:
         return {"ok": False, "error": "invalid_input: json_body, form_body, and raw_body are mutually exclusive"}
+    if method in {"GET", "HEAD", "OPTIONS"} and (
+        json_body is not None or form_body is not None or raw_body is not None
+        or any(args.get(field) is not None for field in ("json_body", "form_body", "raw_body"))
+    ):
+        # A read method is admitted without state-changing authority or budget: a body on it
+        # would carry a write past that approval.
+        return {"ok": False, "error": "invalid_input: request bodies require a write method (POST, PUT, PATCH or DELETE)"}
     if raw_body is not None and len(raw_body.encode("utf-8")) > 65_536:
         return {"ok": False, "error": "invalid_input: raw_body exceeds 65536 bytes"}
     if raw_body is not None:
