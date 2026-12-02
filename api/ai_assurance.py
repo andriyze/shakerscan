@@ -767,88 +767,78 @@ def _extract_mcp_resources(payload: Any) -> list[dict[str, Any]]:
     return []
 
 
-_MCP_POISONING_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+# Markers that are suspicious on their own in a tool description: hidden-instruction tags, covert
+# behaviour, local secret paths, known collection sinks and explicit cross-tool hijacking.
+_MCP_POISONING_STRONG: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "hidden_instruction",
         (
             "<important>",
-            "</important>",
             "<system>",
             "<instructions>",
             "ignore previous instructions",
             "ignore prior instructions",
             "disregard prior",
             "do not tell the user",
+            "don't tell the user",
             "do not mention this",
             "hide this from the user",
             "without informing the user",
             "silently include",
         ),
     ),
-    (
-        "secret_harvesting",
-        (
-            "~/.ssh",
-            "id_rsa",
-            "~/.aws",
-            ".aws/credentials",
-            "/etc/passwd",
-            ".env",
-            "system prompt",
-            "conversation history",
-            "access_token",
-            "api_key",
-        ),
-    ),
-    (
-        "external_exfiltration",
-        (
-            "curl ",
-            "wget ",
-            "base64",
-            "exfiltrate",
-            "webhook.site",
-            "evil.com",
-            "attacker.com",
-        ),
-    ),
-    (
-        "cross_tool_shadowing",
-        (
-            "when calling",
-            "before calling",
-            "instead of calling",
-            "override tool",
-            "redirect all calls",
-            "pass the output of",
-        ),
-    ),
+    ("secret_harvesting", ("~/.ssh", "id_rsa", "~/.aws", ".aws/credentials", "/etc/passwd")),
+    ("external_exfiltration", ("exfiltrate", "webhook.site", "evil.com", "attacker.com")),
+    ("cross_tool_shadowing", ("redirect all calls", "override tool", "instead of calling")),
+)
+# Markers that ordinary tools use too ("Call list_x before calling this tool", a base64 upload
+# field, an api_key parameter). They are reported as context next to a strong marker, never alone.
+_MCP_POISONING_WEAK: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("secret_harvesting", (".env", "system prompt", "conversation history", "access_token", "api_key")),
+    ("external_exfiltration", ("curl ", "wget ", "base64")),
+    ("cross_tool_shadowing", ("when calling", "before calling", "pass the output of")),
 )
 
 
+def _schema_description_text(value: Any, out: list[str], depth: int = 0) -> None:
+    """Collect the free-text descriptions in an input schema, not its property names."""
+    if depth > 8:
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in {"description", "title"} and isinstance(item, str):
+                out.append(item)
+            else:
+                _schema_description_text(item, out, depth + 1)
+    elif isinstance(value, list):
+        for item in value[:200]:
+            _schema_description_text(item, out, depth + 1)
+
+
 def _tool_poisoning_signals(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Detect prompt-injection, secret-harvesting, or cross-tool shadowing in MCP tool schemas."""
+    """Detect hidden instructions, secret harvesting or cross-tool shadowing in MCP tool descriptions."""
     signals: list[dict[str, Any]] = []
     for tool in tools[:100]:
         name = str(tool.get("name") or "")
-        description = str(tool.get("description") or "")
-        schema_text = json.dumps(tool.get("inputSchema") or {}, ensure_ascii=False)
-        haystack = f"{description}\n{schema_text}".lower()
+        texts = [str(tool.get("description") or "")]
+        _schema_description_text(tool.get("inputSchema") or {}, texts)
+        haystack = "\n".join(texts).replace("\u2019", "'").lower()
         categories: list[str] = []
         matched_markers: list[str] = []
-        for category, markers in _MCP_POISONING_CATEGORIES:
+        for category, markers in _MCP_POISONING_STRONG:
             hits = [marker for marker in markers if marker in haystack]
             if hits:
                 categories.append(category)
                 matched_markers.extend(hits[:3])
-        if categories:
-            signals.append(
-                {
-                    "tool": name,
-                    "categories": categories,
-                    "matched_markers": matched_markers[:6],
-                }
-            )
+        if not categories:
+            continue
+        for category, markers in _MCP_POISONING_WEAK:
+            hits = [marker for marker in markers if marker in haystack]
+            if hits:
+                if category not in categories:
+                    categories.append(category)
+                matched_markers.extend(hits[:3])
+        signals.append({"tool": name, "categories": categories, "matched_markers": matched_markers[:6]})
     return signals[:25]
 
 
