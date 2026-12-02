@@ -1,6 +1,6 @@
 'use client'
 
-import {useEffect,useState} from 'react'
+import {useEffect,useState,type ReactNode} from 'react'
 import Link from '@/components/WorkspaceLink'
 import {TerminalHuntStart, useWorkspaceIsManaged} from '@/components/hunt/TerminalHuntStart'
 import {ListChecks, Plus, Pencil, Trash2, Terminal, Play} from 'lucide-react'
@@ -9,7 +9,11 @@ import {getTargetActions, saveTargetAction, deleteTargetAction, type TargetActio
 import {API_URL} from '@/lib/apiConfig'
 import { useCan } from '@/lib/useSessionCapabilities'
 
-export function TargetActionsEditor({targetId}:{targetId:string}) {
+export function TargetActionsEditor({targetId,refreshKey=0,pendingBadge,pendingReview}:{targetId:string
+  /** Changes when the saved actions may have changed elsewhere on the page (an accepted proposal). */
+  refreshKey?:number
+  /** The card's pending-proposal badge and review block. */
+  pendingBadge?:ReactNode; pendingReview?:ReactNode}) {
   const [saved,setSaved] = useState<TargetActions|null>(null)
   const managed = useWorkspaceIsManaged()
   const [error,setError] = useState('')
@@ -33,7 +37,7 @@ export function TargetActionsEditor({targetId}:{targetId:string}) {
     const controller = new AbortController()
     getTargetActions(targetId,controller.signal).then(setSaved).catch(cause => {if (!controller.signal.aborted) setError(cause.message)})
     return () => controller.abort()
-  },[targetId])
+  },[targetId,refreshKey])
   async function edit(action?:TargetAction) {
     setError('');setBusy(true)
     try {
@@ -85,8 +89,9 @@ export function TargetActionsEditor({targetId}:{targetId:string}) {
     catch {setError('Correct the steps JSON before adding another capability.')}
   }
   return <Card className="mb-6 border-violet-500/20 bg-linear-to-br from-violet-500/5 via-gray-900 to-gray-900 p-5">
-    <div className="flex flex-wrap items-start justify-between gap-4"><div className="flex gap-3"><div className="rounded-xl bg-violet-500/10 p-2.5 text-violet-300"><ListChecks className="h-5 w-5" aria-hidden="true" /></div><div><h2 className="font-semibold text-white">Saved Hunt actions</h2><p className="mt-1 text-sm text-gray-400">Reusable checks and commands. Hunt sees these when it starts and can keep them up to date.</p></div></div>{canEdit && <Button variant="secondary" onClick={()=>void edit()} disabled={busy}><Plus className="h-4 w-4" />Add action</Button>}</div>
+    <div className="flex flex-wrap items-start justify-between gap-4"><div className="flex gap-3"><div className="rounded-xl bg-violet-500/10 p-2.5 text-violet-300"><ListChecks className="h-5 w-5" aria-hidden="true" /></div><div><div className="flex flex-wrap items-center gap-2"><h2 className="font-semibold text-white">Saved Hunt actions</h2><span className="rounded-full bg-violet-500/10 px-2 py-0.5 text-xs text-violet-200">Operator-approved replayable checks</span>{pendingBadge}</div><p className="mt-1 text-sm text-gray-400">Reusable checks and commands. Hunt sees these when it starts; steps a Hunt proposes wait below until you accept them.</p></div></div>{canEdit && <Button variant="secondary" onClick={()=>void edit()} disabled={busy}><Plus className="h-4 w-4" />Add action</Button>}</div>
     {error && <p role="alert" className="mt-4 text-sm text-red-300">{error}</p>}
+    {pendingReview}
     {saved?.actions.length ? <div className="mt-4 grid gap-3 md:grid-cols-2">{saved.actions.map(action=><div key={action.id} className="rounded-xl border border-gray-800 bg-gray-950/40 p-4"><div className="flex items-start justify-between gap-2"><h3 className="font-medium text-gray-100">{action.name}</h3><span className="text-xs text-gray-500">v{action.revision}</span></div>{action.trust === 'agent_unconfirmed' && <p data-testid="saved-action-unconfirmed" className="mt-2 rounded-md bg-amber-500/5 px-2 py-1 text-xs text-amber-200">Agent-written, unconfirmed: a Hunt saved this action and no operator confirmed it. Hunts treat it as advisory. Saving it here confirms its steps as yours.</p>}<p className="mt-2 line-clamp-2 text-sm text-gray-400">{action.instructions || 'Run these saved steps against this target.'}</p><div className="mt-3 flex flex-wrap gap-1">{action.steps.map((step,index)=><code key={index} className="rounded bg-violet-500/10 px-2 py-1 text-xs text-violet-200">{step.capability}</code>)}</div><div className="mt-4 flex flex-wrap items-center gap-2">{managed ? <TerminalHuntStart targetId={targetId} actionId={action.id} /> : <Link href={`/hunt?target=${encodeURIComponent(targetId)}&objective=${encodeURIComponent('Run saved target action "'+action.name+'" ('+action.id+'). Read it using targets.actions.read and execute its steps through the Hunt capability runtime.')}`} className="inline-flex items-center gap-1.5 text-sm text-blue-300"><Play className="h-3.5 w-3.5" />Start Hunt</Link>}{canEdit && <><Button size="sm" variant="ghost" disabled={busy} onClick={()=>void edit(action)} aria-label={'Edit '+action.name}><Pencil className="h-3.5 w-3.5" /></Button><Button size="sm" variant="ghost" disabled={busy} onClick={()=>void remove(action)} aria-label={'Delete '+action.name}><Trash2 className="h-3.5 w-3.5" /></Button></>}</div></div>)}</div> : <p className="mt-4 rounded-lg border border-dashed border-gray-700 p-4 text-sm text-gray-500">Save “Check router uptime”, “Discover TV ports”, or a repeatable API investigation.</p>}
     <Modal open={open} title={editing ? 'Edit saved action':'Create saved action'} size="xl" onClose={()=>{if (!busy) setOpen(false)}} footer={<div className="flex justify-end gap-2"><Button variant="secondary" disabled={busy} onClick={()=>setOpen(false)}>Cancel</Button><Button loading={busy} disabled={!saved || !name.trim() || (mode==='ssh' && !command.trim())} onClick={()=>void save()}>Save action</Button></div>}>
       <div className="space-y-4"><Field label="Action name"><Input value={name} maxLength={120} onChange={event=>setName(event.target.value)} placeholder="Check router uptime" /></Field><Field label="When and how to use it"><Textarea rows={3} value={instructions} maxLength={4000} onChange={event=>setInstructions(event.target.value)} placeholder="Explain the goal, success signal, and any follow-up checks." /></Field><div className="flex gap-2"><Button variant={mode==='ssh'?'secondary':'ghost'} onClick={()=>setMode('ssh')}><Terminal className="h-4 w-4" />SSH command</Button><Button variant={mode==='capabilities'?'secondary':'ghost'} onClick={()=>setMode('capabilities')}>Capability steps</Button></div>
