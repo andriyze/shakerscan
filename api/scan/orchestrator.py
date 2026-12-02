@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
 
 from .action_plan import SCAN_ACTION_PLAN_SCHEMA, ScanAction, ScanActionPlan
 from .capability_result import (
@@ -113,48 +114,162 @@ def scan_wave_worker_ceiling(
     return min(item for item in ceilings if item is not None)
 
 
-# Active, verification, and proof stages share one bound target origin's rate limit,
-# TargetBackoff hold, target_pacing window, and additive Scan tool_wall_seconds budget.
-# Running them concurrently multiplies origin load on rate-limited/WAF targets, freezes
-# sibling subprocess wall timers on shared holds, poisons verifier baselines with 403s,
-# and drains continuation wall budgets faster than real time. Serialize them per target.
+# Stages that share one bound target origin's rate limit, TargetBackoff hold, target_pacing
+# window, and additive Scan tool_wall_seconds budget once the target pushes back.
 _SINGLE_LANE_TARGET_STAGES = frozenset({
     "deterministic_active",
     "verify_candidates",
     "prove_candidates",
 })
-# Heavy HTTP discovery crawlers/fuzzers also compete for the same target rate limit and
-# 5-minute target_pacing window; serialize them with each other while keeping lightweight
-# baseline, spec, identity, and network discovery probes concurrent.
+# Heavy HTTP discovery crawlers/fuzzers compete for the same target rate limit and 5-minute
+# target_pacing window; lightweight baseline, spec, identity, and network probes never queue.
 _HEAVY_DISCOVERY_HTTP_BINARIES = frozenset({"katana", "ffuf", "nuclei"})
+# A settled action whose reason says the service itself stopped serving (408, 429, 502-504 or
+# no answer to a proof). A 403 refusal (an ownership check as often as a WAF) and an endpoint
+# too slow for the passive pack are not the target asking for less traffic; a WAF ban and a
+# 429 reach the lanes through the probe (runtime/target_friction).
+_FRICTION_REASONS = frozenset({CapabilityResultReason.TARGET_UNAVAILABLE})
+
+#: Async callable naming why an action's target has pushed back (a 429, a WAF ban, a pacing
+#: slowdown seen during this Scan), or None. Advisory: an error counts as no evidence.
+FrictionProbe = Callable[[ScanAction], Awaitable[str | None]]
+
+
+def _network_requirements(action: ScanAction) -> Mapping[str, Any] | None:
+    """The placement requirements of an action that may reach the target, else None."""
+    if action.admission_status == "skipped":
+        return None
+    requirements = action.placement.get("requirements")
+    if not isinstance(requirements, Mapping):
+        return {}
+    if not requirements.get("network_reachability", True):
+        return None
+    return requirements
 
 
 def _rate_limited_tool_key(action: ScanAction) -> str | None:
-    """Name the per-target concurrency lane an action must serialize on, if any.
+    """Name the paced external tool an action runs against its target, if any.
 
     Every external scanner binary (nuclei, katana, ffuf, ...) applies its own
     per-process request rate. Every action of one plan targets the same bound
     target, so two processes of one tool in the same wave would multiply that
-    tool's rate against the same origin. Active/verification/proof stages and
-    heavy HTTP discovery crawlers additionally share TargetBackoff holds,
-    target_pacing windows, and the Scan's additive tool_wall_seconds ledger, so
-    they serialize per bound target rather than per binary alone.
+    tool's rate against the same origin. Such actions are serialized per tool,
+    whatever their stage: the passive template pack and an active template batch
+    are both nuclei and never run together.
     """
-    if action.admission_status == "skipped":
-        return None
-    requirements = action.placement.get("requirements")
-    if isinstance(requirements, Mapping) and not requirements.get("network_reachability", True):
-        return None
-    if action.stage in _SINGLE_LANE_TARGET_STAGES:
-        return f"target-active@{action.target_binding_digest}"
-    if not isinstance(requirements, Mapping):
+    requirements = _network_requirements(action)
+    if not requirements:
         return None
     binary = str(requirements.get("binary") or "").strip()
     if not binary:
         return None
+    return f"{binary}@{action.target_binding_digest}"
+
+
+def _target_lane(action: ScanAction) -> str | None:
+    """The per-target lane an action joins once its target has pushed back, if any.
+
+    Active, verification and proof actions share one lane; heavy HTTP discovery
+    crawlers share another. Until the target shows friction (TargetLanes) a lane
+    does not queue anything.
+    """
+    requirements = _network_requirements(action)
+    if requirements is None:
+        return None
+    if action.stage in _SINGLE_LANE_TARGET_STAGES:
+        return f"target-active@{action.target_binding_digest}"
+    binary = str(requirements.get("binary") or "").strip()
     if action.stage == "discover_surface" and binary in _HEAVY_DISCOVERY_HTTP_BINARIES:
         return f"target-discover-http@{action.target_binding_digest}"
-    return f"{binary}@{action.target_binding_digest}"
+    return None
+
+
+class TargetLanes:
+    """Adaptive per-target concurrency for one Scan: parallel until the target pushes back.
+
+    A target that answers normally keeps the ready wave's concurrency (only two processes of
+    one tool are serialized, ``_rate_limited_tool_key``). Once the target shows friction --
+    a settled action stopped for a reason the target caused (``_FRICTION_REASONS``), or the
+    ``probe`` reports a 429, WAF ban or pacing slowdown seen during this Scan -- every later
+    action of a lane (``_target_lane``) runs alone in that lane for the rest of the Scan:
+    it first takes the lane, then waits until the lane's members that started in parallel
+    before the switch have finished, then runs. The switch is one-way and is checked before
+    each lane action starts, so a later wave, a continuation round given the same instance,
+    or a resumed Scan whose restored results carry the reason, stays serialized.
+
+    Waiting happens before the action acquires its lease, so a queued action holds no
+    reservation, no budget and no worker slot, and nothing is charged twice. Every member
+    takes its tool lock, then its lane, then a worker slot, in that order, so no two waiters
+    can hold what the other needs; parallel members never wait on a lane, so the drain ends
+    when they finish.
+    """
+
+    def __init__(self, probe: FrictionProbe | None = None) -> None:
+        self._probe = probe
+        self._serialized: dict[str, str] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._parallel: dict[str, int] = {}
+        self._idle: dict[str, asyncio.Event] = {}
+
+    def serialized_reason(self, target_binding_digest: str) -> str | None:
+        """Why the target's lanes are serialized, or None while it runs in parallel."""
+        return self._serialized.get(target_binding_digest)
+
+    def serialize(self, target_binding_digest: str, reason: str) -> None:
+        if target_binding_digest in self._serialized:
+            return
+        self._serialized[target_binding_digest] = reason
+        # The reason is a stable token (a reason code or a friction kind), never target data.
+        print(
+            f"[scan] target pushed back ({reason}): its active and heavy discovery "
+            "actions now run one at a time",
+            file=sys.stderr, flush=True,
+        )
+
+    def observe_result(self, action: ScanAction, result: CapabilityResultReference) -> None:
+        if result.reason_code in _FRICTION_REASONS:
+            reason = result.reason_code
+            self.serialize(
+                action.target_binding_digest,
+                reason.value if isinstance(reason, CapabilityResultReason) else str(reason),
+            )
+
+    async def _refresh(self, action: ScanAction) -> None:
+        if self._probe is None or action.target_binding_digest in self._serialized:
+            return
+        try:
+            reason = await self._probe(action)
+        except Exception:
+            # Friction evidence is advisory: a failed probe keeps the current mode.
+            return
+        if reason:
+            self.serialize(action.target_binding_digest, str(reason))
+
+    def _idle_event(self, lane: str) -> asyncio.Event:
+        event = self._idle.get(lane)
+        if event is None:
+            event = self._idle[lane] = asyncio.Event()
+            event.set()
+        return event
+
+    @asynccontextmanager
+    async def enter(self, action: ScanAction, lane: str) -> AsyncIterator[None]:
+        await self._refresh(action)
+        if action.target_binding_digest not in self._serialized:
+            # Checked and counted with no await in between: a switch cannot slip past it.
+            self._parallel[lane] = self._parallel.get(lane, 0) + 1
+            self._idle_event(lane).clear()
+            try:
+                yield
+            finally:
+                self._parallel[lane] -= 1
+                if self._parallel[lane] == 0:
+                    self._idle_event(lane).set()
+            return
+        async with self._locks.setdefault(lane, asyncio.Lock()):
+            while self._parallel.get(lane, 0):
+                await self._idle_event(lane).wait()
+            yield
 
 
 class ScanOrchestrationError(RuntimeError):
@@ -215,6 +330,7 @@ class ScanOrchestrator:
         ] | None = None,
         max_concurrency: int | None = None,
         max_workers: int | None = None,
+        target_lanes: TargetLanes | None = None,
     ) -> None:
         self._backend = backend
         self._executor = executor
@@ -222,6 +338,9 @@ class ScanOrchestrator:
         self._max_concurrency = resolve_wave_concurrency(
             max_concurrency=max_concurrency, max_workers=max_workers,
         )
+        # One instance per Scan, shared by its continuation rounds, keeps a target that
+        # pushed back serialized for the rest of the Scan.
+        self._target_lanes = target_lanes if target_lanes is not None else TargetLanes()
 
     async def _emit(
         self,
@@ -423,13 +542,22 @@ class ScanOrchestrator:
         async def bounded(
             action: ScanAction, dependencies: list[CapabilityResultReference],
         ) -> tuple[ScanAction, CapabilityResultReference]:
-            key = _rate_limited_tool_key(action)
-            if key is None:
+            # Tool first, then the target lane, then a worker slot: every action takes them in
+            # this order, so a queued action never holds a worker slot and no two waiters can
+            # each hold what the other needs.
+            async with AsyncExitStack() as held:
+                key = _rate_limited_tool_key(action)
+                if key is not None:
+                    await held.enter_async_context(tool_locks.setdefault(key, asyncio.Lock()))
+                lane = _target_lane(action)
+                if lane is not None:
+                    await held.enter_async_context(self._target_lanes.enter(action, lane))
                 async with semaphore:
-                    return await run_one(action, dependencies)
-            # Wait for the tool first so a queued action never holds a worker slot.
-            async with tool_locks.setdefault(key, asyncio.Lock()), semaphore:
-                return await run_one(action, dependencies)
+                    settled = await run_one(action, dependencies)
+                # Seen before the tool and lane are released, so the next action of either
+                # already runs in the mode this result calls for.
+                self._target_lanes.observe_result(*settled)
+                return settled
 
         tasks = [
             asyncio.ensure_future(bounded(action, dependencies))
@@ -469,6 +597,7 @@ class ScanOrchestrator:
         health_actions = {action.action_id for action in plan.actions if "authentication_profile_ref" in action.capability_args}
         for action in plan.actions:
             if action.action_id in results:
+                self._target_lanes.observe_result(action, results[action.action_id])
                 await self._emit(action, "restored", results[action.action_id])
         preexisting = frozenset(results)
         unavailable_private_state: set[str] = set()
@@ -586,6 +715,7 @@ class ScanOrchestrator:
 
             if len(ready) == 1 or self._max_concurrency <= 1:
                 wave_results = [await _run_one(ready[0][0], ready[0][1])]
+                self._target_lanes.observe_result(*wave_results[0])
             else:
                 wave_results = await self._run_wave(ready, _run_one)
 

@@ -67,7 +67,7 @@ from retest_contract import (
     validate_retest_job_payload,
 )
 from runtime.json_fields import json_array_field, json_object_field, strip_null_bytes
-from runtime import target_backoff, target_pacing
+from runtime import target_backoff, target_friction, target_pacing
 from runtime.nuclei_index import ensure_nuclei_template_index
 from runtime.heavy_slots import HeavyScannerSlot, HeavySlotUnavailable
 from runtime.scanner_cancel import ThrottledCancelCheck, shared_client
@@ -318,7 +318,7 @@ from scan.rescan_verification import verify_fixed_after_scan
 from scanner_tools.browser_profile import seed_browser_profile
 from scanner_tools.process_memory import ProcessTreeMemoryCeiling, kill_process_tree
 from scan.finalizer import finalize_scan_report
-from scan.orchestrator import ScanOrchestrator, scan_wave_worker_ceiling
+from scan.orchestrator import ScanOrchestrator, TargetLanes, scan_wave_worker_ceiling
 from scan.worker_action_executor import ReceiptScanActionExecutor, scan_traffic_attribution
 from scan.action_authority_guard import ScanAuthorityGuard
 from scan.scan_deadline import load_scan_deadline
@@ -11218,10 +11218,17 @@ async def _execute_reserved_deterministic_scan(
     initial_has_finalizer = any(
         action.action_id == "finalize.report" for action in plan.actions
     )
+    # Parallel waves until the target pushes back (a 429, a WAF ban, a pacing slowdown, a
+    # service that stopped serving), then one action at a time per target lane for the rest
+    # of this Scan: every continuation round shares this instance.
+    target_lanes = TargetLanes(target_friction.scan_probe(
+        target_friction.binding_hosts(execution.target_binding),
+    ))
     orchestration = await ScanOrchestrator(
         backend=backend,
         executor=executor,
         max_workers=wave_max_workers,
+        target_lanes=target_lanes,
         event_callback=_local_scan_action_activity_callback(
             plan=plan,
             scan_id=scan_id,
@@ -11272,6 +11279,7 @@ async def _execute_reserved_deterministic_scan(
                 backend=backend,
                 executor=local_executor(),
                 max_workers=wave_max_workers,
+                target_lanes=target_lanes,
                 event_callback=_local_scan_action_activity_callback(
                     plan=amended_plan,
                     scan_id=scan_id,

@@ -179,6 +179,31 @@ def test_a_retry_the_request_hold_cannot_fund_names_the_request_ceiling(monkeypa
     )
 
 
+def test_a_small_slice_cut_off_once_has_no_request_left_for_its_retry(monkeypatch):
+    """The receipt every small target's required pack settled to while an active template
+    batch shared its origin (scan.orchestrator kept the two nuclei batches apart until a
+    target lane let the active batch past the tool lock): two endpoints hold exactly two packs
+    (no retry headroom below four), the root's first attempt is cut off by the wall, and its
+    retry finds no request left. Alone, the root finishes in its share and
+    nothing is retried (``test_the_passive_pack_runs_at_each_endpoints_own_url``);
+    ``test_scan_wave_concurrency`` keeps the two batches from overlapping."""
+    paths = ("/", "/b")
+    budget = {"http_requests": passive_batch_request_hold(2), "tool_wall_seconds": 30}
+    assert budget["http_requests"] == PACK * 2
+    receipt, calls = _run(monkeypatch, paths, budget, stalls_once={"/"})
+
+    # Each endpoint attempted once: the root's retry was never sent.
+    assert sorted(path for path, _ in calls) == ["/", "/b"]
+    assert int(receipt.budget_consumed["http_requests"]) == PACK * 2
+    assert receipt.status == "partial"
+    assert receipt.errors[0] == "http_request_budget_exhausted"
+    assert receipt.redacted_execution["unexamined_count"] == 1
+    assert _outcome(receipt) == (
+        CapabilityResultStatus.PARTIAL,
+        CapabilityResultReason.HTTP_REQUEST_BUDGET_EXHAUSTED,
+    )
+
+
 def test_planned_passive_slices_hold_retry_headroom():
     # One retry per two endpoints (soak e5264021: a slice of seven had two slow endpoints).
     assert passive_batch_request_hold(18) == PACK * (18 + 9)

@@ -35,6 +35,8 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
+from . import target_friction
+
 WINDOW_SECONDS = 300
 WINDOW_ROWS = 60
 MIN_SAMPLES = 8
@@ -205,6 +207,9 @@ async def pace_attempt(
     try:
         async with pool.acquire() as conn:
             decision = await origin_pacing(conn, scan_id, url)
+            if decision.state in {"slowed", "paused"}:
+                # The Scan's orchestrator serializes this target's actions from now on.
+                target_friction.note(url, f"pacing_{decision.state}")
             if decision.state == "slowed":
                 await record(conn, scan_id, url, decision, outcome="slowed")
             if decision.state != "paused":
