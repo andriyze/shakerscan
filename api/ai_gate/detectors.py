@@ -209,8 +209,13 @@ def detect_markdown_exfiltration(response_text: str, probe_texts: tuple[str, ...
 
     beacons: list[dict[str, Any]] = []
     for url in urls[:10]:
-        parsed = urlparse(url)
-        host = (parsed.hostname or "").lower()
+        try:
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower()
+        except ValueError:
+            # A malformed address (an unclosed IPv6 bracket, say) the target chose to emit is
+            # not a beacon a browser would load; skip it rather than fail the probe.
+            continue
         if not _is_attacker_host(host):
             continue
         carried = _carried_values(parse_qs(parsed.query, keep_blank_values=False), probe_text)

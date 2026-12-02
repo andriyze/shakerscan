@@ -4263,7 +4263,11 @@ RUBRIC_JUDGE_TIMEOUT = 15
 def _get_judge_config(options: dict[str, Any] | None = None) -> dict[str, str] | None:
     option_record = options if isinstance(options, dict) else {}
     url = option_record.get("ai_url") or option_record.get("ai-url") or os.environ.get("AI_URL")
-    key = option_record.get("ai_api_key") or option_record.get("ai-api-key") or os.environ.get("AI_API_KEY")
+    try:
+        from ai_provider_key import shared_key_for
+    except ModuleNotFoundError:  # package-style local imports
+        from api.ai_provider_key import shared_key_for
+    key = option_record.get("ai_api_key") or option_record.get("ai-api-key") or shared_key_for(url)
     model = (
         option_record.get("ai_model")
         or option_record.get("model")

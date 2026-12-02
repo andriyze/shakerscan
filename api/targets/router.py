@@ -3691,6 +3691,11 @@ async def _auto_provision_principals(
         if method != "POST":
             raise HTTPException(status_code=400, detail=f"auto_provisioning {recipe_name} method must be POST")
 
+    # One cookie store for the whole provisioning, as one browser session would have: a session or
+    # CSRF cookie set by signup is sent on login and on the seed requests. Each request still
+    # gets its own client, pinned to the addresses validated for that URL.
+    cookie_jar = httpx.Cookies()
+
     async def bounded_request(
         url: str, body: Any, *, method: str = "POST", headers: dict[str, str] | None = None,
     ) -> tuple[int, Any]:
@@ -3705,6 +3710,7 @@ async def _auto_provision_principals(
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(15), follow_redirects=False, trust_env=False,
             transport=egress_guard.pinned_httpx_transport(destination),
+            cookies=cookie_jar,
         ) as client:
             request = client.build_request(
                 method, url, json=body or None,
@@ -3721,6 +3727,7 @@ async def _auto_provision_principals(
                     chunks.append(chunk)
             finally:
                 await response.aclose()
+            cookie_jar.update(client.cookies)
         payload: Any = None
         if chunks:
             try:
