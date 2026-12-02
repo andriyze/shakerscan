@@ -5,8 +5,8 @@
 
 Official publishing pipelines produce artifact-specific inventories and a signed index. A release
 carries them in one archive, `shakerscan-<version>-sbom.tar.gz`, with its checksum and its own
-signature (see [Verification](#verification)). From engine 2.15.2 and the client release after
-0.15.1 on, these three files are the only SBOM assets: the individual catalogs and `sbom-*` files
+signature (see [Verification](#verification)). From engine 2.16.0 and client 0.16.0 on,
+these three files are the only SBOM assets: the individual catalogs and `sbom-*` files
 are inside the archive and no longer attached beside it.
 An SBOM is a contents inventory, not a vulnerability scan, certification or assurance
 that every statically linked/minified library has been attributed.
@@ -155,7 +155,7 @@ image is not a valid substitute. This remains an explicit runtime coverage gap.
 
 ## Verification
 
-For an engine release from 2.15.2 on, the archive is the only SBOM asset. Download it with its
+For an engine release from 2.16.0 on, the archive is the only SBOM asset. Download it with its
 checksum and its signature into a new directory, check the checksum, optionally authenticate the
 archive before extracting it, then verify the signed index and the contents. Run the last command
 from a checkout of this repository (it needs only the Python standard library):
