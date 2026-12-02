@@ -274,8 +274,26 @@ def test_actions_offset_is_documented_and_applies_to_the_full_view_only() -> Non
         client.call_tool("shakerscan_hunt_get", {"hunt_id": HUNT, "actions_offset": 100})
 
 
+class _EngineContracts(mcp.ArsenalClient):
+    """The engine's own catalog and Hunt start contract, served without a network (unit fixture)."""
+
+    def request_json(self, method, path, payload=None):
+        sys.path.insert(0, str(ROOT))
+        from api.command_arsenal import describe_commands
+        from api.hunt.start_contract import hunt_start_public_contract
+
+        if path.startswith("/arsenal/commands"):
+            return json.loads(json.dumps(describe_commands(), default=str))
+        if path.startswith("/hunts/contract"):
+            return json.loads(json.dumps(hunt_start_public_contract(), default=str))
+        raise AssertionError(path)
+
+    def serves_route(self, method, path):
+        return True
+
+
 def client_tools() -> list[dict]:
-    return mcp.ArsenalClient("http://127.0.0.1:8080").list_tools()
+    return _EngineContracts("http://127.0.0.1:8080").list_tools()
 
 
 def test_skill_lifecycle_tools_omit_actions_in_compact_mode() -> None:
