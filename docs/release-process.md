@@ -119,7 +119,7 @@ build, no test, and no SBOM generation, so it takes minutes. The GitHub Release 
 `release-candidate-receipt.json` as loose files under those exact names, so the evidence outlives
 workflow-artifact retention, and `shakerscan-<version>-sbom.tar.gz` with its `.sha256` and
 `.sigstore.json`. The individual SPDX/CycloneDX catalogs and `sbom-*` files are inside that archive
-and, from 2.15.2 on, are not attached separately. The published-release check below adds
+and, from 2.16.0 on, are not attached separately. The published-release check below adds
 `public-smoke-receipt.json`, so a release carries exactly six assets. `latest` and the installer
 remain unchanged.
 
