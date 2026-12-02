@@ -28,6 +28,15 @@ STORED_URL = "https://provider.example/v1/chat/completions"
 STORED_KEY = "stored-provider-key"
 
 
+@pytest.fixture(autouse=True)
+def _fixture_provider_names_resolve(egress_dns):
+    """The probe route refuses a name the egress guard cannot resolve; these fixture hosts
+    resolve to a public address instead of asking the machine's resolver."""
+    for name in ("provider.example", "attacker.example", "other-provider.example"):
+        egress_dns[name] = ["93.184.215.14"]
+    return egress_dns
+
+
 @pytest.fixture
 def probe_calls(monkeypatch):
     calls: list[dict] = []

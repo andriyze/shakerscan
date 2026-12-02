@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
 import sys
 import traceback
 
@@ -16,6 +17,14 @@ OUTPUT = Path("/output")
 STATE_DIR = OUTPUT / "state"
 WORK = OUTPUT / "work"
 STATE = STATE_DIR / "state.json"
+# Root-owned and not writable by the untrusted uid: commit_phase moves the converted model here
+# (after every untrusted process is gone) so later phases cannot swap it after it is hashed.
+SEALED = OUTPUT / "sealed"
+CONVERTED = SEALED / "converted"
+SEALED_UID = 0
+SEALED_GID = 0
+# Phase output is a small JSON document; root reads at most this much of it.
+_PHASE_OUTPUT_LIMIT = 1024 * 1024
 
 _PHASE_ALLOWED_FIELDS: dict[str, tuple[str, ...]] = {
     "import": (),
@@ -48,6 +57,85 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _open_regular_nofollow(path: Path) -> int:
+    """Open ``path`` for reading only when it is a regular file reached without a final symlink."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{path.name} is not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _sha256_nofollow(path: Path) -> str:
+    digest = hashlib.sha256()
+    with os.fdopen(_open_regular_nofollow(path), "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_phase_output(path: Path) -> dict:
+    """Root reads untrusted phase output without following links and within a size bound."""
+    try:
+        with os.fdopen(_open_regular_nofollow(path), "rb") as handle:
+            raw = handle.read(_PHASE_OUTPUT_LIMIT + 1)
+    except (OSError, ValueError):
+        return {}
+    if len(raw) > _PHASE_OUTPUT_LIMIT:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _seal_converted() -> Path:
+    """Move the untrusted converted tree out of the work directory and make it root-owned.
+
+    Runs as root after every untrusted process has been killed. The tree must hold only
+    directories and singly-linked regular files; ownership and modes are changed through
+    descriptors opened with O_NOFOLLOW, so no link in the tree is ever followed.
+    """
+    source = WORK / "converted"
+    if not stat.S_ISDIR(os.lstat(source).st_mode):
+        raise ValueError("converted output is not a directory")
+    SEALED.mkdir(mode=0o755, exist_ok=True)
+    sealed = os.lstat(SEALED)
+    if not stat.S_ISDIR(sealed.st_mode) or sealed.st_uid != SEALED_UID or sealed.st_mode & 0o022:
+        raise ValueError("sealed output directory is not a root-owned directory")
+    if os.path.lexists(CONVERTED):
+        raise ValueError("converted output was already sealed")
+    os.rename(source, CONVERTED)
+    entries: list[tuple[Path, bool]] = []
+    for dirpath, dirnames, filenames in os.walk(CONVERTED, followlinks=False):
+        for name in (*dirnames, *filenames):
+            path = Path(dirpath) / name
+            info = os.lstat(path)
+            if stat.S_ISDIR(info.st_mode):
+                entries.append((path, True))
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                entries.append((path, False))
+            else:
+                raise ValueError("converted output holds a link or a special file")
+    entries.append((CONVERTED, True))
+    for path, is_dir in entries:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(path, flags | (os.O_DIRECTORY if is_dir else os.O_NONBLOCK))
+        try:
+            mode = os.fstat(fd).st_mode
+            if stat.S_ISDIR(mode) != is_dir or not (is_dir or stat.S_ISREG(mode)):
+                raise ValueError("converted output changed while it was sealed")
+            os.fchown(fd, SEALED_UID, SEALED_GID)
+            os.fchmod(fd, 0o555 if is_dir else 0o444)
+        finally:
+            os.close(fd)
+    return CONVERTED
 
 
 def _load_state() -> dict:
@@ -362,7 +450,7 @@ def run_phase(phase: str) -> None:
             import torch
             from safetensors.torch import load_file
             source = _state_dict(torch.load(_source_bin(model_path), map_location="cpu", weights_only=True))
-            target = load_file(WORK / "converted" / "model.safetensors", device="cpu")
+            target = load_file(CONVERTED / "model.safetensors", device="cpu")
             if set(source) != set(target):
                 raise ValueError("converted tensor key inventory differs")
             max_abs = 0.0
@@ -383,7 +471,7 @@ def run_phase(phase: str) -> None:
             texts = job.get("known_answer_inputs") or ["security review", "knowledge graph embedding"]
             trust = bool(job.get("trust_remote_code"))
             source_vectors = _mean_embeddings(model_path, texts, trust=trust, safe=False)
-            target_vectors = _mean_embeddings(WORK / "converted", texts, trust=trust, safe=True)
+            target_vectors = _mean_embeddings(CONVERTED, texts, trust=trust, safe=True)
             if source_vectors.shape != target_vectors.shape:
                 raise ValueError("converted embedding shape differs")
             max_abs = float((source_vectors - target_vectors).abs().max().item()) if source_vectors.numel() else 0.0
@@ -416,15 +504,7 @@ def commit_phase(phase: str, exit_code: int) -> None:
     state = _load_state()
     state.setdefault("phases", {})
     state.setdefault("errors", [])
-    raw_output: dict = {}
-    phase_file = _phase_output_path(phase)
-    try:
-        if phase_file.is_file() and not phase_file.is_symlink():
-            parsed = json.loads(phase_file.read_text())
-            if isinstance(parsed, dict):
-                raw_output = parsed
-    except (OSError, json.JSONDecodeError):
-        raw_output = {}
+    raw_output = _read_phase_output(_phase_output_path(phase))
 
     for key in _PHASE_ALLOWED_FIELDS.get(phase, ()):
         if key in raw_output:
@@ -441,15 +521,17 @@ def commit_phase(phase: str, exit_code: int) -> None:
                 })
 
     if phase == "deserialize_convert" and exit_code == 0:
-        # Root recomputes source/target digests directly from the read-only artifacts
-        # so untrusted code in subsequent phases can never forge artifact provenance.
+        # Root seals the converted tree outside the untrusted work directory, then recomputes
+        # source/target digests from the read-only artifacts, so untrusted code in later
+        # phases can neither forge artifact provenance nor swap the tree after hashing.
         try:
             source = _source_bin(INPUT / "model")
-            converted_target = WORK / "converted" / "model.safetensors"
-            if converted_target.is_file() and not converted_target.is_symlink():
-                state["source_artifact_sha256"] = _sha256(source)
-                state["target_artifact_sha256"] = _sha256(converted_target)
+            converted_target = _seal_converted() / "model.safetensors"
+            state["source_artifact_sha256"] = _sha256(source)
+            state["target_artifact_sha256"] = _sha256_nofollow(converted_target)
         except Exception:
+            state.pop("source_artifact_sha256", None)
+            state.pop("target_artifact_sha256", None)
             exit_code = 1
 
     if exit_code == 0:

@@ -13,6 +13,12 @@ from ai_targets import router as ai_router
 from redirect_policy import is_same_origin_redirect
 
 
+@pytest.fixture(autouse=True)
+def _loopback_fixture_servers(egress_admits_loopback_test_servers):
+    """The fixture servers below listen on 127.0.0.1, which API-side probes never reach in
+    production (it is this deployment's own address)."""
+
+
 @contextmanager
 def _http_server(routes):
     """Serve ``routes`` (path -> (status, headers, body)) and record every request seen."""

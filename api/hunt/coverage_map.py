@@ -36,6 +36,8 @@ from typing import Any
 import urllib.parse
 
 from .auto_discovery import COVERAGE_TARGET_KINDS, discovery_state, key_digest, probe_key_digests
+from .route_paths import _ID_SEGMENT, _TEMPLATE_SEGMENT, normalize_path  # noqa: F401 - re-exported
+from .seed_findings import targeted_seed_routes  # noqa: F401 - re-exported
 
 SCHEMA = "hunt-open-coverage/v1"
 # Bounds: the inventory read, the routes kept (inventory first, then this Hunt's own), one listed page.
@@ -84,11 +86,6 @@ DISCOVERY_STEPS: Mapping[str, str] = {
     "content_discovery": "web.content_discover",
 }
 
-_ID_SEGMENT = re.compile(
-    r"^(?:\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-    r"|[0-9a-fA-F]{24,})$"
-)
-_TEMPLATE_SEGMENT = re.compile(r"^(?:\{[^/{}]{1,64}\}|:[A-Za-z_][A-Za-z0-9_]{0,63}|<[^/<>]{1,64}>)$")
 _LOGIN = re.compile(r"(?:^|/)(?:log-?in|sign-?in|auth(?:enticate)?|session|token|oauth/token|"
                     r"j_security_check|wp-login\.php|user/login|account/login)(?:/|$|\.)", re.I)
 _LOGIN_EXCLUDE = re.compile(r"(?:logout|signout|refresh|verify|callback|register|reset|forgot)", re.I)
@@ -130,25 +127,6 @@ def _json(value: Any, default: Any) -> Any:
         except ValueError:
             return default
     return value if isinstance(value, type(default)) else default
-
-
-def normalize_path(path: Any) -> str | None:
-    """A route path: no scheme/host, query or fragment; id-shaped segments templated as ``{id}``."""
-    text = str(path or "").strip()
-    if not text:
-        return None
-    if text.startswith(("http://", "https://")):
-        text = urllib.parse.urlsplit(text).path or "/"
-    text = text.split("?", 1)[0].split("#", 1)[0]
-    if not text.startswith("/") or len(text) > 2048 or any(ch.isspace() for ch in text):
-        return None
-    segments = []
-    for segment in text.split("/"):
-        if segment and (_ID_SEGMENT.match(segment) or _TEMPLATE_SEGMENT.match(segment)):
-            segments.append("{id}")
-        else:
-            segments.append(segment)
-    return "/".join(segments) or "/"
 
 
 def _query_names(path: Any) -> set[str]:
@@ -825,11 +803,6 @@ def finish_guard(run: Mapping[str, Any], report: Mapping[str, Any] | None, *, fo
         return None
     if not can_test or engine_deferred:
         return None
-    policy = _json(run.get("policy_json"), {})
-    if policy.get("skip_auto_discovery") is True or bool(
-        run.get("seed_finding_ids") or policy.get("seed_finding_ids")
-    ):
-        return None
     if force:
         if len(str(force_reason or "").strip()) < MIN_FORCE_REASON_CHARS:
             return ("force=true needs force_reason: say in a sentence why the open coverage is left "
@@ -844,7 +817,24 @@ def finish_guard(run: Mapping[str, Any], report: Mapping[str, Any] | None, *, fo
         return None
     if not http_budget_left(run):
         return None
+    seed_routes = targeted_seed_routes(run)
+    if seed_routes:
+        # A targeted Hunt answers for its seeds' routes, not the whole target's map: it finishes
+        # unforced once nothing on those routes is open (anything else needs force_reason).
+        return _open_refusal(run, seeded_report(report, seed_routes), remaining)
     return _open_refusal(run, report, remaining)
+
+
+def seeded_report(report: Mapping[str, Any], routes: Iterable[str]) -> dict[str, Any]:
+    """``report`` narrowed to the open items on ``routes`` (a targeted Hunt's seed routes)."""
+    wanted = set(routes)
+    items = [item for item in report.get("open") or ()
+             if isinstance(item, Mapping)
+             and str(item.get("endpoint") or "").partition(" ")[2] in wanted]
+    discovery = dict(report.get("discovery") or {})
+    discovery["pending"] = []
+    return {**report, "open": items, "pairs_open": sum(len(item.get("untested") or ()) for item in items),
+            "endpoints_open": len(items), "discovery": discovery}
 
 
 def _open_refusal(run: Mapping[str, Any], report: Mapping[str, Any], remaining: float | None) -> str | None:

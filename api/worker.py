@@ -318,7 +318,7 @@ from scan.rescan_verification import verify_fixed_after_scan
 from scanner_tools.browser_profile import seed_browser_profile
 from scanner_tools.process_memory import ProcessTreeMemoryCeiling, kill_process_tree
 from scan.finalizer import finalize_scan_report
-from scan.orchestrator import ScanOrchestrator
+from scan.orchestrator import ScanOrchestrator, scan_wave_worker_ceiling
 from scan.worker_action_executor import ReceiptScanActionExecutor, scan_traffic_attribution
 from scan.action_authority_guard import ScanAuthorityGuard
 from scan.scan_deadline import load_scan_deadline
@@ -11201,12 +11201,18 @@ async def _execute_reserved_deterministic_scan(
             dispatcher, scan_id=scan_id, load_allocation=load_allocation,
             runtime=_local_continuation_runtime(dispatcher, execution.execution_plan))
     executor = local_executor()
+    # The Scan budget's worker ceiling (one for force_single_worker and for every
+    # shard) bounds how many ready actions run at once.
+    wave_max_workers = scan_wave_worker_ceiling(
+        options, budget_max_workers=admission.plan.budget.max_workers,
+    )
     initial_has_finalizer = any(
         action.action_id == "finalize.report" for action in plan.actions
     )
     orchestration = await ScanOrchestrator(
         backend=backend,
         executor=executor,
+        max_workers=wave_max_workers,
         event_callback=_local_scan_action_activity_callback(
             plan=plan,
             scan_id=scan_id,
@@ -11256,6 +11262,7 @@ async def _execute_reserved_deterministic_scan(
             return await ScanOrchestrator(
                 backend=backend,
                 executor=local_executor(),
+                max_workers=wave_max_workers,
                 event_callback=_local_scan_action_activity_callback(
                     plan=amended_plan,
                     scan_id=scan_id,

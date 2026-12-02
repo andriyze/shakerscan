@@ -44,6 +44,10 @@ for phase in import deserialize_convert tensor_equivalence embedding_equivalence
     "${DOCKER[@]}" \
         -v "$TEMP_DIR/input:/input:ro" -v "$TEMP_DIR/output:/output" \
         "$IMAGE" /opt/shakerscan/guest_worker.py --phase "$phase"
+    # guest-init commits every phase as root; the commit seals the converted model.
+    "${DOCKER[@]}" \
+        -v "$TEMP_DIR/input:/input:ro" -v "$TEMP_DIR/output:/output" \
+        "$IMAGE" /opt/shakerscan/guest_worker.py --commit-phase "$phase" 0
 done
 "${DOCKER[@]}" \
     -v "$TEMP_DIR/input:/input:ro" -v "$TEMP_DIR/output:/output" \

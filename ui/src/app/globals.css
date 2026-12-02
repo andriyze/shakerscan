@@ -40,20 +40,26 @@
 }
 
 /*
-  Hover styles only for a device that really hovers: a mouse or trackpad. On a touch screen a tap
-  would otherwise leave the hover look stuck on the element until the next tap elsewhere.
+  Hover styles only when some input really hovers: a mouse or trackpad. On a touch-only screen a
+  tap would otherwise leave the hover look stuck on the element until the next tap elsewhere.
+  `any-hover`, not `hover` or a fine-pointer check: those describe only the primary input, which is touch
+  on a tablet with a trackpad attached, and would drop all hover feedback for that trackpad.
 */
 @custom-variant hover {
-  @media (hover: hover) and (pointer: fine) {
+  @media (any-hover: hover) {
     &:hover {
       @slot;
     }
   }
 }
 
-/* A button press: shrinks to 0.97 while held, back on release. */
+/*
+  A button press: shrinks to 0.97 while held, back on release. It owns the element's transition
+  list (colors, gradient stops, opacity for the disabled fade, and scale); a transition-* class
+  next to it would replace that list and make the press snap, so Button drops such classes.
+*/
 @utility press {
-  transition-property: color, background-color, border-color, outline-color, scale;
+  transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to, opacity, scale;
   transition-duration: var(--transition-duration-press);
   transition-timing-function: var(--ease-out);
   &:active:not(:disabled) {

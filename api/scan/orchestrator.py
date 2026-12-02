@@ -7,7 +7,7 @@ import os
 import sys
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 
 from .action_plan import SCAN_ACTION_PLAN_SCHEMA, ScanAction, ScanActionPlan
 from .capability_result import (
@@ -40,6 +40,94 @@ _DEPENDENCY_SATISFIED = frozenset({
     CapabilityResultStatus.PARTIAL,
     CapabilityResultStatus.TIMED_OUT,
 })
+
+
+_DEFAULT_WAVE_CONCURRENCY = 4
+_MAX_WAVE_CONCURRENCY = 16
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(str(value).strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def resolve_wave_concurrency(
+    *, max_concurrency: int | None = None, max_workers: int | None = None,
+) -> int:
+    """Return how many ready actions of one Scan may run at the same time.
+
+    The operator setting (``SHAKERSCAN_SCAN_DAG_CONCURRENCY``, or an explicit
+    ``max_concurrency``) is a ceiling, and the Scan budget's ``max_workers`` is
+    authority: a budget of one worker (including ``force_single_worker``) runs
+    strictly one action at a time. A malformed setting falls back to the default
+    instead of failing the Scan. When neither a caller ceiling nor a budget is
+    supplied the orchestrator does not guess: it runs sequentially.
+    """
+    if max_concurrency is None:
+        raw = os.environ.get("SHAKERSCAN_SCAN_DAG_CONCURRENCY")
+        setting = _positive_int(raw) if raw is not None else None
+        if setting is None:
+            setting = _DEFAULT_WAVE_CONCURRENCY
+        if max_workers is None:
+            return 1
+    else:
+        setting = _positive_int(max_concurrency) or 1
+    ceiling = max(1, min(setting, _MAX_WAVE_CONCURRENCY))
+    if max_workers is not None:
+        ceiling = min(ceiling, _positive_int(max_workers) or 1)
+    return ceiling
+
+
+def scan_wave_worker_ceiling(
+    options: Mapping[str, Any] | None, *, budget_max_workers: int | None = None,
+) -> int:
+    """Return the worker ceiling one Scan's action waves must respect.
+
+    A shard runs under its own sub-budget (one worker per shard), so a parent
+    that runs ``shard_concurrency <= max_workers`` shards at once keeps the
+    total number of concurrent actions within the parent's ``max_workers``.
+    A missing or unreadable budget is treated as one worker.
+    """
+    options = options if isinstance(options, Mapping) else {}
+    ceilings: list[int | None] = [_positive_int(budget_max_workers)] if (
+        budget_max_workers is not None
+    ) else []
+    plan = options.get("scan_execution_plan")
+    budget = plan.get("budget") if isinstance(plan, Mapping) else None
+    if isinstance(budget, Mapping) and "max_workers" in budget:
+        ceilings.append(_positive_int(budget.get("max_workers")))
+    shard = options.get("canonical_shard_authority")
+    if shard is not None:
+        sub_budget = shard.get("sub_budget") if isinstance(shard, Mapping) else None
+        ceilings.append(
+            _positive_int(sub_budget.get("max_workers"))
+            if isinstance(sub_budget, Mapping) else None
+        )
+    if not ceilings or any(item is None for item in ceilings):
+        return 1
+    return min(item for item in ceilings if item is not None)
+
+
+def _rate_limited_tool_key(action: ScanAction) -> str | None:
+    """Name the paced external tool an action runs, if any.
+
+    Every external scanner binary (nuclei, katana, ffuf, ...) applies its own
+    per-process request rate. Every action of one plan targets the same bound
+    target, so two processes of one tool in the same wave would multiply that
+    tool's rate against the same origin. Such actions are serialized per tool.
+    """
+    requirements = action.placement.get("requirements")
+    if not isinstance(requirements, Mapping):
+        return None
+    binary = str(requirements.get("binary") or "").strip()
+    if not binary or not requirements.get("network_reachability", True):
+        return None
+    return f"{binary}@{action.target_binding_digest}"
 
 
 class ScanOrchestrationError(RuntimeError):
@@ -99,17 +187,14 @@ class ScanOrchestrator:
             [ScanAction, str, CapabilityResultReference | None], Awaitable[None]
         ] | None = None,
         max_concurrency: int | None = None,
+        max_workers: int | None = None,
     ) -> None:
         self._backend = backend
         self._executor = executor
         self._event_callback = event_callback
-        if max_concurrency is None:
-            raw_conc = os.environ.get("SHAKERSCAN_SCAN_DAG_CONCURRENCY", "4").strip()
-            try:
-                max_concurrency = int(raw_conc)
-            except ValueError:
-                max_concurrency = 4
-        self._max_concurrency = max(1, min(int(max_concurrency), 16))
+        self._max_concurrency = resolve_wave_concurrency(
+            max_concurrency=max_concurrency, max_workers=max_workers,
+        )
 
     async def _emit(
         self,
@@ -204,6 +289,7 @@ class ScanOrchestrator:
             return stored
         validate_action_lease(lease, plan=plan, action=action)
         await self._emit(action, "running")
+        cancelled: asyncio.CancelledError | None = None
         try:
             try:
                 await self._backend.heartbeat(lease)
@@ -243,6 +329,19 @@ class ScanOrchestrator:
                 reason_code=exc.reason,
                 charge_full_reservation=True,
             )
+        except asyncio.CancelledError as exc:
+            # A sibling failed (or the Scan itself was stopped) while this action ran.
+            # Settle it so its lease is released at once instead of being held until
+            # it expires; it may already have sent traffic, so the outcome is unknown
+            # and keeps its full reservation.
+            cancelled = exc
+            result = await self._executor.terminal_without_execution(
+                action,
+                lease,
+                status=CapabilityResultStatus.FAILED.value,
+                reason_code=CapabilityResultReason.CANCELLED.value,
+                charge_full_reservation=True,
+            )
         except ActionLeaseLost:
             result = await self._executor.terminal_without_execution(
                 action,
@@ -270,7 +369,71 @@ class ScanOrchestrator:
             )
         settled = await self._backend.settle(lease, result)
         self._validate_result(action, settled)
+        if cancelled is not None:
+            # The wave that cancelled this action never sees its result: say so here.
+            await self._emit(action, "settled", settled)
+            raise cancelled
         return settled
+
+    async def _run_wave(
+        self,
+        ready: list[tuple[ScanAction, list[CapabilityResultReference]]],
+        run_one: Callable[
+            [ScanAction, list[CapabilityResultReference]],
+            Awaitable[tuple[ScanAction, CapabilityResultReference]],
+        ],
+    ) -> list[tuple[ScanAction, CapabilityResultReference]]:
+        """Run one ready wave within the Scan's worker ceiling.
+
+        If any action raises, its still-running siblings are cancelled and awaited
+        (so none keeps sending traffic or holding a lease after the Scan has
+        failed), the siblings that did settle still emit their ``settled`` event,
+        and the first error is re-raised.
+        """
+        semaphore = asyncio.Semaphore(self._max_concurrency)
+        tool_locks: dict[str, asyncio.Lock] = {}
+
+        async def bounded(
+            action: ScanAction, dependencies: list[CapabilityResultReference],
+        ) -> tuple[ScanAction, CapabilityResultReference]:
+            key = _rate_limited_tool_key(action)
+            if key is None:
+                async with semaphore:
+                    return await run_one(action, dependencies)
+            # Wait for the tool first so a queued action never holds a worker slot.
+            async with tool_locks.setdefault(key, asyncio.Lock()), semaphore:
+                return await run_one(action, dependencies)
+
+        tasks = [
+            asyncio.ensure_future(bounded(action, dependencies))
+            for action, dependencies in ready
+        ]
+        try:
+            done, pending = await asyncio.wait(
+                tasks, return_when=asyncio.FIRST_EXCEPTION,
+            )
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        failure: BaseException | None = None
+        for task in tasks:
+            if task in done and not task.cancelled() and task.exception() is not None:
+                failure = task.exception()
+                break
+        if failure is None:
+            return [task.result() for task in tasks]
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for task in tasks:
+            if task.cancelled() or task.exception() is not None:
+                continue
+            # Each result was validated when its action settled.
+            action, result = task.result()
+            await self._emit(action, "settled", result)
+        raise failure
 
     async def run(self, plan: ScanActionPlan) -> ScanOrchestrationResult:
         if not isinstance(plan, ScanActionPlan):
@@ -397,18 +560,7 @@ class ScanOrchestrator:
             if len(ready) == 1 or self._max_concurrency <= 1:
                 wave_results = [await _run_one(ready[0][0], ready[0][1])]
             else:
-                semaphore = asyncio.Semaphore(self._max_concurrency)
-
-                async def _bounded(
-                    action: ScanAction,
-                    dependencies: list[CapabilityResultReference],
-                ) -> tuple[ScanAction, CapabilityResultReference]:
-                    async with semaphore:
-                        return await _run_one(action, dependencies)
-
-                wave_results = list(
-                    await asyncio.gather(*(_bounded(a, deps) for a, deps in ready))
-                )
+                wave_results = await self._run_wave(ready, _run_one)
 
             for action, result in wave_results:
                 self._validate_result(action, result)

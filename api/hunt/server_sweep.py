@@ -51,6 +51,8 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 import hashlib
 import heapq
 import json
+import logging
+import math
 import os
 import re
 import secrets
@@ -71,6 +73,25 @@ try:
     from capabilities.product_api import product_api_for
 except ModuleNotFoundError:  # package import in host-side tests
     from ..capabilities.product_api import product_api_for
+
+logger = logging.getLogger(__name__)
+
+
+def _env_number(name: str, default: Any, *, cast: Callable[[str], Any] = int) -> Any:
+    """An operator setting read from the environment; a value that does not parse keeps
+    ``default`` (logged) instead of failing the import."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = cast(raw.strip())
+    except ValueError:
+        value = None
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        logger.warning("%s=%r is not a number; using %s", name, raw[:40], default)
+        return default
+    return value
+
 
 KEY_PREFIX = "auto-sweep"
 # Engine checks at once; admission leaves one long slot available to planner work across
@@ -118,9 +139,18 @@ MAX_ROUNDS = 8
 MAX_FOLLOW_ROUNDS = 60
 FOLLOW_POLL_SECONDS = 15.0
 FOLLOW_POLL_MAX_SECONDS = 120.0
-DEFAULT_CREDENTIAL_PACE_SECONDS = max(
-    0.1, float(os.environ.get("SHAKERSCAN_CREDENTIAL_PACE_SECONDS", "0.5") or 0.5)
-)
+# Seconds between the sweep's default-credential sign-ins: every one is a failed login unless it
+# works, and a quicker pace trips lockouts and rate limits on the target's real accounts.
+# An operator may slow it (SHAKERSCAN_CREDENTIAL_PACE_SECONDS), never quicken it.
+CREDENTIAL_PACE_FLOOR_SECONDS = 2.2
+
+
+def credential_pace_seconds() -> float:
+    return max(CREDENTIAL_PACE_FLOOR_SECONDS, _env_number(
+        "SHAKERSCAN_CREDENTIAL_PACE_SECONDS", CREDENTIAL_PACE_FLOOR_SECONDS, cast=float))
+
+
+DEFAULT_CREDENTIAL_PACE_SECONDS = credential_pace_seconds()
 # Sign-ins the sweep tries the default pairs on; the rest of the default-credential module's bound
 # per Hunt (12) is left to the planner's own attempts.
 MAX_SWEEP_LOGINS = 8
@@ -128,8 +158,9 @@ MAX_SWEEP_LOGINS = 8
 # slots are all taken (the planner's scanners, the sweep's own verifiers), admission refuses them:
 # measured Hunts had 23 and 30 template refusals (one Hunt's every state-changing check among
 # them) and 17-18 verifier refusals. Such a call waits for a slot instead: admission says retry
-# after 60 s, and a verifier holds a slot for up to about 20 minutes.
-LONG_SLOT_RETRY_SECONDS = 5.0
+# after 60 s (its Retry-After, which the wait never undercuts), and a verifier holds a slot for up
+# to about 20 minutes. This is the wait when a refusal names none.
+LONG_SLOT_RETRY_SECONDS = 30.0
 LONG_SLOT_WAIT_SECONDS = 1_800.0
 _LONG_SLOTS_TAKEN = re.compile(r"long actions in flight", re.I)
 # The target asked to wait (429 Retry-After, a ban) for longer than a request waits inside its own
@@ -248,7 +279,12 @@ CreateCandidate = Callable[[Mapping[str, Any]], Awaitable[Any]]
 
 
 class Refused(Exception):
-    """A check the server refused; it is skipped and named."""
+    """A check the server refused; it is skipped and named. ``retry_after`` is the refusal's own
+    ``Retry-After`` (seconds), when it gave one."""
+
+    def __init__(self, message: str = "", *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 # Requests one engine call of each kind sends to the target, as the wire pace charges them: an
@@ -260,6 +296,15 @@ _CHECK_COST = {"exposure": 3, "unauthenticated_api": 3, "directory_listing": 3, 
                "ldap_injection": 6, "rate_limit": 13, "graphql": 10, "jwt": 8, "command_injection": 14,
                "path_traversal": 8, "template_injection": 6, "ssrf": 6, "xxe": 6, "open_redirect": 6,
                "crlf_injection": 6}
+
+
+def slot_retry_seconds(exc: BaseException) -> float:
+    """How long to wait before sending a call refused for want of a long slot: the refusal's own
+    Retry-After when it names one (never shorter), else ``LONG_SLOT_RETRY_SECONDS``."""
+    retry_after = getattr(exc, "retry_after", None)
+    if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool) and retry_after > 0:
+        return float(retry_after)
+    return LONG_SLOT_RETRY_SECONDS
 
 
 class PriorityGate:
@@ -341,7 +386,7 @@ def _response(result: Any) -> Mapping[str, Any]:
 
 # Errors that mean the engine dropped a call before a worker ran it (budget released unspent).
 _NOT_STARTED_ERRORS = frozenset({"stale_reservation_recovered", "worker_result_timeout"})
-MAX_CALLS_IN_FLIGHT = max(1, int(os.environ.get("SHAKERSCAN_SWEEP_CALLS_IN_FLIGHT", "4") or 4))
+MAX_CALLS_IN_FLIGHT = max(1, _env_number("SHAKERSCAN_SWEEP_CALLS_IN_FLIGHT", 4))
 
 
 def _result_parts(result: Any) -> list[Mapping[str, Any]]:
@@ -656,8 +701,9 @@ class Sweep(EngineLogins):
                 raise
             except Refused as exc:
                 if waited < slot_wait_seconds and _LONG_SLOTS_TAKEN.search(str(exc)):
-                    await asyncio.sleep(LONG_SLOT_RETRY_SECONDS)
-                    waited += LONG_SLOT_RETRY_SECONDS
+                    pause = slot_retry_seconds(exc)
+                    await asyncio.sleep(pause)
+                    waited += pause
                     continue
                 self._count(f"{capability}:refused")
                 self._note(f"{capability}: {exc}")

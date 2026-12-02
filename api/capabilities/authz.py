@@ -50,6 +50,10 @@ def _normalized_routes(
     target: TargetBinding,
     allow_state_changing: bool = False,
 ) -> list[str]:
+    """The target's routes as URLs, GET only unless ``allow_state_changing``.
+
+    ``allow_state_changing`` is off for every caller today (no write-mode authorization proof
+    is wired); with it on, a non-GET route comes back as ``"METHOD url"``."""
     if not target.allowed_origins or not target.canonical_host:
         raise AuthzVerificationContractError(
             "authorization proof requires a frozen web target"
@@ -95,8 +99,12 @@ def _normalized_routes(
             parsed.scheme.lower(), parsed.netloc.lower(),
             parsed.path or "/", parsed.query, "",
         ))
-        if url not in normalized:
-            normalized.append(url)
+        # A GET route is its URL (what every caller sends); any other method stays named with
+        # it ("POST https://host/orders"), so a write is never read back as a bare URL and replayed
+        # as a GET, or a GET mistaken for the write.
+        entry = url if method == "GET" else f"{method} {url}"
+        if entry not in normalized:
+            normalized.append(entry)
         if len(normalized) >= MAX_AUTHZ_ROUTES:
             break
     return normalized

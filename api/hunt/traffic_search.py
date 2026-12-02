@@ -125,85 +125,51 @@ async def target_traffic(conn: Any, target_id: Any, *, filters: Mapping[str, Any
 
 
 MAX_TRAFFIC_BODY_EXCERPT_CHARS = 8_192
-_SENSITIVE_RESPONSE_HEADERS = frozenset({
-    "set-cookie", "authorization", "proxy-authorization", "x-api-key",
-    "x-auth-token", "x-csrf-token", "x-xsrf-token", "cookie",
-})
+# The body of a call a private workflow or a Hunt collection replay made: its response captures
+# and header bindings can hold PINs or tokens under any name, so like the archive's masked export
+# this read never shows it.
+PRIVATE_WORKFLOW = "private_workflow"
 
 
-def _mask_headers_json(raw: Any) -> dict[str, str]:
-    import json
-    parsed = raw
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", errors="replace")
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except ValueError:
-            return {}
-    if isinstance(parsed, list):
-        out_list: dict[str, str] = {}
-        for item in parsed[:60]:
-            if isinstance(item, Mapping):
-                name = str(item.get("name") or item.get("key") or "").strip()
-                val = item.get("value", "")
-            elif isinstance(item, (list, tuple)) and len(item) >= 2:
-                name = str(item[0]).strip()
-                val = item[1]
-            else:
-                continue
-            if not name:
-                continue
-            out_list[name] = "[REDACTED]" if name.lower() in _SENSITIVE_RESPONSE_HEADERS else str(val)[:300]
-        return out_list
-    if not isinstance(parsed, Mapping):
-        return {}
-    if isinstance(parsed.get("headers"), (Mapping, list)) and len(parsed) <= 2:
-        return _mask_headers_json(parsed["headers"])
-    out: dict[str, str] = {}
-    for k, v in list(parsed.items())[:60]:
-        name = str(k).strip()
-        if not name:
-            continue
-        if name.lower() in _SENSITIVE_RESPONSE_HEADERS:
-            out[name] = "[REDACTED]"
-        else:
-            out[name] = str(v)[:300]
-    return out
+class TrafficBodyUnavailable(TrafficQueryError):
+    """The archive's masked-export redaction could not be loaded, so no body is shown at all."""
 
 
-def _redact_excerpt(raw: Any) -> tuple[str, bool]:
-    if raw is None:
-        return "", False
-    if isinstance(raw, Mapping):
-        for key in ("text", "body", "content", "value"):
-            if key in raw and raw[key] is not None:
-                raw = raw[key]
-                break
-    if isinstance(raw, (bytes, bytearray)):
-        text = raw.decode("utf-8", errors="replace")
-    elif isinstance(raw, str):
-        text = raw
-        if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
-            import json
-            try:
-                decoded = json.loads(text)
-                if isinstance(decoded, str):
-                    text = decoded
-            except ValueError:
-                pass
-    else:
-        text = str(raw)
+def _archive_redaction() -> Any:
+    """The masked export's own redaction: the projection that decides what a masked view withholds,
+    the payload masking the export workers run, and the whole-document withholding of the run's
+    known secrets. Without every one of them nothing is shown (fail closed), never an unmasked body.
+    """
+    import types
     try:
-        from scanner.redaction import redact_text
-    except ImportError:
         try:
-            from redaction import redact_text
-        except ImportError:
-            redact_text = lambda s: s  # noqa: E731
-    cleaned = str(redact_text(text))
-    truncated = len(cleaned) > MAX_TRAFFIC_BODY_EXCERPT_CHARS
-    return cleaned[:MAX_TRAFFIC_BODY_EXCERPT_CHARS], truncated
+            from runtime import http_archive_reader as reader
+            from runtime.archive_body_masking import withhold_in_document
+            from runtime.archive_export_worker import (
+                MASKING_FAILED,
+                encode_payload,
+                masked_body_text,
+            )
+            from runtime.hunt_http_exchange import hunt_saved_login_secrets
+            from runtime.scan_archive_secrets import hunt_credential_secrets
+        except ModuleNotFoundError:  # package import layout
+            from ..runtime import http_archive_reader as reader
+            from ..runtime.archive_body_masking import withhold_in_document
+            from ..runtime.archive_export_worker import (
+                MASKING_FAILED,
+                encode_payload,
+                masked_body_text,
+            )
+            from ..runtime.hunt_http_exchange import hunt_saved_login_secrets
+            from ..runtime.scan_archive_secrets import hunt_credential_secrets
+    except Exception as exc:
+        raise TrafficBodyUnavailable(
+            "traffic_body is unavailable: the archive redaction could not be loaded") from exc
+    return types.SimpleNamespace(
+        reader=reader, withhold_in_document=withhold_in_document, MASKING_FAILED=MASKING_FAILED,
+        encode_payload=encode_payload, masked_body_text=masked_body_text,
+        hunt_saved_login_secrets=hunt_saved_login_secrets, hunt_credential_secrets=hunt_credential_secrets,
+    )
 
 
 async def target_traffic_body(
@@ -211,8 +177,16 @@ async def target_traffic_body(
     target_id: Any,
     *,
     filters: Mapping[str, Any] | None = None,
+    current_hunt_id: Any = None,
 ) -> dict[str, Any]:
-    """Read one archived transaction's redacted response headers and bounded body excerpt."""
+    """One archived call of this Hunt: its response headers and a bounded body excerpt, masked
+    exactly as the Hunt's masked archive export (``GET /hunts/{id}/http-transactions``) masks them.
+
+    Like that export, a call is read only by the run that owns it: a Scan's or another Hunt's
+    call is not read by bare id (``read_transaction_payloads`` refuses the same). A body the
+    archive holds but cannot show is reported (``payload_unavailable``, ``payload_omitted``),
+    never shown as empty.
+    """
     supplied = dict(filters or {})
     unknown = set(supplied) - {"transaction_id"}
     if unknown:
@@ -224,10 +198,16 @@ async def target_traffic_body(
         tx_uuid = uuid.UUID(raw_tx.strip())
     except ValueError as exc:
         raise TrafficQueryError("transaction_id must be a UUID") from exc
+    if current_hunt_id is None:
+        raise TrafficQueryError("traffic_body reads a call of the asking Hunt only")
+    hunt = uuid.UUID(str(current_hunt_id))
+    redaction = _archive_redaction()
+    reader = redaction.reader
 
     target = uuid.UUID(str(target_id))
     row = await conn.fetchrow(
-        f"""SELECT t.id, t.plane, t.method, t.search_url, t.status_code,
+        f"""SELECT t.id, t.plane, t.hunt_run_id, t.capability_name, t.method, t.search_url,
+                   t.status_code, t.metadata_json,
                    t.response_body_sha256, t.response_body_bytes, t.truncated,
                    sh.content AS response_headers,
                    sh.storage_uri AS response_headers_storage_uri,
@@ -241,52 +221,86 @@ async def target_traffic_body(
             LEFT JOIN evidence_objects sh ON sh.id = t.response_headers_object_id
             LEFT JOIN evidence_objects sb ON sb.id = t.response_body_object_id
             WHERE t.id = $1
+              AND t.hunt_run_id = $3
               AND ({asset_scope('t.target_id', '$2')} OR {asset_scope('t.device_target_id', '$2')})
               AND t.plane IN ('scan','hunt')
               AND NOT EXISTS (SELECT 1 FROM hunt_runs r WHERE r.id = t.hunt_run_id
                               AND COALESCE(r.notes,'[]'::jsonb) @> '[{{"kind":"entries_retracted"}}]'::jsonb)""",
         tx_uuid,
         target,
+        hunt,
     )
-    if not row:
-        raise TrafficQueryError("archived transaction not found for this target")
+    if not row or str(row["hunt_run_id"]) != str(hunt):
+        raise TrafficQueryError("archived transaction not found among this Hunt's calls")
 
     record = dict(row)
     fields = ("response_headers", "response_body")
-    try:
-        from runtime.http_archive_reader import _load_external_payloads, _reveal_payloads
-    except ModuleNotFoundError:
-        from api.runtime.http_archive_reader import _load_external_payloads, _reveal_payloads
     import os
     from pathlib import Path
-    loaded, omitted, _used = await _load_external_payloads(
-        [record],
-        fields,
+    # A browse page's read budget: an externally stored payload is read within it, and one past
+    # it is reported as omitted, as the masked export does.
+    loaded, omitted, _used = await reader._load_external_payloads(
+        [record], fields,
         results_dir=Path(os.environ.get("RESULTS_DIR") or "/results"),
-        budget=None,
+        budget=reader.export_read_budget("redacted", light=True),
     )
     unavailable: set[str] = set()
-    _reveal_payloads(record, fields, loaded, omitted, unavailable)
-
+    omitted_fields = reader._reveal_payloads(record, fields, loaded, omitted, unavailable)
     headers_raw = record.get("response_headers")
     body_raw = record.get("response_body")
-    excerpt, excerpt_truncated = _redact_excerpt(body_raw)
-    item = {
-        "transaction_id": str(record["id"]),
-        "plane": record["plane"],
-        "method": record["method"],
-        "url": record["search_url"],
-        "status_code": record["status_code"],
-        "response_headers": _mask_headers_json(headers_raw),
+    # The export's projection: key-name and free-text redaction of the call, and whether its
+    # bodies and header values are withheld (a private workflow, a Hunt collection replay).
+    item, bodies, private = reader._project_without_payloads(record, redaction="redacted")
+    reasons: dict[str, str] = {key: reader.EXTERNAL_READ_BUDGET for key in omitted_fields}
+
+    headers: Any = {}
+    if "response_headers" not in unavailable and "response_headers" not in reasons:
+        headers, _size, reason = redaction.encode_payload("headers", headers_raw, True, private)
+        if reason is not None:
+            headers, reasons["response_headers"] = {}, reason
+    excerpt, excerpt_truncated = "", False
+    if not bodies["response_body"]:
+        reasons["response_body"] = PRIVATE_WORKFLOW
+    elif "response_body" not in unavailable and "response_body" not in reasons and body_raw is not None:
+        try:
+            text, reason = redaction.masked_body_text(body_raw)
+        except Exception:
+            text, reason = None, redaction.MASKING_FAILED
+        if reason is not None:
+            reasons["response_body"] = reason
+        elif text is not None:
+            excerpt_truncated = len(text) > MAX_TRAFFIC_BODY_EXCERPT_CHARS
+            excerpt = text[:MAX_TRAFFIC_BODY_EXCERPT_CHARS]
+    result = {
+        "transaction_id": str(item["id"]),
+        "plane": item.get("plane"),
+        "method": item.get("method"),
+        "url": item.get("search_url"),
+        "status_code": item.get("status_code"),
+        "response_headers": headers or {},
         "response_body_excerpt": excerpt,
-        "response_body_bytes": record["response_body_bytes"],
-        "truncated": bool(record["truncated"] or excerpt_truncated),
+        "response_body_bytes": item.get("response_body_bytes"),
+        "truncated": bool(item.get("truncated") or excerpt_truncated),
         "redacted": True,
+        # Payloads this call recorded that cannot be read or decrypted here, and those left out
+        # (and why): an empty excerpt beside either is not an empty body.
+        "payload_unavailable": sorted(unavailable),
+        "payload_omitted": sorted(reasons),
+        "payload_omitted_reasons": dict(sorted(reasons.items())),
     }
+    # The Hunt's own known secrets (saved logins, credential profiles) echoed anywhere, as the
+    # masked export withholds them over its whole document.
+    import json
+    secrets = [*await redaction.hunt_saved_login_secrets(conn, hunt),
+               *await redaction.hunt_credential_secrets(conn, hunt)]
+    if secrets:
+        rendered = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
+        result = json.loads(redaction.withhold_in_document(rendered, secrets))
     return {
-        "kind": "traffic_body", "supported": True, "count": 1, "rows": [item],
+        "kind": "traffic_body", "supported": True, "count": 1, "rows": [result],
         "has_more": False, "next_cursor": None, "is_proof": False,
     }
 
 
-__all__ = ["FILTERS", "MAX_ROWS", "TrafficQueryError", "target_traffic", "target_traffic_body"]
+__all__ = ["FILTERS", "MAX_ROWS", "TrafficBodyUnavailable", "TrafficQueryError", "target_traffic",
+           "target_traffic_body"]
