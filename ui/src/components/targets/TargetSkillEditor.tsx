@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { BookOpen, Check, FilePenLine, Sparkles, Trash2 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import { Button, Card, Field, Input, Modal, Textarea } from '@/components/ui'
@@ -27,10 +27,15 @@ export function TargetSkillPreview({text}: {text: string}) {
   </div>
 }
 
-export function TargetSkillEditor({targetId, targetName, compact = false, hasSkill = false, menuItem = false}: {
+export function TargetSkillEditor({targetId, targetName, compact = false, hasSkill = false, menuItem = false, refreshKey = 0, pendingBadge, pendingReview}: {
   targetId: string; targetName: string; compact?: boolean; hasSkill?: boolean
   /** Render the trigger as a full-width menu entry instead of a button. */
   menuItem?: boolean
+  /** Changes when the instructions may have changed elsewhere on the page (an accepted proposal). */
+  refreshKey?: number
+  /** The card's pending-proposal badge and review block (the target page). */
+  pendingBadge?: ReactNode
+  pendingReview?: ReactNode
 }) {
   const [saved, setSaved] = useState<TargetSkillState | null>(null)
   const [open, setOpen] = useState(false)
@@ -56,7 +61,7 @@ export function TargetSkillEditor({targetId, targetName, compact = false, hasSki
       .catch(cause => {if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Could not load target instructions')})
       .finally(() => {if (!controller.signal.aborted) setLoading(false)})
     return () => controller.abort()
-  }, [targetId, lazy])
+  }, [targetId, lazy, refreshKey])
 
   async function edit() {
     setOpen(true);setLoading(true);setError(null);setConfirmation(null);setPreview(false);setNotice('')
@@ -98,9 +103,10 @@ export function TargetSkillEditor({targetId, targetName, compact = false, hasSki
 
   return <>
     {compact || menuItem ? <span className={menuItem ? 'block' : 'relative inline-flex'} onClick={event => event.stopPropagation()}>{trigger}<span role="status" className="sr-only">{notice}</span></span> : <Card className="relative mb-6 overflow-hidden p-5 border-blue-500/20 bg-linear-to-br from-blue-500/5 via-gray-900 to-gray-900">
-      <div className="flex flex-wrap items-start justify-between gap-4"><div className="flex gap-3"><div className="rounded-xl bg-blue-500/10 p-2.5 text-blue-300"><BookOpen className="h-5 w-5" aria-hidden="true" /></div><div><h2 className="text-base font-semibold text-white">Target instructions</h2><p className="mt-1 max-w-xl text-sm text-gray-400">Give Hunt a head start: how to log in, what matters, and what to skip.</p></div></div>{trigger}</div>
+      <div className="flex flex-wrap items-start justify-between gap-4"><div className="flex gap-3"><div className="rounded-xl bg-blue-500/10 p-2.5 text-blue-300"><BookOpen className="h-5 w-5" aria-hidden="true" /></div><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-base font-semibold text-white">Target instructions</h2><span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-xs text-blue-200">Operator-owned · authoritative</span>{pendingBadge}</div><p className="mt-1 max-w-xl text-sm text-gray-400">Give Hunt a head start: how to log in, what matters, and what to skip. Hunts follow these as your intent; a change a Hunt suggests waits for your review.</p></div></div>{trigger}</div>
       {loading ? <p className="mt-4 text-sm text-gray-400" role="status">Loading instructions…</p> : error ? <p className="mt-4 text-sm text-red-300" role="alert">{error}</p> : instructionState.editable ? <div className="mt-4 rounded-lg border border-gray-800 bg-gray-950/40 p-4"><div className="mb-3 flex flex-wrap items-center gap-2"><span className="text-sm font-medium text-gray-200">{instructionState.editable.title}</span><span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-xs text-blue-300">Version {instructionState.editable.version} · {instructionState.advisory ? 'Advisory knowledge' : 'Effective instructions'}</span></div><p className="whitespace-pre-wrap wrap-break-word text-sm leading-6 text-gray-400">{instructionState.editable.methodology.slice(0,300)}{instructionState.editable.methodology.length > 300 ? '…' : ''}</p></div> : <div className="mt-4 grid gap-2 text-xs text-gray-400 sm:grid-cols-3">{['Login steps & success signals','Priorities & known endpoints','Exclusions & fragile actions'].map(item => <div key={item} className="rounded-lg border border-dashed border-gray-700 px-3 py-3">{item}</div>)}</div>}
       <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-gray-500"><span className="inline-flex items-center gap-1.5"><Sparkles className="h-3.5 w-3.5 text-blue-300" aria-hidden="true" />Instructions and advisory learning are automatically loaded</span>{saved?.skill && <span>Saved {new Date(saved.skill.updated_at).toLocaleString()}</span>}</div><p role="status" className="mt-2 text-xs text-emerald-300">{notice}</p>
+      {pendingReview}
     </Card>}
     <Modal open={open} title="Target instructions" size="xl" onClose={close} footer={confirmation ? <div className="flex w-full flex-wrap items-center justify-between gap-3"><p className="text-sm text-gray-300">{confirmation === 'delete' ? 'Remove the effective instructions? Learned knowledge and existing Hunt snapshots are retained.' : 'Discard your unsaved changes?'}</p><div className="flex gap-2"><Button variant="secondary" disabled={busy} onClick={() => setConfirmation(null)}>Keep editing</Button><Button variant="danger" loading={busy} onClick={() => confirmation === 'delete' ? void remove() : (setConfirmation(null),setOpen(false))}>{confirmation === 'delete' ? 'Delete instructions' : 'Discard changes'}</Button></div></div> : <div className="flex w-full flex-wrap items-center justify-between gap-3"><div>{instructionState.exists && <Button variant="ghost" disabled={busy || loading} onClick={() => setConfirmation('delete')}><Trash2 className="h-4 w-4" aria-hidden="true" />Delete</Button>}</div><div className="flex gap-2"><Button variant="secondary" disabled={busy || loading} onClick={close}>Cancel</Button><Button loading={busy} disabled={loading || !saved || !title.trim() || !text.trim() || text.length > saved.max_characters || (!dirty && !instructionState.needsOperatorSave)} onClick={() => void save()}><Check className="h-4 w-4" aria-hidden="true" /> {instructionState.needsOperatorSave ? 'Save as operator instructions' : 'Save instructions'}</Button></div></div>}>
       <div className="space-y-4"><div><p className="break-all text-sm font-medium text-gray-200">{targetName}</p><p className="mt-1 text-sm text-gray-400">Hunts cannot edit these instructions unless you allow it in this target’s Hunt permissions; they propose changes instead, which you review with <code>shakerscan knowledge review</code>. Learned knowledge is included separately as advisory context.</p></div>

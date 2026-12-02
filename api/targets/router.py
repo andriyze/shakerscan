@@ -308,6 +308,12 @@ async def get_target_posture(target_id: str, scan_id: Optional[str] = None):
         return await _load_target_posture(conn, target_id, prefer_scan_id=scan_id or None)
 
 
+# Instruction and saved-action proposals waiting for an operator's review on the row's own target:
+# one indexed count per listed row, in the listing's own query (no request per target).
+_PENDING_PROPOSALS_SQL = """(SELECT count(*) FROM target_instruction_proposals p
+                    WHERE p.target_id=t.id AND p.status='pending')::int AS pending_proposals_count"""
+
+
 @router.get("/targets")
 async def list_targets(
     include_inactive: bool = False,
@@ -319,7 +325,8 @@ async def list_targets(
     Host assets (``host://<locator>`` rows: hosts added with ``POST /targets/hosts`` and the hosts
     web targets belong to) are not listed here; ``GET /targets/inventory`` lists them, with their
     web targets as services. Each row's ``inventory_kind`` and ``asset_id`` say where it sits
-    there: ``service`` of asset ``asset_id``, or an ``asset`` of its own."""
+    there: ``service`` of asset ``asset_id``, or an ``asset`` of its own. ``pending_proposals_count``
+    is the number of instruction and saved-action proposals waiting for review on the row's target."""
     async with _pool().acquire() as conn:
         query = f"""
             SELECT t.id, t.asset_owner_id,
@@ -331,6 +338,7 @@ async def list_targets(
                    t.total_scans, t.active_findings_count, t.created_at,
                    fs.total_active as active_findings,
                    COALESCE(origins.items, '[]'::jsonb) AS origins,
+                   {_PENDING_PROPOSALS_SQL},
                    {_authorized_for_active_testing_sql()}
             FROM targets t
             LEFT JOIN findings_summary fs ON t.id = fs.target_id
@@ -845,12 +853,13 @@ async def get_target(target_id: str):
 
     Carries the same ``authorized_for_active_testing`` flag as ``GET /targets`` and
     ``GET /targets/grouped`` (the target's own standing authorization or the one it inherits from
-    its host), plus the full ``authorization`` record (null when there is none) and up to ten
-    ``recent_scans``."""
+    its host), plus the full ``authorization`` record (null when there is none), up to ten
+    ``recent_scans`` and ``pending_proposals_count`` (proposals waiting for an operator's review)."""
     target_uuid = _uuid_or_400(target_id, "target id")
     async with _pool().acquire() as conn:
         target = await conn.fetchrow(f"""
             SELECT t.*, fs.*, COALESCE(origins.items, '[]'::jsonb) AS origins,
+                   {_PENDING_PROPOSALS_SQL},
                    {_authorized_for_active_testing_sql()}
             FROM targets t
             LEFT JOIN findings_summary fs ON t.id = fs.target_id

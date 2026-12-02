@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ArrowLeft, Globe, Play, Plus, ShieldCheck, X } from 'lucide-react'
+import { PendingReviewsBadge } from './PendingReviewsBadge'
 import { Button, ConfirmDialog, EmptyState, ErrorState, Field, Input, PageHeader, Skeleton, useToast } from '@/components/ui'
 import { restoreTarget, scanTarget } from '@/lib/api'
 import {
@@ -243,7 +244,7 @@ export function TargetInventory() {
 
   return <div className={selected.size ? 'pb-24' : ''}>
     <PageHeader title="Targets" description="Every domain, host and device you test — one inventory for Scan and Hunt."
-      actions={mayAdd ? <Button onClick={() => setAdding(true)}><Plus className="h-4 w-4" aria-hidden="true" />Add targets</Button> : undefined} />
+      actions={<div className="flex flex-wrap gap-2"><PendingReviewsBadge />{mayAdd && <Button onClick={() => setAdding(true)}><Plus className="h-4 w-4" aria-hidden="true" />Add targets</Button>}</div>} />
 
     {firstRun ? <div className="rounded-2xl border border-dashed border-gray-700 bg-gray-900/40 px-6 py-16 text-center">
       <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-500/10 text-blue-300"><Globe className="h-6 w-6" aria-hidden="true" /></div>

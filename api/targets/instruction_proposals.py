@@ -438,7 +438,9 @@ async def refresh_retained_proposal(conn: Any, target_id: Any, *, steps: list[di
     title = _action_title('create', name)
     before = {_step_identity(step) for step in previous}
     result = {'step_count': len(merged), 'added_steps': sum(_step_identity(step) not in before for step in merged),
-              'review': 'shakerscan knowledge review'}
+              'review': 'shakerscan knowledge review',
+              # Where the same review is made in a browser: the target's asset page.
+              'review_url': f"/targets/{row['id']}/asset#pending-proposals"}
     if pending is not None:
         if _action_body(pending) == body and int(pending['base_revision']) == int(actions['revision']):
             return {**result, 'status': 'unchanged', 'proposal_id': str(pending['id'])}
@@ -619,6 +621,23 @@ async def rebase_proposal(conn: Any, target_id: Any, proposal_id: str, *, actor:
         return {'proposal': public_proposal(rebased, current), 'superseded': str(proposal['id'])}
 
 
+async def _list_counts(conn: Any, target_id: Any | None, *, status: str | None,
+                       kind: str | None) -> dict[str, Any]:
+    """One aggregate over the listing's scope (one target, or all): ``total`` proposals match the
+    request's status and kind filters before the limit; ``pending_count`` and ``by_kind`` count the
+    scope's pending proposals whatever the filters, so a badge needs no request per target."""
+    row = await conn.fetchrow(f"""SELECT
+            count(*) FILTER (WHERE ($1::text IS NULL OR status=$1) AND ($2::text IS NULL OR kind=$2)) AS total,
+            count(*) FILTER (WHERE status='pending') AS pending,
+            count(*) FILTER (WHERE status='pending' AND kind='instructions') AS instructions,
+            count(*) FILTER (WHERE status='pending' AND kind='saved_action') AS saved_action
+        FROM target_instruction_proposals {'WHERE target_id=$3' if target_id is not None else ''}""",
+        status, kind, *([target_id] if target_id is not None else []))
+    return {'total': int(row['total'] or 0), 'pending_count': int(row['pending'] or 0),
+            'by_kind': {'instructions': int(row['instructions'] or 0),
+                        'saved_action': int(row['saved_action'] or 0)}}
+
+
 async def list_proposals(conn: Any, target_id: Any | None, *, status: str | None,
                          limit: int = LIST_LIMIT, kind: str | None = None) -> dict[str, Any]:
     params: list[Any] = []
@@ -646,11 +665,12 @@ async def list_proposals(conn: Any, target_id: Any | None, *, status: str | None
             current[key] = await _current(conn, item['target_id'], key[1])
         proposals.append({**public_proposal(item, current.get(key)),
                           'target_name': item['target_name'], 'target_url': item['target_url']})
+    counts = await _list_counts(conn, params[0] if target_id is not None else None, status=status, kind=kind)
     unconfirmed = []
     if status in (None, 'pending') and kind in (None, 'instructions'):
         from .skill import unconfirmed_targets
         unconfirmed = await unconfirmed_targets(conn, params[0] if target_id is not None else None, limit=limit)
-    return {'proposals': proposals, 'count': len(proposals), 'has_more': len(rows) > limit,
+    return {'proposals': proposals, 'count': len(proposals), 'has_more': len(rows) > limit, **counts,
             # Instructions a Hunt wrote that no operator confirmed: advisory until an operator saves them.
             'unconfirmed_instructions': unconfirmed,
             'advisory': True,

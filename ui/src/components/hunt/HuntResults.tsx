@@ -6,6 +6,7 @@ import { Card, SeverityBadge } from '@/components/ui'
 import { getFindings, type Finding } from '@/lib/api'
 import type { HuntV2 } from '@/lib/huntV2'
 import { huntIsLive } from '@/lib/huntRunModel.mjs'
+import { safeReviewUrl } from '@/lib/instructionProposalsModel.mjs'
 import { isProvenFinding } from '@/lib/scanDetailPresentation.mjs'
 import InvestigationReviewPanel from './InvestigationReviewPanel'
 
@@ -69,6 +70,7 @@ function DebriefText({ text }: { text: string }) {
 export function HuntResults({ hunt }: { hunt: HuntV2 }) {
   const summary = hunt.outcome_summary
   const debrief = hunt.final_debrief
+  const reviewUrl = safeReviewUrl(debrief?.saved_action?.review_url)
   const live = huntIsLive(hunt)
   const version = (hunt.actions || []).length
   return <div className="space-y-5">
@@ -87,7 +89,7 @@ export function HuntResults({ hunt }: { hunt: HuntV2 }) {
         Saved {debrief.saved_action.step_count} reusable steps in this target’s Actions.
       </p>}
       {(debrief?.saved_action?.status === 'proposed' || debrief?.saved_action?.status === 'updated') && <p className="mt-4 text-sm text-amber-300">
-        Proposed {debrief.saved_action.added_steps ?? debrief.saved_action.step_count} reusable steps in this target’s retained-checks proposal ({debrief.saved_action.step_count} in all). Review with <code>shakerscan knowledge review</code>.
+        Proposed {debrief.saved_action.added_steps ?? debrief.saved_action.step_count} reusable steps in this target’s retained-checks proposal ({debrief.saved_action.step_count} in all). Nothing is saved until you accept it: {reviewUrl ? <><Link href={reviewUrl} className="text-blue-300 underline">review it on the target page</Link> or run </> : 'review with '}<code>shakerscan knowledge review</code>.
       </p>}
       {debrief?.saved_action?.status === 'unchanged' && <p className="mt-4 text-sm text-gray-400">
         This Hunt’s reusable steps are already in this target’s retained-checks proposal.

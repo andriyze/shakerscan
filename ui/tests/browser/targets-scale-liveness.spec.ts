@@ -30,6 +30,8 @@ const asset = (i: number, status = STATUSES[i % 3 === 0 ? 0 : i % 3 === 1 ? 2 : 
 async function inventory(page: Page) {
   return mockPageApi(page, {
     '/health': () => ({ status: 'healthy' }),
+    // The Reviews badge's count: nothing waiting, so no badge.
+    '/instruction-proposals': () => ({ proposals: [], count: 0, has_more: false, total: 0, pending_count: 0, by_kind: {} }),
     '/targets/inventory': (url) => {
       const params = url.searchParams
       const status = params.get('liveness')

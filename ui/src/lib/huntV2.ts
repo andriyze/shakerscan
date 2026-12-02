@@ -121,6 +121,9 @@ export interface HuntV2 {
       step_count?: number
       added_steps?: number
       reason?: string
+      /** The terminal command and the browser page that review the proposal. */
+      review?: string
+      review_url?: string
     }
   }
   stop_reason?: string | null

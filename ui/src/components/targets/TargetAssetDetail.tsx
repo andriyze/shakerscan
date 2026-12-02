@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { SharedServicePorts } from './SharedServicePorts'
 import { TargetSkillEditor } from './TargetSkillEditor'
 import { TargetActionsEditor } from './TargetActionsEditor'
-import { TargetKnowledgeEditor } from './TargetKnowledgeEditor'
+import { TargetLearnedKnowledge } from './TargetLearnedKnowledge'
+import { PendingProposalBadge, TargetPendingProposals } from './TargetPendingProposals'
 import { TargetHuntPermissions } from './TargetHuntPermissions'
 import { TargetInterpretations } from './TargetInterpretations'
 import { TargetKnowledgeChanges } from './TargetKnowledgeChanges'
@@ -13,6 +14,9 @@ import { TargetLivenessCard } from './TargetLivenessCard'
 import { AssetCollections } from '@/components/collections/AssetCollections'
 import { AssetCredentials } from '@/components/collections/AssetCredentials'
 import { useRouter } from 'next/navigation'
+import { getTargetProposals } from '@/lib/instructionProposalsApi'
+import { anchorKind, REVIEW_ANCHOR, type InstructionProposal } from '@/lib/instructionProposalsModel.mjs'
+import { scrollBehavior } from '@/lib/motion.mjs'
 import Link from '@/components/WorkspaceLink'
 import { Button, Card, CardSkeleton, EmptyState, ErrorState, Field, Input, Modal, PageHeader, RecordNotFound, Select } from '@/components/ui'
 import { isNotFoundError } from '@/lib/fetchLayer.mjs'
@@ -53,6 +57,12 @@ export function TargetAssetDetail({ id }: {id: string}) {
   const [history,setHistory] = useState<AssetHistory | null>(null)
   const [historyError,setHistoryError] = useState<string | null>(null)
   const [originSecretCounts,setOriginSecretCounts] = useState<Record<string, number>>({})
+  // Proposals waiting for review on this target, and a counter that tells the instruction and
+  // saved-action cards to read again after a decision applied one.
+  const [proposals,setProposals] = useState<InstructionProposal[] | null>(null)
+  const [proposalError,setProposalError] = useState<string | null>(null)
+  const [decisions,setDecisions] = useState(0)
+  const [atReview,setAtReview] = useState(false)
   const recordOriginSecrets = useCallback((originId: string, count: number) => {
     setOriginSecretCounts((current) => current[originId] === count ? current : {...current,[originId]: count})
   },[])
@@ -72,6 +82,21 @@ export function TargetAssetDetail({ id }: {id: string}) {
       .catch((cause) => {if (!controller.signal.aborted) setHistoryError(cause instanceof Error ? cause.message : 'Could not load history')})
     return () => controller.abort()
   },[assetId,historyKind,historyOffset,refresh])
+
+  useEffect(() => {
+    if (!assetId) return
+    const controller = new AbortController()
+    getTargetProposals(assetId,controller.signal)
+      .then((result) => {if (!controller.signal.aborted) {setProposals(result.proposals);setProposalError(null)}})
+      .catch((cause) => {if (!controller.signal.aborted) setProposalError(cause instanceof Error ? cause.message : 'Could not load proposals')})
+    return () => controller.abort()
+  },[assetId,decisions])
+  // Arriving from a Hunt's review link: the anchor exists only once the proposals are loaded.
+  useEffect(() => {
+    if (proposals === null || typeof window === 'undefined' || window.location.hash !== `#${REVIEW_ANCHOR}`) return
+    setAtReview(true)
+    requestAnimationFrame(() => document.getElementById(REVIEW_ANCHOR)?.scrollIntoView({behavior: scrollBehavior(), block: 'start'}))
+  },[proposals])
 
   const openNetwork = useCallback(async (hunt = false) => {
     if (!data) return
@@ -106,6 +131,8 @@ export function TargetAssetDetail({ id }: {id: string}) {
   const secretOrigins = data.origins.filter(origin => origin.current_membership && origin.id !== data.target.id)
   const originSecretsListed = secretOrigins.some(origin => (originSecretCounts[origin.id] ?? 0) > 0)
   const target = data.target
+  const reviewAnchor = anchorKind(proposals)
+  const decided = () => setDecisions((value) => value + 1)
   const authorizedOrigins = data.origins.filter(origin => origin.is_active && origin.authorized).length
   return <div>
     <div className="mb-4"><Link href="/targets" className="text-sm text-blue-300">← Targets</Link></div>
@@ -115,9 +142,14 @@ export function TargetAssetDetail({ id }: {id: string}) {
       {featureEnabled('devices') && target.is_active && canScan && pageAllowed('/devices') && <><Button variant="secondary" loading={busy} onClick={() => void openNetwork(true)}>Network Hunt</Button><Button loading={busy} onClick={() => void openNetwork()}>Start network scan</Button></>}
     </div>} />
     <SharedServicePorts knowledge={data.service_intelligence} targetId={target.id} />
-    <TargetSkillEditor targetId={target.id} targetName={target.name || target.locator} />
-    <TargetActionsEditor targetId={target.id} />
-    <div className="mb-6"><TargetKnowledgeEditor targetId={target.id} /></div>
+    {proposalError && <p role="alert" className="mb-4 text-sm text-red-300">Could not load the proposals waiting for review: {proposalError}</p>}
+    <TargetSkillEditor targetId={target.id} targetName={target.name || target.locator} refreshKey={decisions}
+      pendingBadge={<PendingProposalBadge proposals={proposals} kind="instructions" />}
+      pendingReview={<TargetPendingProposals proposals={proposals} kind="instructions" anchor={reviewAnchor === 'instructions'} open={atReview} onDecided={decided} />} />
+    <TargetActionsEditor targetId={target.id} refreshKey={decisions}
+      pendingBadge={<PendingProposalBadge proposals={proposals} kind="saved_action" />}
+      pendingReview={<TargetPendingProposals proposals={proposals} kind="saved_action" anchor={reviewAnchor !== 'instructions'} open={atReview} onDecided={decided} />} />
+    <TargetLearnedKnowledge targetId={target.id} refreshKey={decisions} />
     <TargetHuntPermissions targetId={target.id} />
     <TargetInterpretations targetId={target.id} />
     <TargetKnowledgeChanges targetId={target.id} />
