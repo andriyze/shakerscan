@@ -278,7 +278,7 @@ jobs:
           # downstream release consumers fetch them directly.
           # --verify-tag attaches to the annotated tag created above; --target keeps the exact
           # candidate SHA as the release's target commit (promote-stable reads it back).
-          # Since 2.15.2 the SBOM archive, its checksum and its signature are the only SBOM assets:
+          # Since 2.16.0 the SBOM archive, its checksum and its signature are the only SBOM assets:
           # the individual catalogs and sbom-* files are inside the archive, not attached beside
           # it. With public-smoke-receipt.json (attached by published-check) a release carries
           # exactly six assets.
