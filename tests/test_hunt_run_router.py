@@ -461,6 +461,66 @@ def test_hunt_run_service_get_includes_canonical_action_ledger():
     }
 
 
+def test_hunt_run_service_get_supports_omitting_and_paging_actions():
+    hunt_id = str(uuid.uuid4())
+    action_rows = [
+        {
+            "id": uuid.uuid4(),
+            "capability_name": "http.request",
+            "status": "completed",
+            "input_summary": {},
+            "result_summary": {"ok": True, "observation_count": 1},
+            "receipt_id": uuid.uuid4(),
+            "started_at": datetime(2026, 8, 25, tzinfo=timezone.utc),
+            "completed_at": datetime(2026, 8, 25, tzinfo=timezone.utc),
+        }
+        for _ in range(7)
+    ]
+    action_rows.append({
+        "id": uuid.uuid4(),
+        "capability_name": "sqli.verify",
+        "status": "running",
+        "input_summary": {},
+        "result_summary": {},
+        "receipt_id": None,
+        "started_at": datetime(2026, 8, 25, tzinfo=timezone.utc),
+        "completed_at": None,
+    })
+
+    class Connection:
+        async def fetchrow(self, query, *args):
+            return _row(id=uuid.UUID(hunt_id))
+
+        async def fetch(self, query, *args):
+            if "FROM hunt_actions WHERE hunt_run_id=$1" in query:
+                return action_rows
+            return []
+
+    service = HuntRunService(lambda: _Pool(Connection()))
+
+    omitted = asyncio.run(service.get(hunt_id, include_actions=False))
+    assert omitted["actions"] == []
+    assert omitted["actions_omitted"] is True
+    assert omitted["actions_total"] == 8
+    assert len(omitted["recent_actions"]) == 5
+    assert [item["status"] for item in omitted["in_flight_actions"]] == ["running"]
+    assert omitted["outcome_summary"]["total_capability_calls"] == 8
+    assert omitted["outcome_summary"]["successful_calls"] == 7
+
+    page1 = asyncio.run(service.get(hunt_id, actions_limit=3, actions_offset=0))
+    assert len(page1["actions"]) == 3
+    assert page1["actions_total"] == 8
+    assert page1["actions_offset"] == 0
+    assert page1["actions_limit"] == 3
+    assert page1["actions_has_more"] is True
+    assert page1["actions_omitted"] is True
+
+    page3 = asyncio.run(service.get(hunt_id, actions_limit=3, actions_offset=6))
+    assert len(page3["actions"]) == 2
+    assert page3["actions_has_more"] is False
+    assert page3["actions"][-1]["capability_name"] == "sqli.verify"
+
+
 def test_current_finding_count_uses_bounded_live_rows_instead_of_deleted_history():
     hunt_id, live_id = uuid.uuid4(), uuid.uuid4()
     class Connection:

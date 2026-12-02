@@ -72,7 +72,7 @@ class Engine:
         self.seen = []
 
     def open(self, request, timeout):
-        path = request.full_url.removeprefix(BASE)
+        path = request.full_url.removeprefix(BASE).split("?", 1)[0]
         self.seen.append((request.get_method(), path))
         if path == f"/hunts/{HUNT}":
             return Response(json.dumps({"hunt_id": HUNT, "status": "active", "capabilities": [

@@ -58,7 +58,7 @@ class SlowEngine:
         self.posts = []
 
     def open(self, request, timeout):
-        path = request.full_url.removeprefix("http://127.0.0.1:8080")
+        path = request.full_url.removeprefix("http://127.0.0.1:8080").split("?", 1)[0]
         if request.get_method() == "GET":
             assert path == f"/hunts/{HUNT}"
             body = {"hunt_id": HUNT, "status": "active", "capabilities": [{

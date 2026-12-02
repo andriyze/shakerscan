@@ -121,6 +121,8 @@ RETRY_LATER_RECOVERY = (
 SSH_ACTION_NOT_RECORDED = "SSH action not found in this Hunt"
 MAX_REQUEST_BYTES = 256_000
 MAX_RESPONSE_BYTES = 2_000_000
+HUNT_ACTIONS_PAGE_SIZE = 100
+HUNT_ACTIONS_MAX_PAGES = 200
 DEFAULT_IDENTIFIER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$"
 DEFAULT_CAPABILITY_PATTERN = r"^[a-z0-9][a-z0-9_.:-]{0,127}$"
 MAX_REASON_CHARS = 600
@@ -1100,18 +1102,38 @@ def _compact_hunt(record: Any) -> Any:
     omitted: list[str] = []
     reduced: dict[str, str] = {}
     counts: dict[str, int] = {}
+    actions_omitted = record.get("actions_omitted") is True
+    raw_actions_total = record.get("actions_total")
+    actions_total = (
+        int(raw_actions_total)
+        if actions_omitted and isinstance(raw_actions_total, int) and not isinstance(raw_actions_total, bool)
+        else None
+    )
+    server_recent = (
+        record.get("recent_actions")
+        if actions_omitted and isinstance(record.get("recent_actions"), list) else None
+    )
+    server_in_flight = (
+        record.get("in_flight_actions")
+        if actions_omitted and isinstance(record.get("in_flight_actions"), list) else None
+    )
     for key, value in record.items():
+        if actions_omitted and key in {"actions_omitted", "actions_total", "recent_actions", "in_flight_actions"}:
+            continue
         if key == "capabilities":
             compact[key] = [_compact_capability(item) for item in value]
             reduced[key] = ("name, risk tier, input fields and budget cost of each; "
                             "capability=<name> returns one full contract")
         elif key == "actions" and isinstance(value, list):
-            compact["recent_actions"] = [_pick(item, COMPACT_ACTION_KEYS) for item in value[-RECENT_ACTIONS:]]
-            in_flight = [_pick(item, IN_FLIGHT_ACTION_KEYS) for item in value
+            source_recent = server_recent if server_recent is not None else value
+            source_in_flight = server_in_flight if server_in_flight is not None else value
+            total = actions_total if actions_total is not None else len(value)
+            compact["recent_actions"] = [_pick(item, COMPACT_ACTION_KEYS) for item in source_recent[-RECENT_ACTIONS:]]
+            in_flight = [_pick(item, IN_FLIGHT_ACTION_KEYS) for item in source_in_flight
                          if isinstance(item, Mapping) and str(item.get("status") or "") in IN_FLIGHT_ACTION_STATUSES]
             if in_flight:
                 compact["in_flight_actions"] = in_flight[-MAX_UNCOLLECTED_ACTIONS:]
-            reduced[key] = (f"the last {min(len(value), RECENT_ACTIONS)} of {len(value)} as recent_actions, "
+            reduced[key] = (f"the last {min(len(compact['recent_actions']), RECENT_ACTIONS)} of {total} as recent_actions, "
                             "with " + ", ".join(COMPACT_ACTION_KEYS)
                             + (f"; the {min(len(in_flight), MAX_UNCOLLECTED_ACTIONS)} still in flight as "
                                "in_flight_actions" if in_flight else ""))
@@ -1142,7 +1164,9 @@ def _compact_hunt(record: Any) -> Any:
             )
         else:
             compact[key] = value
-        if key in {"capabilities", "actions", "skills", "skill_activity"} and isinstance(value, list):
+        if key == "actions" and isinstance(value, list):
+            counts[key] = actions_total if actions_total is not None else len(value)
+        elif key in {"capabilities", "skills", "skill_activity"} and isinstance(value, list):
             counts[key] = len(value)
     compact["counts"] = counts
     compact["mcp_view"] = {
@@ -2462,6 +2486,43 @@ class ArsenalClient:
             raise MCPError(-32004, "ShakerScan API response must be a JSON object")
         return decoded
 
+    def _fetch_hunt_without_actions(self, hunt_id: str) -> dict[str, Any]:
+        """Fetch Hunt status and manifest without the unbounded actions history."""
+        quoted = urllib.parse.quote(str(hunt_id), safe="")
+        return self.request_json("GET", f"/hunts/{quoted}?include_actions=false")
+
+    def _fetch_full_hunt_paged(self, path: str) -> dict[str, Any]:
+        """Fetch a full Hunt record, paging actions separately if the full body exceeds the cap."""
+        try:
+            return self.request_json("GET", path)
+        except MCPError as exc:
+            if exc.code != -32003:
+                raise
+        sep = "&" if "?" in path else "?"
+        record = self.request_json("GET", f"{path}{sep}include_actions=false")
+        if record.get("actions_omitted") is not True:
+            return record
+        collected: list[Any] = []
+        offset = 0
+        has_more = True
+        for _ in range(HUNT_ACTIONS_MAX_PAGES):
+            page = self.request_json(
+                "GET",
+                f"{path}{sep}actions_limit={HUNT_ACTIONS_PAGE_SIZE}&actions_offset={offset}",
+            )
+            batch = page.get("actions") if isinstance(page.get("actions"), list) else []
+            collected.extend(batch)
+            has_more = bool(page.get("actions_has_more")) and bool(batch)
+            if not has_more:
+                break
+            offset += len(batch)
+        assembled = dict(record)
+        assembled["actions"] = collected
+        if not has_more:
+            for key in ("actions_omitted", "actions_total", "recent_actions", "in_flight_actions"):
+                assembled.pop(key, None)
+        return assembled
+
     def _run_capability(self, path: str, payload: dict[str, Any], wall_seconds: float, what: str) -> dict[str, Any]:
         """POST one capability and settle it within what the MCP client will wait for.
 
@@ -2841,9 +2902,7 @@ class ArsenalClient:
                     # error even when a permissive capability schema allows additional fields.
                     for key in ("hunt_id", "capability_name"):
                         self._validate_argument(key, arguments[key], hunt_tool.properties[key])
-                    normalization_hunt = self.request_json(
-                        "GET", f"/hunts/{urllib.parse.quote(arguments['hunt_id'], safe='')}"
-                    )
+                    normalization_hunt = self._fetch_hunt_without_actions(arguments["hunt_id"])
                     manifest = normalization_hunt.get("capabilities")
                     capability = next((
                         item for item in manifest or () if isinstance(item, dict)
@@ -2964,8 +3023,10 @@ class ArsenalClient:
             if name == "shakerscan_hunt_capability":
                 hunt_id = str(arguments["hunt_id"])
                 capability_name = str(arguments["capability_name"])
-                hunt = normalization_hunt if normalization_hunt is not None else self.request_json(
-                    "GET", f"/hunts/{urllib.parse.quote(hunt_id, safe='')}"
+                hunt = (
+                    normalization_hunt
+                    if normalization_hunt is not None
+                    else self._fetch_hunt_without_actions(hunt_id)
                 )
                 caller_key = str(payload.get("idempotency_key") or "").strip()
                 if str(hunt.get("status") or "") not in {"active", "awaiting_planner"} and not caller_key:
@@ -3028,6 +3089,21 @@ class ArsenalClient:
                     finally:
                         _EXTRA_HEADERS.reset(headers_token)
                         _IDEMPOTENCY_KEY.reset(key_token)
+                elif name == "shakerscan_hunt_get":
+                    if view == "full":
+                        result = self._fetch_full_hunt_paged(path)
+                    else:
+                        sep = "&" if "?" in path else "?"
+                        result = self.request_json("GET", f"{path}{sep}include_actions=false")
+                elif name in {
+                    "shakerscan_hunt_skill_bind",
+                    "shakerscan_hunt_skill_unbind",
+                    "shakerscan_hunt_skill_usage",
+                } and view != "full":
+                    sep = "&" if "?" in path else "?"
+                    result = self.request_json(
+                        hunt_tool.method, f"{path}{sep}include_actions=false", payload or None,
+                    )
                 else:
                     result = self.request_json(hunt_tool.method, path, payload or None)
             except (MCPError, ValueError, urllib.error.URLError, OSError) as exc:

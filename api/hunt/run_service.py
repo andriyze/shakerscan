@@ -1052,8 +1052,17 @@ class HuntRunService:
             raise HTTPException(status_code=503, detail="Database is not ready")
         return pool
 
-    async def get(self, hunt_id: str) -> dict[str, Any]:
+    async def get(
+        self,
+        hunt_id: str,
+        *,
+        include_actions: bool = True,
+        actions_limit: int | None = None,
+        actions_offset: int = 0,
+    ) -> dict[str, Any]:
         hunt_uuid = _uuid_or_400(hunt_id, "hunt id")
+        slim = (not include_actions) and actions_limit is None
+        use_limit = 50 if slim else 2000
         async with self._pool().acquire() as connection:
             row = await hunt_run_or_404(connection, hunt_id)
             actions = await connection.fetch(
@@ -1075,15 +1084,38 @@ class HuntRunService:
             # Candidates are recorded through /candidates, not as capability results, so the
             # action ledger never named them. The immutable observation ledger does.
             live_candidates = await connection.fetch(HUNT_CANDIDATES_QUERY, hunt_uuid)
-            credential_uses = await read_credential_uses(connection, hunt_uuid)
-            secret_uses = await read_hunt_uses(connection, hunt_uuid)
+            credential_uses = await read_credential_uses(connection, hunt_uuid, limit=use_limit)
+            secret_uses = await read_hunt_uses(connection, hunt_uuid, limit=use_limit)
             pending_permissions = await pending_summary(connection, hunt_uuid)
             from .saved_logins import safe_hunt_view as saved_login_view
             saved_logins = await saved_login_view(connection, row)
             result = await with_live_briefing(connection, public_hunt_run(row), row)
         self._recover_deferred_in_background(_row_dict(row))
-        result["actions"] = [public_hunt_action(action) for action in actions]
-        result["outcome_summary"] = hunt_action_outcome_summary(result["actions"])
+        public_actions = [public_hunt_action(action) for action in actions]
+        total_actions = len(public_actions)
+        result["outcome_summary"] = hunt_action_outcome_summary(public_actions)
+        if actions_limit is not None:
+            start = max(0, int(actions_offset))
+            size = max(0, int(actions_limit))
+            page = public_actions[start:start + size]
+            result["actions"] = page
+            result["actions_total"] = total_actions
+            result["actions_offset"] = start
+            result["actions_limit"] = size
+            result["actions_has_more"] = start + len(page) < total_actions
+            if len(page) < total_actions:
+                result["actions_omitted"] = True
+        elif not include_actions:
+            result["actions"] = []
+            result["actions_omitted"] = True
+            result["actions_total"] = total_actions
+            result["recent_actions"] = public_actions[-5:]
+            result["in_flight_actions"] = [
+                item for item in public_actions
+                if str(item.get("status") or "") in {"queued", "running", "awaiting_permission", "pending"}
+            ][-20:]
+        else:
+            result["actions"] = public_actions
         result["outcome_summary"]["finding_ids"] = sorted(str(item["id"]) for item in live_findings)
         count = int(live_findings[0]["total_count"]) if live_findings else 0
         result["outcome_summary"].update(finding_count=count, finding_ids_truncated=count > len(live_findings))
@@ -1287,6 +1319,7 @@ class HuntRunService:
     async def bind_skill(
         self, hunt_id: str, skill_id: str, *, reason: str = "",
         evidence_refs: list[str] | None = None,
+        include_actions: bool = True,
     ) -> dict[str, Any]:
         hunt_uuid = _uuid_or_400(hunt_id, "hunt id")
         async with self._pool().acquire() as connection:
@@ -1373,10 +1406,11 @@ class HuntRunService:
                         "UPDATE hunt_runs SET context_pack=$2, updated_at=NOW() WHERE id=$1",
                         hunt_uuid, json.dumps(context),
                     )
-        return await self.get(hunt_id)
+        return await self.get(hunt_id, include_actions=include_actions)
 
     async def unbind_skill(
         self, hunt_id: str, skill_id: str, *, reason: str = "",
+        include_actions: bool = True,
     ) -> dict[str, Any]:
         hunt_uuid = _uuid_or_400(hunt_id, "hunt id")
         async with self._pool().acquire() as connection:
@@ -1437,12 +1471,13 @@ class HuntRunService:
                     "UPDATE hunt_runs SET context_pack=$2, updated_at=NOW() WHERE id=$1",
                     hunt_uuid, json.dumps(context),
                 )
-        return await self.get(hunt_id)
+        return await self.get(hunt_id, include_actions=include_actions)
 
     async def record_skill_usage(
         self, hunt_id: str, skill_id: str, *, state: str,
         action_id: str | None = None, evidence_refs: list[str] | None = None,
         reason: str = "",
+        include_actions: bool = True,
     ) -> dict[str, Any]:
         if state not in HUNT_SKILL_USAGE_STATES:
             raise HTTPException(status_code=422, detail="Invalid methodology usage state")
@@ -1517,7 +1552,7 @@ class HuntRunService:
                     _bounded_text(reason, maximum=500) or None,
                     json.dumps(refs), action_uuid,
                 )
-        return await self.get(hunt_id)
+        return await self.get(hunt_id, include_actions=include_actions)
 
     async def export_record(self, hunt_id: str, *, caller: str | None = None) -> dict[str, Any]:
         """Return the complete redacted, explicit Hunt record and its HTTP archive."""

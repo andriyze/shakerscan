@@ -517,10 +517,12 @@ async def read_hunt_skill(hunt_id: str, skill_id: str):
 @router.post("/hunts/{hunt_id}/skills/{skill_id}/bind", tags=["Hunt"])
 async def bind_hunt_skill(
     hunt_id: str, skill_id: str, request: HuntSkillBindRequest,
+    include_actions: bool = Query(True),
 ):
     return await _service().bind_skill(
         hunt_id, skill_id, reason=request.reason,
         evidence_refs=request.evidence_refs,
+        include_actions=include_actions,
     )
 
 
@@ -528,23 +530,38 @@ async def bind_hunt_skill(
 async def unbind_hunt_skill(
     hunt_id: str, skill_id: str,
     reason: str = Query("", max_length=500),
+    include_actions: bool = Query(True),
 ):
-    return await _service().unbind_skill(hunt_id, skill_id, reason=reason)
+    return await _service().unbind_skill(
+        hunt_id, skill_id, reason=reason, include_actions=include_actions,
+    )
 
 
 @router.post("/hunts/{hunt_id}/skills/{skill_id}/usage", tags=["Hunt"])
 async def record_hunt_skill_usage(
     hunt_id: str, skill_id: str, request: HuntSkillUsageRequest,
+    include_actions: bool = Query(True),
 ):
     return await _service().record_skill_usage(
         hunt_id, skill_id, state=request.state, action_id=request.action_id,
         evidence_refs=request.evidence_refs, reason=request.reason,
+        include_actions=include_actions,
     )
 
 
 @router.get("/hunts/{hunt_id}")
-async def get_hunt(hunt_id: str):
-    return await _service().get(hunt_id)
+async def get_hunt(
+    hunt_id: str,
+    include_actions: bool = Query(True),
+    actions_limit: int | None = Query(None, ge=0, le=500),
+    actions_offset: int = Query(0, ge=0),
+):
+    return await _service().get(
+        hunt_id,
+        include_actions=include_actions,
+        actions_limit=actions_limit,
+        actions_offset=actions_offset,
+    )
 
 
 def _coverage_http_error(exc: CoverageLedgerError) -> HTTPException:

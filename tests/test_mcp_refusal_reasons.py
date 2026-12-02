@@ -46,9 +46,12 @@ class ScriptedOpener:
         self.seen = []
 
     def open(self, request, timeout):
-        path = request.full_url.removeprefix("http://127.0.0.1:8080")
-        self.seen.append((request.get_method(), path))
-        answer = self.answers[(request.get_method(), path)]
+        raw_path = request.full_url.removeprefix("http://127.0.0.1:8080")
+        path = raw_path.split("?", 1)[0]
+        self.seen.append((request.get_method(), raw_path))
+        answer = self.answers.get((request.get_method(), raw_path))
+        if answer is None:
+            answer = self.answers[(request.get_method(), path)]
         if isinstance(answer, list):
             answer = answer.pop(0) if len(answer) > 1 else answer[0]
         if isinstance(answer, BaseException):
