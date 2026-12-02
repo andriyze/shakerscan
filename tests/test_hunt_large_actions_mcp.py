@@ -192,15 +192,90 @@ def test_hunt_get_capability_contract_succeeds_on_large_hunt() -> None:
     assert opener.seen == [("GET", f"/hunts/{HUNT}?include_actions=false")]
 
 
-def test_full_view_hunt_get_falls_back_to_paged_actions_when_full_body_exceeds_cap() -> None:
+def test_full_view_of_a_large_hunt_answers_one_page_of_actions_with_a_cursor() -> None:
     client, opener = _client(_large_actions(250), max_response_bytes=45_000)
-    result = client.call_tool("shakerscan_hunt_get", {"hunt_id": HUNT, "view": "full", "page": 1})
-    assert result["structuredContent"]["mcp_view"]["pages"] > 1
-    assert ("GET", f"/hunts/{HUNT}") in opener.seen
-    assert ("GET", f"/hunts/{HUNT}?include_actions=false") in opener.seen
+    first = client.call_tool("shakerscan_hunt_get", {"hunt_id": HUNT, "view": "full"})["structuredContent"]
+    # One page of actions per call: the adapter never assembles the whole history.
+    assert opener.seen == [
+        ("GET", f"/hunts/{HUNT}"),
+        ("GET", f"/hunts/{HUNT}?actions_limit=100&actions_offset=0"),
+    ]
+    cursor = first["mcp_actions_page"]
+    assert cursor["actions_offset"] == 0
+    assert cursor["actions_returned"] == 100
+    assert cursor["actions_total"] == 250
+    assert cursor["has_more"] is True
+    assert cursor["next_actions_offset"] == 100
+    assert "actions_offset=100" in cursor["note"]
+
+    opener.seen.clear()
+    second = client.call_tool("shakerscan_hunt_get", {
+        "hunt_id": HUNT, "view": "full", "actions_offset": cursor["next_actions_offset"],
+    })["structuredContent"]
+    assert opener.seen == [("GET", f"/hunts/{HUNT}?actions_limit=100&actions_offset=100")]
+    assert second["mcp_actions_page"]["next_actions_offset"] == 200
+
+    opener.seen.clear()
+    last = client.call_tool("shakerscan_hunt_get", {
+        "hunt_id": HUNT, "view": "full", "actions_offset": 200,
+    })["structuredContent"]
+    assert opener.seen == [("GET", f"/hunts/{HUNT}?actions_limit=100&actions_offset=200")]
+    assert last["mcp_actions_page"]["actions_returned"] == 50
+    assert last["mcp_actions_page"]["has_more"] is False
+    assert last["mcp_actions_page"]["next_actions_offset"] is None
+
+
+def test_full_view_page_of_actions_stays_whole_and_readable_in_parts() -> None:
+    client, _opener = _client(_large_actions(250), max_response_bytes=45_000)
+    record = client.call_tool("shakerscan_hunt_get", {
+        "hunt_id": HUNT, "view": "full", "actions_offset": 0,
+    })["structuredContent"]
+    # Larger than one answer page, so it is served in parts; the cursor is on every part.
+    assert record["mcp_view"]["pages"] > 1
+    assert record["mcp_actions_page"]["next_actions_offset"] == 100
+    paths = {part["path"] for part in record["parts"]}
+    assert "actions[0]" in paths
+    second_part = client.call_tool("shakerscan_hunt_get", {
+        "hunt_id": HUNT, "view": "full", "actions_offset": 0, "page": 2,
+    })["structuredContent"]
+    assert second_part["mcp_view"]["page"] == 2
+    assert second_part["mcp_actions_page"]["actions_offset"] == 0
+
+
+def test_full_view_halves_the_action_page_when_one_page_is_still_too_large() -> None:
+    actions = _large_actions(250)
+    for item in actions:
+        item["result"]["detail"] = "x" * 900
+    client, opener = _client(actions, max_response_bytes=80_000)
+    record = client.call_tool("shakerscan_hunt_get", {"hunt_id": HUNT, "view": "full"})["structuredContent"]
     assert ("GET", f"/hunts/{HUNT}?actions_limit=100&actions_offset=0") in opener.seen
-    assert ("GET", f"/hunts/{HUNT}?actions_limit=100&actions_offset=100") in opener.seen
-    assert ("GET", f"/hunts/{HUNT}?actions_limit=100&actions_offset=200") in opener.seen
+    assert opener.seen[-1] == ("GET", f"/hunts/{HUNT}?actions_limit=50&actions_offset=0")
+    assert record["mcp_actions_page"]["next_actions_offset"] == 50
+
+
+def test_full_view_of_a_small_hunt_is_still_the_whole_record() -> None:
+    opener = _LargeHuntOpener(_large_actions(3))
+    client = mcp.ArsenalClient("http://127.0.0.1:8080", poll_seconds=0.01)
+    client.opener = opener
+    record = client.call_tool("shakerscan_hunt_get", {"hunt_id": HUNT, "view": "full"})["structuredContent"]
+    assert opener.seen == [("GET", f"/hunts/{HUNT}")]
+    assert len(record["actions"]) == 3
+    assert "mcp_actions_page" not in record
+
+
+def test_actions_offset_is_documented_and_applies_to_the_full_view_only() -> None:
+    tool = next(item for item in client_tools() if item["name"] == "shakerscan_hunt_get")
+    schema = tool["inputSchema"]["properties"]["actions_offset"]
+    assert schema["type"] == "integer" and schema["minimum"] == 0
+    assert "next_actions_offset" in schema["description"]
+    assert "actions_offset" in tool["description"]
+    client, _opener = _client(_large_actions())
+    with pytest.raises(mcp.MCPError, match="actions_offset applies to view=full only"):
+        client.call_tool("shakerscan_hunt_get", {"hunt_id": HUNT, "actions_offset": 100})
+
+
+def client_tools() -> list[dict]:
+    return mcp.ArsenalClient("http://127.0.0.1:8080").list_tools()
 
 
 def test_skill_lifecycle_tools_omit_actions_in_compact_mode() -> None:

@@ -18,6 +18,7 @@ from .budget_amendments import (
     require_resume_headroom,
 )
 
+from .activity import IN_FLIGHT_STATES
 from .briefing import reproject_snapshot, static_briefing, with_live_briefing
 try:
     from targets.skill_trust import action_trust
@@ -826,6 +827,26 @@ HUNT_CANDIDATES_QUERY = """SELECT c.id, COUNT(*) OVER() AS total_count
                  WHERE o.candidate_id=c.id AND o.hunt_run_id=$1)
    ORDER BY c.id LIMIT 500"""
 
+# ``GET /hunts/{id}`` without its action history (``include_actions=false``), or one page of it.
+# The rows sent are bounded; the outcome summary still covers every action, read from only the
+# columns it needs (never ``input_summary``).
+HUNT_ACTION_COLUMNS = """id, capability_name, status, input_summary,
+                          result_summary, receipt_id, started_at, completed_at"""
+HUNT_ACTION_SUMMARY_QUERY = "SELECT status, receipt_id, result_summary FROM hunt_actions WHERE hunt_run_id=$1"
+HUNT_ACTION_PAGE_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1
+   ORDER BY started_at ASC, id ASC LIMIT $2 OFFSET $3"""
+HUNT_ACTION_LATEST_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1
+   ORDER BY started_at DESC, id DESC LIMIT $2"""
+# In flight means what ``finish`` waits for and the activity query counts (IN_FLIGHT_STATES).
+HUNT_ACTION_IN_FLIGHT_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions
+   WHERE hunt_run_id=$1 AND status = ANY($2::text[])
+   ORDER BY started_at DESC, id DESC LIMIT $3"""
+HUNT_SLIM_RECENT_ACTIONS = 5
+HUNT_SLIM_IN_FLIGHT_ACTIONS = 20
+# Credential and discovered-secret uses listed in the record; the *_truncated flags say when more exist.
+HUNT_SLIM_USE_LIMIT = 50
+HUNT_FULL_USE_LIMIT = 2000
+
 
 # ---------------------------------------------------------------------------------------------
 # Cancellation, shared by ``HuntRunService.cancel`` and the startup authority repair, which ends a
@@ -1060,18 +1081,41 @@ class HuntRunService:
         actions_limit: int | None = None,
         actions_offset: int = 0,
     ) -> dict[str, Any]:
+        """The Hunt record. By default with every action; ``include_actions=False`` answers the
+        state without the action history (its count, the latest actions and those in flight),
+        and ``actions_limit``/``actions_offset`` answer one page of the history. Either way the
+        outcome summary covers every action, and only a bounded number of action rows is sent."""
         hunt_uuid = _uuid_or_400(hunt_id, "hunt id")
-        slim = (not include_actions) and actions_limit is None
-        use_limit = 50 if slim else 2000
+        paged = actions_limit is not None
+        slim = (not include_actions) and not paged
+        use_limit = HUNT_SLIM_USE_LIMIT if slim else HUNT_FULL_USE_LIMIT
+        page_start = max(0, int(actions_offset))
+        page_size = max(0, int(actions_limit or 0))
         async with self._pool().acquire() as connection:
             row = await hunt_run_or_404(connection, hunt_id)
-            actions = await connection.fetch(
-                """SELECT id, capability_name, status, input_summary,
-                          result_summary, receipt_id, started_at, completed_at
-                   FROM hunt_actions WHERE hunt_run_id=$1
-                   ORDER BY started_at ASC, id ASC""",
-                hunt_uuid,
-            )
+            if slim or paged:
+                # The summary needs each action's status, receipt and result, never its input;
+                # the rows sent are bounded queries in ledger order.
+                summary_rows = await connection.fetch(HUNT_ACTION_SUMMARY_QUERY, hunt_uuid)
+                if paged:
+                    actions = await connection.fetch(
+                        HUNT_ACTION_PAGE_QUERY, hunt_uuid, page_size, page_start,
+                    )
+                else:
+                    recent = list(reversed(await connection.fetch(
+                        HUNT_ACTION_LATEST_QUERY, hunt_uuid, HUNT_SLIM_RECENT_ACTIONS,
+                    )))
+                    in_flight = list(reversed(await connection.fetch(
+                        HUNT_ACTION_IN_FLIGHT_QUERY, hunt_uuid, list(IN_FLIGHT_STATES),
+                        HUNT_SLIM_IN_FLIGHT_ACTIONS,
+                    )))
+            else:
+                actions = await connection.fetch(
+                    f"""SELECT {HUNT_ACTION_COLUMNS}
+                       FROM hunt_actions WHERE hunt_run_id=$1
+                       ORDER BY started_at ASC, id ASC""",
+                    hunt_uuid,
+                )
             skill_events = await connection.fetch(
                 """SELECT id, skill_id, event_type, skill_version, body_sha256,
                           reason, evidence_refs, action_id, created_at
@@ -1084,38 +1128,38 @@ class HuntRunService:
             # Candidates are recorded through /candidates, not as capability results, so the
             # action ledger never named them. The immutable observation ledger does.
             live_candidates = await connection.fetch(HUNT_CANDIDATES_QUERY, hunt_uuid)
-            credential_uses = await read_credential_uses(connection, hunt_uuid, limit=use_limit)
-            secret_uses = await read_hunt_uses(connection, hunt_uuid, limit=use_limit)
+            # One row past the limit says whether the list was cut.
+            credential_uses = await read_credential_uses(connection, hunt_uuid, limit=use_limit + 1)
+            secret_uses = await read_hunt_uses(connection, hunt_uuid, limit=use_limit + 1)
             pending_permissions = await pending_summary(connection, hunt_uuid)
             from .saved_logins import safe_hunt_view as saved_login_view
             saved_logins = await saved_login_view(connection, row)
             result = await with_live_briefing(connection, public_hunt_run(row), row)
         self._recover_deferred_in_background(_row_dict(row))
-        public_actions = [public_hunt_action(action) for action in actions]
-        total_actions = len(public_actions)
-        result["outcome_summary"] = hunt_action_outcome_summary(public_actions)
-        if actions_limit is not None:
-            start = max(0, int(actions_offset))
-            size = max(0, int(actions_limit))
-            page = public_actions[start:start + size]
-            result["actions"] = page
-            result["actions_total"] = total_actions
-            result["actions_offset"] = start
-            result["actions_limit"] = size
-            result["actions_has_more"] = start + len(page) < total_actions
-            if len(page) < total_actions:
+        if slim or paged:
+            total_actions = len(summary_rows)
+            result["outcome_summary"] = hunt_action_outcome_summary(
+                [public_hunt_action(item) for item in summary_rows]
+            )
+            del summary_rows
+            if paged:
+                page = [public_hunt_action(action) for action in actions]
+                result["actions"] = page
+                result["actions_total"] = total_actions
+                result["actions_offset"] = page_start
+                result["actions_limit"] = page_size
+                result["actions_has_more"] = page_start + len(page) < total_actions
+                if len(page) < total_actions:
+                    result["actions_omitted"] = True
+            else:
+                result["actions"] = []
                 result["actions_omitted"] = True
-        elif not include_actions:
-            result["actions"] = []
-            result["actions_omitted"] = True
-            result["actions_total"] = total_actions
-            result["recent_actions"] = public_actions[-5:]
-            result["in_flight_actions"] = [
-                item for item in public_actions
-                if str(item.get("status") or "") in {"queued", "running", "awaiting_permission", "pending"}
-            ][-20:]
+                result["actions_total"] = total_actions
+                result["recent_actions"] = [public_hunt_action(action) for action in recent]
+                result["in_flight_actions"] = [public_hunt_action(action) for action in in_flight]
         else:
-            result["actions"] = public_actions
+            result["actions"] = [public_hunt_action(action) for action in actions]
+            result["outcome_summary"] = hunt_action_outcome_summary(result["actions"])
         result["outcome_summary"]["finding_ids"] = sorted(str(item["id"]) for item in live_findings)
         count = int(live_findings[0]["total_count"]) if live_findings else 0
         result["outcome_summary"].update(finding_count=count, finding_ids_truncated=count > len(live_findings))
@@ -1133,9 +1177,12 @@ class HuntRunService:
             public_hunt_skill_event(event) for event in skill_events
         ]
         # Read-only: which attached credential each action used, by id and version only.
-        result["credential_uses"] = credential_uses
+        # Oldest first and at most ``use_limit``; the *_truncated flag says when more exist.
+        result["credential_uses"] = credential_uses[:use_limit]
+        result["credential_uses_truncated"] = len(credential_uses) > use_limit
         # Discovered secrets the Hunt sent by ``secret://`` reference: which, where, when.
-        result["discovered_secret_uses"] = secret_uses
+        result["discovered_secret_uses"] = secret_uses[:use_limit]
+        result["discovered_secret_uses_truncated"] = len(secret_uses) > use_limit
         # Requests waiting for a person; the Hunt's own status never changes because of them.
         result["pending_permission_requests"] = pending_permissions
         # Saved logins attached to this Hunt (reference, label, login URL, logins left; never a value).
