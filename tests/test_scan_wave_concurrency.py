@@ -403,8 +403,8 @@ def test_a_target_that_answers_normally_keeps_its_parallel_waves() -> None:
     asyncio.run(scenario())
     assert executor.tracker["peak"] >= 4
     assert lanes.serialized_reason("a" * 64) is None
-    # Every lane action asked before it started.
-    assert sorted(probed) == sorted(action.action_id for action in plan.actions)
+    # Every lane action asked before it started (again once it held its worker slot).
+    assert set(probed) == {action.action_id for action in plan.actions}
 
 
 def test_heavy_http_discovery_crawlers_serialize_while_lightweight_probes_share_the_wave() -> None:
@@ -749,3 +749,45 @@ def test_a_refusal_or_a_slow_endpoint_alone_keeps_the_waves_parallel() -> None:
         asyncio.run(scenario())
         assert lanes.serialized_reason("a" * 64) is None
         assert executor.tracker["peak"] >= 4
+
+
+def test_actions_still_queued_for_a_worker_slot_run_serialized_after_a_switch() -> None:
+    """Lane members waiting for a worker slot are not parallel members: once the target pushes
+    back mid-wave they run one at a time, not max_workers wide."""
+    plan = _plan(*(
+        _action(f"verify.v{index}", index, stage="verify_candidates") for index in range(6)
+    ))
+    heard: list[str] = []
+    order: list[tuple[str, str]] = []
+
+    async def probe(_action: ScanAction) -> str | None:
+        return heard[-1] if heard else None
+
+    class _Switching(_Executor):
+        async def execute(self, action: ScanAction, lease: ActionLease, heartbeat):
+            order.append(("start", action.action_id))
+            await asyncio.sleep(0.01 if action.action_id == "verify.v0" else 0.03)
+            if action.action_id == "verify.v0":
+                heard.append("throttled")  # the first member heard a 429
+            order.append(("end", action.action_id))
+            return _result(action)
+
+    lanes = TargetLanes(probe)
+
+    async def scenario() -> None:
+        result = await asyncio.wait_for(ScanOrchestrator(
+            backend=_Backend(plan), executor=_Switching(), max_workers=2, max_concurrency=2,
+            target_lanes=lanes,
+        ).run(plan), timeout=5)
+        assert set(result.status_matrix.values()) == {"success"}
+
+    asyncio.run(scenario())
+    assert lanes.serialized_reason("a" * 64) == "throttled"
+    # v0 and v1 started in parallel; every member that started after the switch ran alone.
+    assert order[:2] == [("start", "verify.v0"), ("start", "verify.v1")]
+    switch = order.index(("end", "verify.v0"))
+    running = sum(1 for event, _ in order[:switch + 1] if event == "start") - 1
+    for event, _aid in order[switch + 1:]:
+        running += 1 if event == "start" else -1
+        if event == "start":
+            assert running == 1, order

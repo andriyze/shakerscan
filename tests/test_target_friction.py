@@ -198,3 +198,28 @@ def test_without_friction_the_same_plan_keeps_its_parallel_wave():
     asyncio.run(scenario())
     assert lanes.serialized_reason("a" * 64) is None
     assert executor.tracker["peak"] == 4
+
+
+def test_a_scan_started_right_after_a_record_never_inherits_it():
+    """Records are ordered by sequence, not by clock: no tie can hand an earlier Scan's
+    friction to the next one."""
+    target_friction.note(ORIGIN, "throttled")
+    later = target_friction.scan_probe([HOST])
+    assert asyncio.run(later(None)) is None
+    target_friction.note(ORIGIN, "banned")
+    assert asyncio.run(later(None)) == "banned"
+    assert target_friction.seen_since([HOST], target_friction.current_sequence()) is None
+
+
+@pytest.mark.parametrize("address, origin", [
+    ("2001:db8::1", "http://[2001:db8::1]:8080"),
+    ("::1", "http://[::1]:80"),
+    ("2001:db8::1", "http://2001:db8::1:80"),  # an unbracketed tunnel origin
+])
+def test_ipv6_friction_reaches_a_binding_with_a_bare_ipv6_host(address, origin):
+    binding = TargetBinding(target_id="t", target_kind="web", canonical_host=address)
+    probe = target_friction.scan_probe(target_friction.binding_hosts(binding))
+    target_friction.note(origin, "throttled")
+    assert asyncio.run(probe(None)) == "throttled"
+    for value in (address, f"[{address}]", origin):
+        assert target_friction.host_of(target_friction.host_of(value)) == target_friction.host_of(value)

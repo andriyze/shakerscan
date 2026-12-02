@@ -5,10 +5,9 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 
 from .action_plan import SCAN_ACTION_PLAN_SCHEMA, ScanAction, ScanActionPlan
 from .capability_result import (
@@ -192,16 +191,24 @@ class TargetLanes:
     a settled action stopped for a reason the target caused (``_FRICTION_REASONS``), or the
     ``probe`` reports a 429, WAF ban or pacing slowdown seen during this Scan -- every later
     action of a lane (``_target_lane``) runs alone in that lane for the rest of the Scan:
-    it first takes the lane, then waits until the lane's members that started in parallel
-    before the switch have finished, then runs. The switch is one-way and is checked before
+    it first takes the lane, then waits until the lane's members already running in parallel
+    have finished, then takes a worker slot and runs (``run``). The switch is one-way and is checked before
     each lane action starts, so a later wave, a continuation round given the same instance,
     or a resumed Scan whose restored results carry the reason, stays serialized.
 
     Waiting happens before the action acquires its lease, so a queued action holds no
-    reservation, no budget and no worker slot, and nothing is charged twice. Every member
-    takes its tool lock, then its lane, then a worker slot, in that order, so no two waiters
-    can hold what the other needs; parallel members never wait on a lane, so the drain ends
-    when they finish.
+    reservation and no budget, and nothing is charged twice. Every member takes its tool
+    lock, then its lane, then a worker slot, in that order, so no two waiters can hold what
+    the other needs; parallel members never wait on a lane, so the drain ends when they
+    finish.
+
+    What reaches the probe over HTTPS: the external tools reach an HTTPS target through the
+    pinned SOCKS tunnel, which cannot read their encrypted answers, so a 429 or WAF ban seen
+    only by nuclei, katana, ffuf, sqlmap or Dalfox sets no friction there. What still does:
+    the engine's own HTTP requests (baseline probes, built-in verifiers and proofs through
+    ``capabilities.http``), which feed ``TargetBackoff`` on any scheme; ``target_pacing``,
+    which reads those requests' archived statuses; and settled ``target_unavailable``
+    results. Over cleartext HTTP the tunnels feed it too.
     """
 
     def __init__(self, probe: FrictionProbe | None = None) -> None:
@@ -252,24 +259,60 @@ class TargetLanes:
             event.set()
         return event
 
-    @asynccontextmanager
-    async def enter(self, action: ScanAction, lane: str) -> AsyncIterator[None]:
-        await self._refresh(action)
-        if action.target_binding_digest not in self._serialized:
-            # Checked and counted with no await in between: a switch cannot slip past it.
-            self._parallel[lane] = self._parallel.get(lane, 0) + 1
-            self._idle_event(lane).clear()
-            try:
-                yield
-            finally:
-                self._parallel[lane] -= 1
-                if self._parallel[lane] == 0:
-                    self._idle_event(lane).set()
-            return
+    async def run(
+        self,
+        action: ScanAction,
+        lane: str | None,
+        slots: asyncio.Semaphore,
+        call: Callable[[], Awaitable[tuple[ScanAction, CapabilityResultReference]]],
+    ) -> tuple[ScanAction, CapabilityResultReference]:
+        """Run ``call`` for one action in its lane's current mode, inside a worker slot.
+
+        An action counts as a parallel member of its lane only while it holds a worker slot
+        and runs, so a member still queued for a slot when the target pushes back runs
+        serialized, not in parallel. A serialized member takes the lane lock, waits (holding
+        no slot) until the parallel members already running have finished, then takes a slot.
+        The caller holds the action's tool lock; lock order is always tool, lane, slot, and a
+        parallel member holds no lane lock, so no waiter can hold what another needs.
+        """
+        if lane is None:
+            async with slots:
+                return await self._settle(action, call)
+        while True:
+            await self._refresh(action)
+            if action.target_binding_digest in self._serialized:
+                break
+            async with slots:
+                # Checked again with the slot held, then counted with no await in between:
+                # a switch while this action queued for a slot cannot slip past it.
+                await self._refresh(action)
+                if action.target_binding_digest not in self._serialized:
+                    self._parallel[lane] = self._parallel.get(lane, 0) + 1
+                    self._idle_event(lane).clear()
+                    try:
+                        return await self._settle(action, call)
+                    finally:
+                        self._parallel[lane] -= 1
+                        if self._parallel[lane] == 0:
+                            self._idle_event(lane).set()
+            # The target pushed back while this action waited: the slot is released and the
+            # action takes the serialized path.
         async with self._locks.setdefault(lane, asyncio.Lock()):
             while self._parallel.get(lane, 0):
                 await self._idle_event(lane).wait()
-            yield
+            async with slots:
+                return await self._settle(action, call)
+
+    async def _settle(
+        self,
+        action: ScanAction,
+        call: Callable[[], Awaitable[tuple[ScanAction, CapabilityResultReference]]],
+    ) -> tuple[ScanAction, CapabilityResultReference]:
+        settled = await call()
+        # Seen before the lane and slot are released, so the next member already runs in
+        # the mode this result calls for.
+        self.observe_result(*settled)
+        return settled
 
 
 class ScanOrchestrationError(RuntimeError):
@@ -542,22 +585,20 @@ class ScanOrchestrator:
         async def bounded(
             action: ScanAction, dependencies: list[CapabilityResultReference],
         ) -> tuple[ScanAction, CapabilityResultReference]:
-            # Tool first, then the target lane, then a worker slot: every action takes them in
-            # this order, so a queued action never holds a worker slot and no two waiters can
-            # each hold what the other needs.
-            async with AsyncExitStack() as held:
-                key = _rate_limited_tool_key(action)
-                if key is not None:
-                    await held.enter_async_context(tool_locks.setdefault(key, asyncio.Lock()))
-                lane = _target_lane(action)
-                if lane is not None:
-                    await held.enter_async_context(self._target_lanes.enter(action, lane))
-                async with semaphore:
-                    settled = await run_one(action, dependencies)
-                # Seen before the tool and lane are released, so the next action of either
-                # already runs in the mode this result calls for.
-                self._target_lanes.observe_result(*settled)
-                return settled
+            # Tool first, then the target lane, then a worker slot (TargetLanes.run): every
+            # action takes them in this order, so a queued action never holds a worker slot
+            # and no two waiters can each hold what the other needs.
+            key = _rate_limited_tool_key(action)
+            lanes = self._target_lanes
+            lane = _target_lane(action)
+
+            def call() -> Awaitable[tuple[ScanAction, CapabilityResultReference]]:
+                return run_one(action, dependencies)
+
+            if key is None:
+                return await lanes.run(action, lane, semaphore, call)
+            async with tool_locks.setdefault(key, asyncio.Lock()):
+                return await lanes.run(action, lane, semaphore, call)
 
         tasks = [
             asyncio.ensure_future(bounded(action, dependencies))
