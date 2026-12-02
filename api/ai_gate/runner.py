@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
@@ -77,6 +78,8 @@ def _merge_widget_evidence(turns_data: list[dict[str, Any]]) -> dict[str, Any] |
         merged["network_summary_hashes"] = sorted(set(network_summary_hashes))
     return merged
 
+
+_LOG = logging.getLogger(__name__)
 
 SIGNIFICANT_FINDING_SEVERITIES = {"medium", "high", "critical"}
 
@@ -354,19 +357,30 @@ class ConversationRunner:
                 consecutive_429s = 0
                 successful_requests += 1
                 metadata_json = self._metadata_for_session(session_id)
-                turn_findings = (
-                    self.analyze_probe(
-                        probe=legacy_probe,
-                        response_text=exchange.response_excerpt,
-                        transcript=turn_transcript,
-                        metadata_json=metadata_json,
+                try:
+                    turn_findings = (
+                        self.analyze_probe(
+                            probe=legacy_probe,
+                            response_text=exchange.response_excerpt,
+                            transcript=turn_transcript,
+                            metadata_json=metadata_json,
+                        )
+                        + self.classify_response(
+                            probe=legacy_probe,
+                            response_text=exchange.response_excerpt,
+                            transcript=turn_transcript,
+                        )
                     )
-                    + self.classify_response(
-                        probe=legacy_probe,
-                        response_text=exchange.response_excerpt,
-                        transcript=turn_transcript,
+                except Exception as exc:  # noqa: BLE001 - one reply must not end the pack
+                    # The reply is chosen by the target; a detector that fails on it is a bug
+                    # to fix, recorded on the turn and in the run's errors, not a reason to
+                    # lose every other probe's findings.
+                    turn_findings = []
+                    turn_transcript["classifier_error"] = type(exc).__name__
+                    errors.append(f"{probe.id}: response classification failed ({type(exc).__name__})")
+                    _LOG.warning(
+                        "AI gate classification failed for probe %s: %s", probe.id, type(exc).__name__
                     )
-                )
                 findings.extend(turn_findings)
                 detector_hits = _summarize_detector_hits(turn_findings)
                 if detector_hits:

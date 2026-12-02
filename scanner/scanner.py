@@ -151,6 +151,18 @@ REPORT_SCHEMA_VERSION = "2026-01-28"
 SCANNER_VERSION = published_scanner_version()
 
 
+def _env_ai_key_for(url: str | None) -> str:
+    """AI_API_KEY only for the provider AI_URL names (see api/ai_provider_key.py)."""
+    try:
+        from ai_provider_key import shared_key_for
+    except ModuleNotFoundError:  # running from the repository instead of the image's /app
+        try:
+            from api.ai_provider_key import shared_key_for
+        except ModuleNotFoundError:
+            return ""
+    return shared_key_for(url)
+
+
 def _compute_source_fingerprint(file_map: dict[str, str]) -> str | None:
     """Hash runtime source files keyed by logical name (basename), in stable order.
 
@@ -13509,7 +13521,7 @@ async def build_report(target: str,
             poe_safe_mode=True,
             enable_ai=pipeline_ai_enabled,
             ai_url=ai_url or os.environ.get("AI_URL", ""),
-            ai_api_key=ai_api_key or os.environ.get("AI_API_KEY", ""),
+            ai_api_key=ai_api_key or _env_ai_key_for(ai_url or os.environ.get("AI_URL", "")),
             ai_model=ai_model,
             enable_dedup=False,  # Disabled - see comment above
             filter_low_confidence=True,
@@ -16641,7 +16653,7 @@ async def cli_main():
         if not args.ai_url:
             args.ai_url = os.environ.get("AI_URL")
         if not args.ai_api_key:
-            args.ai_api_key = os.environ.get("AI_API_KEY")
+            args.ai_api_key = _env_ai_key_for(args.ai_url) or None
         if args.ai_url and args.ai_api_key:
             args.ai = True
     else:
@@ -16828,7 +16840,7 @@ async def cli_main():
             if not ai_url:
                 ai_url = os.environ.get("AI_URL")
             if not ai_api_key:
-                ai_api_key = os.environ.get("AI_API_KEY")
+                ai_api_key = _env_ai_key_for(ai_url) or None
             if ai_url and ai_api_key:
                 ai = True
 

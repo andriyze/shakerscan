@@ -1700,6 +1700,14 @@ def _load_effective_ai_settings() -> dict[str, Any]:
         settings["ai_url"] = str(overrides.get("ai_url") or "")
     if "ai_api_key" in overrides:
         settings["ai_api_key"] = str(overrides.get("ai_api_key") or "")
+    else:
+        # No saved key: the environment key is used only for the environment's own provider.
+        try:
+            from ai_provider_key import shared_key_for
+        except ModuleNotFoundError:  # package-style local imports
+            from api.ai_provider_key import shared_key_for
+
+        settings["ai_api_key"] = shared_key_for(settings["ai_url"])
     if "ai_model" in overrides:
         settings["ai_model"] = str(overrides.get("ai_model") or "")
     if "ai_model_fallback" in overrides:

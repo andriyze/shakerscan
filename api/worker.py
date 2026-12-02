@@ -1766,6 +1766,15 @@ def _load_runtime_ai_settings() -> dict[str, Any]:
     ):
         if key in overrides:
             settings[key] = overrides.get(key) or ""
+    if "ai_api_key" not in overrides:
+        # No saved key: the environment key is used only for the environment's own provider.
+        try:
+            from ai_provider_key import shared_key_for
+        except ModuleNotFoundError:  # package-style local imports
+            from api.ai_provider_key import shared_key_for
+
+        settings["ai_api_key"] = shared_key_for(settings["ai_url"])
+        settings["ai_verify_api_key"] = shared_key_for(settings["ai_verify_url"])
 
     # The UI presents a single "Shared Provider" whose model is authoritative for
     # retest verification ("Retest AI uses the shared provider settings"). The

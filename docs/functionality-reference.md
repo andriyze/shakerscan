@@ -2916,7 +2916,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `ABUSEIPDB_API_KEY` | `scanner/scanner.py` |
 | `AGENT_TOOL_ONLY_WORKER` | `api/worker.py` |
 | `AGENT_TOOL_QUEUE_NAME` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `AI_API_KEY` | `api/ai_gate_scan.py`, `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
+| `AI_API_KEY` | `api/ai_provider_key.py`, `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_CLASSIFY_CHAIN_BUDGET_SECONDS` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/ai_classifier.py` |
 | `AI_CLASSIFY_CIRCUIT_COOLDOWN_SECONDS` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/ai_classifier.py` |
 | `AI_CLASSIFY_CIRCUIT_ERROR_THRESHOLD` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/ai_classifier.py` |
@@ -2942,7 +2942,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `AI_SCAN_CLASSIFICATION_ENABLED` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
 | `AI_SETTINGS_KEY` | `api/settings_routes/router.py`, `api/worker.py` |
 | `AI_TRANSCRIPT_ALLOW_SENSITIVE` | `api/ai_targets/router.py` |
-| `AI_URL` | `api/ai_gate_scan.py`, `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
+| `AI_URL` | `api/ai_gate_scan.py`, `api/ai_provider_key.py`, `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
 | `AI_VERIFY_ENABLED` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_VERIFY_MAX_PER_SCAN` | `api/worker.py` |
 | `AI_VERIFY_MIN_SEVERITY` | `api/api.py`, `api/retest_contract.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |

@@ -438,3 +438,35 @@ def test_auto_provisioning_uses_the_targets_environment(monkeypatch):
     assert error.status_code == 400 and "blocked by egress policy" in str(error.detail)
     assert sent == []
 
+
+
+def test_auto_provisioning_keeps_signup_cookies_for_login(monkeypatch):
+    # Each request gets its own pinned client, but a session cookie set by signup must still be
+    # sent on login, as one browser session would.
+    import httpx
+    import targets.router as targets_router
+
+    monkeypatch.setenv("SHAKERSCAN_PRIVATE_NETWORK_TARGETS", "refuse")
+    monkeypatch.setattr(targets_router, "encryption_enabled", lambda: True)
+    monkeypatch.setattr(targets_router, "encrypt_secret", lambda value: f"enc:fernet:{value}")
+    monkeypatch.setattr(targets_router, "decrypt_secret", lambda value: value.removeprefix("enc:fernet:"))
+    monkeypatch.setattr(targets_router, "_provision_same_origin_url", lambda base, path: f"{base}{path}")
+    login_cookies = []
+
+    def transport(destination, **_options):
+        def handler(request):
+            if request.url.path == "/signup":
+                return httpx.Response(200, json={}, headers={"Set-Cookie": "csrf=signup-token; Path=/"})
+            login_cookies.append(request.headers.get("cookie", ""))
+            return httpx.Response(500)
+        return httpx.MockTransport(handler)
+
+    monkeypatch.setattr(targets_router.egress_guard, "pinned_httpx_transport", transport)
+    with pytest.raises(targets_router.HTTPException):
+        asyncio.run(targets_router._auto_provision_principals(
+            _ProvisionConn(), uuid.uuid4(), "http://10.0.0.5",
+            {"enabled": True, "signup": {"method": "POST", "path": "/signup", "json": {}},
+             "login": {"method": "POST", "path": "/login", "json": {}}},
+            environment="lab",
+        ))
+    assert login_cookies and "csrf=signup-token" in login_cookies[0]
