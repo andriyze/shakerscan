@@ -148,3 +148,64 @@ test('PROPOSALS-005 the Targets list shows how many reviews wait and links each 
   await expect(page).toHaveURL(new RegExp(`/targets/${id}/asset#pending-proposals$`))
   await expect(page.getByTestId('pending-proposals-instructions')).toBeVisible()
 })
+
+test('PROPOSALS-006 following a linked service review link loads and accepts that service\'s proposals, not the host\'s', async ({page}) => {
+  const serviceId = '00000000-0000-4000-8000-000000000699'
+  const serviceUrl = 'https://tv.test:8443'
+  const serviceProposal = {
+    ...instruction,
+    id: '00000000-0000-4000-8000-000000000698',
+    target_id: serviceId,
+    title: 'Admin API scope update',
+    methodology: '## Scope\nTest /admin on 8443.',
+    methodology_sha256: 'f'.repeat(64),
+  }
+  let servicePending = [serviceProposal]
+  const decisions: Array<{path: string; body: unknown}> = []
+  await pinMockApiOrigin(page)
+  await page.route(`${MOCK_API_ORIGIN}/**`, async route => {
+    const request = route.request(), url = new URL(request.url())
+    if (url.pathname === `/targets/${serviceId}/asset`) {
+      return route.fulfill({json: {
+        target,
+        requested_target_id: serviceId,
+        origins: [{id: serviceId, url: serviceUrl, name: 'TV Admin API', is_active: true, current_membership: true, authorized: true, active_findings_count: 0}],
+        services: [], credentials: [], request_collections: [], active_findings: {}, authorization: null,
+      }})
+    }
+    if (url.pathname === `/targets/${serviceId}/instruction-proposals`) {
+      return route.fulfill({json: {
+        proposals: servicePending, count: servicePending.length, has_more: false,
+        total: servicePending.length, pending_count: servicePending.length,
+        by_kind: {instructions: servicePending.length, saved_action: 0},
+      }})
+    }
+    if (url.pathname === `/targets/${id}/instruction-proposals`) {
+      return route.fulfill({json: {proposals: [], count: 0, has_more: false, total: 0, pending_count: 0, by_kind: {instructions: 0, saved_action: 0}}})
+    }
+    if (url.pathname === `/targets/${serviceId}/instruction-proposals/${serviceProposal.id}/accept` && request.method() === 'POST') {
+      decisions.push({path: url.pathname, body: request.postDataJSON()})
+      servicePending = []
+      return route.fulfill({json: {proposal: {...serviceProposal, status: 'accepted'}}})
+    }
+    if (url.pathname === `/targets/${serviceId}/actions`) {
+      return route.fulfill({json: {target_id: serviceId, revision: 0, actions: [], max_actions: 20, authority_granted: false}})
+    }
+    if (url.pathname === `/targets/${serviceId}/skill`) {
+      return route.fulfill({json: {target_id: serviceId, revision: 1, skill: null, operator_skill: null, knowledge: null, trust: 'none', max_characters: 12000}})
+    }
+    if (url.pathname === `/targets/${id}/history`) {
+      return route.fulfill({json: {asset_id: id, kind: 'scans', items: [], total: 0, offset: 0, limit: 25}})
+    }
+    return route.fulfill({json: {status: 'healthy', targets: [], workers: [], hunts: [], total: 0, rows: [], has_more: false}})
+  })
+
+  await page.goto(`/targets/${serviceId}/asset#pending-proposals`)
+  await expect(page.getByTestId('service-review-scope')).toContainText(serviceUrl)
+  const card = page.getByTestId('pending-proposals-instructions')
+  await expect(card.getByText('Admin API scope update')).toBeVisible()
+  await card.getByRole('button', {name: 'Accept'}).click()
+  await page.getByRole('dialog', {name: 'Accept these instructions?'}).getByRole('button', {name: 'Accept'}).click()
+  await expect(card).toHaveCount(0)
+  expect(decisions).toEqual([{path: `/targets/${serviceId}/instruction-proposals/${serviceProposal.id}/accept`, body: {note: null, methodology_sha256: 'f'.repeat(64)}}])
+})

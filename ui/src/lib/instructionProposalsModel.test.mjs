@@ -4,7 +4,7 @@ import test from 'node:test'
 
 import {
   acceptBody, anchorKind, evidenceRefs, pendingBadgeText, pendingByTarget, pendingOfKind, proposedRecipe,
-  proposedStepCount, proposerLabel, reviewHref, safeReviewUrl, sourceHuntId, stepSummary,
+  proposedStepCount, proposerLabel, reviewHref, reviewTarget, safeReviewUrl, sourceHuntId, stepSummary,
 } from './instructionProposalsModel.mjs'
 
 const TARGET = '00000000-0000-4000-8000-000000000501'
@@ -91,4 +91,22 @@ test('proposal content is rendered as text: no component sets inner HTML', () =>
     const source = readFileSync(new URL(`../components/targets/${file}`, import.meta.url), 'utf8')
     assert.doesNotMatch(source, /dangerouslySetInnerHTML|innerHTML|ReactMarkdown/, file)
   }
+})
+
+test('reviewTarget keeps a linked service UUID when the asset view resolves to its host', () => {
+  const host = { id: TARGET, name: 'Living room TV', locator: 'tv.test' }
+  const service = { id: OTHER, name: 'Admin API', url: 'https://tv.test:8443' }
+  assert.deepEqual(
+    reviewTarget(OTHER, { target: host, requested_target_id: OTHER, origins: [service] }),
+    { id: OTHER, name: 'Admin API', isServiceOrigin: true, originUrl: 'https://tv.test:8443' },
+  )
+  assert.deepEqual(
+    reviewTarget(OTHER, { target: host, origins: [{ ...service, name: null }] }),
+    { id: OTHER, name: 'https://tv.test:8443', isServiceOrigin: true, originUrl: 'https://tv.test:8443' },
+  )
+  assert.deepEqual(
+    reviewTarget(TARGET, { target: host, requested_target_id: TARGET, origins: [service] }),
+    { id: TARGET, name: 'Living room TV', isServiceOrigin: false, originUrl: null },
+  )
+  assert.equal(reviewTarget(TARGET, null), null)
 })

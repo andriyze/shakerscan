@@ -308,3 +308,27 @@ def test_skill_lifecycle_tools_omit_actions_in_compact_mode() -> None:
     )
     assert usage["structuredContent"]["counts"]["actions"] == 350
     assert ("POST", f"/hunts/{HUNT}/skills/web.recon/usage?include_actions=false") in opener.seen
+
+
+def test_full_view_paged_read_reports_capped_credential_and_secret_uses() -> None:
+    actions = _large_actions(250)
+    client, opener = _client(actions, max_response_bytes=45_000)
+    orig = opener._hunt_payload
+
+    def _with_uses(query: dict[str, list[str]]) -> dict:
+        payload = orig(query)
+        bounded = ("actions_limit" in query) or (query.get("include_actions", ["true"])[0].lower() == "false")
+        use_count = 50 if bounded else 2000
+        payload["credential_uses"] = [{"credential_profile_id": f"cred-{i}", "action_id": f"a-{i}"} for i in range(use_count)]
+        payload["credential_uses_truncated"] = bounded
+        payload["discovered_secret_uses"] = []
+        payload["discovered_secret_uses_truncated"] = False
+        return payload
+
+    opener._hunt_payload = _with_uses  # type: ignore[method-assign]
+    # Unbounded uses alone exceed the 45 KB cap; bounding uses on paged reads lets paging succeed.
+    assert len(json.dumps(opener._hunt_payload({})).encode("utf-8")) > 45_000
+    record = client.call_tool("shakerscan_hunt_get", {"hunt_id": HUNT, "view": "full"})["structuredContent"]
+    assert record["mcp_actions_page"]["actions_returned"] > 0
+    assert record["mcp_actions_page"]["has_more"] is True
+    assert "*_truncated" in record["mcp_actions_page"]["note"]
