@@ -470,3 +470,80 @@ def test_auto_provisioning_keeps_signup_cookies_for_login(monkeypatch):
             environment="lab",
         ))
     assert login_cookies and "csrf=signup-token" in login_cookies[0]
+
+
+def _provision_two_principals_with_seed(monkeypatch, handler):
+    import httpx
+    import targets.router as targets_router
+
+    async def _no_legacy_sync(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setenv("SHAKERSCAN_PRIVATE_NETWORK_TARGETS", "refuse")
+    monkeypatch.setattr(targets_router, "encryption_enabled", lambda: True)
+    monkeypatch.setattr(targets_router, "encrypt_secret", lambda value: f"enc:fernet:{value}")
+    monkeypatch.setattr(targets_router, "decrypt_secret", lambda value: value.removeprefix("enc:fernet:"))
+    monkeypatch.setattr(targets_router, "_provision_same_origin_url", lambda base, path: f"{base}{path}")
+    monkeypatch.setattr(targets_router, "sync_legacy_web_credential_by_name", _no_legacy_sync)
+    monkeypatch.setattr(targets_router, "_target_credential_profile_values", lambda **values: {
+        "name": values["name"], "auth_kind": values["auth_kind"], "secret_value": "enc:fernet:x",
+        "secret_preview": "x", "expires_at": None, "metadata_json": values["metadata_json"],
+    })
+    monkeypatch.setattr(
+        targets_router.egress_guard, "pinned_httpx_transport",
+        lambda destination, **_options: httpx.MockTransport(handler),
+    )
+    return asyncio.run(targets_router._auto_provision_principals(
+        _ProvisionConn(), uuid.uuid4(), "http://10.0.0.5",
+        {"enabled": True, "signup": {"method": "POST", "path": "/signup", "json": {}},
+         "login": {"method": "POST", "path": "/login", "json": {}},
+         "seed_requests": [{"method": "POST", "path": "/seed", "json": {}}]},
+        environment="lab",
+    ))
+
+
+def test_auto_provisioning_drops_a_cookie_the_target_deleted(monkeypatch):
+    # Login rotates the session and deletes the signup-only cookie; the seed request must not
+    # send the deleted cookie, as a browser would not.
+    import httpx
+
+    seed_cookies = []
+
+    def handler(request):
+        if request.url.path == "/signup":
+            return httpx.Response(200, json={}, headers=[
+                ("Set-Cookie", "signup_step=1; Path=/"), ("Set-Cookie", "session=s-signup; Path=/"),
+            ])
+        if request.url.path == "/login":
+            return httpx.Response(200, json={"token": "t"}, headers=[
+                ("Set-Cookie", "signup_step=; Path=/; Max-Age=0"), ("Set-Cookie", "session=s-login; Path=/"),
+            ])
+        seed_cookies.append(request.headers.get("cookie", ""))
+        return httpx.Response(201, json={})
+
+    provisioned = _provision_two_principals_with_seed(monkeypatch, handler)
+    assert [item["reused"] for item in provisioned] == [False, False]
+    assert len(seed_cookies) == 2
+    for sent in seed_cookies:
+        assert "signup_step" not in sent
+        assert "session=s-login" in sent and "session=s-signup" not in sent
+
+
+def test_auto_provisioning_keeps_each_principals_cookies_apart(monkeypatch):
+    # The second principal signs up as a fresh browser session: no cookie of the first one.
+    import httpx
+
+    signup_cookies = []
+    count = {"signup": 0}
+
+    def handler(request):
+        if request.url.path == "/signup":
+            signup_cookies.append(request.headers.get("cookie", ""))
+            count["signup"] += 1
+            return httpx.Response(200, json={}, headers={"Set-Cookie": f"session=p{count['signup']}; Path=/"})
+        if request.url.path == "/login":
+            return httpx.Response(200, json={"token": "t"})
+        return httpx.Response(201, json={})
+
+    _provision_two_principals_with_seed(monkeypatch, handler)
+    assert signup_cookies == ["", ""]
