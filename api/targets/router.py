@@ -3691,9 +3691,10 @@ async def _auto_provision_principals(
         if method != "POST":
             raise HTTPException(status_code=400, detail=f"auto_provisioning {recipe_name} method must be POST")
 
-    # One cookie store for the whole provisioning, as one browser session would have: a session or
-    # CSRF cookie set by signup is sent on login and on the seed requests. Each request still
-    # gets its own client, pinned to the addresses validated for that URL.
+    # One cookie store per principal, as one browser session would have: a session or CSRF cookie
+    # set by signup is sent on login and on the seed requests, and never on another principal's
+    # requests. Each request still gets its own client, pinned to the addresses validated for
+    # that URL; the client's jar after the response (deletions included) becomes the store.
     cookie_jar = httpx.Cookies()
 
     async def bounded_request(
@@ -3727,6 +3728,7 @@ async def _auto_provision_principals(
                     chunks.append(chunk)
             finally:
                 await response.aclose()
+            cookie_jar.clear()
             cookie_jar.update(client.cookies)
         payload: Any = None
         if chunks:
@@ -3757,6 +3759,7 @@ async def _auto_provision_principals(
                 "credential_profile": str(existing["credential_profile"]), "reused": True,
             })
             continue
+        cookie_jar.clear()  # a new principal starts a new browser session
         # Persist random account material BEFORE the first external request.  A retry after a
         # successful signup but failed login/DB write must reuse the same identity and password.
         seed = secrets.token_hex(32)
