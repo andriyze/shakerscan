@@ -29,6 +29,7 @@ from typing import Any, Callable, Mapping
 from fleet_tls import FleetTLSConfigurationError, create_fleet_ssl_context, normalize_tls_ca_state
 from runtime.models import ScanPolicy, TargetBinding
 from runtime.nuclei_index import ensure_nuclei_template_index
+from runtime import target_friction
 from runtime.sealed_inputs import (
     SealedInputError,
     generate_sealed_input_keypair,
@@ -48,7 +49,7 @@ from scan.broker_backend import (
     BrokerActionHTTPError,
     BrokerScanExecutionBackend,
 )
-from scan.orchestrator import ScanOrchestrator, scan_wave_worker_ceiling
+from scan.orchestrator import ScanOrchestrator, TargetLanes, scan_wave_worker_ceiling
 from scan.private_inputs import (
     BrokerPrivateScanInputError,
     BrokerPrivateScanInputs,
@@ -725,10 +726,14 @@ async def _execute_broker_action_plan(
     # The Scan budget's worker ceiling (one for force_single_worker and for every
     # shard) bounds how many ready actions run at once.
     wave_max_workers = scan_wave_worker_ceiling(options)
+    # Parallel waves until the target pushes back, then one action at a time per target lane
+    # for the rest of this Scan: every continuation round shares this instance.
+    target_lanes = TargetLanes(target_friction.scan_probe(target_friction.binding_hosts(target)))
     orchestration = await ScanOrchestrator(
         backend=backend,
         executor=executor,
         max_workers=wave_max_workers,
+        target_lanes=target_lanes,
         event_callback=action_activity_callback(
             plan,
             progress_start=5,
@@ -847,6 +852,7 @@ async def _execute_broker_action_plan(
             backend=backend,
             executor=executor,
             max_workers=wave_max_workers,
+            target_lanes=target_lanes,
             event_callback=action_activity_callback(
                 plan,
                 progress_start=progress_start,

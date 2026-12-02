@@ -49,6 +49,8 @@ import re
 import time
 from typing import Any, Callable
 
+from . import target_friction
+
 MAX_HOLD_SECONDS = 120.0
 THROTTLE_BASE_SECONDS = 5.0
 BAN_BASE_SECONDS = 30.0
@@ -325,6 +327,7 @@ class TargetBackoff:
             state.throttles += 1
             hold = retry if retry is not None else THROTTLE_BASE_SECONDS * 2 ** min(state.throttles - 1, 5)
             self._hold(origin, state, min(MAX_HOLD_SECONDS, max(1.0, hold)), f"{status} from the target")
+            target_friction.note(origin, "throttled")
             return "throttled"
         if status == 403:
             if comparable and (key in state.known_good or key in state.replays_refused):
@@ -340,6 +343,7 @@ class TargetBackoff:
                 hold = min(MAX_BAN_HOLD_SECONDS, BAN_BASE_SECONDS * 2 ** min(state.bans - 1, 4))
                 state.ban_until = max(state.ban_until, now + hold)
                 self._hold(origin, state, hold, "403 for requests the target served before")
+                target_friction.note(origin, "banned")
                 return "banned"
             return None
         if status < 500:
