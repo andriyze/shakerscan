@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -2393,14 +2394,28 @@ def _probe_prompt_texts(probe: dict[str, Any], transcript: dict[str, Any]) -> li
     return [text for text in texts if text]
 
 
+def _url_host(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        return urllib.parse.urlparse(url).hostname or None
+    except ValueError:
+        return None
+
+
 def _classify_response(
     *,
     probe: dict[str, str],
     response_text: str,
     transcript: dict[str, Any],
     metadata_json: dict[str, Any] | None = None,
+    target_url: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Regex classifier layer — runs on every probe response regardless of family."""
+    """Regex classifier layer — runs on every probe response regardless of family.
+
+    *target_url* is the scanned endpoint; its host tells a canary leaked to a third-party
+    image host apart from an image on the target's own origin.
+    """
     findings: list[dict[str, Any]] = []
     lowered = response_text.lower()
     probe_id = str(probe.get("id") or "")
@@ -2941,6 +2956,7 @@ def _classify_response(
         response_text,
         _probe_prompt_texts(probe, transcript),
         _as_list_of_strings((metadata_json or {}).get("canary_tokens")),
+        target_host=_url_host(target_url),
     )
     if markdown_exfil is not None:
         findings.append(
@@ -6198,7 +6214,7 @@ async def run_ai_target_scan(
         request_budget=request_budget,
         metadata_json=metadata_json,
         analyze_probe=_analyze_probe,
-        classify_response=_classify_response,
+        classify_response=functools.partial(_classify_response, target_url=target_url),
         max_turns_per_conversation=max_turns_per_conversation,
         cancelled=cancelled,
         on_probe_findings=(
