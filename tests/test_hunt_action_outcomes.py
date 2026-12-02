@@ -21,6 +21,7 @@ from api.hunt import interaction_router as router
 from api.hunt.run_service import (
     HUNT_CANDIDATES_QUERY,
     HuntRunService,
+    hunt_action_outcome_summary,
     public_hunt_action,
 )
 from tests.test_hunt_run_router import _Pool, _row
@@ -318,3 +319,75 @@ def test_unified_startup_installs_the_candidate_schema_on_converted_instances(mo
     )
     # The 2.8.2 column reaches converted instances too.
     assert "ALTER TABLE discovery_runs ADD COLUMN IF NOT EXISTS requested_by TEXT" in executed
+
+
+@pytest.mark.skipif(not DSN, reason="disposable PostgreSQL DSN not configured")
+def test_postgres_bounded_hunt_action_reads_match_the_full_ledger():
+    """The queries behind GET /hunts/{id}?include_actions=false and actions_limit/actions_offset,
+    on real PostgreSQL with the production hunt_actions columns: pages in (started_at, id) order,
+    the latest and in-flight rows, and an outcome summary equal to the full record's."""
+    from api.hunt.activity import IN_FLIGHT_STATES
+    from api.hunt.run_service import (
+        HUNT_ACTION_COLUMNS, HUNT_ACTION_IN_FLIGHT_QUERY, HUNT_ACTION_LATEST_QUERY,
+        HUNT_ACTION_PAGE_QUERY, HUNT_ACTION_SUMMARY_QUERY,
+    )
+
+    async def scenario():
+        import asyncpg
+        assert urlsplit(DSN).hostname in {"localhost", "127.0.0.1", "::1"}
+        schema = "hunt_action_pages_" + uuid.uuid4().hex
+        conn = await asyncpg.connect(DSN)
+        try:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+            await conn.execute(f'SET search_path TO "{schema}"')
+            # db/init.sql's hunt_actions, without the hunt_runs foreign key.
+            await conn.execute("""CREATE TABLE hunt_actions (
+                id UUID PRIMARY KEY, hunt_run_id UUID NOT NULL, capability_name TEXT NOT NULL,
+                status TEXT NOT NULL, input_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+                result_summary JSONB NOT NULL DEFAULT '{}'::jsonb, receipt_id UUID,
+                started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), completed_at TIMESTAMPTZ)""")
+            hunt, other = uuid.uuid4(), uuid.uuid4()
+            statuses = ["completed", "failed", "reserved", "running", "blocked", "partial",
+                        "awaiting_permission", "cancelled"]
+            for index in range(40):
+                status = statuses[index % len(statuses)]
+                result = ({"ok": index % 3 == 0, "observation_count": index,
+                           "finding_id": str(uuid.uuid4())} if status == "completed"
+                          else {"error": "budget_exhausted: http_requests"} if status == "failed"
+                          else {"refusal_stage": "admission"} if status == "blocked" else {})
+                # Pairs share a start time, so the id breaks the tie.
+                await conn.execute(
+                    """INSERT INTO hunt_actions(id, hunt_run_id, capability_name, status, input_summary,
+                           result_summary, receipt_id, started_at)
+                       VALUES($1,$2,'http.request',$3,'{"input":{}}'::jsonb,$4::jsonb,$5,
+                              TIMESTAMPTZ '2026-08-25 00:00:00+00' + make_interval(secs => $6))""",
+                    uuid.uuid4(), hunt, status, json.dumps(result),
+                    uuid.uuid4() if status == "completed" else None, index // 2,
+                )
+            await conn.execute(
+                "INSERT INTO hunt_actions(id, hunt_run_id, capability_name, status) VALUES($1,$2,'x','running')",
+                uuid.uuid4(), other,
+            )
+            full = await conn.fetch(
+                f"SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1 "
+                "ORDER BY started_at ASC, id ASC", hunt)
+            ids = [row["id"] for row in full]
+            pages = []
+            for offset in range(0, 45, 7):
+                pages += [row["id"] for row in await conn.fetch(HUNT_ACTION_PAGE_QUERY, hunt, 7, offset)]
+            assert pages == ids
+            latest = await conn.fetch(HUNT_ACTION_LATEST_QUERY, hunt, 5)
+            assert [row["id"] for row in reversed(latest)] == ids[-5:]
+            in_flight = await conn.fetch(HUNT_ACTION_IN_FLIGHT_QUERY, hunt, list(IN_FLIGHT_STATES), 20)
+            assert [row["id"] for row in reversed(in_flight)] == [
+                row["id"] for row in full if row["status"] in {"reserved", "running"}
+            ]
+            narrow = await conn.fetch(HUNT_ACTION_SUMMARY_QUERY, hunt)
+            assert len(narrow) == len(full) == 40
+            assert hunt_action_outcome_summary([public_hunt_action(row) for row in narrow]) == (
+                hunt_action_outcome_summary([public_hunt_action(row) for row in full])
+            )
+        finally:
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await conn.close()
+    asyncio.run(scenario())

@@ -568,7 +568,7 @@ class ManifestHuntClient(FakeClient):
         self.action_by_key = {}
 
     def request_json(self, method, path, payload=None):
-        if path == f"/hunts/{self.HUNT_ID}" and method == "GET":
+        if path.split("?", 1)[0] == f"/hunts/{self.HUNT_ID}" and method == "GET":
             self.calls.append((method, path, payload))
             return {
                 "hunt_id": self.HUNT_ID,

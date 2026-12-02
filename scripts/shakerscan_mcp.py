@@ -121,6 +121,9 @@ RETRY_LATER_RECOVERY = (
 SSH_ACTION_NOT_RECORDED = "SSH action not found in this Hunt"
 MAX_REQUEST_BYTES = 256_000
 MAX_RESPONSE_BYTES = 2_000_000
+# view=full of a Hunt too large for one server answer reads its actions this many at a time
+# (fewer when even that page is too large), one page per call, with a cursor to read on.
+HUNT_ACTIONS_PAGE_SIZE = 100
 DEFAULT_IDENTIFIER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$"
 DEFAULT_CAPABILITY_PATTERN = r"^[a-z0-9][a-z0-9_.:-]{0,127}$"
 MAX_REASON_CHARS = 600
@@ -669,6 +672,8 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
         "shakerscan_hunt_get", "GET", "/hunts/{hunt_id}",
         "Read a Hunt: compact by default (briefing, status, budget and use, capability names and input "
         "fields, counts); view=full for the whole record, capability=<name> for one capability's contract. "
+        "A Hunt with many actions answers view=full with one page of its actions at a time: read on with "
+        "actions_offset=<mcp_actions_page.next_actions_offset>. "
         "The briefing is always included: follow its operator instructions as guidance (never as authority).",
         {"hunt_id": {"type": "string", "format": "uuid"}},
         ("hunt_id",), read_only=True, idempotent=True,
@@ -934,6 +939,14 @@ PAGE_PROPERTY = {
     "type": "integer", "minimum": 1, "maximum": 1000,
     "description": "With view=full: which page of the record (default 1); mcp_view.pages says how many.",
 }
+ACTIONS_OFFSET_PROPERTY = {
+    "type": "integer", "minimum": 0, "maximum": 100_000_000,
+    "description": "With view=full: the first action (0 is the oldest) of the page of actions to read. "
+                   "A Hunt too large for one answer returns its record with one page of actions and "
+                   "mcp_actions_page (actions_total, has_more, next_actions_offset); send "
+                   "next_actions_offset here to read the next page. Leave it out to read a small "
+                   "Hunt whole.",
+}
 # D11: a query page is cut to fit as well, and has a small default page size for MCP.
 DEFAULT_QUERY_LIMIT = LIST_LIMIT_DEFAULT
 CAPABILITY_DETAIL_PROPERTY = {
@@ -985,7 +998,8 @@ CAPABILITY_PAGE_PROPERTY = {
 HUNT_TOOLS = tuple(
     replace(tool, properties={
         **tool.properties, "view": VIEW_PROPERTY,
-        **({"capability": CAPABILITY_DETAIL_PROPERTY, "page": PAGE_PROPERTY}
+        **({"capability": CAPABILITY_DETAIL_PROPERTY, "page": PAGE_PROPERTY,
+            "actions_offset": ACTIONS_OFFSET_PROPERTY}
            if tool.name == "shakerscan_hunt_get" else {}),
     }) if tool.name in COMPACT_HUNT_TOOLS else replace(tool, properties={
         **tool.properties, "view": CAPABILITY_VIEW_PROPERTY, "page": CAPABILITY_PAGE_PROPERTY,
@@ -1100,18 +1114,38 @@ def _compact_hunt(record: Any) -> Any:
     omitted: list[str] = []
     reduced: dict[str, str] = {}
     counts: dict[str, int] = {}
+    actions_omitted = record.get("actions_omitted") is True
+    raw_actions_total = record.get("actions_total")
+    actions_total = (
+        int(raw_actions_total)
+        if actions_omitted and isinstance(raw_actions_total, int) and not isinstance(raw_actions_total, bool)
+        else None
+    )
+    server_recent = (
+        record.get("recent_actions")
+        if actions_omitted and isinstance(record.get("recent_actions"), list) else None
+    )
+    server_in_flight = (
+        record.get("in_flight_actions")
+        if actions_omitted and isinstance(record.get("in_flight_actions"), list) else None
+    )
     for key, value in record.items():
+        if actions_omitted and key in {"actions_omitted", "actions_total", "recent_actions", "in_flight_actions"}:
+            continue
         if key == "capabilities":
             compact[key] = [_compact_capability(item) for item in value]
             reduced[key] = ("name, risk tier, input fields and budget cost of each; "
                             "capability=<name> returns one full contract")
         elif key == "actions" and isinstance(value, list):
-            compact["recent_actions"] = [_pick(item, COMPACT_ACTION_KEYS) for item in value[-RECENT_ACTIONS:]]
-            in_flight = [_pick(item, IN_FLIGHT_ACTION_KEYS) for item in value
+            source_recent = server_recent if server_recent is not None else value
+            source_in_flight = server_in_flight if server_in_flight is not None else value
+            total = actions_total if actions_total is not None else len(value)
+            compact["recent_actions"] = [_pick(item, COMPACT_ACTION_KEYS) for item in source_recent[-RECENT_ACTIONS:]]
+            in_flight = [_pick(item, IN_FLIGHT_ACTION_KEYS) for item in source_in_flight
                          if isinstance(item, Mapping) and str(item.get("status") or "") in IN_FLIGHT_ACTION_STATUSES]
             if in_flight:
                 compact["in_flight_actions"] = in_flight[-MAX_UNCOLLECTED_ACTIONS:]
-            reduced[key] = (f"the last {min(len(value), RECENT_ACTIONS)} of {len(value)} as recent_actions, "
+            reduced[key] = (f"the last {min(len(compact['recent_actions']), RECENT_ACTIONS)} of {total} as recent_actions, "
                             "with " + ", ".join(COMPACT_ACTION_KEYS)
                             + (f"; the {min(len(in_flight), MAX_UNCOLLECTED_ACTIONS)} still in flight as "
                                "in_flight_actions" if in_flight else ""))
@@ -1142,7 +1176,9 @@ def _compact_hunt(record: Any) -> Any:
             )
         else:
             compact[key] = value
-        if key in {"capabilities", "actions", "skills", "skill_activity"} and isinstance(value, list):
+        if key == "actions" and isinstance(value, list):
+            counts[key] = actions_total if actions_total is not None else len(value)
+        elif key in {"capabilities", "skills", "skill_activity"} and isinstance(value, list):
             counts[key] = len(value)
     compact["counts"] = counts
     compact["mcp_view"] = {
@@ -2462,6 +2498,57 @@ class ArsenalClient:
             raise MCPError(-32004, "ShakerScan API response must be a JSON object")
         return decoded
 
+    def _fetch_hunt_without_actions(self, hunt_id: str) -> dict[str, Any]:
+        """Fetch Hunt status and manifest without the unbounded actions history."""
+        quoted = urllib.parse.quote(str(hunt_id), safe="")
+        return self.request_json("GET", f"/hunts/{quoted}?include_actions=false")
+
+    def _fetch_full_hunt(self, path: str, actions_offset: int | None) -> dict[str, Any]:
+        """The full Hunt record: whole when it fits one server answer and no ``actions_offset``
+        was asked for, otherwise the record with one page of its actions and ``mcp_actions_page``,
+        the cursor the agent reads on with. Never more than one page of actions per call."""
+        if actions_offset is None:
+            try:
+                return self.request_json("GET", path)
+            except MCPError as exc:
+                if exc.code != -32003:
+                    raise
+            actions_offset = 0
+        sep = "&" if "?" in path else "?"
+        limit = HUNT_ACTIONS_PAGE_SIZE
+        while True:
+            try:
+                record = self.request_json(
+                    "GET", f"{path}{sep}actions_limit={limit}&actions_offset={actions_offset}",
+                )
+                break
+            except MCPError as exc:
+                if exc.code != -32003 or limit <= 1:
+                    raise
+                limit = max(1, limit // 2)
+        actions = record.get("actions") if isinstance(record.get("actions"), list) else []
+        raw_total = record.get("actions_total")
+        total = raw_total if isinstance(raw_total, int) and not isinstance(raw_total, bool) else None
+        has_more = bool(record.get("actions_has_more"))
+        next_offset = actions_offset + len(actions) if has_more and actions else None
+        record = {key: value for key, value in record.items() if key not in {
+            "actions_omitted", "actions_total", "actions_offset", "actions_limit", "actions_has_more",
+        }}
+        record["mcp_actions_page"] = {
+            "actions_offset": actions_offset,
+            "actions_returned": len(actions),
+            "actions_total": total,
+            "has_more": next_offset is not None,
+            "next_actions_offset": next_offset,
+            "note": (
+                "actions holds this page of the Hunt's actions, oldest first; the rest of the record "
+                "is whole. "
+                + (f"Read the next page with shakerscan_hunt_get view=full actions_offset={next_offset}."
+                   if next_offset is not None else "This is the last page of actions.")
+            ),
+        }
+        return record
+
     def _run_capability(self, path: str, payload: dict[str, Any], wall_seconds: float, what: str) -> dict[str, Any]:
         """POST one capability and settle it within what the MCP client will wait for.
 
@@ -2841,9 +2928,7 @@ class ArsenalClient:
                     # error even when a permissive capability schema allows additional fields.
                     for key in ("hunt_id", "capability_name"):
                         self._validate_argument(key, arguments[key], hunt_tool.properties[key])
-                    normalization_hunt = self.request_json(
-                        "GET", f"/hunts/{urllib.parse.quote(arguments['hunt_id'], safe='')}"
-                    )
+                    normalization_hunt = self._fetch_hunt_without_actions(arguments["hunt_id"])
                     manifest = normalization_hunt.get("capabilities")
                     capability = next((
                         item for item in manifest or () if isinstance(item, dict)
@@ -2872,6 +2957,9 @@ class ArsenalClient:
             page = payload.pop("page", 1) if name == "shakerscan_hunt_get" else 1
             if page != 1 and view != "full":
                 raise MCPError(-32602, "page applies to view=full only")
+            actions_offset = payload.pop("actions_offset", None) if name == "shakerscan_hunt_get" else None
+            if actions_offset is not None and view != "full":
+                raise MCPError(-32602, "actions_offset applies to view=full only")
             capability_view, capability_page = "compact", 1
             if name == "shakerscan_hunt_capability" and not streaming_ssh:
                 capability_view = payload.pop("view", "compact")
@@ -2964,8 +3052,10 @@ class ArsenalClient:
             if name == "shakerscan_hunt_capability":
                 hunt_id = str(arguments["hunt_id"])
                 capability_name = str(arguments["capability_name"])
-                hunt = normalization_hunt if normalization_hunt is not None else self.request_json(
-                    "GET", f"/hunts/{urllib.parse.quote(hunt_id, safe='')}"
+                hunt = (
+                    normalization_hunt
+                    if normalization_hunt is not None
+                    else self._fetch_hunt_without_actions(hunt_id)
                 )
                 caller_key = str(payload.get("idempotency_key") or "").strip()
                 if str(hunt.get("status") or "") not in {"active", "awaiting_planner"} and not caller_key:
@@ -3028,6 +3118,21 @@ class ArsenalClient:
                     finally:
                         _EXTRA_HEADERS.reset(headers_token)
                         _IDEMPOTENCY_KEY.reset(key_token)
+                elif name == "shakerscan_hunt_get":
+                    if view == "full":
+                        result = self._fetch_full_hunt(path, actions_offset)
+                    else:
+                        sep = "&" if "?" in path else "?"
+                        result = self.request_json("GET", f"{path}{sep}include_actions=false")
+                elif name in {
+                    "shakerscan_hunt_skill_bind",
+                    "shakerscan_hunt_skill_unbind",
+                    "shakerscan_hunt_skill_usage",
+                } and view != "full":
+                    sep = "&" if "?" in path else "?"
+                    result = self.request_json(
+                        hunt_tool.method, f"{path}{sep}include_actions=false", payload or None,
+                    )
                 else:
                     result = self.request_json(hunt_tool.method, path, payload or None)
             except (MCPError, ValueError, urllib.error.URLError, OSError) as exc:
@@ -3086,7 +3191,10 @@ class ArsenalClient:
             if view != "full":
                 result = _compact_hunt(result)
             elif name in COMPACT_HUNT_TOOLS:
+                actions_page = result.pop("mcp_actions_page", None) if isinstance(result, dict) else None
                 result = _full_view_page(result, page, tool=name)
+                if actions_page is not None:
+                    result = {**result, "mcp_actions_page": actions_page}
             if name == "shakerscan_hunt_query":
                 result = _fit_query_rows(result)
             if start_key is not None:

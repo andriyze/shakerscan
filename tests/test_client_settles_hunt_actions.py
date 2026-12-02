@@ -41,7 +41,8 @@ class ScriptedHunt(mcp.ArsenalClient):
         self.posts = []
 
     def request_json(self, method, path, payload=None):
-        if method == "GET" and path == f"/hunts/{HUNT}":
+        # The adapter reads the manifest without the action history (include_actions=false).
+        if method == "GET" and path == f"/hunts/{HUNT}?include_actions=false":
             return {"hunt_id": HUNT, "status": "active",
                     "capabilities": [{"name": "web.crawl", "input_schema": {"type": "object"}}]}
         assert method == "POST" and path == PATH

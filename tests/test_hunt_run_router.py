@@ -461,6 +461,191 @@ def test_hunt_run_service_get_includes_canonical_action_ledger():
     }
 
 
+class _ActionLedgerConnection:
+    """Answers the Hunt read's queries over an in-memory action ledger as Postgres would: the
+    ORDER BY, the status filter and LIMIT/OFFSET are applied, so a test sees which rows a bounded
+    query really returns. Unit fixture, not a database."""
+
+    def __init__(self, hunt_id, rows, *, credential_uses=0, secret_uses=0):
+        self.hunt_id = uuid.UUID(str(hunt_id))
+        self.rows = rows
+        self.credential_uses = credential_uses
+        self.secret_uses = secret_uses
+        self.action_queries = []
+
+    async def fetchrow(self, query, *args):
+        return _row(id=self.hunt_id)
+
+    async def fetch(self, query, *args):
+        if "FROM hunt_actions" in query and "GROUP BY" not in query:
+            self.action_queries.append((" ".join(query.split()), args))
+            ordered = sorted(self.rows, key=lambda item: (item["started_at"], item["id"]))
+            if "status = ANY($2::text[])" in query:
+                ordered = [item for item in ordered if item["status"] in args[1]]
+            if "DESC" in query:
+                ordered.reverse()
+            if "LIMIT $2 OFFSET $3" in query:
+                ordered = ordered[args[2]:args[2] + args[1]]
+            elif "LIMIT $3" in query:
+                ordered = ordered[:args[2]]
+            elif "LIMIT $2" in query:
+                ordered = ordered[:args[1]]
+            if query.startswith("SELECT status, receipt_id, result_summary "):
+                return [{key: item[key] for key in ("status", "receipt_id", "result_summary")}
+                        for item in ordered]
+            return ordered
+        when = datetime(2026, 8, 25, tzinfo=timezone.utc)
+        if "FROM hunt_credential_uses" in query:
+            return [{
+                "id": uuid.uuid4(), "action_id": uuid.uuid4(), "profile_id": uuid.uuid4(),
+                "profile_version": 1, "source": "selected", "slot": "login", "used_at": when,
+            } for _ in range(min(self.credential_uses, args[1]))]
+        if "FROM discovered_secret_uses" in query:
+            return [{
+                "id": uuid.uuid4(), "secret_id": uuid.uuid4(), "action_id": None,
+                "destination_host": "app.example", "used_at": when, "permission_grant_id": None,
+                "outcome": None, "revealed_by": None, "kind": "password", "label": "x", "own": True,
+            } for _ in range(min(self.secret_uses, args[1]))]
+        return []
+
+
+def _ledger_action(status, *, minute, result=None, receipt=True, capability="http.request"):
+    return {
+        "id": uuid.uuid4(),
+        "capability_name": capability,
+        "status": status,
+        "input_summary": {"input": {"method": "GET", "path": "/"}, "input_digest": "d" * 64},
+        "result_summary": result if result is not None else {},
+        "receipt_id": uuid.uuid4() if receipt else None,
+        "started_at": datetime(2026, 8, 25, 0, minute, tzinfo=timezone.utc),
+        "completed_at": None,
+    }
+
+
+def test_hunt_run_service_get_supports_omitting_and_paging_actions():
+    hunt_id = str(uuid.uuid4())
+    action_rows = [
+        _ledger_action("completed", minute=index, result={"ok": True, "observation_count": 1})
+        for index in range(7)
+    ]
+    action_rows.append(_ledger_action("running", minute=7, receipt=False, capability="sqli.verify"))
+    connection = _ActionLedgerConnection(hunt_id, action_rows)
+    service = HuntRunService(lambda: _Pool(connection))
+
+    omitted = asyncio.run(service.get(hunt_id, include_actions=False))
+    assert omitted["actions"] == []
+    assert omitted["actions_omitted"] is True
+    assert omitted["actions_total"] == 8
+    assert [item["action_id"] for item in omitted["recent_actions"]] == [
+        str(item["id"]) for item in action_rows[-5:]
+    ]
+    assert [item["status"] for item in omitted["in_flight_actions"]] == ["running"]
+    assert omitted["outcome_summary"]["total_capability_calls"] == 8
+    assert omitted["outcome_summary"]["successful_calls"] == 7
+    # Only bounded queries send whole action rows; the unbounded summary read takes no action input.
+    assert connection.action_queries
+    for query, _args in connection.action_queries:
+        assert "LIMIT" in query or (
+            query.startswith("SELECT status, receipt_id, result_summary FROM") and "input_summary" not in query
+        )
+
+    page1 = asyncio.run(service.get(hunt_id, actions_limit=3, actions_offset=0))
+    assert [item["action_id"] for item in page1["actions"]] == [str(item["id"]) for item in action_rows[:3]]
+    assert page1["actions_total"] == 8
+    assert page1["actions_offset"] == 0
+    assert page1["actions_limit"] == 3
+    assert page1["actions_has_more"] is True
+    assert page1["actions_omitted"] is True
+
+    page3 = asyncio.run(service.get(hunt_id, actions_limit=3, actions_offset=6))
+    assert len(page3["actions"]) == 2
+    assert page3["actions_has_more"] is False
+    assert page3["actions"][-1]["capability_name"] == "sqli.verify"
+    assert page3["outcome_summary"] == omitted["outcome_summary"]
+
+    past = asyncio.run(service.get(hunt_id, actions_limit=3, actions_offset=50))
+    assert past["actions"] == [] and past["actions_has_more"] is False and past["actions_total"] == 8
+
+
+def test_slim_hunt_read_lists_every_action_finish_waits_for():
+    """A reserved action is in flight: finish refuses while one exists and tells the agent to wait
+    until in_flight_actions is 0, so the view without the action history must list it."""
+    from api.hunt.activity import IN_FLIGHT_STATES
+
+    assert set(IN_FLIGHT_STATES) == {"reserved", "running"}
+    hunt_id = str(uuid.uuid4())
+    rows = [_ledger_action("completed", minute=index, result={"ok": True}) for index in range(30)]
+    rows[2] = _ledger_action("reserved", minute=2, receipt=False)
+    rows[3] = _ledger_action("running", minute=3, receipt=False)
+    rows[4] = _ledger_action("awaiting_permission", minute=4, receipt=False)
+    connection = _ActionLedgerConnection(hunt_id, rows)
+    slim = asyncio.run(HuntRunService(lambda: _Pool(connection)).get(hunt_id, include_actions=False))
+
+    assert [(item["action_id"], item["status"]) for item in slim["in_flight_actions"]] == [
+        (str(rows[2]["id"]), "reserved"), (str(rows[3]["id"]), "running"),
+    ]
+    # Old in-flight actions are listed however many actions came after them.
+    assert all(item["status"] == "completed" for item in slim["recent_actions"])
+
+
+def test_slim_and_paged_outcome_summary_equals_the_full_record():
+    """The summary read from (status, receipt_id, result_summary) alone is exactly the summary of
+    the full action projections, over every branch the summary distinguishes."""
+    finding, candidate, evidence = (str(uuid.uuid4()) for _ in range(3))
+    exact = {"reservation_id": "r-1", "settlement_status": "succeeded", "actual": {"http_requests": 1}}
+    results = [
+        ("completed", True, {"ok": True, "observations": [{}, {}], "finding_id": finding}),
+        ("completed", True, {"ok": False, "record_count": 4}),
+        ("completed", True, {"observation_count": 2, "nested": {"candidate_ids": [candidate, "nope"]}}),
+        ("completed", True, {"status": "success", "budget_accounting": exact}),
+        ("failed", False, {"error": "budget_exhausted: http_requests"}),
+        ("failed", True, {"ok": False, "evidence_ref": evidence}),
+        ("blocked", False, {"refusal_stage": "admission", "error": "needs permission"}),
+        ("blocked", True, {"budget_accounting": {**exact, "charge_basis": "not_charged"}}),
+        ("blocked", True, {"execution_started": False}),
+        ("blocked", True, {}),
+        ("partial", True, {"partial": True, "observation_count": 3}),
+        ("awaiting_permission", False, {"refusal_stage": "admission"}),
+        ("reserved", False, {}),
+        ("running", False, {}),
+        ("cancelled", False, {}),
+    ]
+    rows = [
+        _ledger_action(status, minute=index, receipt=receipt, result=json.dumps(result))
+        for index, (status, receipt, result) in enumerate(results)
+    ]
+    hunt_id = str(uuid.uuid4())
+    service = HuntRunService(lambda: _Pool(_ActionLedgerConnection(hunt_id, rows)))
+    full = asyncio.run(service.get(hunt_id))
+    slim = asyncio.run(service.get(hunt_id, include_actions=False))
+    paged = asyncio.run(service.get(hunt_id, actions_limit=2, actions_offset=4))
+
+    assert slim["outcome_summary"] == full["outcome_summary"]
+    assert paged["outcome_summary"] == full["outcome_summary"]
+    narrow = [{key: row[key] for key in ("status", "receipt_id", "result_summary")} for row in rows]
+    assert hunt_action_outcome_summary([public_hunt_action(row) for row in narrow]) == (
+        hunt_action_outcome_summary([public_hunt_action(row) for row in rows])
+    )
+    summary = full["outcome_summary"]
+    assert summary["total_capability_calls"] == len(rows)
+    assert summary["rejected_calls"] >= 2 and summary["partial_calls"] == 1
+    assert summary["evidence_ids"] == [evidence]
+    assert candidate in summary["candidate_ids"]
+
+
+@pytest.mark.parametrize("include_actions, limit", [(False, 50), (True, 2000)])
+def test_hunt_read_says_when_credential_and_secret_uses_are_cut(include_actions, limit):
+    hunt_id = str(uuid.uuid4())
+    connection = _ActionLedgerConnection(hunt_id, [], credential_uses=limit + 5, secret_uses=limit)
+    result = asyncio.run(HuntRunService(lambda: _Pool(connection)).get(
+        hunt_id, include_actions=include_actions,
+    ))
+    assert len(result["credential_uses"]) == limit
+    assert result["credential_uses_truncated"] is True
+    assert len(result["discovered_secret_uses"]) == limit
+    assert result["discovered_secret_uses_truncated"] is False
+
+
 def test_current_finding_count_uses_bounded_live_rows_instead_of_deleted_history():
     hunt_id, live_id = uuid.uuid4(), uuid.uuid4()
     class Connection:

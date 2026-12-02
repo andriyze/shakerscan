@@ -374,7 +374,8 @@ def test_hunt_call_retry_without_explicit_key_is_content_stable():
 
     class FakeClient:
         def get(self, path):
-            assert path == "/hunts/hunt-1"
+            # The manifest check reads the Hunt without its action history.
+            assert path == "/hunts/hunt-1?include_actions=false"
             return {"capabilities": [{"name": "collections.inspect"}]}
 
         def post(self, path, payload, **_kwargs):

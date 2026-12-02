@@ -113,20 +113,47 @@ def scan_wave_worker_ceiling(
     return min(item for item in ceilings if item is not None)
 
 
+# Active, verification, and proof stages share one bound target origin's rate limit,
+# TargetBackoff hold, target_pacing window, and additive Scan tool_wall_seconds budget.
+# Running them concurrently multiplies origin load on rate-limited/WAF targets, freezes
+# sibling subprocess wall timers on shared holds, poisons verifier baselines with 403s,
+# and drains continuation wall budgets faster than real time. Serialize them per target.
+_SINGLE_LANE_TARGET_STAGES = frozenset({
+    "deterministic_active",
+    "verify_candidates",
+    "prove_candidates",
+})
+# Heavy HTTP discovery crawlers/fuzzers also compete for the same target rate limit and
+# 5-minute target_pacing window; serialize them with each other while keeping lightweight
+# baseline, spec, identity, and network discovery probes concurrent.
+_HEAVY_DISCOVERY_HTTP_BINARIES = frozenset({"katana", "ffuf", "nuclei"})
+
+
 def _rate_limited_tool_key(action: ScanAction) -> str | None:
-    """Name the paced external tool an action runs, if any.
+    """Name the per-target concurrency lane an action must serialize on, if any.
 
     Every external scanner binary (nuclei, katana, ffuf, ...) applies its own
     per-process request rate. Every action of one plan targets the same bound
     target, so two processes of one tool in the same wave would multiply that
-    tool's rate against the same origin. Such actions are serialized per tool.
+    tool's rate against the same origin. Active/verification/proof stages and
+    heavy HTTP discovery crawlers additionally share TargetBackoff holds,
+    target_pacing windows, and the Scan's additive tool_wall_seconds ledger, so
+    they serialize per bound target rather than per binary alone.
     """
+    if action.admission_status == "skipped":
+        return None
     requirements = action.placement.get("requirements")
+    if isinstance(requirements, Mapping) and not requirements.get("network_reachability", True):
+        return None
+    if action.stage in _SINGLE_LANE_TARGET_STAGES:
+        return f"target-active@{action.target_binding_digest}"
     if not isinstance(requirements, Mapping):
         return None
     binary = str(requirements.get("binary") or "").strip()
-    if not binary or not requirements.get("network_reachability", True):
+    if not binary:
         return None
+    if action.stage == "discover_surface" and binary in _HEAVY_DISCOVERY_HTTP_BINARIES:
+        return f"target-discover-http@{action.target_binding_digest}"
     return f"{binary}@{action.target_binding_digest}"
 
 

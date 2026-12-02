@@ -30,15 +30,29 @@ from api.scan.orchestrator import (
 SCAN_ID = "30000000-0000-4000-8000-0000000000a1"
 
 
-def _action(aid: str, ordinal: int, *, binary: str | None = None) -> ScanAction:
+def _action(
+    aid: str,
+    ordinal: int,
+    *,
+    binary: str | None = None,
+    stage: str = "deterministic_baseline",
+    network_reachability: bool = True,
+    admission_status: str = "planned",
+) -> ScanAction:
     placement: dict[str, Any] = {
         "eligible_backends": ["local"], "adapter_name": "httpx", "adapter_version": "1",
     }
+    requirements: dict[str, Any] = {}
+    if not network_reachability:
+        requirements["network_reachability"] = False
     if binary is not None:
-        placement["requirements"] = {"network_reachability": True, "binary": binary}
+        requirements["network_reachability"] = network_reachability
+        requirements["binary"] = binary
+    if requirements:
+        placement["requirements"] = requirements
     return ScanAction(
         action_id=aid,
-        stage="deterministic_baseline",
+        stage=stage,
         ordinal=ordinal,
         capability_name="http.request",
         capability_args={"method": "GET"},
@@ -50,6 +64,8 @@ def _action(aid: str, ordinal: int, *, binary: str | None = None) -> ScanAction:
         required=True,
         supporting=False,
         output_schema="http-observation/v1",
+        admission_status=admission_status,
+        reason_code="insufficient_plan_budget" if admission_status == "skipped" else None,
     )
 
 
@@ -325,3 +341,83 @@ def test_a_failing_action_cancels_and_settles_its_running_siblings() -> None:
     assert settled.status is CapabilityResultStatus.FAILED
     assert settled.reason_code is CapabilityResultReason.CANCELLED
     assert ("slow", "settled", "failed") in events
+
+
+def test_active_verification_and_proof_stages_serialize_per_target() -> None:
+    """Active templates, external verifiers, built-in HTTP verifiers, and proofs share one target
+    rate limit, TargetBackoff hold, target_pacing window, and wall ledger: never overlap them."""
+    plan = _plan(
+        _action("active.templates", 0, binary="nuclei", stage="deterministic_active"),
+        _action("verify.xss", 1, binary="dalfox", stage="verify_candidates"),
+        _action("verify.sqli", 2, binary="sqlmap", stage="verify_candidates"),
+        _action("verify.server_injection", 3, stage="verify_candidates"),
+        _action("verify.exposure", 4, stage="verify_candidates"),
+        _action("prove.sqli", 5, stage="prove_candidates"),
+    )
+    executor = _Executor()
+
+    async def scenario() -> None:
+        result = await ScanOrchestrator(
+            backend=_Backend(plan), executor=executor, max_workers=8, max_concurrency=8,
+        ).run(plan)
+        assert set(result.status_matrix.values()) == {"success"}
+
+    asyncio.run(scenario())
+    assert executor.tracker["peak"] == 1
+
+
+def test_heavy_http_discovery_crawlers_serialize_while_lightweight_probes_share_the_wave() -> None:
+    """katana and ffuf never flood a rate-limited/WAF target together during discovery, while
+    lightweight spec/identity/baseline probes still run concurrently."""
+    plan = _plan(
+        _action("discover.web_crawl", 0, binary="katana", stage="discover_surface"),
+        _action("discover.web_content", 1, binary="ffuf", stage="discover_surface"),
+        _action("discover.spec", 2, stage="discover_surface"),
+        _action("discover.identify", 3, stage="discover_surface"),
+        _action("baseline.tls", 4, stage="deterministic_baseline"),
+    )
+    heavy = {"discover.web_crawl", "discover.web_content"}
+    heavy_state = {"now": 0, "peak": 0}
+    executor = _Executor()
+    original_execute = executor.execute
+
+    async def tracked_execute(action: ScanAction, lease: ActionLease, heartbeat):
+        if action.action_id in heavy:
+            heavy_state["now"] += 1
+            heavy_state["peak"] = max(heavy_state["peak"], heavy_state["now"])
+        try:
+            return await original_execute(action, lease, heartbeat)
+        finally:
+            if action.action_id in heavy:
+                heavy_state["now"] -= 1
+
+    executor.execute = tracked_execute  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        await ScanOrchestrator(
+            backend=_Backend(plan), executor=executor, max_workers=8, max_concurrency=8,
+        ).run(plan)
+
+    asyncio.run(scenario())
+    assert heavy_state["peak"] == 1
+    assert executor.tracker["peak"] >= 3
+
+
+def test_skipped_and_offline_active_actions_do_not_block_behind_target_traffic() -> None:
+    plan = _plan(
+        _action("verify.sqli", 0, binary="sqlmap", stage="verify_candidates"),
+        _action("verify.offline", 1, stage="verify_candidates", network_reachability=False),
+        _action("verify.skipped", 2, stage="verify_candidates", admission_status="skipped"),
+    )
+    executor = _Executor()
+
+    async def scenario() -> None:
+        result = await ScanOrchestrator(
+            backend=_Backend(plan), executor=executor, max_workers=4, max_concurrency=4,
+        ).run(plan)
+        assert result.status_matrix["verify.sqli"] == "success"
+        assert result.status_matrix["verify.offline"] == "success"
+        assert result.status_matrix["verify.skipped"] == "skipped"
+
+    asyncio.run(scenario())
+    assert executor.tracker["peak"] == 2

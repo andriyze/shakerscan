@@ -445,7 +445,8 @@ def hunt_budget_raise(argv: Sequence[str], url: str, timeout: float | None = Non
     if refused is not None:
         return refused
     try:
-        current = client.request("GET", f"/hunts/{hunt}")
+        # The budget and its revision only, without the action history.
+        current = client.request("GET", f"/hunts/{hunt}?include_actions=false")
         budget = current.get("budget") if isinstance(current, Mapping) and isinstance(current.get("budget"), Mapping) else {}
         revision = current.get("budget_revision") if isinstance(current, Mapping) else None
         if type(revision) is not int:

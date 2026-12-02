@@ -223,7 +223,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "f1f1c1c1699a7c21fb6b081fafc3333bf039e9b99be2246c8127fa82048d8d7d",
+  "contract_sha256": "24998e79b94a1103e62e5f9b0d83dd4a2146c2a9ec1068dae9ce74b7e344f442",
   "openapi": "3.1.0",
   "operation_count": 487,
   "operations": {
@@ -405,7 +405,7 @@
     "DELETE /hunts/{hunt_id}/skills/{skill_id}": {
       "deprecated": false,
       "operation_id": "unbind_hunt_skill_hunts__hunt_id__skills__skill_id__delete",
-      "parameters_sha256": "3672dc8aceff7e78a11c6de65a522f3efccae16c24f41f06962047bd828d01a4",
+      "parameters_sha256": "51e9c7821dfb426a2addd545440670854662a3ddfba896911f3677a5ddfd5ba4",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -1864,7 +1864,7 @@
     "GET /hunts/{hunt_id}": {
       "deprecated": false,
       "operation_id": "get_hunt_hunts__hunt_id__get",
-      "parameters_sha256": "2e4ac0bf7e01a02d968759249d186dbe624e65e94991e90043c21d9181994b44",
+      "parameters_sha256": "22a45696a2e4468861f82c19dc00dfcbebac98df11f6a921468532016491ba5e",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -5293,7 +5293,7 @@
     "POST /hunts/{hunt_id}/skills/{skill_id}/bind": {
       "deprecated": false,
       "operation_id": "bind_hunt_skill_hunts__hunt_id__skills__skill_id__bind_post",
-      "parameters_sha256": "b33fbcbc2430480bf5ed267c1207ebf991553b83718b66145873eba0851783ba",
+      "parameters_sha256": "93149c478b8fe7a55074e440021f2a3b7fe006e534f210a0936a361e7a38fa59",
       "request_schema_sha256": "9636a948dbc79f182b8142cf37aa635c64a520e45c40ebb10d96067c024b6e63",
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -5323,7 +5323,7 @@
     "POST /hunts/{hunt_id}/skills/{skill_id}/usage": {
       "deprecated": false,
       "operation_id": "record_hunt_skill_usage_hunts__hunt_id__skills__skill_id__usage_post",
-      "parameters_sha256": "b33fbcbc2430480bf5ed267c1207ebf991553b83718b66145873eba0851783ba",
+      "parameters_sha256": "93149c478b8fe7a55074e440021f2a3b7fe006e534f210a0936a361e7a38fa59",
       "request_schema_sha256": "9899bfcb2bfb2841132cbdba69a90d444325757fed464b21d8ccbef60375e68d",
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",

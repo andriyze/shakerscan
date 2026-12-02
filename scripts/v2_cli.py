@@ -814,7 +814,8 @@ def _run_hunt(args: argparse.Namespace, client: ApiClient) -> Any:
              **({"cursor": args.cursor} if getattr(args, "cursor", None) else {})},
         )
     if args.hunt_command == "call":
-        run = client.get(f"/hunts/{urllib.parse.quote(args.hunt_id, safe='')}")
+        # Only the manifest is needed, not the action history (an engine before 2.16 ignores it).
+        run = client.get(f"/hunts/{urllib.parse.quote(args.hunt_id, safe='')}?include_actions=false")
         if not isinstance(run, Mapping):
             raise CliError("running server returned an invalid Hunt record")
         capability_names = {
