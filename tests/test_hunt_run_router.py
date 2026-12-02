@@ -633,12 +633,15 @@ def test_slim_and_paged_outcome_summary_equals_the_full_record():
     assert candidate in summary["candidate_ids"]
 
 
-@pytest.mark.parametrize("include_actions, limit", [(False, 50), (True, 2000)])
-def test_hunt_read_says_when_credential_and_secret_uses_are_cut(include_actions, limit):
+@pytest.mark.parametrize(
+    "include_actions, actions_limit, limit",
+    [(False, None, 50), (True, 2, 50), (True, None, 2000)],
+)
+def test_hunt_read_says_when_credential_and_secret_uses_are_cut(include_actions, actions_limit, limit):
     hunt_id = str(uuid.uuid4())
     connection = _ActionLedgerConnection(hunt_id, [], credential_uses=limit + 5, secret_uses=limit)
     result = asyncio.run(HuntRunService(lambda: _Pool(connection)).get(
-        hunt_id, include_actions=include_actions,
+        hunt_id, include_actions=include_actions, actions_limit=actions_limit,
     ))
     assert len(result["credential_uses"]) == limit
     assert result["credential_uses_truncated"] is True

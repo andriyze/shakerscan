@@ -1084,11 +1084,12 @@ class HuntRunService:
         """The Hunt record. By default with every action; ``include_actions=False`` answers the
         state without the action history (its count, the latest actions and those in flight),
         and ``actions_limit``/``actions_offset`` answer one page of the history. Either way the
-        outcome summary covers every action, and only a bounded number of action rows is sent."""
+        outcome summary covers every action, and bounded reads (omitted or paged actions) also
+        bound ``credential_uses`` and ``discovered_secret_uses`` to keep each response small."""
         hunt_uuid = _uuid_or_400(hunt_id, "hunt id")
         paged = actions_limit is not None
         slim = (not include_actions) and not paged
-        use_limit = HUNT_SLIM_USE_LIMIT if slim else HUNT_FULL_USE_LIMIT
+        use_limit = HUNT_SLIM_USE_LIMIT if (slim or paged) else HUNT_FULL_USE_LIMIT
         page_start = max(0, int(actions_offset))
         page_size = max(0, int(actions_limit or 0))
         async with self._pool().acquire() as connection:

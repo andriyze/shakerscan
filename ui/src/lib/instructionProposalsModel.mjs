@@ -116,3 +116,40 @@ export function safeReviewUrl(value) {
   const found = text.match(/^\/targets\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/asset#pending-proposals$/i)
   return found ? reviewHref(found[1]) : null
 }
+
+/**
+ * Which target UUID owns the instructions, saved actions, learned knowledge and pending proposals
+ * shown on /targets/<id>/asset. GET /targets/<service_id>/asset resolves a linked service UUID to
+ * its host asset in data.target.id, while proposals and instructions are keyed by exact target UUID.
+ */
+export function reviewTarget(routeId, data) {
+  const host = data?.target
+  if (!host || typeof host.id !== 'string' || !host.id) return null
+  const requested = typeof data?.requested_target_id === 'string' && UUID.test(data.requested_target_id)
+    ? data.requested_target_id
+    : (typeof routeId === 'string' && UUID.test(routeId) ? routeId : host.id)
+  const origin = (Array.isArray(data?.origins) ? data.origins : [])
+    .find((item) => item && item.id === requested && item.id !== host.id) || null
+  if (origin) {
+    return {
+      id: origin.id,
+      name: String(origin.name || origin.url || origin.id),
+      isServiceOrigin: true,
+      originUrl: typeof origin.url === 'string' ? origin.url : null,
+    }
+  }
+  if (typeof data?.requested_target_id === 'string' && UUID.test(data.requested_target_id) && data.requested_target_id !== host.id) {
+    return {
+      id: data.requested_target_id,
+      name: String(host.name || host.locator || data.requested_target_id),
+      isServiceOrigin: true,
+      originUrl: null,
+    }
+  }
+  return {
+    id: host.id,
+    name: String(host.name || host.locator || host.id),
+    isServiceOrigin: false,
+    originUrl: null,
+  }
+}

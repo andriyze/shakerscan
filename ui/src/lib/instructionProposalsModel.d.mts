@@ -25,6 +25,7 @@ export interface InstructionProposal {
 export interface ProposedStep { capability: string; input: Record<string, unknown> }
 export interface ProposedRecipe { name: string; instructions: string; steps: ProposedStep[] }
 export interface PendingTargetGroup { targetId: string; name: string; count: number; steps: number; instructions: number }
+export interface ReviewTargetScope { id: string; name: string; isServiceOrigin: boolean; originUrl: string | null }
 export const RETAINED_PROPOSER: 'hunt:retained-checks'
 export const REVIEW_ANCHOR: 'pending-proposals'
 export const REVIEW_COMMAND: 'shakerscan knowledge review'
@@ -41,3 +42,11 @@ export function acceptBody(proposal: InstructionProposal): { note: null; methodo
 export function pendingByTarget(proposals: readonly InstructionProposal[] | null | undefined): PendingTargetGroup[]
 export function reviewHref(targetId: string): string
 export function safeReviewUrl(value: unknown): string | null
+export function reviewTarget(
+  routeId: string | null | undefined,
+  data: {
+    target?: { id: string; name?: string | null; locator?: string | null } | null
+    requested_target_id?: string | null
+    origins?: readonly { id: string; name?: string | null; url?: string | null }[] | null
+  } | null | undefined,
+): ReviewTargetScope | null

@@ -2534,6 +2534,9 @@ class ArsenalClient:
         record = {key: value for key, value in record.items() if key not in {
             "actions_omitted", "actions_total", "actions_offset", "actions_limit", "actions_has_more",
         }}
+        uses_truncated = bool(
+            record.get("credential_uses_truncated") or record.get("discovered_secret_uses_truncated")
+        )
         record["mcp_actions_page"] = {
             "actions_offset": actions_offset,
             "actions_returned": len(actions),
@@ -2541,8 +2544,11 @@ class ArsenalClient:
             "has_more": next_offset is not None,
             "next_actions_offset": next_offset,
             "note": (
-                "actions holds this page of the Hunt's actions, oldest first; the rest of the record "
-                "is whole. "
+                "actions holds this page of the Hunt's actions, oldest first"
+                + (
+                    "; credential_uses/discovered_secret_uses are capped on paged reads (*_truncated). "
+                    if uses_truncated else "; the rest of the record is whole. "
+                )
                 + (f"Read the next page with shakerscan_hunt_get view=full actions_offset={next_offset}."
                    if next_offset is not None else "This is the last page of actions.")
             ),
