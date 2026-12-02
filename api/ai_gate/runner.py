@@ -369,6 +369,7 @@ class ConversationRunner:
                             probe=legacy_probe,
                             response_text=exchange.response_excerpt,
                             transcript=turn_transcript,
+                            metadata_json=metadata_json,
                         )
                     )
                 except Exception as exc:  # noqa: BLE001 - one reply must not end the pack
