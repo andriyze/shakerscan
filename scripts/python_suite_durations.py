@@ -4,7 +4,8 @@
 ``scripts/python_suite_durations.json`` records how long every test file took in CI (the sum of
 its JUnit case times): the ``python`` table from the complete suite's report, the ``postgres``
 table from the database-backed suite's report. ``balance`` assigns files to N shards with the
-longest-first greedy rule, so the shards finish at about the same time. A file with no recorded
+longest-first greedy rule, so the shards finish at about the same time; ``balance_groups`` does
+so while keeping every shard inside one import-layout group, so it collects one group only. A file with no recorded
 duration (a new test) counts as the mean recorded duration of its table.
 
 The assignment depends only on the file list, the committed table and N, so every shard computes
@@ -58,6 +59,47 @@ def balance(files: list[str], count: int, durations: dict[str, float]) -> list[l
         shards[index].append(name)
         totals[index] += weight[name]
     return [sorted(shard) for shard in shards]
+
+
+def balance_groups(
+    groups: list[list[str]], count: int, durations: dict[str, float],
+) -> list[list[str]]:
+    """Split several groups into ``count`` shards where every shard holds files of one group only.
+
+    A shard collects the whole import-layout group of every file it runs, so a shard that runs
+    files of one group collects once instead of once per group. Each group gets at least one
+    shard (while there are shards to give); among the ways to divide the shards between the
+    groups, the one whose slowest shard is fastest wins (the earliest such split on a tie). The
+    shards are returned group by group, in the order of ``groups``.
+    """
+    groups = [sorted(set(group)) for group in groups if group]
+    if not groups:
+        return [[] for _ in range(count)]
+    if count < len(groups):
+        # Too few shards to give every group its own: fall back to mixing groups.
+        return balance([name for group in groups for name in group], count, durations)
+    known = [durations[name] for group in groups for name in group if name in durations]
+    default = sum(known) / len(known) if known else 1.0
+
+    def weight(name: str) -> float:
+        return durations.get(name, default)
+
+    def splits(remaining: int, parts: int):
+        if parts == 1:
+            yield (remaining,)
+            return
+        for first in range(1, remaining - parts + 2):
+            for rest in splits(remaining - first, parts - 1):
+                yield (first, *rest)
+
+    best: tuple[float, list[list[str]]] | None = None
+    for split in splits(count, len(groups)):
+        shards = [shard for group, share in zip(groups, split)
+                  for shard in balance(group, share, {name: weight(name) for name in group})]
+        slowest = max(sum(weight(name) for name in shard) for shard in shards)
+        if best is None or slowest < best[0]:
+            best = (slowest, shards)
+    return best[1]
 
 
 def file_durations(report: Path, repo_root: Path = ROOT) -> dict[str, float]:

@@ -5,7 +5,7 @@ name: Python suite
 # no full-suite report for its exact SHA.
 #
 # The complete suite runs as six shards in parallel, each running its tests in two pytest-xdist
-# workers, so the required check takes a few minutes instead of the ~35 one serial runner
+# workers and each holding files of one import-layout group only, so it collects one group, so the required check takes a few minutes instead of the ~35 one serial runner
 # needs. Each shard runs a fixed, disjoint slice of both import-layout groups, balanced by the
 # committed per-file durations (scripts/python_suite_durations.py), each group still in its own
 # fresh interpreters, and records the exact files it ran. The
@@ -14,7 +14,7 @@ name: Python suite
 # (scripts/run_complete_python_suite.py --merge-shards); it then publishes the same single
 # v2-full-python.xml report the release candidate reuses.
 #
-# The shards have no database, so database-backed tests skip there. The four `postgres` shards run
+# The shards have no database, so database-backed tests skip there. The five `postgres` shards run
 # every one of them against real PostgreSQL and Redis and fail on any skip for a missing database
 # (scripts/run_postgres_suite.py --shard). `python-suite` requires them, proves that their
 # manifests cover every database-backed file exactly once (--merge-shards), and cross-checks the
@@ -195,13 +195,13 @@ jobs:
           python -m pytest -q -p no:cacheprovider tests/test_undefined_names_gate.py
 
   # Every database-backed test (scripts/run_postgres_suite.py discovers them) against a real
-  # PostgreSQL and Redis, split into four shards balanced by recorded durations, each with its own
+  # PostgreSQL and Redis, split into five shards balanced by recorded durations, each with its own
   # databases. The shards above have no database, so these tests skip there; each postgres shard
   # fails when any of its tests skips for a missing database, and the python-suite job then proves
   # that the postgres shards ran every database-backed file exactly once and that every test the
   # Python shards skipped for a missing database passed here.
   postgres:
-    name: python-suite postgres ${{ matrix.shard }}/4
+    name: python-suite postgres ${{ matrix.shard }}/5
     needs: changes
     if: needs.changes.outputs.scope == 'code'
     runs-on: ubuntu-latest
@@ -209,8 +209,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep in step with `--shard .../4` below and `--merge-shards 4` in the python-suite job.
-        shard: [1, 2, 3, 4]
+        # Keep in step with `--shard .../5` below and `--merge-shards 5` in the python-suite job.
+        shard: [1, 2, 3, 4, 5]
     env:
       # True only when the read-only Docker Hub secrets exist; forks and Dependabot pull anonymously.
       HAS_DH_READ: ${{ secrets.DOCKERHUB_READ_USERNAME != '' && secrets.DOCKERHUB_READ_TOKEN != '' }}
@@ -251,7 +251,7 @@ jobs:
         if: steps.changes.outputs.python_mode == 'full'
         run: |
           # The production defaults of docker-compose.release.yml, pulled by digest from the mirror
-          # with retries and a Docker Hub fallback (scripts/ci_pull_pinned_image.sh): four shards
+          # with retries and a Docker Hub fallback (scripts/ci_pull_pinned_image.sh): five shards
           # pull them at once, and the mirror can answer one of them with a transient error.
           postgres_image="$(scripts/ci_pull_pinned_image.sh mirror.gcr.io/library/postgres:18.6-alpine3.23@sha256:885cf05d376c7cf27afef02073e6bdac3841252537f16e244fd1c1e6a7c99fb1)"
           redis_image="$(scripts/ci_pull_pinned_image.sh mirror.gcr.io/library/redis:8.10.3-alpine3.23@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3)"
@@ -282,15 +282,15 @@ jobs:
         run: |
           python scripts/run_postgres_suite.py --artifacts-dir artifacts \
             --postgres-url "$PG_URL" --redis-url redis://127.0.0.1:6379 \
-            --postgres-container "$PG_CONTAINER" --shard "${{ matrix.shard }}/4"
+            --postgres-container "$PG_CONTAINER" --shard "${{ matrix.shard }}/5"
       - name: Upload this shard's database-backed JUnit report and manifest
         if: always() && steps.changes.outputs.python_mode == 'full'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: python-suite-postgres-shard-${{ matrix.shard }}-of-4-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          name: python-suite-postgres-shard-${{ matrix.shard }}-of-5-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           path: |
-            artifacts/postgres-shard-${{ matrix.shard }}-of-4-python.xml
-            artifacts/postgres-shard-${{ matrix.shard }}-of-4-manifest.json
+            artifacts/postgres-shard-${{ matrix.shard }}-of-5-python.xml
+            artifacts/postgres-shard-${{ matrix.shard }}-of-5-manifest.json
           if-no-files-found: error
           retention-days: 14
 
@@ -433,7 +433,7 @@ jobs:
           merge-multiple: true
       - name: Prove the PostgreSQL shards ran every database-backed test once
         if: always() && steps.changes.outputs.python_mode == 'full' && needs.changes.outputs.scope == 'code'
-        run: python scripts/run_postgres_suite.py --artifacts-dir artifacts --merge-shards 4
+        run: python scripts/run_postgres_suite.py --artifacts-dir artifacts --merge-shards 5
       - name: Prove every test the shards skipped for a missing database passed with one
         if: always() && steps.changes.outputs.python_mode == 'full' && needs.changes.outputs.scope == 'code'
         run: python scripts/run_postgres_suite.py --cross-check artifacts/v2-full-python.xml artifacts/postgres-python.xml

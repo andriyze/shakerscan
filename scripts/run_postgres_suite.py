@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.python_suite_durations import balance, load as load_durations  # noqa: E402
+from scripts.python_suite_durations import balance_groups, load as load_durations  # noqa: E402
 from scripts.run_complete_python_suite import (  # noqa: E402
     SHARD_SELECT_ENV,
     CompleteSuiteError,
@@ -290,11 +290,16 @@ def shard_files(
     repo_root: Path, found: dict[Path, frozenset[str]], index: int, count: int,
     durations: dict[str, float] | None = None,
 ) -> dict[Path, frozenset[str]]:
-    """Shard K of N's slice of the discovered files, balanced by recorded durations."""
+    """Shard K of N's slice of the discovered files, balanced by recorded durations.
+
+    Every shard runs files of one import-layout group only, so it collects one group, not both.
+    """
     if durations is None:
         durations = load_durations("postgres")
     names = {path: path.relative_to(repo_root).as_posix() for path in found}
-    chosen = set(balance(list(names.values()), count, durations)[index - 1])
+    layouts = [[names[path] for path in found if path in set(group)]
+               for group in ({p.resolve() for p in g} for g in partition_test_files(repo_root))]
+    chosen = set(balance_groups(layouts, count, durations)[index - 1])
     return {path: services for path, services in found.items() if names[path] in chosen}
 
 

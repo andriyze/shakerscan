@@ -19,7 +19,7 @@ from scripts.run_complete_python_suite import (
     partition_test_files,
     shard_paths,
 )
-from scripts.python_suite_durations import balance, load as load_durations
+from scripts.python_suite_durations import balance, balance_groups, load as load_durations
 
 
 def test_partition_is_exhaustive_disjoint_and_keeps_import_worlds_separate():
@@ -144,18 +144,25 @@ def test_shards_split_each_group_into_disjoint_exhaustive_slices(count):
 
 
 def test_shards_are_balanced_by_the_recorded_durations():
-    """Each of the three CI shards gets about a third of the recorded suite time, and a file with
-    no recorded time (a new test) still lands in exactly one shard."""
+    """Each of the six CI shards runs one import-layout group (so it collects one group, not
+    both) and gets about a sixth of the recorded suite time; a file with no recorded time (a new
+    test) still lands in exactly one shard."""
     root = Path(__file__).resolve().parents[1]
     durations = load_durations("python")
     assert durations, "scripts/python_suite_durations.json has no python table"
     package, compatibility = partition_test_files(root)
     totals = []
-    for index in range(1, 4):
-        chosen = shard_paths(root, (package, compatibility), index, 3, durations)
+    for index in range(1, 7):
+        chosen = shard_paths(root, (package, compatibility), index, 6, durations)
+        assert bool(chosen[0]) != bool(chosen[1]), index  # exactly one group per shard
         totals.append(sum(durations.get(p.relative_to(root).as_posix(), 0.0)
                           for group in chosen for p in group))
     assert max(totals) - min(totals) <= max(durations.values()), totals
+    grouped = balance_groups([["tests/test_a.py", "tests/test_b.py"], ["tests/test_c.py"]], 3,
+                             {"tests/test_a.py": 4.0, "tests/test_b.py": 4.0, "tests/test_c.py": 1.0})
+    assert grouped == [["tests/test_a.py"], ["tests/test_b.py"], ["tests/test_c.py"]]
+    # Fewer shards than groups: groups mix rather than any file being dropped.
+    assert sorted(sum(balance_groups([["a"], ["b"], ["c"]], 2, {}), [])) == ["a", "b", "c"]
     files = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_new.py"]
     shards = balance(files, 2, {"tests/test_a.py": 10.0, "tests/test_b.py": 6.0,
                                 "tests/test_c.py": 5.0})

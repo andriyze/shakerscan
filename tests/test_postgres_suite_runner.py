@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 import yaml
 
+from scripts.run_complete_python_suite import partition_test_files
 from scripts.run_postgres_suite import (
     ALLOWED_NOT_PASSED,
     CONTAINER_ENV,
@@ -224,11 +225,14 @@ def _module(root: Path, path: Path) -> str:
 
 def test_postgres_shards_split_the_discovered_files_into_disjoint_exhaustive_slices():
     found = discover(ROOT)
-    for count in (1, 4):
+    package, compatibility = (set(group) for group in partition_test_files(ROOT))
+    for count in (1, 4, 5):
         slices = [set(shard_files(ROOT, found, index, count)) for index in range(1, count + 1)]
         assert set().union(*slices) == set(found)
         assert sum(len(part) for part in slices) == len(found)
         assert all(slices)
+        if count > 1:  # each shard collects one import-layout group only
+            assert all(part <= package or part <= compatibility for part in slices), count
 
 
 def test_merged_postgres_shards_must_cover_every_discovered_file_exactly_once(tmp_path):

@@ -30,9 +30,9 @@ import sys
 import xml.etree.ElementTree as ET
 
 try:
-    from scripts.python_suite_durations import balance, load as load_durations
+    from scripts.python_suite_durations import balance_groups, load as load_durations
 except ImportError:  # run as a script: its own directory is on sys.path
-    from python_suite_durations import balance, load as load_durations
+    from python_suite_durations import balance_groups, load as load_durations
 
 
 class CompleteSuiteError(RuntimeError):
@@ -160,14 +160,16 @@ def shard_paths(
 ) -> tuple[tuple[Path, ...], ...]:
     """Shard K of N's slice of each group, balanced by recorded file durations.
 
-    The files of every group are assigned together (scripts/python_suite_durations.py), so the
-    shards' total durations, not their file counts, come out even. The assignment depends only
-    on the file list, the committed durations and N: every shard computes the same partition.
+    Every shard runs files of one import-layout group only, so it collects one group instead of
+    both (scripts/python_suite_durations.py balance_groups), and the shards' total durations,
+    not their file counts, come out even. The assignment depends only on the file lists, the
+    committed durations and N: every shard computes the same partition.
     """
     if durations is None:
         durations = load_durations("python")
     names = {path: path.relative_to(repo_root).as_posix() for group in groups for path in group}
-    chosen = set(balance(list(names.values()), count, durations)[index - 1])
+    chosen = set(balance_groups(
+        [[names[path] for path in group] for group in groups], count, durations)[index - 1])
     return tuple(
         tuple(path for path in sorted(group) if names[path] in chosen) for group in groups
     )
