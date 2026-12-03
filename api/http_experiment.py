@@ -350,13 +350,13 @@ def normalize_experiment(target_url: str, raw: Any) -> dict[str, Any]:
     }
 
 
-def _masked_body(value: str, *, window: bool = False) -> str:
+def _masked_body(value: str, *, window: bool = False, edges: bool = True) -> str:
     """The masked-archive body masking over the whole bounded body (N56: SQL dump rows, markup
     pairs, table cells, assignments, provider formats). Inside a Hunt worker withheld values
     become ``[withheld:n]`` references, and every echo of a value the request sent is withheld.
     ``window``: the body may start anywhere in a resource (a ranged response), or opens like
     JSON but is not, so the text passes run over it whatever its first character."""
-    text = mask_body_text(value, window=window)
+    text = mask_body_text(value, window=window, edges=edges)
     # A bare bearer credential in prose, which no assignment names. A reference is kept.
     return re.sub(r"(?i)(bearer\s+)(?!\[withheld:)[a-z0-9._~+/=-]+", r"\1<redacted>", text)
 
@@ -584,10 +584,14 @@ def response_summary(
         # by its context (a password field, an ``id="api_key"`` element, a password column) loses
         # that context when tags are stripped, so it must already be withheld. No derived view
         # shows what the body sample withholds.
+        # Every outline string is cut from the page as masked whole (edges included), so a
+        # known value's fragment at a string's start or end is no cut value: a field named
+        # ``password`` was withheld as the head of a found ``password...`` secret, and the saved
+        # login's sign-in request posted the marker as the field name (401).
         outline = html_outline(
             masked_text, _response_url(response),
-            mask_text=_masked_body, bound_text=bounded_masked_text,
-            mask_url=lambda value, limit: bounded_public_url(mask_known_values(value), limit),
+            mask_text=lambda value: _masked_body(value, edges=False), bound_text=bounded_masked_text,
+            mask_url=lambda value, limit: bounded_public_url(mask_known_values(value, edges=False), limit),
             mask_field_value=_masked_field_value,
         )
         if outline:

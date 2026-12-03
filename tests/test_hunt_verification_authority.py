@@ -802,18 +802,19 @@ def test_the_verifier_refuses_a_network_candidate_without_its_service_before_any
 
 # --- The real proof on a loopback service: where a verified network finding lands --------------
 
-async def _serving_exposed_env(scenario):
-    """A real HTTP service on 127.0.0.1 that serves ``/.env``; returns (result, requested paths)."""
+async def _serving_exposed_env(scenario, *, path="/.env", body=EXPOSED_ENV, content_type="text/plain"):
+    """A real HTTP service on 127.0.0.1 that serves ``path`` (``/.env`` unless given); returns
+    (result, requested paths)."""
     from aiohttp import web
 
     requested = []
 
     async def exposed(request):
         requested.append(request.path)
-        return web.Response(body=EXPOSED_ENV, content_type="text/plain")
+        return web.Response(body=body, content_type=content_type)
 
     app = web.Application()
-    app.router.add_get("/.env", exposed)
+    app.router.add_get(path, exposed)
     runner = web.AppRunner(app, shutdown_timeout=1)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -825,14 +826,15 @@ async def _serving_exposed_env(scenario):
         await runner.cleanup()
 
 
-def _verify_candidate_live(monkeypatch, locus_for, *, host="127.0.0.1"):
+def _verify_candidate_live(monkeypatch, locus_for, *, host="127.0.0.1", database_class=None, **served):
     """candidate.verify through the real Hunt lifecycle, verifier, dispatch, workflow runtime,
-    family proof and promotion, against the loopback service. Doubles: see
-    _network_verification_doubles; the reservations come from the web_hunt fixture."""
+    family proof and promotion, against the loopback service (``served``: what it serves, see
+    _serving_exposed_env). Doubles: see _network_verification_doubles; the reservations come from
+    the web_hunt fixture."""
     outcome = {}
 
     async def scenario(base):
-        database = NetworkHuntDatabase(locus_for(base), host=host)
+        database = (database_class or NetworkHuntDatabase)(locus_for(base), host=host)
 
         def run_in_thread():
             outcome["result"] = _verify_on_network_target(
@@ -843,7 +845,7 @@ def _verify_candidate_live(monkeypatch, locus_for, *, host="127.0.0.1"):
         await asyncio.get_running_loop().run_in_executor(None, run_in_thread)
         return base
 
-    base, requested = asyncio.run(_serving_exposed_env(scenario))
+    base, requested = asyncio.run(_serving_exposed_env(scenario, **served))
     return base, requested, outcome["result"]
 
 
@@ -868,6 +870,75 @@ def test_a_verified_network_candidate_is_recorded_on_the_service_it_was_found_on
     final_query, final_args = database.candidate_updates[-1]
     assert "latest_verification_id" in final_query and final_args[1] == "verified"
     assert delta["verifications"] == 1
+
+
+# A binary document (an exposed ``.docx``: a ZIP container) decodes to text with NUL in it, and
+# PostgreSQL text and jsonb refuse NUL (asyncpg UntranslatableCharacterError). Verifying such a
+# candidate failed as ``adapter_fault:UntranslatableCharacterError`` after both proof runs had been
+# sent, so the exposure could never be verified.
+DOCX_PATH = "/backup/staff-passwords.docx"
+DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+# Unit fixture: a synthetic ZIP local-file header and document part, NUL bytes included.
+DOCX_BODY = (
+    b"PK\x03\x04\x14\x00\x06\x00\x08\x00\x00\x00!\x00\x00\x00\x00\x00word/document.xml"
+    + b"\x00" * 12 + b"<w:t>VPN password: Fixture-Docx-Pw-7Q</w:t>" + b"\x00\x00\xff\xfe\x00PK\x05\x06" + b"\x00" * 18
+)
+
+
+def _holds_nul(value):
+    if isinstance(value, str):
+        return "\x00" in value or "\\u0000" in value
+    if isinstance(value, dict):
+        return any(_holds_nul(key) or _holds_nul(item) for key, item in value.items())
+    if isinstance(value, (list, tuple, set)):
+        return any(_holds_nul(item) for item in value)
+    if hasattr(value, "model_dump"):
+        return _holds_nul(value.model_dump())
+    return False
+
+
+class NulRefusingNetworkHuntDatabase(NetworkHuntDatabase):
+    """Refuses a NUL in any written value, as PostgreSQL text and jsonb do (labelled double)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.nul_writes = []
+
+    def _refuse_nul(self, query, args):
+        if _holds_nul(list(args)):
+            self.nul_writes.append(query.split("(", 1)[0].strip()[:80])
+            raise ValueError("UntranslatableCharacterError: unsupported Unicode escape sequence")
+
+    async def execute(self, query, *args):
+        self._refuse_nul(query, args)
+        return await super().execute(query, *args)
+
+    async def fetchval(self, query, *args):
+        self._refuse_nul(query, args)
+        return await super().fetchval(query, *args)
+
+    async def fetchrow(self, query, *args):
+        self._refuse_nul(query, args)
+        return await super().fetchrow(query, *args)
+
+
+def test_a_binary_document_exposure_is_verified_without_a_nul_reaching_storage(web_hunt, monkeypatch):
+    _base, requested, (database, raised, _delta, _bases, recorded) = _verify_candidate_live(
+        monkeypatch, lambda base: {"path": DOCX_PATH, "method": "GET", "origin": base},
+        database_class=NulRefusingNetworkHuntDatabase, path=DOCX_PATH, body=DOCX_BODY,
+        content_type=DOCX_TYPE,
+    )
+    assert raised is None
+    assert requested == [DOCX_PATH, DOCX_PATH]  # both proof runs read the document
+    (action,) = database.actions.values()
+    public = public_hunt_action(action)["result"]
+    assert not str(public.get("error") or "").startswith("adapter_fault"), public.get("error")
+    assert action["status"] == "completed"
+    assert database.nul_writes == []
+    # The receipt and evidence writers (doubles that keep their request) were handed no NUL.
+    assert recorded["receipts"] and recorded["evidence"]
+    assert not _holds_nul(recorded["receipts"]) and not _holds_nul(recorded["evidence"])
+    assert not _holds_nul(database.actions)
 
 
 def _suspected_finding(url):

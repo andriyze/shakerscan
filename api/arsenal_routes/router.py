@@ -51,6 +51,7 @@ try:
         validate_command_parameters as _validate_command_parameters,
     )
     from redaction import redact_sensitive
+    from runtime.json_fields import strip_null_bytes
     from scan.deployment_gate_rows import summarize_for_agent
 except ModuleNotFoundError:  # package import in host-side tests
     from .. import (
@@ -70,6 +71,7 @@ except ModuleNotFoundError:  # package import in host-side tests
         validate_command_parameters as _validate_command_parameters,
     )
     from ..redaction import redact_sensitive
+    from ..runtime.json_fields import strip_null_bytes
     from ..scan.deployment_gate_rows import summarize_for_agent
 
 
@@ -7712,17 +7714,22 @@ async def _arsenal_dispatch_workflow(
         _active_workflow_cancellations.pop(workflow_id, None)
 
     finished_at = datetime.now(timezone.utc)
-    safe_result = _redact_agent_payload(executed)
-    safe_replay = _redact_agent_payload(replayed)
+    # Every row below is text or jsonb, which PostgreSQL refuses with a NUL in it
+    # (UntranslatableCharacterError): a binary resource the proof read (an exposed ``.docx``, a
+    # ``.zip`` backup) carries NUL in its decoded body sample, and one such byte failed the
+    # whole verification after both runs had been sent. NUL carries nothing a reader can use.
+    safe_result = strip_null_bytes(_redact_agent_payload(executed))
+    safe_replay = strip_null_bytes(_redact_agent_payload(replayed))
+    materialization = strip_null_bytes(materialization)
     # Derive the proof from the RAW results so the server-computed sensitive-value categories
     # (and full status/principal/comparison signals) survive redaction. The proof object itself
     # carries only predicate labels + booleans, never raw response values.
-    trusted_proof = _trusted_workflow_family_proof(
+    trusted_proof = strip_null_bytes(_trusted_workflow_family_proof(
         executed,
         replayed,
         invariant_contract=invariant_contract,
         normalized=normalized,
-    )
+    ))
     failed_count = sum(1 for item in safe_result.get("observations", []) if item.get("error"))
     result_status = "partial" if failed_count or safe_result.get("cancelled") else "completed"
     async with _pool().acquire() as conn:

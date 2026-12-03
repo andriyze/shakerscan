@@ -26,9 +26,10 @@ Over every body, masked views withhold:
   context (``securityDefinitions``, ``securitySchemes``, ``parameters``, ``headers`` and any
   ``x-`` extension), descriptive fields included;
 * secret-named HTML form fields and meta tags in any text;
-* every provider-format secret (``sk_live_``, ``AKIA``, ``ghp_``, a PEM private key block, a
-  credentialed database URI ...), whatever its key and without the placeholder screen that
-  proof applies: hiding a sample key costs nothing, showing a real one cannot be undone.
+* every provider-format secret (``sk_live_`` and ``sk_test_``, ``AKIA``, ``ghp_``, a PEM private
+  key block, a credentialed database URI ...), whatever its key and without the placeholder
+  screen that proof applies: hiding a sample key costs nothing, showing a real one cannot be
+  undone.
 
 Every pass is a single linear scan, so a hostile body cannot stall an export. The raw view
 is untouched; it is a separate, deployment-gated choice.
@@ -69,9 +70,9 @@ except ModuleNotFoundError:  # package import layout
     )
 
 try:
-    from redaction import MASK, is_sensitive_key
+    from redaction import MASK, PROVIDER_KEY_RE, is_sensitive_key
 except ModuleNotFoundError:  # package import layout
-    from scanner.redaction import MASK, is_sensitive_key
+    from scanner.redaction import MASK, PROVIDER_KEY_RE, is_sensitive_key
 
 from .string_escapes import (
     unescape_copy_text, unescape_dotenv, unescape_js, unescape_php, unescape_yaml_double,
@@ -147,6 +148,9 @@ class WithheldValues:
         # Values withheld without a reference (a saved login's secret): masked wherever the
         # target echoes them, never numbered, so no ``withheld://`` reference can send them on.
         self.unreferenced: list[str] = []
+        # Values a body withholds under its own key names, read before the found values are masked
+        # (``shadowed_values``): matched anywhere in that body, like values this action sends.
+        self.shadowed: list[str] = []
         self._known_scrubbers: list[KnownValueScrubber] | None = None
         self._unreferenced_scrubber: KnownValueScrubber | None = None
         # SQL dump column knowledge, by resource path: carried between windows of one dump, so a
@@ -204,9 +208,23 @@ class WithheldValues:
         if self._known_scrubbers is None:
             self._known_scrubbers = [
                 KnownValueScrubber(values, whole_tokens=found)
-                for values, found in ((self.known, False), (self.found, True)) if values
+                for values, found in ((self.known, False), (self.found, True), (self.shadowed, False))
+                if values
             ]
         return self._known_scrubbers
+
+    def found_secret_names(self) -> bool:
+        """Whether a found value reads like a secret's *name* (``api_key``, ``secretpassword``):
+        masked wherever it stands, it can hide a key name the key-name rules need to read."""
+        return any(names_a_secret(value) for value in self.found)
+
+    def bind_shadowed(self, values: Any) -> None:
+        for value in values or ():
+            text = str(value)
+            if (len(text) >= _MIN_KNOWN_VALUE_CHARS and text not in self.shadowed
+                    and text not in self.unreferenced and _encodable(text)):
+                self.shadowed.append(text)
+        self._known_scrubbers = None
 
     def __repr__(self) -> str:
         return f"WithheldValues(action_id={self.action_id!r}, count={len(self.values)}, values_visible=False)"
@@ -413,15 +431,19 @@ class KnownValueScrubber:
     def __repr__(self) -> str:
         return f"KnownValueScrubber(count={len(self.values)}, values_visible=False)"
 
-    def scrub(self, text: str, replace: Any) -> str:
-        """``replace(value)`` gives the replacement text for an echo of ``value``."""
+    def scrub(self, text: str, replace: Any, *, edges: bool = True) -> str:
+        """``replace(value)`` gives the replacement text for an echo of ``value``. ``edges``: a
+        fragment at the text's start or end counts (a window or a cut body); not for a string
+        derived from a text already scrubbed whole (a page outline's field name or caption),
+        where every short string is "at an edge" and a field named ``password`` matched the
+        head of a found ``password...`` secret."""
         if not text or not self.values:
             return text
         if self._forms:
             text = self._scrub_forms(text, replace)
         if self._cores:
             text = self._scrub_cores(text, replace)
-        return self._scrub_edges(text, replace)
+        return self._scrub_edges(text, replace) if edges else text
 
     def _scrub_forms(self, text: str, replace: Any) -> str:
         lowered = text.lower()
@@ -497,21 +519,22 @@ def scrub_known_values(text: str, values: list[str], replacement: str) -> str:
     return KnownValueScrubber(values).scrub(text, lambda _value: replacement)
 
 
-def _mask_known_values(text: str) -> str:
+def _mask_known_values(text: str, *, edges: bool = True) -> str:
     collector = _COLLECTOR.get()
     if collector is None:
         return text
     if collector._unreferenced_scrubber is not None:
         # First: an echo of such a value never becomes a numbered (referenceable) marker.
-        text = collector._unreferenced_scrubber.scrub(text, lambda _value: MASK)
+        text = collector._unreferenced_scrubber.scrub(text, lambda _value: MASK, edges=edges)
     for scrubber in collector.known_scrubbers():
-        text = scrubber.scrub(text, collector.marker)
+        text = scrubber.scrub(text, collector.marker, edges=edges)
     return text
 
 
-def mask_known_values(text: str) -> str:
-    """Every echo of a value the active collector knows (sent or found), as a reference."""
-    return _mask_known_values(text)
+def mask_known_values(text: str, *, edges: bool = True) -> str:
+    """Every echo of a value the active collector knows (sent or found), as a reference.
+    ``edges=False``: ``text`` is derived from a text already masked whole (``KnownValueScrubber``)."""
+    return _mask_known_values(text, edges=edges)
 
 
 _COLLECTOR: ContextVar[WithheldValues | None] = ContextVar("withheld_values", default=None)
@@ -562,6 +585,7 @@ _STRUCTURAL_KEYS = frozenset({
     "in", "type", "format", "required", "description", "summary", "title", "style", "explode",
     "deprecated", "allowemptyvalue", "allowreserved", "$ref", "pattern", "nullable",
     "readonly", "writeonly", "minlength", "maxlength", "minimum", "maximum", "disabled",
+    "display_name", "displayname",
 })
 _KEY_MAX_CHARS = 200
 # OpenAPI containers whose every value describes a credential or a request input: a
@@ -574,6 +598,24 @@ _CREDENTIAL_CONTEXT_KEYS = frozenset({
 _CONTEXT_NAME_KEYS = frozenset({
     "name", "in", "type", "format", "$ref", "style", "scheme", "bearerformat",
 })
+# The fields of an entry *under* a secret-named key that describe the secret rather than hold it:
+# an OpenAPI security scheme's ``type``/``in``/``name`` (``securityDefinitions.ApiKeyAuth``), a
+# schema's ``type``, a form component's ``display_name``. Withheld as secrets, their words
+# (``apiKey``, ``header``, ``string``, ``api_key``) were sealed for the rest of the Hunt and then
+# withheld wherever they stood, a JSON key included, which hid the key name the key-name rule
+# reads and showed the value under it in clear. A word value only: anything with a digit, or
+# credential-shaped, is withheld as before.
+_DESCRIBING_FIELD_KEYS = _CONTEXT_NAME_KEYS | {"display_name", "displayname"}
+_DESCRIBING_VALUE_RE = re.compile(r"[A-Za-z][A-Za-z_.\- ]{0,79}")
+
+
+def _describing_value(key: Any, value: Any) -> bool:
+    """Whether ``value`` under ``key`` describes a secret (its name or type), not holds it."""
+    return (
+        key is not None and str(key).strip().lower() in _DESCRIBING_FIELD_KEYS
+        and isinstance(value, str) and bool(_DESCRIBING_VALUE_RE.fullmatch(value))
+        and not _is_credential_shaped(value)
+    )
 
 
 def is_withheld_key(key: Any) -> bool:
@@ -589,6 +631,17 @@ def is_withheld_key(key: Any) -> bool:
     ):
         return False
     return is_redactable_key_name(text) or is_sensitive_key(text)
+
+
+# A secret *name* written as a value: words with no digit (``api_key``, ``X-API-Key``, ``API
+# Key``, ``client_secret``). A password such as ``Hunter2pass`` has a digit or is no secret name.
+_SECRET_NAME_VALUE_RE = re.compile(r"[A-Za-z_][A-Za-z_.\- ]{0,79}")
+
+
+def names_a_secret(value: Any) -> bool:
+    """Whether ``value`` reads as the name of a secret (a key, a header, a field), not as one."""
+    text = str(value or "")
+    return bool(_SECRET_NAME_VALUE_RE.fullmatch(text)) and is_withheld_key(text)
 
 
 _CSRF_NAMES = frozenset({
@@ -904,7 +957,8 @@ def mask_json_text(text: str, *, _depth: int = 0) -> str:
                 continue
             if _names_row_secret(_string_value(text[start:end])):
                 named_next.add(frame)
-        if withheld_in(frame, key) or frame_withheld(frame):
+        if withheld_in(frame, key) or (frame_withheld(frame) and not (
+                text[start] == '"' and _describing_value(key, _string_value(text[start:end])))):
             if text[start] == '"' and is_location_value(key, _string_value(text[start:end])):
                 continue
             replacement = _withhold_json(_string_value(text[start:end]))
@@ -1126,7 +1180,7 @@ def mask_yaml_text(text: str) -> str:
         if scope is not None:
             # A list item's content indent includes its dash, so ``key:\n- value`` is deeper.
             if indent > scope:
-                masked[index] = value is not None
+                masked[index] = value is not None and not _describing_value(key, _scalar(value)[2])
                 continue
             scope = None
         if key is not None and is_withheld_key(key):
@@ -1383,7 +1437,10 @@ def mask_embedded_objects(text: str) -> str:
 # an object or array is left to the embedded-object pass.
 _TEXT_ASSIGNMENT_RE = re.compile(
     # ``<`` too: in ``<add key="ApiKey" ...>`` the tag name is not the first word of a label.
-    r"(?<![A-Za-z0-9_.\-<])((?:[A-Za-z][A-Za-z0-9_\-]{0,40}[ \t]){0,2}[A-Za-z_][A-Za-z0-9_.\-]{0,80})"
+    # ``=`` too: in ``<input type=password name=...>`` the first word is the value of the pair
+    # before (``type=password``), and ``password name`` read as a secret label withheld the
+    # field's name.
+    r"(?<![A-Za-z0-9_.\-<=])((?:[A-Za-z][A-Za-z0-9_\-]{0,40}[ \t]){0,2}[A-Za-z_][A-Za-z0-9_.\-]{0,80})"
     # ``=>``: PHP arrays and ``php -i`` output (``DB_PASSWORD => ...``).
     r"([\"']?[ \t]*(?:=>|[:=])[ \t]*[\"']?)"
     # The value is only looked at, not consumed, so a value that itself starts a label
@@ -2370,7 +2427,8 @@ def mask_encoded_assignments(text: str) -> str:
 
 _QUOTED_VALUE = r"""(["'`])((?:\\.|(?!\{q})[^\\\r\n]){{0,4096}})\{q}"""
 _QUOTED_ASSIGNMENT_RE = re.compile(
-    r"(?<![A-Za-z0-9_.\-<])([\"']?)((?:[A-Za-z][A-Za-z0-9_\-]{0,40}[ \t]){0,2}[A-Za-z_][A-Za-z0-9_.\-]{0,80})\1"
+    # Not after ``=``: an unquoted attribute value (``type=password name="..."``) is no label word.
+    r"(?<![A-Za-z0-9_.\-<=])([\"']?)((?:[A-Za-z][A-Za-z0-9_\-]{0,40}[ \t]){0,2}[A-Za-z_][A-Za-z0-9_.\-]{0,80})\1"
     # A PHP array entry may put its value on the next line (``'password' =>\n    '...'``).
     r"[ \t]*(?:=>[ \t]*(?:\r?\n[ \t]{0,64})?|:=|[:=])[ \t]*" + _QUOTED_VALUE.format(q=3)
 )
@@ -3394,7 +3452,11 @@ def mask_provider_secrets(text: str) -> str:
             return whole[:start] + _withhold(match.group(1)) + whole[end:]
 
         text = pattern.sub(replace, text)
-    return text
+    # The shared redactor's provider formats in every mode (``sk_test_``, ``rk_live_``, ``glpat-``,
+    # ``sk-ant-``, ``AIza``...): the patterns above name what proves an exposure (a live key), but
+    # a masked view withholds any provider key. A Stripe test-mode key under a key name the
+    # key-name rules no longer read was shown in clear.
+    return PROVIDER_KEY_RE.sub(lambda match: _withhold(match.group(0)), text)
 
 
 # An INI/TOML section header (``[client]`` in my.cnf, ``[database]`` in php.ini) starts with ``[``
@@ -3510,20 +3572,41 @@ def _mask_text_passes(text: str) -> str:
     return mask_url_userinfo(text)
 
 
-def mask_body_text(text: str, *, _depth: int = 0, window: bool = False) -> str:
+def mask_body_text(text: str, *, _depth: int = 0, window: bool = False, edges: bool = True) -> str:
     """Every masking pass that applies to one body's text. ``window``: the text is a window cut
-    from a resource at an arbitrary offset (``_mask_json_led``)."""
+    from a resource at an arbitrary offset (``_mask_json_led``). ``edges=False``: the text is
+    derived from a body already masked whole (a page outline's field name, caption or text), so
+    a known value's fragment at its start or end is not a cut value (``KnownValueScrubber``)."""
     if len(text) > MAX_MASKED_BODY_CHARS:
         return withheld_body_notice(len(text))
-    text = _mask_known_values(text)
-    if _is_json_text(text):
-        text = _mask_json_led(text, _depth, window=window)
-    else:
-        text = _mask_text_passes(text)
+    collector = _COLLECTOR.get()
+    if collector is not None and collector.found_secret_names():
+        # A found value may also be a key name (a weak password ``secretpassword``, or a word
+        # sealed from a descriptor): it stays withheld wherever it stands, the key name included,
+        # so the key-name rules below would no longer see that key. Read the body's own key-named
+        # values first, as written, and withhold them wherever they stand too.
+        collector.bind_shadowed(shadowed_values(text, window=window))
+    text = _mask_known_values(text, edges=edges)
+    text = _mask_format_passes(text, _depth, window=window)
     # Over the whole text as written, JSON-led or not: a URL in a string the nested passes did not
     # decode (a string in a string in a string), never spanning a string's end.
     text = mask_url_userinfo_loose(mask_url_userinfo(text, form="escaped"))
     return mask_provider_secrets(text)
+
+
+def _mask_format_passes(text: str, depth: int, *, window: bool = False) -> str:
+    return _mask_json_led(text, depth, window=window) if _is_json_text(text) else _mask_text_passes(text)
+
+
+def shadowed_values(text: str, *, window: bool = False) -> list[str]:
+    """The values the format passes withhold from ``text`` as written, with no known value masked
+    first. Read with a scratch collector: the active one's numbering, dump knowledge and COPY
+    position are untouched."""
+    probe = WithheldValues("shadow")
+    probe.limit = MAX_WITHHELD_VALUES
+    with collecting_withheld_values(probe):
+        _mask_format_passes(text, 0, window=window)
+    return list(probe.values)
 
 
 def _mask_nested_text(text: str, depth: int) -> str:

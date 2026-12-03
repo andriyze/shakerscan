@@ -22,8 +22,10 @@ from api.runtime import archive_body_masking as masking
 from api.runtime.archive_body_masking import (
     _DESCRIPTOR_NAME_KEYS,
     _STRUCTURAL_KEYS,
+    _describing_value,
     _masked_line,
     _opens_credential_context,
+    _scalar,
     _yaml_line,
     is_location_value,
     is_withheld_key,
@@ -36,7 +38,9 @@ CANARY = "YamlCanaryQ7x2Lm9"
 
 
 def reference_mask_yaml_text(text: str) -> str:
-    """``mask_yaml_text`` before R2, kept verbatim as the oracle for the linear pass."""
+    """``mask_yaml_text`` before R2, kept verbatim as the oracle for the linear pass, with one
+    later rule applied the same way in both: a word describing a secret under a secret-named
+    key (``type: apiKey``) is shown (``_describing_value``)."""
     lines = text.split("\n")
     parsed = [_yaml_line(line) for line in lines]
     masked = [False] * len(lines)
@@ -47,7 +51,7 @@ def reference_mask_yaml_text(text: str) -> str:
             continue
         if scope is not None:
             if indent > scope:
-                masked[index] = value is not None
+                masked[index] = value is not None and not _describing_value(key, _scalar(value)[2])
                 continue
             scope = None
         if key is not None and is_withheld_key(key):

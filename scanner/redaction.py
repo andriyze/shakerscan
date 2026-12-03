@@ -293,6 +293,9 @@ _PROVIDER_KEY_RE = re.compile(
     r"|xox[abposr]-[A-Za-z0-9_-]{10,}"
     r"|AIza[0-9A-Za-z_-]{35}"
     r")(?![A-Za-z0-9_-])")
+# Public name for the masked archive views (api/runtime/archive_body_masking.py), which withhold
+# every provider-format key the redactor masks, whatever its mode (``sk_test_`` as ``sk_live_``).
+PROVIDER_KEY_RE = _PROVIDER_KEY_RE
 
 
 _TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str] | Callable[[str], str], ...] = (
