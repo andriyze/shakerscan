@@ -62,7 +62,9 @@ def test_codeql_matrix_concurrency_is_scoped_to_the_matrix_job():
 
     assert "concurrency:" not in text[:job_start]
     assert "    concurrency:\n" in text[job_start:]
-    assert "group: codeql-${{ github.ref }}-${{ matrix.language }}" in text[job_start:]
+    assert "group: codeql-${{ github.ref }}-${{ github.sha }}-${{ matrix.language }}" in text[job_start:]
+    # The release candidate needs the successful run of its exact main SHA: never cancel one.
+    assert "cancel-in-progress: false" in text[job_start:]
 
 
 def test_release_promotion_reuses_candidate_digests_without_physical_gate():

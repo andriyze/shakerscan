@@ -1,67 +1,31 @@
 name: CodeQL analysis
 
+# CodeQL is not a required check, so it does not hold pull requests: it analyses every push to
+# main (the release candidate requires a successful run for its exact SHA) and runs nightly, so a
+# new query or advisory surfaces on unchanged code too.
 on:
   push:
     branches: [main, v2]
-  pull_request:
-    branches: [main, v2]
+  schedule:
+    - cron: "41 3 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  # Decides which pull-request jobs run (scripts/ci_smoke_scope.py, pr_scope): docs, workflows
-  # or code. Every event other than a pull request or merge group is code, so it runs as before.
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      scope: ${{ steps.scope.outputs.scope }}
-      languages: ${{ steps.scope.outputs.languages }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Classify the change
-        id: scope
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
-        run: |
-          scope=code
-          if [[ "$EVENT" == pull_request || "$EVENT" == merge_group ]]; then
-            scope="$(python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" | sed -n 's/^scope=//p')"
-          fi
-          case "$scope" in
-            docs|workflows|code) ;;
-            *) echo "::error::unknown change scope '$scope'"; exit 1 ;;
-          esac
-          # Docs analyse nothing; workflow changes analyse the workflows (Actions).
-          case "$scope" in
-            code) languages='["python","javascript-typescript","actions"]' ;;
-            workflows) languages='["actions"]' ;;
-            docs) languages='[]' ;;
-          esac
-          echo "scope=$scope" >> "$GITHUB_OUTPUT"
-          echo "languages=$languages" >> "$GITHUB_OUTPUT"
-          echo "change scope: $scope; CodeQL languages: $languages"
-
   analyze:
     name: Analyze ${{ matrix.language }}
-    needs: changes
-    if: needs.changes.outputs.scope != 'docs'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       security-events: write
     timeout-minutes: 30
+    # One analysis per commit and language, never cancelled: the release candidate needs the
+    # successful run of its exact main SHA.
     concurrency:
-      group: codeql-${{ github.ref }}-${{ matrix.language }}
-      cancel-in-progress: true
+      group: codeql-${{ github.ref }}-${{ github.sha }}-${{ matrix.language }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -69,9 +33,8 @@ jobs:
         # that setup loses no coverage: javascript-typescript analyses both
         # JavaScript and TypeScript, and actions analyses the workflows
         # themselves. This configuration additionally runs security-extended,
-        # which the default query suite does not. Pushes and code pull requests
-        # analyse all three; a workflows-only pull request analyses actions.
-        language: ${{ fromJSON(needs.changes.outputs.languages) }}
+        # which the default query suite does not.
+        language: [python, javascript-typescript, actions]
     steps:
       - name: Checkout exact source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

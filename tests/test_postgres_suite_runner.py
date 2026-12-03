@@ -5,6 +5,7 @@ the real PostgreSQL run is the `python-suite postgres` CI job.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -15,11 +16,14 @@ from scripts.run_postgres_suite import (
     CONTAINER_ENV,
     POSTGRES_DATABASES,
     PROVISIONED,
+    SHARD_MANIFEST_SCHEMA,
     cross_check,
     discover,
     main,
+    merge_shards,
     required_flags,
     service_environment,
+    shard_files,
     unprovisioned,
     verify,
 )
@@ -162,7 +166,14 @@ def test_ci_requires_the_postgres_job_and_the_candidate_certifies_with_it():
     assert "postgres" in suite["python-suite"]["needs"]
     aggregate = "\n".join(step.get("run", "") for step in suite["python-suite"]["steps"])
     assert '"$POSTGRES" != success' in aggregate
+    assert "run_postgres_suite.py --artifacts-dir artifacts --merge-shards" in aggregate
     assert "run_postgres_suite.py --cross-check artifacts/v2-full-python.xml" in aggregate
+    # The candidate reuses the merged report under the name the unsharded job published.
+    uploads = [step for step in suite["python-suite"]["steps"]
+               if step.get("uses", "").startswith("actions/upload-artifact@")]
+    merged = next(step for step in uploads if step["with"]["name"].startswith("python-suite-postgres-$"))
+    assert merged["with"]["path"].split() == ["artifacts/postgres-python.xml",
+                                              "artifacts/postgres-manifest.json"]
     candidate = yaml.safe_load(
         (WORKFLOWS / "release-candidate.yml").read_text(encoding="utf-8"))["jobs"]
     # The validate job runs the suite in its own checkout of the candidate meta verified on main.
@@ -187,3 +198,80 @@ def test_ci_databases_are_the_production_images_and_checkouts_keep_no_token():
         assert redis in run or spec["services"]["redis"]["image"] == redis
         checkouts = [step for step in spec["steps"] if step.get("uses", "").startswith("actions/checkout@")]
         assert checkouts and all(step["with"]["persist-credentials"] is False for step in checkouts)
+
+
+def _write_pg_shards(root: Path, artifacts: Path, found, count: int, *, drop=None, duplicate=None):
+    artifacts.mkdir(exist_ok=True)
+    for index in range(1, count + 1):
+        mine = shard_files(root, found, index, count)
+        files = {str(path.relative_to(root)): sorted(names) for path, names in mine.items()}
+        if drop in files:
+            del files[drop]
+        if duplicate and index == count:
+            files[duplicate] = ["*_postgres.py"]
+        stem = f"postgres-shard-{index}-of-{count}"
+        (artifacts / f"{stem}-manifest.json").write_text(json.dumps({
+            "schema": SHARD_MANIFEST_SCHEMA, "shard": index, "count": count,
+            "files": files, "withheld": [],
+        }), encoding="utf-8")
+        _junit(artifacts / f"{stem}-python.xml", [
+            (_module(root, path), "test_a", None) for path in mine])
+
+
+def _module(root: Path, path: Path) -> str:
+    return ".".join(path.relative_to(root).with_suffix("").parts)
+
+
+def test_postgres_shards_split_the_discovered_files_into_disjoint_exhaustive_slices():
+    found = discover(ROOT)
+    for count in (1, 4):
+        slices = [set(shard_files(ROOT, found, index, count)) for index in range(1, count + 1)]
+        assert set().union(*slices) == set(found)
+        assert sum(len(part) for part in slices) == len(found)
+        assert all(slices)
+
+
+def test_merged_postgres_shards_must_cover_every_discovered_file_exactly_once(tmp_path):
+    found = discover(ROOT)
+    artifacts = tmp_path / "artifacts"
+    _write_pg_shards(ROOT, artifacts, found, 4)
+    assert merge_shards(ROOT, artifacts, 4, found) == []
+    merged = ET.parse(artifacts / "postgres-python.xml").getroot()
+    assert len(list(merged.iter("testcase"))) == len(found)
+    manifest = json.loads((artifacts / "postgres-manifest.json").read_text(encoding="utf-8"))
+    assert set(manifest["files"]) == {str(path.relative_to(ROOT)) for path in found}
+    assert verify(ROOT, artifacts / "postgres-python.xml", found) == []
+
+    one = next(iter(found)).relative_to(ROOT).as_posix()
+    dropped = tmp_path / "dropped"
+    _write_pg_shards(ROOT, dropped, found, 4, drop=one)
+    assert any("ran in no postgres shard" in problem
+               for problem in merge_shards(ROOT, dropped, 4, found))
+    assert not (dropped / "postgres-python.xml").exists()
+
+    twice = tmp_path / "twice"
+    _write_pg_shards(ROOT, twice, found, 4, duplicate=one)
+    assert any("ran in postgres shards" in problem
+               for problem in merge_shards(ROOT, twice, 4, found))
+
+    missing = tmp_path / "missing"
+    _write_pg_shards(ROOT, missing, found, 4)
+    (missing / "postgres-shard-3-of-4-python.xml").unlink()
+    assert "postgres shard 3/4 produced no JUnit report" in merge_shards(ROOT, missing, 4, found)
+    (missing / "postgres-shard-2-of-4-manifest.json").unlink()
+    assert "postgres shard 2/4 produced no manifest" in merge_shards(ROOT, missing, 4, found)
+    assert main(["--artifacts-dir", str(missing), "--merge-shards", "4"]) == 1
+
+
+def test_a_merged_postgres_report_with_a_database_skip_fails(tmp_path):
+    found = discover(ROOT)
+    artifacts = tmp_path / "artifacts"
+    _write_pg_shards(ROOT, artifacts, found, 2)
+    first = next(iter(shard_files(ROOT, found, 1, 2)))
+    _junit(artifacts / "postgres-shard-1-of-2-python.xml", [
+        (_module(ROOT, path), "test_a", "TARGET_ASSET_TEST_DATABASE_URL is not configured"
+         if path == first else None)
+        for path in shard_files(ROOT, found, 1, 2)])
+    assert main(["--artifacts-dir", str(artifacts), "--merge-shards", "2"]) == 1
+    _write_pg_shards(ROOT, artifacts, found, 2)
+    assert main(["--artifacts-dir", str(artifacts), "--merge-shards", "2"]) == 0

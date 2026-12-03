@@ -24,6 +24,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run; every other run (main, the merge queue,
+# a release or a dispatch) gets its own group and is never cancelled.
+concurrency:
+  group: release-sbom-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   contracts:
     runs-on: ubuntu-latest
@@ -107,12 +113,51 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_READ_USERNAME }}
           password: ${{ secrets.DOCKERHUB_READ_TOKEN }}
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      # The builder image, digest-pinned, pulled with retries and a Docker Hub fallback at the
+      # same digest (scripts/ci_pull_pinned_image.sh): the mirror answers bursts of parallel
+      # jobs with transient errors and quota refusals. buildx then starts the local image.
+      - name: Pull the BuildKit builder image
+        id: buildkit
+        run: echo "image=$(scripts/ci_pull_pinned_image.sh mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c)" >> "$GITHUB_OUTPUT"
+      - name: Set up the BuildKit builder (attempt 1 of 3)
+        id: buildx_1
+        # A transient registry error retries below; the last attempt fails the job.
+        continue-on-error: true
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
         with:
           # The docker-container builder ignores the daemon's mirrors; give BuildKit (and
           # `buildx imagetools`, which reads this builder's registry config) the same mirror.
-          # The builder's own image comes from the mirror as well, not through the daemon.
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          driver-opts: image=${{ steps.buildkit.outputs.image }}
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Wait before setting up the builder again
+        if: steps.buildx_1.outcome == 'failure'
+        run: sleep 20
+      - name: Set up the BuildKit builder (attempt 2 of 3)
+        id: buildx_2
+        if: steps.buildx_1.outcome == 'failure'
+        # A transient registry error retries below; the last attempt fails the job.
+        continue-on-error: true
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          # The docker-container builder ignores the daemon's mirrors; give BuildKit (and
+          # `buildx imagetools`, which reads this builder's registry config) the same mirror.
+          driver-opts: image=${{ steps.buildkit.outputs.image }}
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Wait before setting up the builder again
+        if: steps.buildx_2.outcome == 'failure'
+        run: sleep 40
+      - name: Set up the BuildKit builder (attempt 3 of 3)
+        id: buildx_3
+        if: steps.buildx_1.outcome == 'failure' && steps.buildx_2.outcome == 'failure'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          # The docker-container builder ignores the daemon's mirrors; give BuildKit (and
+          # `buildx imagetools`, which reads this builder's registry config) the same mirror.
+          driver-opts: image=${{ steps.buildkit.outputs.image }}
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]

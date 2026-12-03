@@ -90,7 +90,7 @@ def test_pr_smoke_keeps_full_backend_acceptance_and_scopes_ui_only_changes():
     assert "python3 scripts/ci_smoke_scope.py" in smoke
     assert "steps.changes.outputs.stack == 'true'" in smoke
     areas_step = smoke[smoke.index("Run selected E2E areas on the built stack"):]
-    assert "github.event_name == 'pull_request' && steps.changes.outputs.backend == 'true'" in areas_step[:200]
+    assert "github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true'" in areas_step[:200]
     # The selected areas are split across shards; test_pr_smoke_shards_run_each_selected_area_once
     # proves the split selects exactly what `--area "$E2E_AREA"` selected, each area once.
     assert 'python3 tests/e2e/run_e2e.py "${selection[@]}" --scorecard artifacts/e2e-scorecard.json' in smoke
@@ -116,56 +116,58 @@ def _steps(workflow_name: str, job_name: str) -> list[dict]:
     return [step for step in document["jobs"][job_name]["steps"] if isinstance(step, dict)]
 
 
-def test_pr_smoke_applies_the_candidate_vulnerability_gate_to_the_built_images():
-    """The PR image gate and the certification image gate are one policy, pinned in lockstep.
+def test_main_image_gate_applies_the_candidate_vulnerability_gate_in_lockstep():
+    """The main image gate and the certification image gate are one policy, pinned in lockstep.
 
-    Certification scans the five final manifests with Trivy; the PR scans the five images it
-    just built with the same action, severity, fixed-only rule, exit code, waiver file, and
-    per-image skip list. Any drift between the two makes this test fail, so the PR gate cannot
-    quietly become weaker than the release gate again.
+    Pull requests no longer scan the images they build. Every image set main publishes is scanned
+    when build-on-main finishes and again nightly (image-vulnerabilities.yml), with the release
+    candidate's own job: the same action, severity, fixed-only rule, exit code, waiver policy,
+    targets, platforms and per-image skip lists. Any drift between the two fails this test, so the
+    main gate cannot quietly become weaker than the release gate; the release keeps its own scan.
     """
-    certify = next(
-        step for step in _steps("release-candidate.yml", "vulnerability-scan")
-        if step.get("name") == "Reject high or critical image vulnerabilities"
-    )
-    matrix = {
-        target["name"]: target
-        for target in __import__("yaml").safe_load(_text("release-candidate.yml"))
-        ["jobs"]["vulnerability-scan"]["strategy"]["matrix"]["target"]
-    }
-    assert set(matrix) == {"scanner", "api", "model-intake", "ui", "signer"}
-    policy_keys = ("format", "severity", "scanners", "ignore-unfixed", "exit-code")
-    certify_policy = {key: certify["with"][key] for key in policy_keys}
+    candidate = _yaml("release-candidate.yml")["jobs"]["vulnerability-scan"]
+    main = _yaml("image-vulnerabilities.yml")
+    scan = main["jobs"]["vulnerability-scan"]
+    triggers = main.get("on", main.get(True))
+    assert triggers["workflow_run"] == {"workflows": ["Build candidate on main"], "types": ["completed"]}
+    assert _yaml("build-on-main.yml")["name"] == "Build candidate on main"
+    assert triggers["schedule"] and "workflow_dispatch" in triggers
+    assert "pull_request" not in triggers
+    assert main["concurrency"]["cancel-in-progress"] is False
 
-    # The image gate runs in the `images` shard, which builds and starts the same stack.
-    smoke_steps = _steps("e2e-pr.yml", "smoke-shard")
-    scans = [
-        step for step in smoke_steps
-        if str(step.get("uses", "")).startswith("aquasecurity/trivy-action@")
-    ]
-    assert len(scans) == len(matrix)
-    for step in scans:
-        assert step["uses"] == certify["uses"]
-        assert step["if"] == (
-            "github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true'"
-            " && matrix.shard == 'images'"
-        )
-        assert not step.get("continue-on-error")
-        assert {key: step["with"][key] for key in policy_keys} == certify_policy
-        image = step["with"]["trivyignores"].removeprefix(".trivyignore-")
-        assert image in matrix, image
-        assert step["with"]["skip-files"] == matrix[image]["skip_files"]
-        assert step["with"]["skip-dirs"] == matrix[image]["skip_dirs"]
-        assert step["with"]["output"] == f"trivy-{image}.json"
-    resolve = next(step for step in smoke_steps if step.get("id") == "images")
-    for image in matrix:
-        assert f'--image "$image"' in resolve["run"]
-    assert "for image in scanner api model-intake ui signer; do" in resolve["run"]
-    assert "security/image-vulnerability-waivers.json" in resolve["run"]
-    assert 'skip_files="/usr/local/bin/docker"' in resolve["run"]
-    upload = next(step for step in smoke_steps
-                  if step.get("name") == "Upload this shard's E2E scorecard, browser and image results")
-    assert "trivy-*.json" in upload["with"]["path"]
+    def by_name(job: dict, name: str) -> dict:
+        return next(step for step in job["steps"] if step.get("name") == name)
+
+    gate = "Reject high or critical image vulnerabilities"
+    certify, ours = by_name(candidate, gate), by_name(scan, gate)
+    assert ours["uses"] == certify["uses"]
+    assert ours["env"] == certify["env"]
+    assert ours["with"] == certify["with"]
+    assert not ours.get("continue-on-error") and not scan.get("continue-on-error")
+    waivers = "Validate active vulnerability waivers"
+    assert by_name(scan, waivers)["run"] == by_name(candidate, waivers)["run"]
+    assert "security/image-vulnerability-waivers.json" in by_name(scan, waivers)["run"]
+    assert scan["strategy"]["matrix"]["platform"] == candidate["strategy"]["matrix"]["platform"]
+
+    def targets(job: dict) -> dict:
+        return {target["name"]: {key: value for key, value in target.items() if key != "digest"}
+                for target in job["strategy"]["matrix"]["target"]}
+
+    assert targets(scan) == targets(candidate)
+    assert set(targets(scan)) == {"scanner", "api", "model-intake", "ui", "signer"}
+    for target in scan["strategy"]["matrix"]["target"]:
+        output = target["name"].replace("-", "_") + "_digest"
+        assert target["digest"] == f"${{{{ needs.resolve.outputs.{output} }}}}"
+    # The waivers are read at the exact source that built the scanned images.
+    checkout = by_name(scan, "Checkout waiver policy")
+    assert checkout["with"]["ref"] == "${{ needs.resolve.outputs.candidate_sha }}"
+
+    # Pull requests no longer scan the images they build; the release still blocks on its scan.
+    smoke = _text("e2e-pr.yml")
+    assert "aquasecurity/trivy-action@" not in smoke and ".trivyignore" not in smoke
+    promotable = _yaml("release-candidate.yml")["jobs"]["promotable"]
+    assert "vulnerability-scan" in promotable["needs"]
+    assert "needs.vulnerability-scan.result == 'success'" in promotable["if"]
 
 
 def test_candidate_validate_reuses_the_main_suite_report_instead_of_rerunning():
@@ -214,7 +216,7 @@ def test_model_intake_trust_anchor_lifecycle_is_a_hard_release_gate():
         for name in {job, producer_job}:
             assert not _yaml(workflow)["jobs"][name].get("continue-on-error"), workflow
         assert gate.get("if") in (None, "always()",
-                                  "${{ always() && github.event_name == 'pull_request' && steps.changes.outputs.backend == 'true' }}")
+                                  "${{ always() && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}")
         assert "|| true" not in gate["run"] and "set +e" not in gate["run"]
         for check in expected:
             assert f"--require-pass 'model_intake:{check}'" in gate["run"]

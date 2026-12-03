@@ -1,0 +1,209 @@
+name: Image vulnerabilities
+
+# The high/critical image vulnerability gate for main. Pull requests no longer scan the images they
+# build; instead every image set main publishes is scanned, once when build-on-main finishes and
+# again every night, so an advisory published after the build still surfaces. The scan is the
+# release candidate's own `vulnerability-scan` job: the same five images on both platforms, the
+# same severities, the same unfixed-advisory rule and the same per-image waivers
+# (security/image-vulnerability-waivers.json, validated by scripts/validate_vulnerability_waivers.py
+# at the exact source that built the images). tests/test_v2_ci_contract.py pins the two in
+# lockstep. The release candidate still runs its own scan of its exact manifests, and promotion
+# requires it, so a high or critical vulnerability always blocks a release.
+
+on:
+  workflow_run:
+    workflows: ["Build candidate on main"]
+    types: [completed]
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: "build-on-main run whose image set to scan (defaults to the latest successful one)"
+        required: false
+
+permissions:
+  contents: read
+
+# Every run scans its own image set to the end; nothing here is ever cancelled.
+concurrency:
+  group: image-vulnerabilities-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve the main image set
+    # A failed or non-main build published no complete image set to scan.
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      candidate_sha: ${{ steps.receipt.outputs.candidate_sha }}
+      scanner_digest: ${{ steps.receipt.outputs.scanner }}
+      api_digest: ${{ steps.receipt.outputs.api }}
+      ui_digest: ${{ steps.receipt.outputs.ui }}
+      signer_digest: ${{ steps.receipt.outputs.signer }}
+      model_intake_digest: ${{ steps.receipt.outputs.model_intake }}
+    steps:
+      - name: Read the image receipt of the build-on-main run
+        id: receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          INPUT_RUN_ID: ${{ github.event.inputs.build_run_id }}
+        shell: bash
+        run: |
+          if [[ "$EVENT" == workflow_run ]]; then
+            run_id="$WORKFLOW_RUN_ID"
+          elif [[ -n "$INPUT_RUN_ID" ]]; then
+            run_id="$INPUT_RUN_ID"
+          else
+            run_id="$(gh run list -R "$GITHUB_REPOSITORY" --workflow=build-on-main.yml --branch main \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          fi
+          if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::no build-on-main run to scan (got '$run_id')"
+            exit 1
+          fi
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -p 'release-candidate-uncertified-*' -D receipt
+          mapfile -t receipts < <(find receipt -name release-candidate-receipt.json)
+          if [[ "${#receipts[@]}" != 1 ]]; then
+            echo "::error::build-on-main run $run_id has ${#receipts[@]} image receipts, expected one"
+            exit 1
+          fi
+          receipt="${receipts[0]}"
+          jq -e '
+            .schema_version == "shakerscan-release-candidate/v1" and
+            (.candidate_sha | test("^[0-9a-f]{40}$")) and
+            ([.images.scanner, .images.api, .images.ui, .images.signer, .images.model_intake]
+              | all(test("^sha256:[0-9a-f]{64}$")))
+          ' "$receipt" >/dev/null || {
+            echo "::error::build-on-main run $run_id has no valid image receipt"
+            exit 1
+          }
+          {
+            echo "candidate_sha=$(jq -r '.candidate_sha' "$receipt")"
+            for image in scanner api ui signer model_intake; do
+              echo "$image=$(jq -r ".images.$image" "$receipt")"
+            done
+          } >> "$GITHUB_OUTPUT"
+          echo "scanning the image set of build-on-main run $run_id ($(jq -r '.candidate_sha' "$receipt"))"
+
+  vulnerability-scan:
+    name: Scan main ${{ matrix.target.name }} ${{ matrix.platform.name }} runtime
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # True only when the read-only Docker Hub secrets exist; otherwise Trivy pulls anonymously.
+      HAS_DH_READ: ${{ secrets.DOCKERHUB_READ_USERNAME != '' && secrets.DOCKERHUB_READ_TOKEN != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - name: amd64
+            value: linux/amd64
+          - name: arm64
+            value: linux/arm64
+        target:
+          - name: scanner
+            image: shakerscan/shakerscan-scanner
+            digest: ${{ needs.resolve.outputs.scanner_digest }}
+            skip_dirs: ""
+            skip_files: ""
+          - name: api
+            image: shakerscan/shakerscan-api
+            digest: ${{ needs.resolve.outputs.api_digest }}
+            skip_dirs: ""
+            skip_files: /usr/local/bin/docker
+          - name: model-intake
+            image: shakerscan/shakerscan-model-intake
+            digest: ${{ needs.resolve.outputs.model_intake_digest }}
+            skip_dirs: ""
+            skip_files: ""
+          - name: ui
+            image: shakerscan/shakerscan-ui
+            digest: ${{ needs.resolve.outputs.ui_digest }}
+            skip_dirs: ""
+            skip_files: ""
+          - name: signer
+            image: shakerscan/shakerscan-model-intake-signer
+            digest: ${{ needs.resolve.outputs.signer_digest }}
+            skip_dirs: ""
+            skip_files: ""
+    steps:
+      - name: Checkout waiver policy
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.resolve.outputs.candidate_sha }}
+          persist-credentials: false
+
+      # Ten scans pull from Docker Hub at once; a read-only login avoids the anonymous rate limit.
+      # Trivy reads the credentials the login writes to the Docker client configuration.
+      - name: Log in to Docker Hub for read-only pulls
+        if: env.HAS_DH_READ == 'true'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
+        with:
+          username: ${{ secrets.DOCKERHUB_READ_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_READ_TOKEN }}
+
+      - name: Validate active vulnerability waivers
+        run: |
+          python3 scripts/validate_vulnerability_waivers.py \
+            --file security/image-vulnerability-waivers.json \
+            --image "${{ matrix.target.name }}" \
+            --skip-dirs "${{ matrix.target.skip_dirs }}" \
+            --skip-files "${{ matrix.target.skip_files }}" \
+            --output .trivyignore
+
+      - name: Reject high or critical image vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          # A multi-architecture manifest must be checked on both supported
+          # runtime platforms; otherwise the runner silently selects amd64.
+          TRIVY_PLATFORM: ${{ matrix.platform.value }}
+        with:
+          image-ref: docker.io/${{ matrix.target.image }}@${{ matrix.target.digest }}
+          format: json
+          output: trivy-${{ matrix.target.name }}-${{ matrix.platform.name }}.json
+          severity: HIGH,CRITICAL
+          scanners: vuln
+          # The same rule as the release gate: remediation is required only when an upstream
+          # fix exists; unfixed advisories stay in the uploaded report.
+          ignore-unfixed: true
+          exit-code: 1
+          trivyignores: .trivyignore
+          skip-dirs: ${{ matrix.target.skip_dirs }}
+          skip-files: ${{ matrix.target.skip_files }}
+
+      # A rejected image fails with only "exit code 1": print the findings where the failure is.
+      - name: Show the vulnerabilities the gate rejected
+        if: failure()
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for report in trivy-*.json; do
+            echo "== $report"
+            jq -r '
+              .Results[]? | .Target as $target | .Vulnerabilities[]?
+              | [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, "fixed in " + (.FixedVersion // "-"), $target]
+              | @tsv' "$report"
+          done
+
+      - name: Upload vulnerability report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vulnerability-${{ matrix.target.name }}-${{ matrix.platform.name }}-${{ needs.resolve.outputs.candidate_sha }}
+          path: trivy-${{ matrix.target.name }}-${{ matrix.platform.name }}.json
+          if-no-files-found: ignore
+          retention-days: 30

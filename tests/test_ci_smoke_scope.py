@@ -94,8 +94,8 @@ def test_cli_classifies_an_actual_commit_diff(tmp_path: Path):
         text=True,
     )
     assert output.splitlines() == [
-        "backend=false", "ui=true", "stack=false", "python_mode=ui", "e2e_area=all",
-        "scope=code",
+        "backend=false", "ui=true", "stack=false", "dast=false", "browser=true",
+        "python_mode=ui", "e2e_area=all", "scope=code", 'smoke_shards=["browser"]',
     ]
 
 
@@ -121,8 +121,9 @@ def test_cli_counts_the_old_path_when_runtime_code_is_moved(tmp_path: Path):
         text=True,
     )
     assert output.splitlines() == [
-        "backend=true", "ui=true", "stack=true", "python_mode=full", "e2e_area=all",
-        "scope=code",
+        "backend=true", "ui=true", "stack=true", "dast=true", "browser=true",
+        "python_mode=full", "e2e_area=all", "scope=code",
+        'smoke_shards=["dast", "core", "browser", "ui"]',
     ]
 
 
@@ -139,7 +140,7 @@ CODE_PATHS = (
     ".github/requirements/pytest.lock", ".github/actions/docker-hub-mirror/action.yml",
     ".github/codeql/codeql-config.yml", ".github/smoke-image-cache.hcl",
     ".github/workflows/python-suite.yml", ".github/workflows/e2e-pr.yml",
-    ".github/workflows/codeql.yml", ".github/workflows/v2-contracts.yml",
+    ".github/workflows/v2-contracts.yml",
     ".github/workflows/e2e.yml",
 )
 DOCS_PATHS = (
@@ -148,6 +149,7 @@ DOCS_PATHS = (
 )
 WORKFLOW_PATHS = (
     ".github/workflows/release.yml", ".github/workflows/scorecard.yml",
+    ".github/workflows/codeql.yml", ".github/workflows/image-vulnerabilities.yml",
     ".github/rulesets/main.json", ".github/CODEOWNERS", ".github/dependabot.yml",
 )
 
@@ -232,7 +234,7 @@ def _jobs(name: str) -> dict:
 
 
 def test_changes_job_classifies_only_pull_requests_and_merge_groups():
-    for name in ("python-suite.yml", "e2e-pr.yml", "codeql.yml", "hunt-ssh-acceptance.yml",
+    for name in ("python-suite.yml", "e2e-pr.yml", "hunt-ssh-acceptance.yml",
                  "data-lifecycle.yml"):
         step = next(step for step in _jobs(name)["changes"]["steps"]
                     if step.get("id") == "scope")
@@ -253,14 +255,19 @@ def test_heavy_jobs_run_for_code_and_required_checks_always_report():
         jobs = _jobs(name)
         for job in job_names:
             assert jobs[job]["needs"] == "changes", (name, job)
-            assert jobs[job]["if"] == "needs.changes.outputs.scope == 'code'", (name, job)
-    codeql = _jobs("codeql.yml")
-    assert codeql["analyze"]["if"] == "needs.changes.outputs.scope != 'docs'"
-    assert codeql["analyze"]["strategy"]["matrix"]["language"] == (
-        "${{ fromJSON(needs.changes.outputs.languages) }}")
-    languages = next(step for step in codeql["changes"]["steps"] if step.get("id") == "scope")["run"]
-    assert """code) languages='["python","javascript-typescript","actions"]'""" in languages
-    assert """workflows) languages='["actions"]'""" in languages
+            expected = "needs.changes.outputs.scope == 'code'"
+            if job == "smoke-shard":  # and only when a shard has work
+                expected += " && needs.changes.outputs.smoke_shards != '[]'"
+            assert jobs[job]["if"] == expected, (name, job)
+    # CodeQL is not required: it analyses every language on each push to main and nightly, never
+    # on a pull request.
+    codeql = yaml.safe_load((WORKFLOWS / "codeql.yml").read_text(encoding="utf-8"))
+    triggers = codeql.get("on", codeql.get(True))
+    assert "pull_request" not in triggers and "merge_group" not in triggers
+    assert triggers["push"]["branches"][0] == "main" and triggers["schedule"]
+    assert codeql["jobs"]["analyze"]["strategy"]["matrix"]["language"] == [
+        "python", "javascript-typescript", "actions"]
+    assert "if" not in codeql["jobs"]["analyze"]
     # The required names run on every pull request and fail unless the change was classified and
     # the jobs its scope requires passed.
     for name, required in (("python-suite.yml", "python-suite"), ("e2e-pr.yml", "smoke")):
@@ -347,3 +354,38 @@ def test_every_file_copied_into_an_image_is_code_and_runs_the_image_checks():
     # Prose that no image or installer ships stays docs.
     assert scope.pr_scope(["CONTRIBUTING.md"]) == "docs"
     assert scope.python_mode(["docs/overview.md"]) == "skip"
+
+
+def test_dast_and_browser_shards_run_unless_every_change_is_provably_outside_them():
+    # Paths each shard exercises select it, alone or mixed with anything else.
+    for path in ("api/scan/jobs.py", "api/api.py", "api/worker.py", "api/runtime/x.py",
+                 "api/capabilities/x.py", "scanner/scanner_tools/nuclei.py", "scanner/Dockerfile",
+                 "db/init.sql", "docker-compose.yml", "scanner.sh", "tests/e2e/run_e2e.py",
+                 "tests/e2e/harness.py", ".github/workflows/e2e-pr.yml", "scripts/ci_smoke_scope.py"):
+        assert scope.smoke_shards([path])["dast"], path
+        assert scope.smoke_shards([path, "api/hunt/run_router.py", "ui/src/a.ts"])["dast"], path
+    for path in ("ui/src/lib/labels.ts", "ui/package-lock.json", "api/api.py", "api/hunt/x.py",
+                 "api/model_intake/runner.py", "db/init.sql", "scanner/Dockerfile.api",
+                 "scanner/Dockerfile", "scanner/requirements.lock", "api/scan/contracts.py",
+                 "tests/e2e/run_e2e.py", ".github/workflows/e2e-pr.yml"):
+        assert scope.smoke_shards([path])["browser"], path
+        assert scope.smoke_shards([path, "scanner/scanner_tools/nuclei.py"])["browser"], path
+    # Only these provably cannot reach the shard.
+    for paths in (["api/hunt/run_router.py"], ["api/model_intake/runner.py", "api/ai_gate/x.py"],
+                  ["ui/src/lib/labels.ts"], ["tests/e2e/run_hunt_ssh_acceptance.py"],
+                  ["docs/overview.md"], ["tests/test_x.py"]):
+        assert not scope.smoke_shards(paths)["dast"], paths
+    for paths in (["scanner/scanner_tools/nuclei.py"], ["scanner/payloads/x.txt"],
+                  ["scanner/wordlists/x.txt"], ["tests/e2e/run_device_physical_acceptance.py"],
+                  ["docs/overview.md"], ["tests/test_x.py"]):
+        assert not scope.smoke_shards(paths)["browser"], paths
+    # Every file an image copies outside those roots selects both shards it can reach.
+    for source in scope.IMAGE_COPY_SOURCES:
+        if source.startswith("ui") or "*" in source:
+            continue
+        path = source if (ROOT / source).is_file() else f"{source}/x.py"
+        if scope.isolated_e2e_area(path) is None and path not in scope.OTHER_ACCEPTANCE_RUNNERS:
+            assert scope.smoke_shards([path])["dast"], path
+        if not path.startswith(scope.BROWSER_INDEPENDENT_ROOTS) and \
+                path not in scope.BROWSER_INDEPENDENT_FILES:
+            assert scope.smoke_shards([path])["browser"], path

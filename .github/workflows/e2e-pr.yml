@@ -5,40 +5,62 @@ name: E2E smoke
 # mixed changes run all areas. The merge queue checks the combined source with Python,
 # UI build, and mocked browser contracts without repeating long active acceptance.
 # UI source-only changes use a production UI build and mocked browser contracts without
-# rebuilding the scanner fleet. UI image/dependency changes keep the stack and image gate.
+# rebuilding the scanner fleet. UI image/dependency changes keep the stack and image build.
 # The final release candidate still certifies every area against its exact image digests.
 # This required check always reports, including for unrelated changes. A pull request that changes
 # only docs or workflow metadata (the `changes` job, scripts/ci_smoke_scope.py) starts no shard.
 #
-# The work runs as four parallel shards, each on its own runner and its own stack built from the
-# same source: `dast` (the DAST area), `core` (every other E2E area and the stored-SSH Hunt check),
-# `browser` (UI contracts and build, real-stack and mocked browser acceptance) and `images` (the
-# five-image vulnerability gate). Every shard builds with `./scanner.sh build`; a cache-only bake
-# first restores unchanged layers from the GitHub Actions cache (.github/smoke-image-cache.hcl),
-# which main's image build keeps warm. The required `smoke` job passes only when every shard
-# passed, and it applies the completeness gate to the union of the shards' E2E scorecards, so no
-# area or required assertion can silently disappear.
+# The work runs as up to four parallel shards, each on its own runner, those with acceptance work on
+# their own stack built from the same source: `dast` (the DAST area), `core` (every other E2E area and the stored-SSH Hunt check),
+# `browser` (real-stack browser acceptance, or the UI contracts, build and mocked browser contracts
+# when no stack is built) and `ui` (the UI contracts and production build, with no stack, when the
+# stack is built elsewhere). Only the shards with work start (`changes` lists them). A PR runs
+# `dast` and `browser` only when a changed path can affect them (scripts/ci_smoke_scope.py
+# smoke_shards); a push to main runs every shard in full, and the release candidate certifies every
+# area and the real-stack browser acceptance against its exact images. The high/critical image
+# vulnerability gate runs on main's image build, nightly and in the release candidate
+# (image-vulnerabilities.yml, release-candidate.yml), not on pull requests. Every stack is built
+# with `./scanner.sh build`; a cache-only bake first restores unchanged layers from the GitHub
+# Actions cache (.github/smoke-image-cache.hcl), which main's image build keeps warm. The required
+# `smoke` job passes only when every shard passed, and it applies the completeness gate to the
+# union of the shards' E2E scorecards, so no selected area or required assertion can silently
+# disappear.
 
 on:
   pull_request:
   # Also the required check in the merge queue; see python-suite.yml.
   merge_group:
+  # Every shard, including the ones a pull request scoped out, runs on main.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. On main a newer merge also cancels the
+# older run: no release workflow reads this workflow's results (the release candidate certifies
+# its own exact images), so only the newest main commit needs the full smoke. Merge-queue runs each
+# get their own group and are never cancelled.
 concurrency:
-  group: e2e-smoke-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
-  cancel-in-progress: true
+  group: e2e-smoke-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
-  # Decides which pull-request jobs run (scripts/ci_smoke_scope.py, pr_scope): docs, workflows
-  # or code. Every event other than a pull request or merge group is code, so it runs as before.
+  # Classifies the change once for every job (scripts/ci_smoke_scope.py): the pull-request scope
+  # (docs, workflows or code), the finer selection the shards use, and the shards that have work
+  # (smoke_shards), so a scoped-out shard starts no runner. A push to main selects everything.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      backend: ${{ steps.scope.outputs.backend }}
+      ui: ${{ steps.scope.outputs.ui }}
+      stack: ${{ steps.scope.outputs.stack }}
+      dast: ${{ steps.scope.outputs.dast }}
+      browser: ${{ steps.scope.outputs.browser }}
+      e2e_area: ${{ steps.scope.outputs.e2e_area }}
+      smoke_shards: ${{ steps.scope.outputs.smoke_shards }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -54,26 +76,30 @@ jobs:
         run: |
           scope=code
           if [[ "$EVENT" == pull_request || "$EVENT" == merge_group ]]; then
-            scope="$(python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" | sed -n 's/^scope=//p')"
+            python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" --event "$EVENT" > "$RUNNER_TEMP/scope"
+          else
+            python3 scripts/ci_smoke_scope.py --all --event "$EVENT" > "$RUNNER_TEMP/scope"
           fi
+          scope="$(sed -n 's/^scope=//p' "$RUNNER_TEMP/scope")"
           case "$scope" in
             docs|workflows|code) ;;
             *) echo "::error::unknown change scope '$scope'"; exit 1 ;;
           esac
-          echo "scope=$scope" >> "$GITHUB_OUTPUT"
-          echo "change scope: $scope"
+          cat "$RUNNER_TEMP/scope" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/scope"
 
   smoke-shard:
     name: smoke shard (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.scope == 'code'
+    if: needs.changes.outputs.scope == 'code' && needs.changes.outputs.smoke_shards != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       # Every shard reports, so one failure does not hide the state of the others.
       fail-fast: false
       matrix:
-        shard: [dast, core, browser, images]
+        # Only the shards with work (scripts/ci_smoke_scope.py SMOKE_SHARDS, active_smoke_shards).
+        shard: ${{ fromJSON(needs.changes.outputs.smoke_shards) }}
     env:
       # True only when the read-only Docker Hub secrets exist; forks and Dependabot get false
       # and keep pulling anonymously, as before.
@@ -87,17 +113,27 @@ jobs:
       MODEL_INTAKE_OPERATOR_TOKEN: ci-model-intake-operator-token-00000000000001
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          fetch-depth: 0
 
+      # The `changes` job's classification, so this job needs no Git history.
       - name: Classify changed paths
         id: changes
         shell: bash
+        env:
+          BACKEND: ${{ needs.changes.outputs.backend }}
+          UI: ${{ needs.changes.outputs.ui }}
+          STACK: ${{ needs.changes.outputs.stack }}
+          DAST: ${{ needs.changes.outputs.dast }}
+          BROWSER: ${{ needs.changes.outputs.browser }}
+          E2E_AREA: ${{ needs.changes.outputs.e2e_area }}
         run: |
-          python3 scripts/ci_smoke_scope.py \
-            --base "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}" \
-            --head "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}" \
-            >> "$GITHUB_OUTPUT"
+          {
+            echo "backend=$BACKEND"
+            echo "ui=$UI"
+            echo "stack=$STACK"
+            echo "dast=$DAST"
+            echo "browser=$BROWSER"
+            echo "e2e_area=$E2E_AREA"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Select this shard's work
         id: shard
@@ -108,19 +144,27 @@ jobs:
           STACK: ${{ steps.changes.outputs.stack }}
           BACKEND: ${{ steps.changes.outputs.backend }}
           E2E_AREA: ${{ steps.changes.outputs.e2e_area }}
+          DAST: ${{ steps.changes.outputs.dast }}
+          BROWSER: ${{ steps.changes.outputs.browser }}
         run: |
           # The single-job smoke ran `run_e2e.py --area "$E2E_AREA"` on one stack. The same
           # selection is split here: `dast` runs the DAST area, `core` runs every other area
-          # (`--area all --exclude-area dast` keeps any newly added area in this shard).
+          # (`--area all --exclude-area dast` keeps any newly added area in this shard). A pull
+          # request whose changes cannot affect DAST (DAST=false) or the real-stack browser
+          # acceptance (BROWSER=false) starts no stack in that shard; a push to main selects both.
+          case "$DAST" in true|false) ;; *) echo "::error::unknown DAST selection: $DAST"; exit 1 ;; esac
+          case "$BROWSER" in true|false) ;; *) echo "::error::unknown browser selection: $BROWSER"; exit 1 ;; esac
           e2e_args=""
-          if [[ "$EVENT" == pull_request && "$BACKEND" == true ]]; then
+          if [[ "$EVENT" != merge_group && "$BACKEND" == true ]]; then
             case "$E2E_AREA" in
               all|platform|model_intake|ai_gate|dast|hunt) ;;
               *) echo "::error::unknown E2E area selection: $E2E_AREA"; exit 1 ;;
             esac
             case "$SHARD" in
               dast)
-                if [[ "$E2E_AREA" == all || "$E2E_AREA" == dast ]]; then e2e_args="--area dast"; fi ;;
+                if [[ ("$E2E_AREA" == all || "$E2E_AREA" == dast) && "$DAST" == true ]]; then
+                  e2e_args="--area dast"
+                fi ;;
               core)
                 if [[ "$E2E_AREA" == all ]]; then
                   e2e_args="--area all --exclude-area dast"
@@ -131,10 +175,10 @@ jobs:
           fi
           # Every shard that runs acceptance builds and starts the same stack the single job did.
           stack=false
-          if [[ "$EVENT" == pull_request && "$STACK" == true ]]; then
+          if [[ "$EVENT" != merge_group && "$STACK" == true ]]; then
             case "$SHARD" in
               dast|core) if [[ -n "$e2e_args" ]]; then stack=true; fi ;;
-              browser|images) stack=true ;;
+              browser) if [[ "$BROWSER" == true ]]; then stack=true; fi ;;
             esac
           fi
           echo "e2e_args=$e2e_args" >> "$GITHUB_OUTPUT"
@@ -142,7 +186,7 @@ jobs:
           echo "shard $SHARD: stack=$stack e2e=${e2e_args:-none}"
 
       - name: Set up supported Node runtime
-        if: steps.changes.outputs.ui == 'true' && (matrix.shard == 'browser' || (matrix.shard == 'images' && github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true'))
+        if: steps.changes.outputs.ui == 'true' && (matrix.shard == 'browser' || (matrix.shard == 'ui' && github.event_name != 'merge_group' && steps.changes.outputs.stack == 'true'))
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 26
@@ -150,7 +194,7 @@ jobs:
           cache-dependency-path: ui/package-lock.json
 
       - name: Install the browser test toolchain while the images build
-        if: github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'browser'
+        if: steps.shard.outputs.stack == 'true' && matrix.shard == 'browser'
         shell: bash
         run: |
           # Real-stack browser acceptance needs only the UI dependencies and Chromium, not the
@@ -247,8 +291,9 @@ jobs:
           SCANNER_VERSION: ${{ steps.identity.outputs.version }}
           GIT_COMMIT: ${{ steps.identity.outputs.version }}
           SHAKERSCAN_EXPECTED_API_FINGERPRINT: ${{ steps.identity.outputs.fingerprint }}
-          # Only one shard writes this pull request's cache entries; the others read them.
-          SMOKE_CACHE_WRITE: ${{ matrix.shard == 'images' }}
+          # Only one shard writes this pull request's cache entries; the others read them. `core`
+          # builds the stack for every backend change.
+          SMOKE_CACHE_WRITE: ${{ matrix.shard == 'core' }}
         with:
           source: .
           files: |
@@ -308,7 +353,7 @@ jobs:
           curl -sf http://127.0.0.1:3001/ >/dev/null
 
       - name: Run selected E2E areas on the built stack
-        if: github.event_name == 'pull_request' && steps.changes.outputs.backend == 'true' && steps.shard.outputs.e2e_args != ''
+        if: github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' && steps.shard.outputs.e2e_args != ''
         env:
           E2E_ARGS: ${{ steps.shard.outputs.e2e_args }}
           # The PR gate mirrors the candidate certification, which is an authorized declared-debt
@@ -338,140 +383,13 @@ jobs:
           PY
 
       - name: Verify stored SSH credentials through Hunt
-        if: github.event_name == 'pull_request' && steps.changes.outputs.backend == 'true' && (steps.changes.outputs.e2e_area == 'all' || steps.changes.outputs.e2e_area == 'hunt') && matrix.shard == 'core'
+        if: github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' && (steps.changes.outputs.e2e_area == 'all' || steps.changes.outputs.e2e_area == 'hunt') && matrix.shard == 'core'
         run: python3 tests/e2e/run_hunt_ssh_acceptance.py | tee artifacts/hunt-ssh-acceptance.log
 
-      - name: Resolve the built images and the active vulnerability waivers
-        id: images
-        if: github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'images'
-        shell: bash
-        run: |
-          resolve() {
-            docker compose images "$1" --format json | python3 -c '
-          import json, sys
-          rows = json.load(sys.stdin)
-          if not rows:
-              raise SystemExit("no image for service " + sys.argv[1])
-          print(rows[0]["Repository"] + ":" + rows[0]["Tag"])
-          ' "$1"
-          }
-          {
-            echo "scanner=$(resolve worker)"
-            echo "api=$(resolve api)"
-            echo "model_intake=$(resolve model-intake-worker)"
-            echo "ui=$(resolve ui)"
-            echo "signer=$(resolve model-intake-signer)"
-          } >> "$GITHUB_OUTPUT"
-          # The same waiver policy and per-image skip list the candidate vulnerability-scan
-          # job applies; tests/test_v2_ci_contract.py pins the two in lockstep.
-          for image in scanner api model-intake ui signer; do
-            skip_files=""
-            if [ "$image" = "api" ]; then
-              skip_files="/usr/local/bin/docker"
-            fi
-            python3 scripts/validate_vulnerability_waivers.py \
-              --file security/image-vulnerability-waivers.json \
-              --image "$image" \
-              --skip-dirs "" \
-              --skip-files "$skip_files" \
-              --output ".trivyignore-$image"
-          done
-
-      - name: Reject high or critical vulnerabilities in the built scanner image
-        if: github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'images'
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        with:
-          image-ref: ${{ steps.images.outputs.scanner }}
-          format: json
-          output: trivy-scanner.json
-          severity: HIGH,CRITICAL
-          scanners: vuln
-          ignore-unfixed: true
-          exit-code: 1
-          trivyignores: .trivyignore-scanner
-          skip-dirs: ""
-          skip-files: ""
-
-      - name: Reject high or critical vulnerabilities in the built API image
-        if: github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'images'
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        with:
-          image-ref: ${{ steps.images.outputs.api }}
-          format: json
-          output: trivy-api.json
-          severity: HIGH,CRITICAL
-          scanners: vuln
-          ignore-unfixed: true
-          exit-code: 1
-          trivyignores: .trivyignore-api
-          skip-dirs: ""
-          skip-files: /usr/local/bin/docker
-
-      - name: Reject high or critical vulnerabilities in the built Model Intake image
-        if: github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'images'
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        with:
-          image-ref: ${{ steps.images.outputs.model_intake }}
-          format: json
-          output: trivy-model-intake.json
-          severity: HIGH,CRITICAL
-          scanners: vuln
-          ignore-unfixed: true
-          exit-code: 1
-          trivyignores: .trivyignore-model-intake
-          skip-dirs: ""
-          skip-files: ""
-
-      - name: Reject high or critical vulnerabilities in the built UI image
-        if: github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'images'
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        with:
-          image-ref: ${{ steps.images.outputs.ui }}
-          format: json
-          output: trivy-ui.json
-          severity: HIGH,CRITICAL
-          scanners: vuln
-          ignore-unfixed: true
-          exit-code: 1
-          trivyignores: .trivyignore-ui
-          skip-dirs: ""
-          skip-files: ""
-
-      - name: Reject high or critical vulnerabilities in the built signer image
-        if: github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'images'
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        with:
-          image-ref: ${{ steps.images.outputs.signer }}
-          format: json
-          output: trivy-signer.json
-          severity: HIGH,CRITICAL
-          scanners: vuln
-          ignore-unfixed: true
-          exit-code: 1
-          trivyignores: .trivyignore-signer
-          skip-dirs: ""
-          skip-files: ""
-
-      # A rejected image fails with only "exit code 1": the findings are in the JSON report, which is
-      # otherwise reachable only by downloading the shard's artifact. Print them where the failure is.
-      # A gate that fails stops the later image scans, so only the reports written so far exist.
-      - name: Show the vulnerabilities an image gate rejected
-        if: failure() && github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'images'
-        shell: bash
-        run: |
-          shopt -s nullglob
-          for report in trivy-*.json; do
-            echo "== $report"
-            jq -r '
-              .Results[]? | .Target as $target | .Vulnerabilities[]?
-              | [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, "fixed in " + (.FixedVersion // "-"), $target]
-              | @tsv' "$report"
-          done
-
-      # Exactly one shard runs the UI contracts: `images` when this pull request builds the stack
-      # (it has the most slack), otherwise `browser`, which then also runs the mocked contracts.
+      # Exactly one shard runs the UI contracts: `ui`, which needs no stack, when this pull request
+      # builds the stack; otherwise `browser`, which then also runs the mocked contracts.
       - name: Run UI contracts and production build
-        if: steps.changes.outputs.ui == 'true' && ((matrix.shard == 'images' && github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true') || (matrix.shard == 'browser' && (github.event_name == 'merge_group' || steps.changes.outputs.stack != 'true')))
+        if: steps.changes.outputs.ui == 'true' && ((matrix.shard == 'ui' && github.event_name != 'merge_group' && steps.changes.outputs.stack == 'true') || (matrix.shard == 'browser' && (github.event_name == 'merge_group' || steps.changes.outputs.stack != 'true')))
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -483,7 +401,7 @@ jobs:
           fi
 
       - name: Report the browser test toolchain install
-        if: github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'browser'
+        if: steps.shard.outputs.stack == 'true' && matrix.shard == 'browser'
         shell: bash
         run: |
           # Wait for the install started before the image build and fail exactly as it failed.
@@ -511,7 +429,7 @@ jobs:
           exit "$status"
 
       - name: Run real-stack browser acceptance
-        if: github.event_name == 'pull_request' && steps.changes.outputs.stack == 'true' && matrix.shard == 'browser'
+        if: steps.shard.outputs.stack == 'true' && matrix.shard == 'browser'
         env:
           PLAYWRIGHT_REAL_STACK: "1"
           SHAKERSCAN_API_URL: http://localhost:8080
@@ -549,16 +467,15 @@ jobs:
             device-add-policy-names.spec.ts finding-accept-risk.spec.ts \
             new-scan-several-addresses.spec.ts target-skill.spec.ts
 
-      - name: Upload this shard's E2E scorecard, browser and image results
+      - name: Upload this shard's E2E scorecard, browser results and build log
         if: always() && steps.changes.outputs.ui == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-smoke-shard-${{ matrix.shard }}-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          name: e2e-smoke-shard-${{ matrix.shard }}-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           path: |
             artifacts/e2e-scorecard.json
             artifacts/hunt-ssh-acceptance.log
             ui/test-results/browser-results.json
-            trivy-*.json
             ${{ runner.temp }}/scanner-build.log
           if-no-files-found: ignore
           retention-days: 14
@@ -588,17 +505,27 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          fetch-depth: 0
 
+      # The `changes` job's classification, so this job needs no Git history.
       - name: Classify changed paths
         id: changes
         shell: bash
+        env:
+          BACKEND: ${{ needs.changes.outputs.backend }}
+          UI: ${{ needs.changes.outputs.ui }}
+          STACK: ${{ needs.changes.outputs.stack }}
+          DAST: ${{ needs.changes.outputs.dast }}
+          BROWSER: ${{ needs.changes.outputs.browser }}
+          E2E_AREA: ${{ needs.changes.outputs.e2e_area }}
         run: |
-          python3 scripts/ci_smoke_scope.py \
-            --base "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}" \
-            --head "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}" \
-            >> "$GITHUB_OUTPUT"
+          {
+            echo "backend=$BACKEND"
+            echo "ui=$UI"
+            echo "stack=$STACK"
+            echo "dast=$DAST"
+            echo "browser=$BROWSER"
+            echo "e2e_area=$E2E_AREA"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Skip smoke tests for unrelated changes
         if: steps.changes.outputs.ui != 'true'
@@ -613,15 +540,22 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           SCOPE: ${{ needs.changes.outputs.scope }}
           SHARDS: ${{ needs.smoke-shard.result }}
+          ACTIVE: ${{ needs.changes.outputs.smoke_shards }}
         run: |
-          echo "scope: ${SCOPE:-unknown}; smoke shards: $SHARDS"
+          echo "scope: ${SCOPE:-unknown}; active smoke shards: ${ACTIVE:-unknown}; result: $SHARDS"
           if [[ "$CHANGES" != success ]]; then
             echo "::error::the change could not be classified"
             exit 1
           fi
           case "$SCOPE" in
             code)
-              if [[ "$SHARDS" != success ]]; then
+              # No shard has work only when nothing the smoke covers changed; then none may run.
+              if [[ "$ACTIVE" == "[]" ]]; then
+                if [[ "$SHARDS" != skipped ]]; then
+                  echo "::error::no smoke shard was selected, yet the shard job reported $SHARDS"
+                  exit 1
+                fi
+              elif [[ "$SHARDS" != success ]]; then
                 echo "::error::a smoke shard did not pass"
                 exit 1
               fi ;;
@@ -633,31 +567,36 @@ jobs:
           esac
 
       - name: Collect the shard E2E scorecards
-        if: ${{ always() && github.event_name == 'pull_request' && steps.changes.outputs.backend == 'true' }}
+        if: ${{ always() && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: e2e-smoke-shard-*
           path: shards
 
       - name: Merge the shard E2E scorecards
-        if: ${{ always() && github.event_name == 'pull_request' && steps.changes.outputs.backend == 'true' }}
+        if: ${{ always() && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}
         run: |
           mapfile -t cards < <(find shards -name e2e-scorecard.json | sort)
           python3 scripts/merge_e2e_scorecards.py --output artifacts/e2e-scorecard.json "${cards[@]}"
 
       - name: Report actual assertions and validate E2E completeness
-        if: ${{ always() && github.event_name == 'pull_request' && steps.changes.outputs.backend == 'true' }}
+        if: ${{ always() && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}
         env:
           E2E_AREA: ${{ steps.changes.outputs.e2e_area }}
+          DAST: ${{ steps.changes.outputs.dast }}
         run: |
           mkdir -p artifacts
+          case "$DAST" in true|false) ;; *) echo "::error::unknown DAST selection: $DAST"; exit 1 ;; esac
           requirements=()
+          # A pull request that cannot affect DAST (DAST=false) runs no DAST area, so it requires
+          # none; every other selected area, and DAST on main, is still required.
           if [[ "$E2E_AREA" == all ]]; then
-            requirements+=(--require-area platform --require-area ai_gate --require-area model_intake --require-area dast --require-area hunt)
+            requirements+=(--require-area platform --require-area ai_gate --require-area model_intake --require-area hunt)
+            if [[ "$DAST" == true ]]; then requirements+=(--require-area dast); fi
           else
             requirements+=(--require-area "$E2E_AREA")
           fi
-          if [[ "$E2E_AREA" == all || "$E2E_AREA" == dast ]]; then
+          if [[ ("$E2E_AREA" == all || "$E2E_AREA" == dast) && "$DAST" == true ]]; then
             requirements+=(--require-check 'dast:D-2 retains request-based SQLi result')
             requirements+=(--require-check 'dast:D-3 retains request-based XSS result')
           fi
@@ -679,7 +618,7 @@ jobs:
         if: always() && steps.changes.outputs.ui == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-smoke-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          name: e2e-smoke-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           path: |
             artifacts/e2e-scorecard.json
             artifacts/e2e-actual-assertions.json

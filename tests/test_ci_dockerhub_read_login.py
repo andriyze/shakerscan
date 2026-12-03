@@ -145,8 +145,25 @@ def test_every_pr_buildx_builder_uses_the_mirror():
                     builders += 1
                     assert re.fullmatch(r"docker/setup-buildx-action@[0-9a-f]{40}", step["uses"]), (path.name, name)
                     assert step["with"]["buildkitd-config-inline"] == BUILDKIT_MIRROR, (path.name, name)
-                    assert step["with"]["driver-opts"] == "image=mirror.gcr.io/moby/buildkit:buildx-stable-1", (path.name, name)
-    assert builders == 2
+                    # The builder image is pre-pulled by digest with retries and a Docker Hub
+                    # fallback, and buildx starts exactly the image that pull returned.
+                    assert step["with"]["driver-opts"] == "image=${{ steps.buildkit.outputs.image }}", (path.name, name)
+                    pull = next(s for s in job["steps"] if s.get("id") == "buildkit")
+                    assert job["steps"].index(pull) < job["steps"].index(step), (path.name, name)
+                    assert re.search(r"scripts/ci_pull_pinned_image\.sh mirror\.gcr\.io/moby/buildkit:buildx-stable-1@sha256:[0-9a-f]{64}\)", pull["run"]), (path.name, name)
+            # Three attempts: each later one runs only after every earlier one failed, and the
+            # last one is fatal, so a builder that never came up still fails the job.
+            attempts = [step for step in job.get("steps", [])
+                        if step.get("uses", "").startswith("docker/setup-buildx-action@")]
+            if attempts:
+                assert [step["id"] for step in attempts] == ["buildx_1", "buildx_2", "buildx_3"]
+                assert attempts[0].get("continue-on-error") is True and "if" not in attempts[0]
+                assert attempts[1]["if"] == "steps.buildx_1.outcome == 'failure'"
+                assert attempts[2]["if"] == (
+                    "steps.buildx_1.outcome == 'failure' && steps.buildx_2.outcome == 'failure'")
+                assert attempts[1].get("continue-on-error") is True
+                assert not attempts[2].get("continue-on-error")
+    assert builders == 6
 
 
 def test_mirror_action_merges_the_daemon_config_and_waits_for_it():
@@ -193,8 +210,13 @@ def test_pr_service_containers_pull_through_the_mirror_without_credentials():
 def test_ci_only_commands_name_the_mirror_directly():
     docs = {p.name: d for p, d in _pr_workflows()}
     fixture = next(step for step in docs["python-suite.yml"]["jobs"]["postgres"]["steps"]
-                   if step.get("name") == "Start the disposable PostgreSQL fixture")
+                   if step.get("name") == "Start the disposable PostgreSQL and Redis fixtures")
     assert "mirror.gcr.io/library/postgres:18.6-alpine3.23@sha256:885cf05d376c7cf27afef02073e6bdac3841252537f16e244fd1c1e6a7c99fb1" in fixture["run"]
+    # Four shards pull at once: each pull retries and falls back to Docker Hub at the same digest.
+    assert fixture["run"].count("scripts/ci_pull_pinned_image.sh mirror.gcr.io/library/") == 2
+    pull = (ROOT / "scripts/ci_pull_pinned_image.sh").read_text()
+    assert 'docker_hub="docker.io/${reference#mirror.gcr.io/}"' in pull
+    assert 'for source in "$reference" "$docker_hub"; do' in pull and "@sha256:" in pull
     build = next(step for step in docs["verify-rc-native-tools.yml"]["jobs"]["verify"]["steps"]
                  if step.get("name") == "Build and verify patched native scanners")
     assert "sed -n 's/^ARG MODEL_INTAKE_GO_BUILDER=//p' scanner/Dockerfile.model-intake" in build["run"]
@@ -212,3 +234,36 @@ def test_release_image_jobs_do_not_use_the_mirror(workflow, job_name):
     assert not any(step.get("uses") == MIRROR_ACTION for step in steps)
     diagnostics = [step for step in steps if step.get("name") == "Show Docker daemon registry fallbacks"]
     assert len(diagnostics) == 1 and diagnostics[0]["if"] == "failure()"
+
+
+def _pull(tmp_path, fail_until: int):
+    """Run ci_pull_pinned_image.sh with a fake `docker` that fails its first pulls."""
+    import os
+    import subprocess
+
+    fake = tmp_path / "bin"
+    fake.mkdir(parents=True, exist_ok=True)
+    log = tmp_path / "pulls.log"
+    (fake / "docker").write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$3" >> "{log}"\n'
+        f'[ "$(wc -l < "{log}")" -gt {fail_until} ]\n')
+    (fake / "docker").chmod(0o755)
+    reference = "mirror.gcr.io/library/redis:8@sha256:" + "a" * 64
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/ci_pull_pinned_image.sh"), reference],
+        env={**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "CI_PULL_PAUSE_SECONDS": "0"},
+        capture_output=True, text=True, timeout=10)
+    return result, log.read_text().split()
+
+
+def test_pinned_pull_retries_the_mirror_then_falls_back_to_docker_hub(tmp_path):
+    mirror = "mirror.gcr.io/library/redis:8@sha256:" + "a" * 64
+    hub = "docker.io/library/redis:8@sha256:" + "a" * 64
+    result, pulls = _pull(tmp_path / "retry", fail_until=1)
+    assert result.returncode == 0 and result.stdout.strip() == mirror and pulls == [mirror, mirror]
+    result, pulls = _pull(tmp_path / "fallback", fail_until=3)
+    assert result.returncode == 0 and result.stdout.strip() == hub
+    assert pulls == [mirror, mirror, mirror, hub]
+    result, pulls = _pull(tmp_path / "down", fail_until=99)
+    assert result.returncode == 1 and result.stdout == "" and len(pulls) == 6

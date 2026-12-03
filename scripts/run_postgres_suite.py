@@ -15,6 +15,12 @@ PostgreSQL database or Redis skips there. This runner is the other half of that 
   on the commented ALLOWED_NOT_PASSED list), failed, or when a discovered file passed no case;
 * ``--cross-check`` fails when a test that the database-less complete suite skipped for a missing
   database, or skipped in a module run here, did not pass here, so a database-backed test outside the discovery rule cannot hide.
+
+CI splits the run across machines with ``--shard K/N``: each shard runs a fixed, disjoint slice of
+the discovered files (balanced by scripts/python_suite_durations.py), verifies its own report and
+records the files it ran. ``--merge-shards N`` then refuses to write the one database-backed report
+unless the N manifests cover every discovered file exactly once, and verifies the merged report,
+which ``--cross-check`` then checks against the complete suite once.
 """
 
 from __future__ import annotations
@@ -32,10 +38,13 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts.python_suite_durations import balance, load as load_durations  # noqa: E402
 from scripts.run_complete_python_suite import (  # noqa: E402
     SHARD_SELECT_ENV,
+    CompleteSuiteError,
     _run_group,
     merge_junit_reports,
+    parse_shard,
     partition_test_files,
 )
 
@@ -91,6 +100,8 @@ REDIS_DATABASES = {
 CONTAINER_ENV = "ASSURANCE_TEST_POSTGRES_CONTAINER"
 PROVISIONED = frozenset((*POSTGRES_DATABASES, *REDIS_DATABASES, CONTAINER_ENV))
 REPORT = "postgres-python.xml"
+MANIFEST = "postgres-manifest.json"
+SHARD_MANIFEST_SCHEMA = "shakerscan-postgres-suite-shard/v1"
 # Test ids (``classname::name``) in a discovered file that may legitimately skip or xfail here,
 # each with a comment saying why. Anything else that does not pass fails the job.
 ALLOWED_NOT_PASSED: dict[str, str] = {}
@@ -275,6 +286,75 @@ def cross_check(full_report: Path, report: Path) -> list[str]:
     return problems
 
 
+def shard_files(
+    repo_root: Path, found: dict[Path, frozenset[str]], index: int, count: int,
+    durations: dict[str, float] | None = None,
+) -> dict[Path, frozenset[str]]:
+    """Shard K of N's slice of the discovered files, balanced by recorded durations."""
+    if durations is None:
+        durations = load_durations("postgres")
+    names = {path: path.relative_to(repo_root).as_posix() for path in found}
+    chosen = set(balance(list(names.values()), count, durations)[index - 1])
+    return {path: services for path, services in found.items() if names[path] in chosen}
+
+
+def _shard_stem(index: int, count: int) -> str:
+    return f"postgres-shard-{index}-of-{count}"
+
+
+def _manifest(repo_root: Path, found: dict[Path, frozenset[str]], withheld: list[str]) -> str:
+    return json.dumps({
+        "files": {str(path.relative_to(repo_root)): sorted(names) for path, names in found.items()},
+        "withheld": sorted(withheld),
+    }, indent=2) + "\n"
+
+
+def merge_shards(
+    repo_root: Path, artifacts: Path, count: int, found: dict[Path, frozenset[str]],
+) -> list[str]:
+    """Prove the N shard manifests ran every discovered file exactly once, then write the one
+    database-backed report and manifest from the shard reports. Returns the problems found."""
+    expected = {str(path.relative_to(repo_root)) for path in found}
+    seen: dict[str, int] = {}
+    withheld: set[str] = set()
+    reports: list[Path] = []
+    problems: list[str] = []
+    for index in range(1, count + 1):
+        stem = _shard_stem(index, count)
+        manifest_path = artifacts / f"{stem}-manifest.json"
+        report = artifacts / f"{stem}-python.xml"
+        if not manifest_path.is_file():
+            problems.append(f"postgres shard {index}/{count} produced no manifest")
+            continue
+        if not report.is_file():
+            problems.append(f"postgres shard {index}/{count} produced no JUnit report")
+            continue
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (manifest.get("schema") != SHARD_MANIFEST_SCHEMA or manifest.get("shard") != index
+                or manifest.get("count") != count):
+            problems.append(f"{manifest_path.name} does not describe postgres shard {index}/{count}")
+            continue
+        for name in manifest.get("files", {}):
+            if name in seen:
+                problems.append(f"{name} ran in postgres shards {seen[name]} and {index}")
+            seen[name] = index
+        withheld.update(manifest.get("withheld", []))
+        reports.append(report)
+    missing = sorted(expected - set(seen))
+    unexpected = sorted(set(seen) - expected)
+    if missing:
+        problems.append(f"{len(missing)} database-backed test files ran in no postgres shard: "
+                        f"{', '.join(missing[:10])}")
+    if unexpected:
+        problems.append(f"postgres shards ran files that are not database-backed: "
+                        f"{', '.join(unexpected[:10])}")
+    if problems:
+        return problems
+    merge_junit_reports(tuple(reports), artifacts / REPORT)
+    (artifacts / MANIFEST).write_text(_manifest(repo_root, found, sorted(withheld)), encoding="utf-8")
+    return []
+
+
 def _summary(cases: list[ET.Element]) -> str:
     skipped = sum(case.find("skipped") is not None for case in cases)
     return f"{len(cases)} cases, {len(cases) - skipped} executed, {skipped} skipped"
@@ -294,7 +374,19 @@ def main(argv: list[str] | None = None) -> int:
                         help="only check an existing database-backed report")
     parser.add_argument("--cross-check", nargs=2, type=Path, metavar=("FULL_REPORT", "REPORT"),
                         help="require every env-skipped test of FULL_REPORT to pass in REPORT")
+    parser.add_argument("--shard", metavar="K/N",
+                        help="run only shard K of N of the discovered files and write its manifest")
+    parser.add_argument("--merge-shards", type=int, metavar="N",
+                        help="prove N shard manifests ran every discovered file exactly once, "
+                             "then write and verify the one database-backed report")
     args = parser.parse_args(argv)
+    if args.shard and (args.verify or args.merge_shards is not None or args.cross_check):
+        parser.error("--shard runs one shard; it cannot be combined with --verify, "
+                     "--merge-shards or --cross-check")
+    if args.merge_shards is not None and (args.verify or args.cross_check):
+        parser.error("--merge-shards cannot be combined with --verify or --cross-check")
+    if args.merge_shards is not None and args.merge_shards < 1:
+        parser.error("--merge-shards needs at least one shard")
     repo_root = Path(__file__).resolve().parents[1]
 
     if args.cross_check:
@@ -321,6 +413,26 @@ def main(argv: list[str] | None = None) -> int:
 
     artifacts = (repo_root / args.artifacts_dir).resolve()
     report = artifacts / REPORT
+    if args.merge_shards is not None:
+        problems = merge_shards(repo_root, artifacts, args.merge_shards, found)
+        if not problems:
+            problems = verify(repo_root, report, found)
+            print(f"database-backed suite: {len(found)} files in {args.merge_shards} shards, "
+                  f"{_summary(_cases(report))}")
+        for problem in problems:
+            print(f"::error::{problem}")
+        return 1 if problems else 0
+    stem = None
+    if args.shard:
+        try:
+            shard = parse_shard(args.shard)
+        except CompleteSuiteError as exc:
+            parser.error(str(exc))
+        found = shard_files(repo_root, found, *shard)
+        if not found:
+            parser.error(f"postgres shard {args.shard} has no test files; use fewer shards")
+        stem = _shard_stem(*shard)
+        report = artifacts / f"{stem}-python.xml"
     if args.verify is None:
         if not args.postgres_url or not args.redis_url:
             parser.error("--postgres-url and --redis-url are required to run the suite")
@@ -337,13 +449,13 @@ def main(argv: list[str] | None = None) -> int:
         for name, paths, native in (("package", package, True),
                                     ("compatibility", compatibility, False)):
             select = tuple(path for path in paths if path.resolve() in found)
-            group_report = artifacts / f"postgres-{name}-python.xml"
+            group_report = artifacts / f"{stem or 'postgres'}-{name}-python.xml"
             group_report.unlink(missing_ok=True)
             code = _run_group(
                 repo_root, name=f"postgres {name}", paths=paths, package_native=native,
                 collect_only=False, coverage=False, coverage_file=artifacts / ".coverage.pg",
                 junit_path=group_report, select=select,
-                select_file=artifacts / f"postgres-{name}-files.json",
+                select_file=artifacts / f"{stem or 'postgres'}-{name}-files.json",
             )
             if select:
                 reports.append(group_report)
@@ -351,11 +463,14 @@ def main(argv: list[str] | None = None) -> int:
                 failed_groups.append(f"{name} (pytest exit {code})")
         os.environ.pop(SHARD_SELECT_ENV, None)
         merge_junit_reports(tuple(reports), report)
-        (artifacts / "postgres-manifest.json").write_text(json.dumps({
-            "files": {str(path.relative_to(repo_root)): sorted(names)
-                      for path, names in found.items()},
-            "withheld": sorted(args.withhold),
-        }, indent=2) + "\n", encoding="utf-8")
+        if stem is None:
+            (artifacts / MANIFEST).write_text(
+                _manifest(repo_root, found, args.withhold), encoding="utf-8")
+        else:
+            (artifacts / f"{stem}-manifest.json").write_text(json.dumps({
+                "schema": SHARD_MANIFEST_SCHEMA, "shard": shard[0], "count": shard[1],
+                **json.loads(_manifest(repo_root, found, args.withhold)),
+            }, indent=2) + "\n", encoding="utf-8")
     else:
         report = args.verify.resolve()
 
