@@ -4,12 +4,9 @@ on:
   pull_request:
     paths:
       - 'api/capabilities/browser*'
-      - 'api/runtime/**'
-      - 'api/hunt/**'
-      - 'api/scan/**'
-      - 'api/worker.py'
+      - 'api/runtime/browser*'
+      - 'api/hunt/saved_logins.py'
       - 'api/credential_api.py'
-      - 'api/request_models.py'
       - 'scanner/scanner_tools/browser*'
       - 'tests/*browser*'
       - 'tests/integration/*browser*'

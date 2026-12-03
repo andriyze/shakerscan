@@ -1,16 +1,25 @@
 name: Hunt direct SSH acceptance
 
 on:
-  # Not a required check: a pull request runs it only when it changes what the SSH runtime tests
-  # exercise (the API, scanner and database code, the tests, their dependencies or this workflow).
+  # Not a required check: on pull requests run only when SSH capability/runtime/tests change;
+  # main still runs on broader API/scanner/db changes.
   pull_request:
+    paths:
+      - 'api/capabilities/*ssh*'
+      - 'api/runtime/*ssh*'
+      - 'api/hunt/*ssh*'
+      - 'tests/*ssh*'
+      - 'tests/e2e/run_hunt_ssh_acceptance.py'
+      - '.github/workflows/hunt-ssh-acceptance.yml'
+  push:
+    branches: [main]
     paths:
       - 'api/**'
       - 'scanner/**'
       - 'db/**'
-      - 'tests/**'
+      - 'tests/*ssh*'
+      - 'tests/e2e/run_hunt_ssh_acceptance.py'
       - 'docker-compose.yml'
-      - 'scripts/ci_smoke_scope.py'
       - '.github/workflows/hunt-ssh-acceptance.yml'
   merge_group:
   workflow_dispatch:

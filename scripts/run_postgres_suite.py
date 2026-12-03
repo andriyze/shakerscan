@@ -389,10 +389,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="require every env-skipped test of FULL_REPORT to pass in REPORT")
     parser.add_argument("--shard", metavar="K/N",
                         help="run only shard K of N of the discovered files and write its manifest")
+    parser.add_argument("--select-files", type=Path, metavar="JSON",
+                        help="run only the listed database-backed test files (direct collection)")
     parser.add_argument("--merge-shards", type=int, metavar="N",
                         help="prove N shard manifests ran every discovered file exactly once, "
                              "then write and verify the one database-backed report")
     args = parser.parse_args(argv)
+    if args.select_files and (args.shard or args.verify or args.merge_shards is not None or args.cross_check):
+        parser.error("--select-files cannot be combined with --shard, --verify, "
+                     "--merge-shards or --cross-check")
     if args.shard and (args.verify or args.merge_shards is not None or args.cross_check):
         parser.error("--shard runs one shard; it cannot be combined with --verify, "
                      "--merge-shards or --cross-check")
@@ -436,7 +441,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::error::{problem}")
         return 1 if problems else 0
     stem = None
-    if args.shard:
+    direct = False
+    if args.select_files:
+        wanted = set(json.loads(args.select_files.read_text(encoding="utf-8")))
+        discovered_rel = {path.relative_to(repo_root).as_posix(): path for path in found}
+        unknown = wanted - set(discovered_rel)
+        if unknown:
+            parser.error(f"--select-files names files outside the database-backed suite: {sorted(unknown)}")
+        found = {discovered_rel[name]: found[discovered_rel[name]] for name in sorted(wanted)}
+        if not found:
+            print("database-backed suite: 0 selected files", flush=True)
+            return 0
+        stem = "postgres-scoped"
+        report = artifacts / f"{stem}-python.xml"
+        direct = True
+    elif args.shard:
         try:
             shard = parse_shard(args.shard)
         except CompleteSuiteError as exc:
@@ -469,6 +488,7 @@ def main(argv: list[str] | None = None) -> int:
                 collect_only=False, coverage=False, coverage_file=artifacts / ".coverage.pg",
                 junit_path=group_report, select=select,
                 select_file=artifacts / f"{stem or 'postgres'}-{name}-files.json",
+                direct=direct,
             )
             if select:
                 reports.append(group_report)
@@ -479,7 +499,7 @@ def main(argv: list[str] | None = None) -> int:
         if stem is None:
             (artifacts / MANIFEST).write_text(
                 _manifest(repo_root, found, args.withhold), encoding="utf-8")
-        else:
+        elif args.shard:
             (artifacts / f"{stem}-manifest.json").write_text(json.dumps({
                 "schema": SHARD_MANIFEST_SCHEMA, "shard": shard[0], "count": shard[1],
                 **json.loads(_manifest(repo_root, found, args.withhold)),

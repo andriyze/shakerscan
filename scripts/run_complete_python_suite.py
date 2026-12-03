@@ -336,13 +336,15 @@ def _run_group(
     select: tuple[Path, ...] | None = None,
     select_file: Path | None = None,
     workers: str | None = None,
+    direct: bool = False,
 ) -> int:
     if not paths or select == ():
         # A shard can hold no file of one group; it then runs nothing for that group.
         print(f"[{name}] 0 files", flush=True)
         return 0
     pytest_args = ["-q", "-p", "no:cacheprovider"]
-    if select is not None:
+    target_paths = select if (direct and select is not None) else paths
+    if select is not None and not direct:
         # Collect the whole group in the unsharded order, so every module-level import side
         # effect matches the complete run, then execute only this shard's files.
         if select_file is None:
@@ -357,7 +359,7 @@ def _run_group(
         pytest_args.extend(["-q", "--collect-only"])
     if junit_path is not None:
         pytest_args.append(f"--junitxml={junit_path}")
-    pytest_args.extend(str(path.relative_to(repo_root)) for path in paths)
+    pytest_args.extend(str(path.relative_to(repo_root)) for path in target_paths)
     command = [sys.executable]
     if coverage:
         command.extend([
@@ -370,12 +372,12 @@ def _run_group(
     env = _environment(repo_root, package_native=package_native)
     if coverage:
         env["COVERAGE_FILE"] = str(coverage_file)
-    if select is not None:
+    if select is not None and not direct:
         env[SHARD_SELECT_ENV] = str(select_file)
         print(f"[{name}] {len(select)} of {len(paths)} collected files", flush=True)
     else:
         env.pop(SHARD_SELECT_ENV, None)
-        print(f"[{name}] {len(paths)} files", flush=True)
+        print(f"[{name}] {len(target_paths)} files", flush=True)
     return subprocess.run(command, cwd=repo_root, env=env, check=False).returncode
 
 
@@ -400,7 +402,13 @@ def main(argv: list[str] | None = None) -> int:
         "--select-files", type=Path, metavar="JSON",
         help="run only the listed test files (a JSON list of repository paths), each in its group",
     )
+    parser.add_argument(
+        "--direct", action="store_true",
+        help="with --select-files, collect only the selected files instead of the whole group",
+    )
     args = parser.parse_args(argv)
+    if args.direct and not args.select_files:
+        parser.error("--direct requires --select-files")
     if args.select_files and (args.shard or args.merge_shards is not None or args.coverage):
         parser.error("--select-files cannot be combined with --shard, --merge-shards or --coverage")
     if args.collect_only and args.coverage:
@@ -487,6 +495,9 @@ def main(argv: list[str] | None = None) -> int:
         }, indent=2) + "\n", encoding="utf-8")
         if not selected["package"] and not selected["compatibility"]:
             raise CompleteSuiteError(f"shard {args.shard} has no test files; use fewer shards")
+    if args.select_files and not selected["package"] and not selected["compatibility"]:
+        print("no selected test files to run", flush=True)
+        return 0
     results = [
         _run_group(
             repo_root,
@@ -500,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
             select=selected["package"],
             select_file=None if stem is None else artifacts / f"{stem}-package-select.json",
             workers=args.workers,
+            direct=args.direct,
         ),
         _run_group(
             repo_root,
@@ -513,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
             select=selected["compatibility"],
             select_file=None if stem is None else artifacts / f"{stem}-compatibility-select.json",
             workers=args.workers,
+            direct=args.direct,
         ),
     ]
     if args.collect_only:

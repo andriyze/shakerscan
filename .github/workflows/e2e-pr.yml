@@ -47,15 +47,18 @@ concurrency:
 
 jobs:
   # Classifies the change once for every job (scripts/ci_smoke_scope.py): the pull-request scope
-  # (docs, workflows or code), the finer selection the shards use, and the shards that have work
-  # (smoke_shards), so a scoped-out shard starts no runner. A push to main selects everything.
+  # (docs, workflows or code), whether full Docker E2E runs (`full_ci=true` on push to main or PR
+  # labeled `full-ci`; `false` on fast PRs and merge queue), and the active smoke shards.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      full_ci: ${{ steps.scope.outputs.full_ci }}
       backend: ${{ steps.scope.outputs.backend }}
       ui: ${{ steps.scope.outputs.ui }}
+      ui_direct: ${{ steps.scope.outputs.ui_direct }}
+      ui_contract: ${{ steps.scope.outputs.ui_contract }}
       stack: ${{ steps.scope.outputs.stack }}
       dast: ${{ steps.scope.outputs.dast }}
       browser: ${{ steps.scope.outputs.browser }}
@@ -73,10 +76,18 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
           scope=code
+          full_ci=true
           if [[ "$EVENT" == pull_request || "$EVENT" == merge_group ]]; then
-            python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" --event "$EVENT" > "$RUNNER_TEMP/scope"
+            full_args=()
+            if [[ "$EVENT" == pull_request && "$HAS_FULL_LABEL" == true ]]; then
+              full_args=(--full-ci)
+            else
+              full_ci=false
+            fi
+            python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" --event "$EVENT" "${full_args[@]}" > "$RUNNER_TEMP/scope"
           else
             python3 scripts/ci_smoke_scope.py --all --event "$EVENT" > "$RUNNER_TEMP/scope"
           fi
@@ -85,6 +96,7 @@ jobs:
             docs|workflows|code) ;;
             *) echo "::error::unknown change scope '$scope'"; exit 1 ;;
           esac
+          echo "full_ci=$full_ci" >> "$RUNNER_TEMP/scope"
           cat "$RUNNER_TEMP/scope" >> "$GITHUB_OUTPUT"
           cat "$RUNNER_TEMP/scope"
 
@@ -141,6 +153,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           EVENT: ${{ github.event_name }}
+          FULL_CI: ${{ needs.changes.outputs.full_ci }}
           STACK: ${{ steps.changes.outputs.stack }}
           BACKEND: ${{ steps.changes.outputs.backend }}
           E2E_AREA: ${{ steps.changes.outputs.e2e_area }}
@@ -148,14 +161,14 @@ jobs:
           BROWSER: ${{ steps.changes.outputs.browser }}
         run: |
           # The single-job smoke ran `run_e2e.py --area "$E2E_AREA"` on one stack. The same
-          # selection is split here: `dast` runs the DAST area, `core` runs every other area
-          # (`--area all --exclude-area dast` keeps any newly added area in this shard). A pull
-          # request whose changes cannot affect DAST (DAST=false) or the real-stack browser
-          # acceptance (BROWSER=false) starts no stack in that shard; a push to main selects both.
+          # selection is split here on push to main and `full-ci` PRs: `dast` runs the DAST area,
+          # `core` runs every other area (`--area all --exclude-area dast` keeps any newly added
+          # area in this shard). Regular PRs (`FULL_CI=false`) skip Docker builds and run only fast
+          # UI/mocked-browser checks when UI or contract files changed.
           case "$DAST" in true|false) ;; *) echo "::error::unknown DAST selection: $DAST"; exit 1 ;; esac
           case "$BROWSER" in true|false) ;; *) echo "::error::unknown browser selection: $BROWSER"; exit 1 ;; esac
           e2e_args=""
-          if [[ "$EVENT" != merge_group && "$BACKEND" == true ]]; then
+          if [[ "$FULL_CI" == true && "$EVENT" != merge_group && "$BACKEND" == true ]]; then
             case "$E2E_AREA" in
               all|platform|model_intake|ai_gate|dast|hunt) ;;
               *) echo "::error::unknown E2E area selection: $E2E_AREA"; exit 1 ;;
@@ -175,7 +188,7 @@ jobs:
           fi
           # Every shard that runs acceptance builds and starts the same stack the single job did.
           stack=false
-          if [[ "$EVENT" != merge_group && "$STACK" == true ]]; then
+          if [[ "$FULL_CI" == true && "$EVENT" != merge_group && "$STACK" == true ]]; then
             case "$SHARD" in
               dast|core) if [[ -n "$e2e_args" ]]; then stack=true; fi ;;
               browser) if [[ "$BROWSER" == true ]]; then stack=true; fi ;;
@@ -183,10 +196,10 @@ jobs:
           fi
           echo "e2e_args=$e2e_args" >> "$GITHUB_OUTPUT"
           echo "stack=$stack" >> "$GITHUB_OUTPUT"
-          echo "shard $SHARD: stack=$stack e2e=${e2e_args:-none}"
+          echo "shard $SHARD: full_ci=$FULL_CI stack=$stack e2e=${e2e_args:-none}"
 
       - name: Set up supported Node runtime
-        if: steps.changes.outputs.ui == 'true' && (matrix.shard == 'browser' || (matrix.shard == 'ui' && github.event_name != 'merge_group' && steps.changes.outputs.stack == 'true'))
+        if: matrix.shard == 'ui' || matrix.shard == 'browser'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 26
@@ -383,13 +396,13 @@ jobs:
           PY
 
       - name: Verify stored SSH credentials through Hunt
-        if: github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' && (steps.changes.outputs.e2e_area == 'all' || steps.changes.outputs.e2e_area == 'hunt') && matrix.shard == 'core'
+        if: steps.shard.outputs.stack == 'true' && steps.changes.outputs.backend == 'true' && (steps.changes.outputs.e2e_area == 'all' || steps.changes.outputs.e2e_area == 'hunt') && matrix.shard == 'core'
         run: python3 tests/e2e/run_hunt_ssh_acceptance.py | tee artifacts/hunt-ssh-acceptance.log
 
-      # Exactly one shard runs the UI contracts: `ui`, which needs no stack, when this pull request
-      # builds the stack; otherwise `browser`, which then also runs the mocked contracts.
+      # Exactly one shard runs the UI contracts: `ui` when running Node-only UI checks, or
+      # `browser` when running without a Docker stack (which then also runs mocked browser specs).
       - name: Run UI contracts and production build
-        if: steps.changes.outputs.ui == 'true' && ((matrix.shard == 'ui' && github.event_name != 'merge_group' && steps.changes.outputs.stack == 'true') || (matrix.shard == 'browser' && (github.event_name == 'merge_group' || steps.changes.outputs.stack != 'true')))
+        if: matrix.shard == 'ui' || (matrix.shard == 'browser' && steps.shard.outputs.stack != 'true')
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -437,7 +450,7 @@ jobs:
           PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 npm --prefix ui run test:browser
 
       - name: Run mocked browser contracts
-        if: matrix.shard == 'browser' && steps.changes.outputs.ui == 'true' && (github.event_name == 'merge_group' || steps.changes.outputs.stack != 'true')
+        if: matrix.shard == 'browser' && steps.shard.outputs.stack != 'true'
         run: |
           mkdir -p ui/.next/standalone/.next
           cp -R ui/.next/static ui/.next/standalone/.next/static
@@ -533,7 +546,12 @@ jobs:
 
       - name: Explain merge queue coverage
         if: github.event_name == 'merge_group' && steps.changes.outputs.ui == 'true'
-        run: echo "Merge queue checks the combined source with UI contracts; PR E2E and final-image certification carry active integration coverage."
+        run: echo "Merge queue checks the combined source with UI contracts; main and release-candidate certification carry active integration coverage."
+
+      - name: Explain fast PR coverage
+        if: github.event_name == 'pull_request' && needs.changes.outputs.full_ci != 'true' && needs.changes.outputs.scope == 'code'
+        run: |
+          echo "Fast PR mode: Docker stack E2E shards run on push to main, release candidates, or PRs labeled 'full-ci'."
 
       - name: Require every smoke shard to pass
         env:
@@ -567,20 +585,20 @@ jobs:
           esac
 
       - name: Collect the shard E2E scorecards
-        if: ${{ always() && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}
+        if: ${{ always() && needs.changes.outputs.full_ci == 'true' && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: e2e-smoke-shard-*
           path: shards
 
       - name: Merge the shard E2E scorecards
-        if: ${{ always() && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}
+        if: ${{ always() && needs.changes.outputs.full_ci == 'true' && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}
         run: |
           mapfile -t cards < <(find shards -name e2e-scorecard.json | sort)
           python3 scripts/merge_e2e_scorecards.py --output artifacts/e2e-scorecard.json "${cards[@]}"
 
       - name: Report actual assertions and validate E2E completeness
-        if: ${{ always() && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}
+        if: ${{ always() && needs.changes.outputs.full_ci == 'true' && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}
         env:
           E2E_AREA: ${{ steps.changes.outputs.e2e_area }}
           DAST: ${{ steps.changes.outputs.dast }}

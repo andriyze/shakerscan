@@ -94,8 +94,9 @@ def test_cli_classifies_an_actual_commit_diff(tmp_path: Path):
         text=True,
     )
     assert output.splitlines() == [
-        "backend=false", "ui=true", "stack=false", "dast=false", "browser=true",
-        "python_mode=ui", "e2e_area=all", "scope=code", 'smoke_shards=["browser"]',
+        "backend=false", "ui=true", "stack=false", "ui_direct=true", "ui_contract=false",
+        "dast=false", "browser=true", "python_mode=ui", "e2e_area=all", "scope=code",
+        'smoke_shards=["browser"]',
     ]
 
 
@@ -115,16 +116,24 @@ def test_cli_counts_the_old_path_when_runtime_code_is_moved(tmp_path: Path):
     subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "commit", "-qm", "move"], check=True)
     head = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+    # Regular PR mode: api/api.py is a UI contract file, so only the fast Node-only `ui` shard runs.
     output = subprocess.check_output(
         [sys.executable, str(SCRIPT), "--base", base, "--head", head],
         cwd=tmp_path,
         text=True,
     )
     assert output.splitlines() == [
-        "backend=true", "ui=true", "stack=true", "dast=true", "browser=true",
-        "python_mode=full", "e2e_area=all", "scope=code",
-        'smoke_shards=["dast", "core", "browser", "ui"]',
+        "backend=true", "ui=true", "stack=true", "ui_direct=false", "ui_contract=true",
+        "dast=true", "browser=true", "python_mode=full", "e2e_area=all", "scope=code",
+        'smoke_shards=["ui"]',
     ]
+    # Full CI mode (push to main or PR labeled `full-ci`): every Docker E2E shard runs.
+    full_output = subprocess.check_output(
+        [sys.executable, str(SCRIPT), "--base", base, "--head", head, "--full-ci"],
+        cwd=tmp_path,
+        text=True,
+    )
+    assert full_output.splitlines()[-1] == 'smoke_shards=["dast", "core", "browser", "ui"]'
 
 
 # --- Pull-request scope: which jobs run at all -------------------------------------------------
@@ -258,6 +267,8 @@ def test_heavy_jobs_run_for_code_and_required_checks_always_report():
             expected = "needs.changes.outputs.scope == 'code'"
             if job == "smoke-shard":  # and only when a shard has work
                 expected += " && needs.changes.outputs.smoke_shards != '[]'"
+            elif name == "python-suite.yml" and job in {"python-shard", "postgres"}:
+                expected += " && needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.python_mode == 'full'"
             assert jobs[job]["if"] == expected, (name, job)
     # CodeQL is not required: it analyses every language on each push to main and nightly, never
     # on a pull request.
@@ -282,14 +293,30 @@ def test_heavy_jobs_run_for_code_and_required_checks_always_report():
     suite = _jobs("python-suite.yml")
     assert "if" not in suite["static-gates"]
     assert suite["scoped-tests"]["if"] == (
-        "needs.changes.outputs.scope == 'docs' || needs.changes.outputs.scope == 'workflows'")
+        "needs.changes.outputs.scope == 'docs' || needs.changes.outputs.scope == 'workflows' || "
+        "(needs.changes.outputs.scope == 'code' && needs.changes.outputs.full_ci != 'true' && "
+        "needs.changes.outputs.python_mode == 'full')")
     scoped_steps = {step.get("name"): step for step in suite["scoped-tests"]["steps"]}
-    assert "--select-files artifacts/scoped-tests.json" in scoped_steps["Run every test that reads the changed files"]["run"]
+    assert "--select-files artifacts/scoped-tests.json" in scoped_steps["Run selected unit and contract tests"]["run"]
+    assert "--select-files artifacts/impacted-unit.json" in scoped_steps["Run selected unit and contract tests"]["run"]
+    assert "--select-files artifacts/impacted-postgres.json" in scoped_steps["Run impacted database-backed tests"]["run"]
     lint = scoped_steps["Lint every workflow with actionlint"]
     assert lint["if"] == "needs.changes.outputs.scope == 'workflows'"
     assert "sha256sum -c -" in lint["run"]
     assert "commit-policy" in _jobs("commit-policy.yml")
     assert "if" not in _jobs("commit-policy.yml")["commit-policy"]
+
+
+def test_impacted_python_tests_selects_changed_modules_and_splits_postgres():
+    selected = scope.impacted_python_tests(
+        ["api/runtime/target_backoff.py", "tests/test_target_ban_probation.py"], ROOT,
+    )
+    assert "tests/test_target_ban_probation.py" in selected["unit"]
+    assert "tests/test_target_backoff.py" in selected["unit"]
+    assert "tests/test_install_manifest.py" in selected["unit"]
+    assert len(selected["unit"]) <= scope.MAX_IMPACTED_UNIT_FILES
+    assert len(selected["postgres"]) <= scope.MAX_IMPACTED_POSTGRES_FILES
+    assert not (set(selected["unit"]) & set(selected["postgres"]))
 
 
 def test_installed_markdown_runs_the_static_gates():

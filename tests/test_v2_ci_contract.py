@@ -88,7 +88,7 @@ def test_pr_smoke_keeps_full_backend_acceptance_and_scopes_ui_only_changes():
     """
     smoke = _text("e2e-pr.yml")
     assert "python3 scripts/ci_smoke_scope.py" in smoke
-    assert "steps.changes.outputs.stack == 'true'" in smoke
+    assert "steps.shard.outputs.stack == 'true'" in smoke
     areas_step = smoke[smoke.index("Run selected E2E areas on the built stack"):]
     assert "github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true'" in areas_step[:200]
     # The selected areas are split across shards; test_pr_smoke_shards_run_each_selected_area_once
@@ -104,7 +104,7 @@ def test_pr_smoke_keeps_full_backend_acceptance_and_scopes_ui_only_changes():
     assert "npm --prefix ui run build" in smoke
     assert "npm --prefix ui run test:browser" in smoke
     assert "Run mocked browser contracts" in smoke
-    assert "github.event_name == 'merge_group' || steps.changes.outputs.stack != 'true'" in smoke
+    assert "steps.shard.outputs.stack != 'true'" in smoke
     assert "scripts/run_complete_python_suite.py" not in smoke
     assert "node-version: 26" in smoke
 
@@ -215,8 +215,11 @@ def test_model_intake_trust_anchor_lifecycle_is_a_hard_release_gate():
         assert not gate.get("continue-on-error"), workflow
         for name in {job, producer_job}:
             assert not _yaml(workflow)["jobs"][name].get("continue-on-error"), workflow
-        assert gate.get("if") in (None, "always()",
-                                  "${{ always() && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}")
+        assert gate.get("if") in (
+            None,
+            "always()",
+            "${{ always() && needs.changes.outputs.full_ci == 'true' && github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' }}",
+        )
         assert "|| true" not in gate["run"] and "set +e" not in gate["run"]
         for check in expected:
             assert f"--require-pass 'model_intake:{check}'" in gate["run"]

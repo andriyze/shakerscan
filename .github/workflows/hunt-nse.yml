@@ -2,10 +2,9 @@ name: Hunt native NSE acceptance
 on:
   pull_request:
     paths:
-      - 'api/capabilities/**'
+      - 'api/capabilities/*nse*'
+      - 'api/capabilities/service*'
       - 'api/runtime/pinned_http_replay.py'
-      - 'api/hunt/interaction_router.py'
-      - 'api/worker.py'
       - 'tests/**nse*'
       - 'tests/integration/**nse*'
       - '.github/workflows/hunt-nse.yml'

@@ -294,26 +294,49 @@ def smoke_shards(paths: Iterable[str]) -> dict[str, bool]:
 SMOKE_SHARDS = ("dast", "core", "browser", "ui")
 
 
-def active_smoke_shards(event: str, selection: dict[str, object]) -> list[str]:
+def active_smoke_shards(
+    event: str, selection: dict[str, object], *, full_ci: bool = False,
+) -> list[str]:
     """The smoke shards that have work for this event and selection; only these start a runner.
 
-    The same rules as the shard job's "Select this shard's work" step and its UI steps:
-    tests/test_ci_parallel_checks.py proves the two agree for every combination.
+    On a push to main (or a pull request opted into ``full_ci``), every selected Docker E2E shard
+    runs. On a regular pull request or merge queue, Docker stack builds are skipped and only fast
+    UI checks run when UI files or UI contracts changed.
     """
-    full = event != "merge_group"
+    run_full_e2e = event == "push" or (full_ci and event != "merge_group")
     backend, ui, stack = (selection[key] is True for key in ("backend", "ui", "stack"))
     area = selection["e2e_area"]
     active = []
-    if full and backend and area in {"all", "dast"} and selection["dast"] is True:
-        active.append("dast")
-    if full and backend and area != "dast":
-        active.append("core")
-    if (full and stack and selection["browser"] is True) or (
-            ui and (event == "merge_group" or not stack)):
+    if run_full_e2e:
+        if backend and area in {"all", "dast"} and selection["dast"] is True:
+            active.append("dast")
+        if backend and area != "dast":
+            active.append("core")
+        if (stack and selection["browser"] is True) or (ui and not stack):
+            active.append("browser")
+        if ui and stack:
+            active.append("ui")
+        return active
+    ui_direct = selection.get("ui_direct")
+    ui_contract = selection.get("ui_contract")
+    if ui_direct is None and ui_contract is None:
+        # Backwards-compatible fallback for callers passing only backend/ui/stack.
+        if ui and (event == "merge_group" or not stack):
+            active.append("browser")
+        return active
+    if ui_direct is True:
         active.append("browser")
-    if ui and full and stack:
+    elif ui_contract is True:
         active.append("ui")
     return active
+
+
+def ui_pr_scope(paths: Iterable[str]) -> dict[str, bool]:
+    changed = set(paths)
+    return {
+        "ui_direct": any(path.startswith("ui/") for path in changed),
+        "ui_contract": any(path in UI_CONTRACT_FILES for path in changed),
+    }
 
 
 def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
@@ -383,6 +406,119 @@ def scoped_test_files(paths: Iterable[str], repo_root: Path) -> list[str]:
     return sorted(path for path in selected if (repo_root / path).is_file())
 
 
+# Fast core invariant tests that always run on impacted code PRs (~5s total).
+IMPACTED_CORE_TESTS = (
+    "tests/test_ci_smoke_scope.py",
+    "tests/test_install_manifest.py",
+    "tests/test_undefined_names_gate.py",
+)
+# Generic file stems that would match too many unrelated test files if searched bare.
+_GENERIC_STEMS = frozenset({
+    "__init__", "api", "app", "base", "cli", "client", "common", "config", "constants",
+    "contracts", "core", "db", "errors", "helpers", "http", "index", "init", "jobs",
+    "main", "models", "policy", "probe", "router", "runner", "scan", "schema", "schemas",
+    "service", "settings", "state", "store", "test", "types", "utils", "worker",
+})
+# Cap direct impacted selection on huge cross-cutting diffs so a single PR runner stays fast;
+# full 11-shard certification still runs on push to main and on PRs labeled `full-ci`.
+MAX_IMPACTED_UNIT_FILES = 60
+MAX_IMPACTED_POSTGRES_FILES = 15
+
+
+def _impact_tokens(paths: Iterable[str]) -> set[str]:
+    """Source tokens that identify tests covering the changed code files."""
+    tokens: set[str] = set()
+    for raw in paths:
+        path = raw.strip()
+        if not path or path.startswith("tests/test_"):
+            continue
+        p = Path(path)
+        name = p.name
+        stem = p.stem
+        # Non-test helper under tests/ (e.g. tests/disposable_postgres.py): match its stem.
+        if path.startswith("tests/") and p.suffix == ".py" and stem not in _GENERIC_STEMS:
+            tokens.add(stem)
+            continue
+        # Workflow / script / config paths: match full path or filename.
+        if path.startswith((".github/", "docs/", "install/", "security/")):
+            tokens.update({path, name})
+            continue
+        if p.suffix == ".py":
+            parts = list(p.with_suffix("").parts)
+            # Qualified dotted module names (e.g. api.runtime.target_backoff, runtime.target_backoff).
+            if len(parts) >= 2:
+                tokens.add(".".join(parts))
+                if parts[0] in {"api", "scanner"} and len(parts) >= 2:
+                    tokens.add(".".join(parts[1:]))
+            if len(parts) >= 3:
+                tokens.add(".".join(parts[-2:]))
+            if stem not in _GENERIC_STEMS and len(stem) >= 4:
+                tokens.add(stem)
+            elif len(parts) >= 2:
+                tokens.add(f"{parts[-2]}/{name}")
+        else:
+            tokens.add(path)
+            if name not in {"Dockerfile", "Makefile", "package.json", "package-lock.json", "README.md"}:
+                tokens.add(name)
+    return {token for token in tokens if token}
+
+
+def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, list[str]]:
+    """Select the Python unit and PostgreSQL test files impacted by ``paths`` for fast PR runs.
+
+    Includes directly changed test files, fast core invariants, and every test file referencing a
+    changed module, path, or helper. Splits results into ``unit`` (non-DB) and ``postgres`` (DB)
+    using ``scripts/run_postgres_suite.py`` discovery.
+    """
+    import importlib.util
+
+    pg_spec = importlib.util.spec_from_file_location(
+        "run_postgres_suite", repo_root / "scripts" / "run_postgres_suite.py",
+    )
+    assert pg_spec and pg_spec.loader
+    pg_mod = importlib.util.module_from_spec(pg_spec)
+    pg_spec.loader.exec_module(pg_mod)
+    db_files = {
+        path.relative_to(repo_root).as_posix()
+        for path in pg_mod.discover(repo_root)
+    }
+
+    changed = list(paths)
+    direct = {
+        path for path in changed
+        if path.startswith("tests/") and Path(path).name.startswith("test_") and path.endswith(".py")
+        and (repo_root / path).is_file()
+    }
+    core = {path for path in IMPACTED_CORE_TESTS if (repo_root / path).is_file()}
+    tokens = _impact_tokens(changed)
+
+    matched: set[str] = set()
+    if tokens:
+        for test in sorted((repo_root / "tests").rglob("test_*.py")):
+            rel = test.relative_to(repo_root).as_posix()
+            if rel in direct or rel in core:
+                continue
+            source = test.read_text(encoding="utf-8", errors="replace")
+            if any(token in source for token in tokens):
+                matched.add(rel)
+
+    # Always keep direct + core tests; fill remaining budget with matched tests (shortest/fastest
+    # recorded durations first when available so PRs stay under the ~3-4 min budget).
+    durations_path = repo_root / "scripts" / "python_suite_durations.json"
+    recorded = json.loads(durations_path.read_text(encoding="utf-8")) if durations_path.is_file() else {}
+    py_dur = recorded.get("python", {})
+    pg_dur = recorded.get("postgres", {})
+
+    unit_fixed = sorted((direct | core) - db_files)
+    pg_fixed = sorted((direct | core) & db_files)
+    unit_extra = sorted(matched - db_files, key=lambda name: (float(py_dur.get(name, 10.0)), name))
+    pg_extra = sorted(matched & db_files, key=lambda name: (float(pg_dur.get(name, 20.0)), name))
+
+    unit = sorted(set(unit_fixed) | set(unit_extra[:max(0, MAX_IMPACTED_UNIT_FILES - len(unit_fixed))]))
+    postgres = sorted(set(pg_fixed) | set(pg_extra[:max(0, MAX_IMPACTED_POSTGRES_FILES - len(pg_fixed))]))
+    return {"unit": unit, "postgres": postgres}
+
+
 def changed_paths(base: str, head: str) -> list[str]:
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
@@ -394,8 +530,8 @@ def changed_paths(base: str, head: str) -> list[str]:
 
 # Every output a code change that touches everything produces.
 ALL_SELECTED = "".join(f"{line}\n" for line in (
-    "backend=true", "ui=true", "stack=true", "dast=true", "browser=true",
-    "python_mode=full", "e2e_area=all", "scope=code",
+    "backend=true", "ui=true", "stack=true", "ui_direct=true", "ui_contract=true",
+    "dast=true", "browser=true", "python_mode=full", "e2e_area=all", "scope=code",
 ))
 
 
@@ -408,8 +544,16 @@ def main() -> None:
         help="print the JSON list of tests that read the changed docs or workflow files",
     )
     parser.add_argument(
+        "--list-impacted-tests", action="store_true",
+        help="print JSON {unit, postgres} test files impacted by the changed code files",
+    )
+    parser.add_argument(
         "--all", action="store_true",
         help="select every check (a push to main): no diff is read",
+    )
+    parser.add_argument(
+        "--full-ci", action="store_true",
+        help="force full E2E smoke shards on a pull request (e.g. PR labeled full-ci)",
     )
     parser.add_argument(
         "--event", default="pull_request",
@@ -417,12 +561,12 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.all:
-        if args.base or args.head or args.list_tests:
-            parser.error("--all reads no diff; it takes no --base, --head or --list-tests")
+        if args.base or args.head or args.list_tests or args.list_impacted_tests:
+            parser.error("--all reads no diff; it takes no --base, --head or --list-*")
         print(ALL_SELECTED, end="")
-        selection = {"backend": True, "ui": True, "stack": True, "dast": True, "browser": True,
-                     "e2e_area": "all"}
-        print(f"smoke_shards={json.dumps(active_smoke_shards(args.event, selection))}")
+        selection = {"backend": True, "ui": True, "stack": True, "ui_direct": True,
+                     "ui_contract": True, "dast": True, "browser": True, "e2e_area": "all"}
+        print(f"smoke_shards={json.dumps(active_smoke_shards(args.event, selection, full_ci=True))}")
         return
     if not args.base or not args.head:
         parser.error("--base and --head are required")
@@ -431,14 +575,18 @@ def main() -> None:
         root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
         print(json.dumps(scoped_test_files(paths, root), indent=2))
         return
-    selection: dict[str, object] = {**classify_paths(paths), **smoke_shards(paths)}
+    if args.list_impacted_tests:
+        root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+        print(json.dumps(impacted_python_tests(paths, root), indent=2))
+        return
+    selection: dict[str, object] = {**classify_paths(paths), **ui_pr_scope(paths), **smoke_shards(paths)}
     for key, enabled in selection.items():
         print(f"{key}={str(enabled).lower()}")
     print(f"python_mode={python_mode(paths)}")
     selection["e2e_area"] = e2e_area(paths)
     print(f"e2e_area={selection['e2e_area']}")
     print(f"scope={pr_scope(paths)}")
-    print(f"smoke_shards={json.dumps(active_smoke_shards(args.event, selection))}")
+    print(f"smoke_shards={json.dumps(active_smoke_shards(args.event, selection, full_ci=args.full_ci))}")
 
 
 if __name__ == "__main__":
