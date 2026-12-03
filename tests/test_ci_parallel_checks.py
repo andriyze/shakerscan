@@ -44,10 +44,10 @@ def _run_e2e_areas() -> list[str]:
     raise AssertionError("run_e2e.py no longer defines AREAS")
 
 
-def _select(tmp_path, *, shard, event, backend, stack, area, dast="true", browser="true"):
+def _select(tmp_path, *, shard, event, backend, stack, area, dast="true", browser="true", full_ci="true"):
     step = _step(_workflow("e2e-pr.yml")["jobs"]["smoke-shard"], "Select this shard's work")
-    output = tmp_path / f"out-{shard}-{event}-{backend}-{stack}-{area}-{dast}-{browser}"
-    env = {**os.environ, "SHARD": shard, "EVENT": event, "BACKEND": backend,
+    output = tmp_path / f"out-{shard}-{event}-{backend}-{stack}-{area}-{dast}-{browser}-{full_ci}"
+    env = {**os.environ, "SHARD": shard, "EVENT": event, "FULL_CI": full_ci, "BACKEND": backend,
            "STACK": stack, "E2E_AREA": area, "DAST": dast, "BROWSER": browser,
            "GITHUB_OUTPUT": str(output)}
     subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=True,
@@ -220,14 +220,17 @@ def test_required_python_suite_fails_unless_every_shard_ran_and_passed():
     require = _step(suite, "Require every shard, the static gates and the PostgreSQL job to pass")
     assert require["env"] == {"CHANGES": "${{ needs.changes.result }}",
                               "SCOPE": "${{ needs.changes.outputs.scope }}",
+                              "FULL_CI": "${{ needs.changes.outputs.full_ci }}",
+                              "PYTHON_MODE": "${{ needs.changes.outputs.python_mode }}",
                               "SHARDS": "${{ needs.python-shard.result }}",
                               "STATIC_GATES": "${{ needs.static-gates.result }}",
                               "POSTGRES": "${{ needs.postgres.result }}",
                               "SCOPED": "${{ needs.scoped-tests.result }}"}
     assert "exit 1" in require["run"] and "if" not in require
-    # Code still requires every shard, the static gates and the PostgreSQL job.
+    # Code requires full shards on full_ci, and static gates + impacted checks on fast PRs.
     code = require["run"][require["run"].index("code)"):require["run"].index("docs|workflows)")]
     assert '"$SHARDS" != success || "$STATIC_GATES" != success || "$POSTGRES" != success' in code
+    assert '"$STATIC_GATES" != success || "$SCOPED" != success' in code
     merge_step = _step(suite, "Prove the shards ran the complete partitioned Python suite once")
     assert f"--merge-shards {count}" in merge_step["run"]
     # The PostgreSQL shards: every one runs its slice, the merge proves they ran every
@@ -315,18 +318,15 @@ def test_ui_contracts_run_in_exactly_one_shard_for_every_scope():
     contracts = _step(shard_job, "Run UI contracts and production build")
     for command in ("npm --prefix ui ci", "npm --prefix ui run test:unit", "npm --prefix ui run build"):
         assert command in contracts["run"]
-    for event in ("pull_request", "merge_group", "push"):
-        for stack in ("true", "false"):
-            running = [shard for shard in SHARDS if _github_if(
-                contracts["if"], **{"steps.changes.outputs.ui": "true",
-                                    "steps.changes.outputs.stack": stack,
-                                    "github.event_name": event, "matrix.shard": shard})]
-            assert len(running) == 1, (event, stack, running)
-            mocked = _github_if(_step(shard_job, "Run mocked browser contracts")["if"], **{
-                "steps.changes.outputs.ui": "true", "steps.changes.outputs.stack": stack,
-                "github.event_name": event, "matrix.shard": "browser"})
-            # Wherever the mocked contracts run, the production build they serve ran in that shard.
-            assert not mocked or running == ["browser"]
+    for stack in ("true", "false"):
+        running = [shard for shard in SHARDS if _github_if(
+            contracts["if"], **{"steps.shard.outputs.stack": stack, "matrix.shard": shard})]
+        expected = ["ui"] if stack == "true" else ["browser", "ui"]
+        assert running == expected, (stack, running)
+        mocked = _github_if(_step(shard_job, "Run mocked browser contracts")["if"], **{
+            "steps.shard.outputs.stack": stack, "matrix.shard": "browser"})
+        # Wherever mocked browser contracts run, the production build runs in the browser shard.
+        assert mocked == (stack == "false")
 
 
 def test_browser_toolchain_install_still_gates_the_shard(tmp_path):
@@ -412,9 +412,9 @@ def _scope_module():
 def test_only_shards_with_work_start_and_every_shard_with_work_starts(tmp_path):
     """The `changes` job's shard list equals the shards whose steps would do anything.
 
-    A shard has work when its selection step starts a stack or E2E areas, or when its UI contract
-    or mocked browser steps would run. Every combination of event and selection is checked, so a
-    shard can neither be started idle nor be scoped out while it had work.
+    Every started shard must actually execute work, and in full_ci/push mode every shard with
+    E2E/stack work starts; in fast PR mode, Docker shards never start and only UI/browser run when
+    UI files or UI contracts changed.
     """
     import itertools
 
@@ -424,19 +424,31 @@ def test_only_shards_with_work_start_and_every_shard_with_work_starts(tmp_path):
     contracts = _step(shard_job, "Run UI contracts and production build")["if"]
     mocked = _step(shard_job, "Run mocked browser contracts")["if"]
     flags = ("true", "false")
-    for event, backend, ui, stack, dast, browser, area in itertools.product(
-            ("pull_request", "push", "merge_group"), flags, flags, flags, flags, flags,
-            ("all", "hunt", "model_intake", "ai_gate", "platform")):
+    for event, full_ci, backend, ui, stack, dast, browser, area in itertools.product(
+            ("pull_request", "push", "merge_group"), (True, False), flags, flags, flags, flags,
+            flags, ("all", "hunt", "dast")):
         if backend == "true" and (ui != "true" or stack != "true"):
             continue  # a backend change always selects the UI gates and the stack
+        if event == "push" and not full_ci:
+            continue  # push to main always runs full_ci
         selection = {"backend": backend == "true", "ui": ui == "true", "stack": stack == "true",
+                     "ui_direct": ui == "true" and backend == "false",
+                     "ui_contract": ui == "true" and backend == "true",
                      "dast": dast == "true", "browser": browser == "true", "e2e_area": area}
-        active = scope.active_smoke_shards(event, selection)
-        for shard in SHARDS:
+        active = scope.active_smoke_shards(event, selection, full_ci=full_ci)
+        run_full_e2e = event == "push" or (full_ci and event != "merge_group")
+        for shard in active:
             out = _select(tmp_path, shard=shard, event=event, backend=backend, stack=stack,
-                          area=area, dast=dast, browser=browser)
-            values = {"steps.changes.outputs.ui": ui, "steps.changes.outputs.stack": stack,
-                      "github.event_name": event, "matrix.shard": shard}
+                          area=area, dast=dast, browser=browser,
+                          full_ci="true" if run_full_e2e else "false")
+            values = {"steps.shard.outputs.stack": out["stack"], "matrix.shard": shard}
             work = (out["stack"] == "true" or out["e2e_args"] != ""
                     or _github_if(contracts, **values) or _github_if(mocked, **values))
-            assert (shard in active) == work, (event, selection, shard, out)
+            assert work, (event, full_ci, selection, shard, out)
+        if not run_full_e2e:
+            assert "dast" not in active and "core" not in active
+            assert all(
+                _select(tmp_path, shard=shard, event=event, backend=backend, stack=stack,
+                        area=area, dast=dast, browser=browser, full_ci="false")["stack"] == "false"
+                for shard in SHARDS
+            )

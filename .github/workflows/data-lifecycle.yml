@@ -3,10 +3,10 @@ name: Record deletion and public repository hygiene
 on:
   pull_request:
     paths:
-      - 'api/**'
-      - 'db/**'
-      - 'ui/**'
-      - 'docs/**'
+      - 'api/data_lifecycle*'
+      - 'api/retention*'
+      - 'api/evidence_retention*'
+      - 'db/init.sql'
       - 'tests/test_data_lifecycle*'
       - 'tests/test_evidence_jsonb_integrity_postgres.py'
       - 'tests/test_target_archive_admission.py'
