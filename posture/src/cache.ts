@@ -10,13 +10,17 @@ function evidenceSafe(id: string, value: unknown): boolean {
   if (value === undefined) return true;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const evidence = value as Record<string, unknown>;
-  if (id === 'tls.ciphers') return keysOnly(evidence, ['negotiated_ciphers', 'address_ciphers', 'negotiated_protocols', 'address_protocol_probes']) &&
-    Object.entries(evidence).every(([key, v]) => Array.isArray(v) && v.length <= (key === 'address_ciphers' ? 6 : key === 'address_protocol_probes' ? 4 : key === 'negotiated_protocols' ? 2 : 6) &&
+  if (id === 'tls.ciphers') return keysOnly(evidence, ['negotiated_ciphers', 'address_ciphers', 'negotiated_protocols', 'address_protocol_probes', 'negotiated_groups', 'address_groups', 'post_quantum_key_exchange']) &&
+    Object.entries(evidence).every(([key, v]) => key === 'post_quantum_key_exchange' ?
+      ['negotiated', 'mixed', 'supported_not_preferred', 'not_supported', 'inconclusive', 'not_measured'].includes(v as string) :
+      Array.isArray(v) && v.length <= (key === 'address_ciphers' ? 6 : key === 'address_protocol_probes' ? 4 : key === 'negotiated_protocols' || key === 'negotiated_groups' || key === 'address_groups' ? 2 : 6) &&
       v.every(x => typeof x === 'string' && (key === 'address_ciphers' ?
         /^(?:\d{1,3}\.){3}\d{1,3} (?:TLSv1\.[23])\/[A-Za-z0-9_-]{1,100}$/.test(x) : key === 'negotiated_ciphers' ?
           /^(?:TLSv1\.[23])\/[A-Za-z0-9_-]{1,100}$/.test(x) : key === 'negotiated_protocols' ?
-            /^(?:TLSv1\.[23])$/.test(x) :
-            /^(?:\d{1,3}\.){3}\d{1,3} TLSv1\.[23] (?:negotiated|not_observed)$/.test(x))));
+            /^(?:TLSv1\.[23])$/.test(x) : key === 'negotiated_groups' ?
+              /^[A-Za-z0-9_-]{1,40}$/.test(x) : key === 'address_groups' ?
+                /^(?:\d{1,3}\.){3}\d{1,3} [A-Za-z0-9_-]{1,40}$/.test(x) :
+                /^(?:\d{1,3}\.){3}\d{1,3} TLSv1\.[23] (?:negotiated|not_observed)$/.test(x))));
   if (id === 'tls.handshake') return keysOnly(evidence, ['certificate_days_remaining', 'verified_addresses', 'certificate_expiry_by_address']) && Object.entries(evidence).every(([key, v]) => {
     if (key === 'certificate_days_remaining') return Number.isInteger(v) && Number(v) >= -1 && Number(v) <= 36500;
     if (key === 'verified_addresses') return Array.isArray(v) && v.length <= 2 && v.every(x => typeof x === 'string' && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(x));

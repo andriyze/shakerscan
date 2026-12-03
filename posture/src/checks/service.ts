@@ -135,10 +135,10 @@ export async function handle(event: Event, store: Store, secret: string, enabled
             { id: 'ip.network', name: 'IP network', group: 'ip', scope: 'Validated public A/AAAA answers; IPinfo Lite ASN and country enrichment, up to eight addresses', result: network },
             ...mailTransport, securityText, httpsDns,
             { id: 'http.connections', name: 'Sampled HTTPS connections', group: 'http',
-              scope: 'Status, leaf key and signature, certificate chain exposed by Node TLS (up to four entries), and negotiated ALPN from up to two pinned IPv4 HTTPS connections offering HTTP/1.1',
+              scope: 'Status, negotiated key-exchange group, leaf key and signature, certificate chain exposed by Node TLS (up to four entries), and negotiated ALPN from up to two pinned IPv4 HTTPS connections offering HTTP/1.1',
               result: { connections: webFacts } }
           ]));
-          data.limitations[0] = 'Up to seven initial HEAD requests, one GET and one OPTIONS CORS probe, fixed-path security.txt and optional MTA-STS GETs, and up to three same-host redirect hops. IPv6 egress is unavailable; negotiated ciphers and protocol versions are samples.';
+          data.limitations[0] = 'Up to seven initial HEAD requests, one GET and one OPTIONS CORS probe, fixed-path security.txt and optional MTA-STS GETs, and up to three same-host redirect hops. IPv6 egress is unavailable; negotiated ciphers, protocol versions and key-exchange groups are samples, and one further HEAD request offers only a hybrid post-quantum group when the sampled group was classical.';
           data.limitations[1] = selector ? 'The selected DKIM DNS key was checked; no email signature was verified. SPF sender authorization was not evaluated. Name-server reachability and delegation are sampled.' : 'DKIM requires a caller-supplied selector. SPF sender authorization was not evaluated. Name-server reachability and delegation are sampled.';
         }
         data.summary = summarize(data.checks);

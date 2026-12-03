@@ -1,6 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
-import { checkServerIdentity, type TLSSocket } from 'node:tls';
+import { checkServerIdentity, createSecureContext, type TLSSocket } from 'node:tls';
 import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
 import { Budget } from '../budget.ts';
@@ -10,11 +10,11 @@ import { parseHead, redirectKind, type Head } from '../http.ts';
 import type { Check } from '../types.ts';
 import { CORS_PROBE_ORIGIN, corsCheck, headerCheck } from './policy.ts';
 
-export interface TLSHead extends Head { protocol?: string; cipher?: string; certificateDaysRemaining?: number;
+export interface TLSHead extends Head { protocol?: string; cipher?: string; keyExchangeGroup?: string; certificateDaysRemaining?: number;
   certificate?: { ip_address_match?: boolean; valid_from?: string; valid_to?: string; issuer?: string; subject?: string; san_names?: string[]; fingerprint256?: string; alpn?: string;
     public_key_type?: string; public_key_bits?: number; public_key_curve?: string; signature_algorithm?: string;
     chain?: Array<{ subject?: string; issuer?: string; valid_to?: string; fingerprint256?: string }> } }
-export interface WebFact { ip: string; status_code?: number; tls_protocol?: string; cipher?: string;
+export interface WebFact { ip: string; status_code?: number; tls_protocol?: string; cipher?: string; key_exchange_group?: string;
   certificate?: TLSHead['certificate'] }
 export function selectAddressSamples(addresses: string[]): [string | undefined, string | undefined] {
   // This Lambda has IPv4 egress only. Never open an IPv6 socket that the
@@ -27,7 +27,39 @@ export function httpsResponseStatus(statuses: number[]): Check['status'] {
 }
 // No resolver is consulted by the socket. The hostname remains the authority for
 // HTTP Host, TLS SNI and Node's default certificate/hostname verification.
-type Probe = 'default' | 'tls12' | 'tls13' | 'cors' | 'preflight' | 'file';
+type Probe = 'default' | 'tls12' | 'tls13' | 'hybrid' | 'cors' | 'preflight' | 'file';
+// The key-exchange group is negotiated separately from the cipher suite, so a hybrid
+// post-quantum handshake still reports an ordinary TLS 1.3 cipher name. The default probe
+// offers the TLS library's own group list; the 'hybrid' probe offers this group alone.
+export const HYBRID_GROUP = 'X25519MLKEM768';
+export const isHybridGroup = (group: string | undefined): boolean => /MLKEM|KYBER/i.test(group ?? '');
+let hybridOffered: boolean | undefined;
+/** Whether this runtime's TLS library can offer the hybrid group at all (OpenSSL 3.5 or later). */
+export function runtimeOffersHybrid(): boolean {
+  if (hybridOffered === undefined) {
+    try { createSecureContext({ ecdhCurve: HYBRID_GROUP }); hybridOffered = true; } catch { hybridOffered = false; }
+  }
+  return hybridOffered;
+}
+/** A server that shares no group or protocol version answers with a fatal alert:
+ *  handshake_failure (40), illegal_parameter (47), protocol_version (70) or
+ *  insufficient_security (71). Timeouts, resets and other alerts establish nothing. */
+export function refusedByAlert(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return /^ERR_SSL_.*ALERT_(?:HANDSHAKE_FAILURE|ILLEGAL_PARAMETER|PROTOCOL_VERSION|INSUFFICIENT_SECURITY)$/.test(String(code)) ||
+    /\bSSL alert number (?:40|47|70|71)\b/.test(String(message));
+}
+export type PostQuantumKeyExchange = 'negotiated' | 'mixed' | 'supported_not_preferred' | 'not_supported' | 'inconclusive' | 'not_measured';
+/** Reads the default-handshake groups, and the hybrid-only probe when one was needed.
+ *  `hybridOnly` is the group that probe negotiated, 'refused' for a TLS alert, or 'failed'. */
+export function postQuantumKeyExchange(groups: string[], offered: boolean, hybridOnly?: string): PostQuantumKeyExchange {
+  if (!groups.length || !offered) return 'not_measured';
+  const hybrid = groups.filter(isHybridGroup).length;
+  if (hybrid === groups.length) return 'negotiated';
+  if (hybrid) return 'mixed';
+  if (hybridOnly === 'refused') return 'not_supported';
+  return isHybridGroup(hybridOnly) ? 'supported_not_preferred' : 'inconclusive';
+}
 // An IP-address target is its own pinned address: no SNI is sent (TLS forbids IP SNI), and
 // the chain is still verified while the IP identity result is recorded, not enforced.
 export function pinnedOptions(host: string, ip: string, secure: boolean, probe: Probe = 'default', path = '/'): https.RequestOptions {
@@ -39,6 +71,7 @@ export function pinnedOptions(host: string, ip: string, secure: boolean, probe: 
     ...(secure ? { ALPNProtocols: ['http/1.1'] } : {}),
     ...(probe === 'tls12' ? { maxVersion: 'TLSv1.2' as const } : {}),
     ...(probe === 'tls13' ? { minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const } : {}),
+    ...(probe === 'hybrid' ? { minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const, ecdhCurve: HYBRID_GROUP } : {}),
     family: isIP(ip),
     lookup: (_name, _options, callback) => callback(null, ip, isIP(ip)),
     maxHeaderSize: 16384, headers: { Host: isIP(host) === 6 ? `[${host}]` : host, 'User-Agent': 'ShakerScan-Public/0.4', Accept: '*/*', Connection: 'close',
@@ -64,6 +97,10 @@ export async function pinnedHead(host: string, ip: string, secure: boolean, budg
           if (protocol === 'TLSv1.2' || protocol === 'TLSv1.3') head.protocol = protocol;
           const cipher = socket.getCipher().standardName ?? socket.getCipher().name;
           if (cipher && /^[A-Za-z0-9_-]{1,100}$/.test(cipher)) head.cipher = cipher;
+          // 'ECDH' and 'DH' name a classical exchange; 'TLSGroup' names any other negotiated
+          // group, which is how a hybrid post-quantum exchange is reported. Static RSA has none.
+          const group = (socket.getEphemeralKeyInfo() as { name?: unknown } | null)?.name;
+          if (typeof group === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(group)) head.keyExchangeGroup = group;
           const validTo = Date.parse(socket.getPeerCertificate().valid_to ?? '');
           if (Number.isFinite(validTo)) head.certificateDaysRemaining = Math.floor((validTo - Date.now()) / 86400000);
           const cert = socket.getPeerCertificate();
@@ -155,7 +192,8 @@ export async function redirectChain(host: string, ip: string, first: TLSHead, bu
   }
   return { chain, finalStatus: current.status, complete: false };
 }
-export async function webChecks(host: string, addresses: string[], budget: Budget, corsPath = '/', onFacts?: (facts: WebFact[]) => void): Promise<Check[]> {
+export async function webChecks(host: string, addresses: string[], budget: Budget, corsPath = '/', onFacts?: (facts: WebFact[]) => void,
+  probe: typeof pinnedHead = pinnedHead): Promise<Check[]> {
   const checks: Check[] = [
     { id: 'http.response', name: 'HTTPS response', group: 'http', status: 'unknown', detail: 'HTTPS evidence was unavailable; this is not proof of a target defect.' },
     { id: 'tls.handshake', name: 'TLS handshake', group: 'tls', status: 'unknown', detail: 'A trusted hostname-verified TLS connection was not established.' },
@@ -172,17 +210,17 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
     return checks;
   }
   const [tls, clear, tls12, tls13, cors, preflight, other, other12, other13] = await Promise.allSettled([
-    pinnedHead(host, primary, true, budget), pinnedHead(host, primary, false, budget),
-    pinnedHead(host, primary, true, budget, 'tls12'), pinnedHead(host, primary, true, budget, 'tls13'),
-    pinnedHead(host, primary, true, budget, 'cors', corsPath),
-    pinnedHead(host, primary, true, budget, 'preflight', corsPath),
-    alternate ? pinnedHead(host, alternate, true, budget) : Promise.resolve(undefined),
-    alternate ? pinnedHead(host, alternate, true, budget, 'tls12') : Promise.resolve(undefined),
-    alternate ? pinnedHead(host, alternate, true, budget, 'tls13') : Promise.resolve(undefined)]);
+    probe(host, primary, true, budget), probe(host, primary, false, budget),
+    probe(host, primary, true, budget, 'tls12'), probe(host, primary, true, budget, 'tls13'),
+    probe(host, primary, true, budget, 'cors', corsPath),
+    probe(host, primary, true, budget, 'preflight', corsPath),
+    alternate ? probe(host, alternate, true, budget) : Promise.resolve(undefined),
+    alternate ? probe(host, alternate, true, budget, 'tls12') : Promise.resolve(undefined),
+    alternate ? probe(host, alternate, true, budget, 'tls13') : Promise.resolve(undefined)]);
   const firstHead = tls.status === 'fulfilled' ? tls.value : undefined;
   const otherHead = other.status === 'fulfilled' ? other.value : undefined;
   onFacts?.([[primary, firstHead], [alternate, otherHead]].filter((pair): pair is [string, TLSHead] => Boolean(pair[0] && pair[1]))
-    .map(([ip, head]) => ({ ip, status_code: head.status, tls_protocol: head.protocol, cipher: head.cipher, certificate: head.certificate })));
+    .map(([ip, head]) => ({ ip, status_code: head.status, tls_protocol: head.protocol, cipher: head.cipher, key_exchange_group: head.keyExchangeGroup, certificate: head.certificate })));
   if (firstHead || otherHead) {
     const head = firstHead ?? otherHead!;
     const headAddress = firstHead ? primary! : alternate!;
@@ -214,10 +252,30 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
       `${ip} ${version} ${result.status === 'fulfilled' && result.value?.protocol === version ? 'negotiated' : 'not_observed'}`);
     const negotiatedProtocols = [...new Set(samples.map(([, sample]) => sample?.protocol).filter((value): value is string => Boolean(value)))];
     const weak = ciphers.some(cipher => /(?:RC4|3DES|NULL|CBC|TLS_RSA_)/i.test(cipher));
+    // Key exchange is read from the default handshakes only: they offer the TLS library's own
+    // group list, so the group is the server's choice. A classical choice is followed by one
+    // handshake offering the hybrid group alone, to tell "not preferred" from "not supported".
+    const addressGroups = ([[primary, firstHead], [alternate, otherHead]] as const)
+      .filter((item): item is readonly [string, TLSHead] => Boolean(item[0] && item[1]?.keyExchangeGroup))
+      .map(([ip, sample]) => `${ip} ${sample.keyExchangeGroup}`);
+    const groups = [...new Set(addressGroups.map(value => value.slice(value.indexOf(' ') + 1)))];
+    const offered = runtimeOffersHybrid();
+    let hybridOnly: string | undefined;
+    if (offered && groups.length && !groups.some(isHybridGroup)) {
+      try { hybridOnly = (await probe(host, headAddress, true, budget, 'hybrid')).keyExchangeGroup ?? 'failed'; }
+      catch (error) { hybridOnly = refusedByAlert(error) ? 'refused' : 'failed'; }
+    }
+    const postQuantum = postQuantumKeyExchange(groups, offered, hybridOnly);
+    const keyExchange = !groups.length ? '' : ` Key exchange used ${groups.join(' and ')}${postQuantum === 'negotiated' ? ', a hybrid post-quantum group' :
+      postQuantum === 'mixed' ? '; only some sampled addresses chose a hybrid post-quantum group' :
+      postQuantum === 'supported_not_preferred' ? `; ${HYBRID_GROUP} was accepted only when offered alone` :
+      postQuantum === 'not_supported' ? `; a handshake offering only ${HYBRID_GROUP} was refused` :
+      postQuantum === 'inconclusive' ? '; hybrid post-quantum support could not be determined' : '; hybrid post-quantum support was not measured'}.`;
     checks[2] = { ...checks[2]!, status: ciphers.length ? weak ? 'warn' : 'pass' : 'unknown',
-      detail: ciphers.length ? weak ? 'A legacy cipher was negotiated in a bounded TLS handshake; this is not a full support inventory.' : 'Modern ciphers were negotiated in bounded TLS handshakes; this is not a full support inventory.' : checks[2]!.detail,
+      detail: ciphers.length ? `${weak ? 'A legacy cipher was negotiated in a bounded TLS handshake; this is not a full support inventory.' : 'Modern ciphers were negotiated in bounded TLS handshakes; this is not a full support inventory.'}${keyExchange}` : checks[2]!.detail,
       evidence: { negotiated_ciphers: ciphers, address_ciphers: addressCiphers,
-        negotiated_protocols: negotiatedProtocols, address_protocol_probes: addressProtocols } };
+        negotiated_protocols: negotiatedProtocols, address_protocol_probes: addressProtocols,
+        negotiated_groups: groups, address_groups: addressGroups, post_quantum_key_exchange: postQuantum } };
   }
   if (cors.status === 'fulfilled') checks[4] = corsCheck(cors.value, corsPath, preflight.status === 'fulfilled' ? preflight.value : undefined);
   if (clear.status === 'fulfilled') {

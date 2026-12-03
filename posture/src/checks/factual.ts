@@ -12,7 +12,7 @@ const scope: Record<string, string> = {
   'mail.dkim': 'TXT key at <selector>._domainkey.<target> when a selector was supplied',
   'http.response': 'HTTPS HEAD / on up to two validated IPv4 addresses',
   'tls.handshake': 'Certificate and TLS data from the sampled HTTPS connections',
-  'tls.ciphers': 'Ciphers and protocol versions negotiated by bounded TLS 1.2, TLS 1.3 and default HTTPS handshakes on up to two IPv4 addresses; failed probes do not prove a version is unsupported',
+  'tls.ciphers': 'Ciphers and protocol versions negotiated by bounded TLS 1.2, TLS 1.3 and default HTTPS handshakes on up to two IPv4 addresses, and the key-exchange group the default handshakes negotiated; when that group is classical, one TLS 1.3 handshake offering only X25519MLKEM768 on one address. Failed probes do not prove a version or group is unsupported',
   'http.headers': 'Selected headers from HTTPS HEAD / on one validated IPv4 address',
   'http.cors': 'HTTPS GET and OPTIONS on the result path with one fixed foreign Origin on one validated IPv4 address; absent, empty and returned origin values are distinguished',
   'http.redirect': 'HTTP HEAD / and up to three same-host redirect hops on one validated IPv4 address'

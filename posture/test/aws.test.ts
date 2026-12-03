@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pinnedOptions, pinnedHead, webChecks, selectAddressSamples, httpsResponseStatus, redirectChain } from '../src/checks/probe.ts';
+import { pinnedOptions, pinnedHead, webChecks, selectAddressSamples, httpsResponseStatus, redirectChain, postQuantumKeyExchange, refusedByAlert, runtimeOffersHybrid, HYBRID_GROUP, type TLSHead } from '../src/checks/probe.ts';
 import { handle, type Event } from '../src/checks/service.ts';
 import { Budget } from '../src/budget.ts';
 import { observation } from '../src/check.ts';
@@ -260,4 +260,63 @@ test('v1 serves the factual format and the former v2 route no longer exists', as
   assert.equal(Object.hasOwn(body, 'checks'), false);
   const gone = await handle({ ...event(), rawPath: '/v2/check' }, m.store, secret, true, async () => { throw Error('DNS called'); });
   assert.equal(gone.statusCode, 404);
+});
+
+test('the hybrid probe offers one post-quantum group on TLS 1.3 only', () => {
+  const options = pinnedOptions('example.com', '8.8.8.8', true, 'hybrid');
+  assert.equal(options.ecdhCurve, 'X25519MLKEM768');
+  assert.equal(options.minVersion, 'TLSv1.3');
+  assert.equal(options.maxVersion, 'TLSv1.3');
+  assert.equal(pinnedOptions('example.com', '8.8.8.8', true).ecdhCurve, undefined, 'the default probe keeps the library group list');
+});
+test('post-quantum key exchange is read from negotiated groups, never from cipher names', () => {
+  assert.equal(postQuantumKeyExchange(['X25519MLKEM768'], true), 'negotiated');
+  assert.equal(postQuantumKeyExchange(['X25519MLKEM768', 'X25519'], true), 'mixed');
+  assert.equal(postQuantumKeyExchange(['X25519'], true, 'X25519MLKEM768'), 'supported_not_preferred');
+  assert.equal(postQuantumKeyExchange(['prime256v1'], true, 'refused'), 'not_supported');
+  assert.equal(postQuantumKeyExchange(['X25519'], true, 'failed'), 'inconclusive');
+  assert.equal(postQuantumKeyExchange(['X25519'], true), 'inconclusive');
+  assert.equal(postQuantumKeyExchange(['X25519'], false), 'not_measured', 'a runtime that cannot offer the group measures nothing');
+  assert.equal(postQuantumKeyExchange([], true), 'not_measured');
+  assert.equal(refusedByAlert({ code: 'ERR_SSL_TLS_ALERT_HANDSHAKE_FAILURE' }), true);
+  assert.equal(refusedByAlert({ code: 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION' }), true);
+  assert.equal(refusedByAlert({ code: 'EPROTO', message: 'tls alert internal error: SSL alert number 80' }), false);
+  assert.equal(refusedByAlert({ code: 'ECONNRESET', message: 'socket hang up' }), false);
+  assert.equal(refusedByAlert(undefined), false);
+});
+test('a classical default handshake is followed by one hybrid-only handshake', async t => {
+  if (!runtimeOffersHybrid()) return t.skip('this runtime cannot offer a hybrid group');
+  const run = async (groups: Record<string, string>, hybrid: 'accept' | 'alert' | 'timeout') => {
+    const calls: string[] = [], budget = new Budget(8000, undefined, 100);
+    const probe = async (_host: string, ip: string, secure: boolean, _b: Budget, kind = 'default'): Promise<TLSHead> => {
+      calls.push(`${ip} ${kind}`);
+      if (kind === 'hybrid') {
+        if (hybrid === 'alert') throw Object.assign(new Error('write EPROTO 00D34E0B02000000:error:0A000410:SSL routines:ssl3_read_bytes:tls alert handshake failure:ssl/record/rec_layer_s3.c:910:SSL alert number 40'), { code: 'EPROTO' });
+        if (hybrid === 'timeout') throw new Error('timeout');
+        return { status: 200, headers: new Map(), protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchangeGroup: HYBRID_GROUP } as TLSHead;
+      }
+      return { status: secure ? 200 : 301, headers: new Map(), protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchangeGroup: groups[ip] } as TLSHead;
+    };
+    try {
+      const checks = await webChecks('example.com', Object.keys(groups), budget, '/', undefined, probe as typeof pinnedHead);
+      const check = checks.find(c => c.id === 'tls.ciphers')!;
+      assert.equal(isObservation({ schema_version: '1', target: 'example.com', checked_at: new Date().toISOString(), summary: 's', limitations: [],
+        checks: ['dns.addresses', 'dns.nameservers', 'dns.dnssec', 'dns.caa', 'mail.mx', 'mail.spf', 'mail.dmarc', 'mail.dkim', 'http.response', 'tls.handshake', 'tls.ciphers', 'http.headers', 'http.cors', 'http.redirect']
+          .map(id => id === 'tls.ciphers' ? check : { id, name: id, group: id.split('.')[0], status: 'unknown', detail: 'stub' }) }, 'example.com'), true, 'the evidence is cacheable');
+      return { evidence: check.evidence!, detail: check.detail, status: check.status, hybridCalls: calls.filter(c => c.endsWith(' hybrid')) };
+    } finally { budget.close(); }
+  };
+  const hybrid = await run({ '8.8.8.8': 'X25519MLKEM768', '1.1.1.1': 'X25519MLKEM768' }, 'alert');
+  assert.equal(hybrid.evidence.post_quantum_key_exchange, 'negotiated');
+  assert.deepEqual(hybrid.evidence.negotiated_groups, ['X25519MLKEM768']);
+  assert.deepEqual(hybrid.evidence.address_groups, ['8.8.8.8 X25519MLKEM768', '1.1.1.1 X25519MLKEM768']);
+  assert.deepEqual(hybrid.hybridCalls, [], 'no extra handshake when the default one is already hybrid');
+  const refused = await run({ '8.8.8.8': 'X25519' }, 'alert');
+  assert.equal(refused.evidence.post_quantum_key_exchange, 'not_supported');
+  assert.deepEqual(refused.hybridCalls, ['8.8.8.8 hybrid']);
+  assert.equal(refused.status, 'pass', 'a classical key exchange is an observation, not a failed check');
+  assert.match(refused.detail, /offering only X25519MLKEM768 was refused/);
+  assert.equal((await run({ '8.8.8.8': 'X25519' }, 'accept')).evidence.post_quantum_key_exchange, 'supported_not_preferred');
+  assert.equal((await run({ '8.8.8.8': 'X25519' }, 'timeout')).evidence.post_quantum_key_exchange, 'inconclusive');
+  assert.equal((await run({ '8.8.8.8': 'X25519MLKEM768', '1.1.1.1': 'X25519' }, 'alert')).evidence.post_quantum_key_exchange, 'mixed');
 });
