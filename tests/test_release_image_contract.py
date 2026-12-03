@@ -158,6 +158,8 @@ def test_release_images_remove_fixable_runtime_vulnerabilities():
     assert ui.count("apk add --no-cache --upgrade") == 2
     assert ui.count("APK_TOOLS_VERSION=3.0.8-r0") == 2
     assert ui.count("OPENSSL_VERSION=3.5.10-r0") == 2
+    assert ui.count("BUSYBOX_VERSION=1.37.0-r32") == 2
+    assert ui.count('"ssl_client=${BUSYBOX_VERSION}"') == 2
     assert ui.count("Pinned Alpine security update failed after 4 attempts") == 2
     assert "rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx" in ui
 
