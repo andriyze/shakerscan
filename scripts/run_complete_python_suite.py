@@ -333,6 +333,7 @@ def _run_group(
     junit_path: Path | None,
     select: tuple[Path, ...] | None = None,
     select_file: Path | None = None,
+    workers: str | None = None,
 ) -> int:
     if not paths or select == ():
         # A shard can hold no file of one group; it then runs nothing for that group.
@@ -346,6 +347,10 @@ def _run_group(
             raise CompleteSuiteError("a shard selection needs a selection file")
         select_file.write_text(json.dumps(_relative(repo_root, select)), encoding="utf-8")
         pytest_args.extend(["-p", "scripts.pytest_shard_select"])
+    if workers:
+        # pytest-xdist: every worker collects the same whole group (so module-level import side
+        # effects still match the complete run) and steals queued tests from the others.
+        pytest_args.extend(["-n", workers, "--dist", "worksteal"])
     if collect_only:
         pytest_args.extend(["-q", "--collect-only"])
     if junit_path is not None:
@@ -386,6 +391,10 @@ def main(argv: list[str] | None = None) -> int:
         help="verify that N shard manifests cover the whole suite exactly once, then merge them",
     )
     parser.add_argument(
+        "--workers", metavar="N",
+        help="run each group's tests in N pytest-xdist workers ('auto': one per CPU)",
+    )
+    parser.add_argument(
         "--select-files", type=Path, metavar="JSON",
         help="run only the listed test files (a JSON list of repository paths), each in its group",
     )
@@ -398,6 +407,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--merge-shards only combines reports; it runs no tests")
     if args.shard and args.collect_only:
         parser.error("--shard and --collect-only are mutually exclusive")
+    if args.workers is not None and (
+            args.coverage or args.collect_only or args.merge_shards is not None):
+        parser.error("--workers runs tests; it cannot be combined with --coverage, "
+                     "--collect-only or --merge-shards")
+    if args.workers is not None and not (args.workers == "auto" or args.workers.isdigit()):
+        parser.error(f"--workers must be a number or 'auto', got {args.workers!r}")
 
     repo_root = Path(__file__).resolve().parents[1]
     artifacts = (repo_root / args.artifacts_dir).resolve()
@@ -482,6 +497,7 @@ def main(argv: list[str] | None = None) -> int:
             junit_path=None if args.collect_only else reports["package"],
             select=selected["package"],
             select_file=None if stem is None else artifacts / f"{stem}-package-select.json",
+            workers=args.workers,
         ),
         _run_group(
             repo_root,
@@ -494,6 +510,7 @@ def main(argv: list[str] | None = None) -> int:
             junit_path=None if args.collect_only else reports["compatibility"],
             select=selected["compatibility"],
             select_file=None if stem is None else artifacts / f"{stem}-compatibility-select.json",
+            workers=args.workers,
         ),
     ]
     if args.collect_only:

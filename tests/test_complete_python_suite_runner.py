@@ -130,7 +130,7 @@ def _write_shards(tmp_path, artifacts, count, *, drop=None, duplicate=None):
         )
 
 
-@pytest.mark.parametrize("count", [4, 6])
+@pytest.mark.parametrize("count", [3, 4])
 def test_shards_split_each_group_into_disjoint_exhaustive_slices(count):
     root = Path(__file__).resolve().parents[1]
     package, compatibility = partition_test_files(root)
@@ -144,15 +144,15 @@ def test_shards_split_each_group_into_disjoint_exhaustive_slices(count):
 
 
 def test_shards_are_balanced_by_the_recorded_durations():
-    """Each of the six CI shards gets about a sixth of the recorded suite time, and a file with
+    """Each of the three CI shards gets about a third of the recorded suite time, and a file with
     no recorded time (a new test) still lands in exactly one shard."""
     root = Path(__file__).resolve().parents[1]
     durations = load_durations("python")
     assert durations, "scripts/python_suite_durations.json has no python table"
     package, compatibility = partition_test_files(root)
     totals = []
-    for index in range(1, 7):
-        chosen = shard_paths(root, (package, compatibility), index, 6, durations)
+    for index in range(1, 4):
+        chosen = shard_paths(root, (package, compatibility), index, 3, durations)
         totals.append(sum(durations.get(p.relative_to(root).as_posix(), 0.0)
                           for group in chosen for p in group))
     assert max(totals) - min(totals) <= max(durations.values()), totals
@@ -256,3 +256,23 @@ def test_a_shard_collects_its_whole_group_but_runs_only_its_files(tmp_path):
 
 def test_the_runner_and_the_plugin_agree_on_the_selection_variable():
     assert SHARD_SELECT_ENV == SELECT_ENV
+
+
+def test_parallel_workers_reach_pytest_and_refuse_coverage(tmp_path):
+    """--workers passes pytest-xdist's worker count and work stealing to both groups."""
+    from unittest import mock
+    import scripts.run_complete_python_suite as runner
+
+    seen = []
+    with mock.patch.object(runner.subprocess, "run") as run:
+        run.return_value.returncode = 0
+        with mock.patch.object(runner, "merge_junit_reports"):
+            assert runner.main(["--artifacts-dir", str(tmp_path), "--workers", "auto"]) == 0
+        seen = [call.args[0] for call in run.call_args_list]
+    assert len(seen) == 2
+    for command in seen:
+        assert command[command.index("-n") + 1] == "auto"
+        assert command[command.index("--dist") + 1] == "worksteal"
+    for bad in (["--workers", "2", "--coverage"], ["--workers", "many"]):
+        with pytest.raises(SystemExit):
+            runner.main(["--artifacts-dir", str(tmp_path), *bad])

@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import time
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 import pytest
@@ -13,7 +13,13 @@ import pytest
 from api.hunt.planner_gateway import HuntPlannerGateway, route_allowed
 from api.hunt.planner_lease import PlannerLease, load_lease, write_lease
 
-HUNT = str(uuid4())
+# Ids that appear in parametrized test ids are fixed, so every collection (every pytest-xdist
+# worker) sees the same test names; uuid5 keeps them well-formed UUIDs distinct from each other.
+def fixed_id(name):
+    return str(uuid5(NAMESPACE_URL, f'shakerscan-test:{name}'))
+
+
+HUNT = fixed_id('hunt')
 TOKEN = 'a' * 43
 
 
@@ -42,15 +48,15 @@ class Backend:
 
 
 @pytest.mark.parametrize('method,path', [
-    ('PUT', f'/targets/{uuid4()}/hunt-authority'),
-    ('POST', f'/targets/{uuid4()}/authorization'),
-    ('PUT', f'/targets/{uuid4()}/skill'),
-    ('POST', f'/credential-profiles/{uuid4()}/grants'),
+    ('PUT', f'/targets/{fixed_id("route1-1")}/hunt-authority'),
+    ('POST', f'/targets/{fixed_id("route1-2")}/authorization'),
+    ('PUT', f'/targets/{fixed_id("route1-3")}/skill'),
+    ('POST', f'/credential-profiles/{fixed_id("route1-4")}/grants'),
     ('POST', '/hunts'), ('GET', '/hunts'), ('GET', '/scans'),
-    ('POST', f'/hunts/{uuid4()}/capabilities/http.request'),
+    ('POST', f'/hunts/{fixed_id("route1-5")}/capabilities/http.request'),
     ('POST', f'/hunts/{HUNT}/budget-amendments'),
-    ('POST', f'/hunts/{HUNT}/shell-plans/{uuid4()}/confirm'),
-    ('POST', f'/hunts/{HUNT}/authorization-investigations/{uuid4()}/approve'),
+    ('POST', f'/hunts/{HUNT}/shell-plans/{fixed_id("route1-6")}/confirm'),
+    ('POST', f'/hunts/{HUNT}/authorization-investigations/{fixed_id("route1-7")}/approve'),
     ('GET', f'/hunts/{HUNT}/http-transactions/export'),
     ('POST', f'/hunts/{HUNT}/future-operator-action'),
 ])
@@ -210,8 +216,8 @@ def test_coverage_and_boundary_discovery_routes_reach_only_the_leased_hunt(tmp_p
     ('POST', f'/hunts/{HUNT}/boundary-discovery/{DRAFT.upper()}/prepare'),
     ('POST', f'/hunts/{HUNT}/boundary-discovery/{DRAFT}/prepare/extra'),
     ('POST', f'/hunts/{HUNT}/boundary-discovery/not-a-draft/prepare'),
-    ('POST', f'/ai/targets/{uuid4()}/boundary/verify'),
-    ('POST', f'/ai/targets/{uuid4()}/boundary/hypotheses/compile'),
+    ('POST', f'/ai/targets/{fixed_id("route2-1")}/boundary/verify'),
+    ('POST', f'/ai/targets/{fixed_id("route2-2")}/boundary/hypotheses/compile'),
     ('DELETE', f'/hunts/{HUNT}/coverage-angles'),
 ])
 def test_operator_boundary_verification_and_malformed_discovery_routes_stay_closed(method, path):
