@@ -733,6 +733,7 @@ async def _execute_broker_action_plan(
     target_hosts = target_friction.binding_hosts(target)
     target_lanes = TargetLanes(
         target_friction.scan_probe(target_hosts), hold=target_friction.scan_hold(target_hosts),
+        deadline=deadline,
     )
     orchestration = await ScanOrchestrator(
         backend=backend,

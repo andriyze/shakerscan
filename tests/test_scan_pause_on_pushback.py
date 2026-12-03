@@ -188,6 +188,29 @@ def test_without_a_hold_nothing_waits_and_normal_targets_stay_parallel(clock):
     assert executor.tracker["peak"] == 4
 
 
+def test_a_queued_action_never_waits_past_the_scans_time_limit(clock):
+    """A 240 s hold with the Scan's limit 30 s away: the action waits 30 s at most, then starts
+    and is settled as cut off by the limit."""
+    target_friction.note(ORIGIN, "banned", hold_seconds=240)
+    action = _action("active.templates.r01", 0, binary="nuclei", stage="deterministic_active")
+
+    class _Deadline:
+        at = clock.now + 30.0
+
+        def remaining_seconds(self) -> float:
+            return self.at - clock.now
+
+    async def fake_sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    lanes = TargetLanes(
+        hold=target_friction.scan_hold([HOST]), sleep=fake_sleep, deadline=_Deadline(),
+    )
+    waited = asyncio.run(lanes.wait_out_hold(action))
+    assert waited == pytest.approx(30.0)
+    assert target_friction.held_seconds([HOST]) > 0  # the hold itself outlasts the limit
+
+
 def test_a_cancelled_scan_stops_waiting_for_the_hold(clock):
     target_friction.note(ORIGIN, "banned", hold_seconds=300)
     action = _action("active.templates.r01", 0, binary="nuclei", stage="deterministic_active")
@@ -365,7 +388,7 @@ def test_a_running_tool_is_paused_while_the_target_holds_the_scan_off(monkeypatc
     signals: list[int] = []
     try:
         result, tool = _run_tool(
-            monkeypatch, tool="katana", stdout=b"", requests=10, timeout_ms=1_200, signals=signals,
+            monkeypatch, tool="httpx", stdout=b"", requests=10, timeout_ms=1_200, signals=signals,
         )
     finally:
         worker.target_friction.clear()
@@ -374,15 +397,20 @@ def test_a_running_tool_is_paused_while_the_target_holds_the_scan_off(monkeypatc
     assert tool.sent_while_held == []
     assert result["status"] == "success" and result["timed_out"] is False
     assert result["elapsed_seconds"] <= 2
+    pause = result["network_telemetry"]["target_pause"]
+    assert pause["pauses"] == 1 and pause["paused_seconds"] >= 1.0
 
 
-def test_sqlmap_is_never_stopped_its_time_based_checks_time_each_answer(monkeypatch):
+@pytest.mark.parametrize("tool", ["sqlmap", "katana", "katana_headless", "ffuf"])
+def test_self_timed_tools_are_never_stopped(tool):
+    """sqlmap times each answer; the crawlers and ffuf end on their own clock, which a stopped
+    process does not stop. Their requests wait in the tunnel instead."""
     import worker
 
     worker.target_friction.clear()
     worker.target_friction.note(f"http://{HOST}:80", "throttled", hold_seconds=0.3)
     try:
-        assert worker._agent_tool_pause("sqlmap", _Tool.__new__(_Tool), _PinnedProxy(
+        assert worker._agent_tool_pause(tool, _Tool.__new__(_Tool), _PinnedProxy(
             hostname=HOST, port=80)) is None
         assert worker._agent_tool_pause("nuclei", _Tool.__new__(_Tool), None) is None
         assert worker._agent_tool_pause("nuclei", _Tool.__new__(_Tool), _PinnedProxy(
@@ -431,6 +459,20 @@ def test_a_ban_and_a_retry_after_in_a_wire_log_are_friction():
     retry_after = [_wire("GET", "/", 503, response_headers={"Retry-After": "20"})]
     assert observe_tool_answers(f"https://{HOST}:443", retry_after) == "throttled"
     assert target_friction.seen_since([HOST], since) == "throttled"
+
+
+def test_a_finished_attempt_records_its_strongest_friction_once():
+    """A ban, then 429s: the record is the ban, written once, not once per answer."""
+    since = target_friction.current_sequence()
+    answers = [
+        _wire("GET", "/item?id=1", 200),
+        _wire("GET", "/item?id=1", 403),
+        _wire("GET", "/item?id=1", 403),
+        *(_wire("GET", "/", 429) for _ in range(500)),
+    ]
+    assert observe_tool_answers(f"https://{HOST}:443", answers) == "banned"
+    assert target_friction.seen_since([HOST], since) == "banned"
+    assert target_friction.current_sequence() == since + 1
 
 
 def test_refusals_of_payloads_and_other_accounts_in_a_wire_log_are_not_friction():

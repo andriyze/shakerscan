@@ -259,8 +259,9 @@ class TargetBackoff:
     def __init__(self, clock: Callable[[], float] = time.monotonic, *, lazy_store: bool = False,
                  live: bool = True) -> None:
         self._clock = clock
-        # A live instance's holds are happening now; one that reads a finished attempt's answers
-        # (``observe_tool_answers``) records the friction kind but no hold.
+        # A live instance's holds are happening now and are recorded in target_friction; one
+        # that reads a finished attempt's answers (``observe_tool_answers``) records nothing
+        # itself: its caller records the strongest kind once, with no hold.
         self._live = live
         self._origins: dict[str, _Origin] = {}
         self._store: Any = None
@@ -343,7 +344,8 @@ class TargetBackoff:
             hold = retry if retry is not None else THROTTLE_BASE_SECONDS * 2 ** min(state.throttles - 1, 5)
             hold = min(MAX_HOLD_SECONDS, max(1.0, hold))
             self._hold(origin, state, hold, f"{status} from the target")
-            target_friction.note(origin, "throttled", hold_seconds=hold if self._live else None)
+            if self._live:
+                target_friction.note(origin, "throttled", hold_seconds=hold)
             return "throttled"
         if status == 403:
             if comparable and (key in state.known_good or key in state.replays_refused):
@@ -359,7 +361,8 @@ class TargetBackoff:
                 hold = min(MAX_BAN_HOLD_SECONDS, BAN_BASE_SECONDS * 2 ** min(state.bans - 1, 4))
                 state.ban_until = max(state.ban_until, now + hold)
                 self._hold(origin, state, hold, "403 for requests the target served before")
-                target_friction.note(origin, "banned", hold_seconds=hold if self._live else None)
+                if self._live:
+                    target_friction.note(origin, "banned", hold_seconds=hold)
                 return "banned"
             return None
         if status < 500:
@@ -416,10 +419,6 @@ class TargetBackoff:
         if self._store is None:
             return self.remaining(origin)
         return await asyncio.to_thread(self.remaining, origin)
-
-    async def held_seconds(self, origin: str) -> float:
-        """Seconds the origin is still held, here or by another worker (0.0 when it is not)."""
-        return await self._remaining(origin)
 
     async def wait(self, origin: str, sleep: Callable[[float], Any] = asyncio.sleep, *,
                    max_seconds: float | None = None) -> float:
@@ -523,6 +522,8 @@ def observe_tool_answers(origin: str, answers: Iterable[Mapping[str, Any]]) -> s
         kind = reader.observe(origin, status, headers, _answer_request(answer))
         if kind in _KIND_RANK and _KIND_RANK[kind] > _KIND_RANK.get(strongest or "", 0):
             strongest = kind
+    if strongest is not None:
+        target_friction.note(origin, strongest)
     return strongest
 
 

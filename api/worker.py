@@ -11231,6 +11231,7 @@ async def _execute_reserved_deterministic_scan(
     target_hosts = target_friction.binding_hosts(execution.target_binding)
     target_lanes = TargetLanes(
         target_friction.scan_probe(target_hosts), hold=target_friction.scan_hold(target_hosts),
+        deadline=deadline,
     )
     orchestration = await ScanOrchestrator(
         backend=backend,
@@ -18199,8 +18200,11 @@ def _agent_scanner_network_binding(name: str | None) -> str:
 
 # The tools a worker pauses (stops, then continues) while their target holds the Scan off. Not
 # sqlmap: its time-based checks time each answer, and a stopped process would read the pause
-# as the target's delay. Its next request still waits in the tunnel.
-_PAUSED_ON_HOLD_TOOLS = frozenset(target_pacing.PACED_TOOLS - {"sqlmap"})
+# as the target's delay. Not the crawlers (katana: -crawl-duration) nor ffuf (-maxtime): they
+# bound themselves by their own clock, which a stopped process does not stop, so they would
+# exit as soon as they were continued. Their next requests still wait in the tunnel.
+_SELF_TIMED_TOOLS = frozenset({"sqlmap", "katana", "katana_headless", "ffuf"})
+_PAUSED_ON_HOLD_TOOLS = frozenset(target_pacing.PACED_TOOLS - _SELF_TIMED_TOOLS)
 
 
 def _agent_tool_pause(
@@ -18776,6 +18780,9 @@ async def _execute_agent_scanner_process(
         ),
         "targets": 1 if process_started else 0,
     }
+    if tool_pause is not None and tool_pause.pauses:
+        # How long the tool was stopped while its target held the Scan off.
+        network_telemetry["target_pause"] = tool_pause.receipt()
     return {
         "job_id": job_id,
         "status": status,
