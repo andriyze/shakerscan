@@ -54,6 +54,9 @@ _held_until: dict[str, float] = {}
 # asking for less traffic, and pacing already acts between attempts.
 HOLD_KINDS = frozenset({"throttled", "banned"})
 _clock: Callable[[], float] = time.monotonic
+# Callables host -> seconds a live hold still has that no record carries (a ban's probation:
+# ``TargetBackoff.held_for_host``).
+_hold_sources: list[Callable[[str], float]] = []
 
 
 def _address(text: str) -> str | None:
@@ -119,14 +122,27 @@ def note(origin: str, kind: str, *, hold_seconds: float | None = None) -> None:
 
 
 def held_seconds(hosts: Iterable[str]) -> float:
-    """Seconds left of the longest live 429 or ban hold on any of ``hosts`` (0.0 when none)."""
+    """Seconds left of the longest live 429 or ban hold on any of ``hosts`` (0.0 when none),
+    a ban's probation included (``register_hold_source``)."""
     now = _clock()
     left = 0.0
     for value in hosts:
         host = host_of(value)
-        until = _held_until.get(host, 0.0) if host else 0.0
-        left = max(left, until - now)
+        if not host:
+            continue
+        left = max(left, _held_until.get(host, 0.0) - now)
+        for source in _hold_sources:
+            try:
+                left = max(left, float(source(host) or 0.0))
+            except Exception:  # noqa: BLE001 - a hold source is advisory
+                continue
     return left
+
+
+def register_hold_source(source: Callable[[str], float]) -> None:
+    """Also count ``source(host)`` (seconds) as a live hold on ``host``."""
+    if source not in _hold_sources:
+        _hold_sources.append(source)
 
 
 def current_sequence() -> int:
@@ -195,5 +211,5 @@ def clear() -> None:
 
 __all__ = [
     "HOLD_KINDS", "KINDS", "binding_hosts", "clear", "current_sequence", "held_seconds", "host_of",
-    "note", "scan_hold", "scan_probe", "seen_since",
+    "note", "register_hold_source", "scan_hold", "scan_probe", "seen_since",
 ]

@@ -14,6 +14,13 @@ import struct
 from typing import Any, Awaitable, Callable, Iterable
 
 from runtime import origin_pace
+try:  # the worker image; a process without the scanner tools sends the probe unlabelled
+    from scanner_tools import traffic_attribution as _traffic_attribution
+except ModuleNotFoundError:  # pragma: no cover - package layout of host-side tests
+    try:
+        from scanner.scanner_tools import traffic_attribution as _traffic_attribution
+    except ModuleNotFoundError:
+        _traffic_attribution = None  # type: ignore[assignment]
 from runtime.target_backoff import BACKOFF, ResponseReader
 from runtime.target_bound_socket import FrozenTargetSocketFactory
 
@@ -265,6 +272,13 @@ class PinnedSocksProxy:
         self.holds: dict[str, int] = {}
         self.held_seconds = 0.0
         self.refused_after_lock = 0
+        # A cleartext tunnel sends a banned origin's probe (runtime/target_backoff) when the
+        # ban's hold ends: one replay of a request the target served, labelled as this run's.
+        self._run_label = (
+            _traffic_attribution.current_label() if _traffic_attribution is not None else None
+        )
+        self._prober_token: int | None = None
+        self.ban_probes = 0
 
     @property
     def proxy_url(self) -> str:
@@ -276,9 +290,62 @@ class PinnedSocksProxy:
     async def start(self) -> "PinnedSocksProxy":
         if self._server is None:
             self._server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
+        if self._prober_token is None and (self.scheme or "http") == "http":
+            self._prober_token = self._backoff.register_prober(self.paced_origin, self.ban_probe)
         return self
 
+    async def ban_probe(self, target: str) -> tuple[int, dict[bytes, bytes]] | None:
+        """Send one ``GET target`` to the pinned target and read its status and headers; None
+        when nothing answered. Only cleartext HTTP; the request carries no identity."""
+        if not str(target).startswith("/") or any(ch in str(target) for ch in "\r\n "):
+            return None
+        host = self.hostname if self.port == 80 else f"{self.hostname}:{self.port}"
+        if ":" in self.hostname and not self.hostname.startswith("["):
+            host = f"[{self.hostname}]" if self.port == 80 else f"[{self.hostname}]:{self.port}"
+        user_agent = "Mozilla/5.0 (compatible)"
+        extra = ""
+        if _traffic_attribution is not None and self._run_label:
+            # Labelled exactly as the run that opened the tunnel; a run that sends no label
+            # (attribution off) sends none here either.
+            user_agent = _traffic_attribution.with_user_agent(user_agent) or user_agent
+            for name, value in _traffic_attribution.headers(self._run_label).items():
+                extra += f"{name}: {value}\r\n"
+        request = (
+            f"GET {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {user_agent}\r\n"
+            f"Accept: */*\r\n{extra}Connection: close\r\n\r\n"
+        ).encode("latin-1", "replace")
+        for address in self.socket_factory.connection_addresses:
+            try:
+                reader, writer = await asyncio.wait_for(asyncio.open_connection(address, self.port), 3.0)
+            except (OSError, asyncio.TimeoutError):
+                continue
+            self.ban_probes += 1
+            try:
+                writer.write(request)
+                await writer.drain()
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 8.0)
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+                return None
+            finally:
+                writer.close()
+                with contextlib.suppress(OSError):
+                    await writer.wait_closed()
+            lines = head.split(b"\r\n")
+            match = re.match(rb"^HTTP/1\.[01] (\d{3})", lines[0])
+            if match is None:
+                return None
+            headers: dict[bytes, bytes] = {}
+            for raw in lines[1:]:
+                name, sep, value = raw.partition(b":")
+                if sep:
+                    headers[name.strip().lower()] = value.strip()
+            return int(match.group(1)), headers
+        return None
+
     async def close(self) -> None:
+        if self._prober_token is not None:
+            self._backoff.unregister_prober(self.paced_origin, self._prober_token)
+            self._prober_token = None
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()

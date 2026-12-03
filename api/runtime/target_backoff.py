@@ -31,7 +31,12 @@ the next request or opens the next connection:
   blocks is that request's own answer and never a ban; a ban answers everything with 403,
   including requests it served before. Holds for a ban back off from ``BAN_BASE_SECONDS`` and
   double while the ban persists; ``BAN_DECAY_SECONDS`` after the last ban hold ended the count
-  starts again.
+  starts again. A ban's hold does not simply run out: the origin stays held until one probe (a
+  replay of a request the target served, sent by a cleartext tunnel) is served; a refused probe
+  holds it again for twice as long. Without a prober the first answer after the hold decides.
+  Within ``BAN_DECAY_SECONDS`` of a ban, ``RECENT_BAN_STREAK`` 403s in a row with nothing else
+  answered are the ban again: a target that banned once bans again as soon as it is sent what
+  it blocks, and every answer of a ban is the same refusal.
 
 An encrypted (TLS) tunnel's answers cannot be read, so they set no hold; such a tunnel still
 waits out a hold set by readable traffic to the same origin. Holds are shared by every worker
@@ -72,6 +77,22 @@ MAX_BAN_HOLD_SECONDS = 300.0
 BAN_REPLAY_REFUSALS = 2
 # After this long without a ban the next one backs off from BAN_BASE_SECONDS again.
 BAN_DECAY_SECONDS = 900.0
+# A ban's hold does not simply run out. When it ends the origin is on probation: nothing is
+# released until one probe -- a replay of a request the target served before, sent once by the
+# tunnel that registered a prober (``register_prober``) -- is answered. Served: the origin is
+# free. Refused (403): the ban is still on, so it is held again for twice as long (up to
+# MAX_BAN_HOLD_SECONDS). While the probe is out every waiter keeps waiting PROBE_WAIT_SECONDS at
+# a time. A probe that gets no answer is retried after PROBE_RETRY_SECONDS, at most
+# MAX_PROBE_FAILURES times; then the origin is released (the tunnels still read every answer).
+PROBE_WAIT_SECONDS = 1.0
+PROBE_TIMEOUT_SECONDS = 10.0
+PROBE_RETRY_SECONDS = 15.0
+MAX_PROBE_FAILURES = 3
+# Within BAN_DECAY_SECONDS of a ban this many 403s in a row, with nothing else answered in
+# between, are the ban again: the target that banned once bans again as soon as it is sent
+# what it blocks, and its ban answers every request alike. A target that only refuses some
+# requests answers others in between; one never banned is never judged by this.
+RECENT_BAN_STREAK = 8
 # Methods whose request is the request line alone; any other is a replay only when the caller
 # says its body is the same (``fingerprint``).
 _BODILESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -236,7 +257,8 @@ class ResponseReader:
 
 class _Origin:
     __slots__ = ("until", "reason", "throttles", "bans", "known_good", "locked",
-                 "silent", "outages", "replays_refused", "ban_until")
+                 "silent", "outages", "replays_refused", "ban_until", "probation", "probing",
+                 "probe_failures", "refusal_streak")
 
     def __init__(self) -> None:
         self.until = 0.0
@@ -251,6 +273,12 @@ class _Origin:
         # Refusals of replays of served requests, since the origin last served anything.
         self.replays_refused: dict[tuple[str, str, str, str], int] = {}
         self.ban_until = 0.0
+        # Banned, and nothing has shown the ban is over since: see PROBE_WAIT_SECONDS.
+        self.probation = False
+        self.probing = False
+        self.probe_failures = 0
+        # 403s in a row, nothing else answered in between (RECENT_BAN_STREAK).
+        self.refusal_streak = 0
 
 
 class TargetBackoff:
@@ -267,6 +295,10 @@ class TargetBackoff:
         self._store: Any = None
         self._store_tried = not lazy_store
         self._shared: dict[str, tuple[float, float]] = {}  # origin -> (checked at, held until)
+        # origin -> {token: (loop, prober)}: who can send a banned origin's probe.
+        self._probers: dict[str, dict[int, tuple[Any, Callable[[str], Any]]]] = {}
+        self._prober_tokens = 0
+        self.probes_sent = 0
 
     def share(self, store: Any) -> None:
         """Share holds through this Redis client (the first one given is kept)."""
@@ -347,32 +379,141 @@ class TargetBackoff:
             if self._live:
                 target_friction.note(origin, "throttled", hold_seconds=hold)
             return "throttled"
+        now = self._clock()
+        held = state.until > now
         if status == 403:
             if comparable and (key in state.known_good or key in state.replays_refused):
                 state.replays_refused[key] = state.replays_refused.get(key, 0) + 1
-            refused_known = sum(state.replays_refused.values()) >= BAN_REPLAY_REFUSALS
-            if refused_known:
-                now = self._clock()
-                if state.bans and now - state.ban_until > BAN_DECAY_SECONDS:
-                    state.bans = 0  # a quiet period: the next ban starts from the base hold
-                state.bans += 1
-                state.known_good.difference_update(state.replays_refused)
-                state.replays_refused = {}
-                hold = min(MAX_BAN_HOLD_SECONDS, BAN_BASE_SECONDS * 2 ** min(state.bans - 1, 4))
-                state.ban_until = max(state.ban_until, now + hold)
-                self._hold(origin, state, hold, "403 for requests the target served before")
-                if self._live:
-                    target_friction.note(origin, "banned", hold_seconds=hold)
-                return "banned"
+            if not held:
+                # Answers to requests sent before a hold began are not counted again.
+                state.refusal_streak += 1
+            if sum(state.replays_refused.values()) >= BAN_REPLAY_REFUSALS:
+                return self._ban(origin, state, "403 for requests the target served before")
+            if not held and state.probation and not self._prober(origin, state):
+                # No probe can be sent: the first answer after the hold is the probe.
+                return self._ban(origin, state, "403 again once the ban's hold ended")
+            if (not held and state.bans and now - state.ban_until <= BAN_DECAY_SECONDS
+                    and state.refusal_streak >= RECENT_BAN_STREAK):
+                return self._ban(origin, state, f"{RECENT_BAN_STREAK} 403s in a row after a ban")
             return None
+        state.refusal_streak = 0
         if status < 500:
             state.throttles = 0
             if status < 400:
                 # It serves: whatever was refused before this was not a ban.
                 state.replays_refused = {}
+                if not held:
+                    state.probation, state.probe_failures = False, 0
                 if comparable and len(state.known_good) < MAX_KNOWN_GOOD:
                     state.known_good.add(key)
         return None
+
+    def _ban(self, origin: str, state: _Origin, reason: str) -> str:
+        """Hold a banning origin; a ban within BAN_DECAY_SECONDS of the last one's hold doubles
+        the hold, up to MAX_BAN_HOLD_SECONDS. The origin stays on probation until a probe (or,
+        without a prober, the first answer after the hold) shows the ban is over."""
+        now = self._clock()
+        if state.bans and now - state.ban_until > BAN_DECAY_SECONDS:
+            state.bans = 0  # a quiet period: the next ban starts from the base hold
+        state.bans += 1
+        state.known_good.difference_update(state.replays_refused)
+        state.replays_refused = {}
+        state.refusal_streak = 0
+        state.probation = True
+        hold = min(MAX_BAN_HOLD_SECONDS, BAN_BASE_SECONDS * 2 ** min(state.bans - 1, 4))
+        state.ban_until = max(state.ban_until, now + hold)
+        self._hold(origin, state, hold, reason)
+        if self._live:
+            target_friction.note(origin, "banned", hold_seconds=hold)
+        return "banned"
+
+    # -- the probe that ends a ban --------------------------------------------------------------
+
+    def register_prober(self, origin: str, prober: Callable[[str], Any]) -> int:
+        """Let ``prober`` send a banned origin's probe: an async callable taking a request-target
+        and returning ``(status, headers)`` or None (no answer). Called on this event loop; the
+        returned token unregisters it (``unregister_prober``)."""
+        self._prober_tokens += 1
+        token = self._prober_tokens
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        self._probers.setdefault(origin, {})[token] = (loop, prober)
+        return token
+
+    def unregister_prober(self, origin: str, token: int) -> None:
+        probers = self._probers.get(origin)
+        if probers is not None:
+            probers.pop(token, None)
+            if not probers:
+                self._probers.pop(origin, None)
+
+    @staticmethod
+    def _probe_target(state: _Origin) -> str | None:
+        """The request-target of the lightest anonymous GET the origin served, ``/`` first."""
+        targets = [key[2] for key in state.known_good if not key[0] and key[1] == "GET" and not key[3]]
+        if not targets:
+            return None
+        return "/" if "/" in targets else min(targets, key=lambda item: (len(item), item))
+
+    def _prober(self, origin: str, state: _Origin) -> tuple[Any, Callable[[str], Any], str] | None:
+        probers = self._probers.get(origin)
+        target = self._probe_target(state) if probers else None
+        if not probers or target is None:
+            return None
+        loop, prober = probers[max(probers)]
+        return loop, prober, target
+
+    def _start_probe(self, origin: str, state: _Origin) -> bool:
+        """Send the probe of an origin on probation (once at a time); False when none can be."""
+        if state.probing:
+            return True
+        chosen = self._prober(origin, state)
+        if chosen is None:
+            return False
+        loop, prober, target = chosen
+        state.probing = True
+        self.probes_sent += 1
+
+        async def run() -> None:
+            try:
+                answer = await asyncio.wait_for(prober(target), PROBE_TIMEOUT_SECONDS)
+            except Exception:  # noqa: BLE001 - an unanswered probe is retried
+                answer = None
+            self._resolve_probe(origin, state, answer, {"method": "GET", "target": target})
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        try:
+            if loop is not None and loop is not running:
+                loop.call_soon_threadsafe(lambda: loop.create_task(run()))
+            else:
+                (running or loop).create_task(run())
+        except Exception:  # noqa: BLE001 - no loop to probe on: the first answer decides
+            state.probing = False
+            return False
+        return True
+
+    def _resolve_probe(self, origin: str, state: _Origin, answer: Any, request: dict) -> None:
+        state.probing = False
+        if not state.probation:
+            return
+        if answer is None:
+            state.probe_failures += 1
+            if state.probe_failures >= MAX_PROBE_FAILURES:
+                state.probation, state.probe_failures = False, 0
+            else:
+                self._hold(origin, state, PROBE_RETRY_SECONDS, "the ban's probe got no answer")
+            return
+        status, headers = answer
+        if int(status) == 403:
+            self._ban(origin, state, "the ban's probe was refused")
+            return
+        state.probation, state.probe_failures = False, 0
+        self.observe(origin, int(status), dict(headers or {}), request)
 
     def observe_silence(self, origin: str) -> str | None:
         """Account one request the target never answered (a timeout, a connection it refused or
@@ -406,7 +547,22 @@ class TargetBackoff:
     def remaining(self, origin: str) -> float:
         state = self._origins.get(origin)
         local = max(0.0, state.until - self._clock()) if state else 0.0
+        if local <= 0 and state is not None and state.probation and self._start_probe(origin, state):
+            local = PROBE_WAIT_SECONDS  # the ban's probe is out: nothing else goes yet
         return max(local, self._shared_remaining(origin))
+
+    def held_for_host(self, host: str) -> float:
+        """Seconds this process holds any origin of ``host`` off, its ban probation included
+        (``target_friction`` asks: the Scan's lanes and paused tools wait for the probe too)."""
+        left = 0.0
+        for origin, state in list(self._origins.items()):
+            if target_friction.host_of(origin) != host:
+                continue
+            local = max(0.0, state.until - self._clock())
+            if local <= 0 and state.probation and self._start_probe(origin, state):
+                local = PROBE_WAIT_SECONDS
+            left = max(left, local)
+        return left
 
     def reason(self, origin: str) -> str:
         """Why the origin is held by this process's own observations ("" when it is not, or when
@@ -454,11 +610,14 @@ class TargetBackoff:
     def reset(self) -> None:
         self._origins.clear()
         self._shared.clear()
+        self._probers.clear()
         self._store = None
         self._store_tried = True  # a reset (tests) never connects by itself
 
 
 BACKOFF = TargetBackoff(lazy_store=True)
+# The Scan's lanes and paused tools see a ban's probation as a hold (target_friction).
+target_friction.register_hold_source(BACKOFF.held_for_host)
 
 # What one finished attempt's answers are read for, at most.
 MAX_TOOL_ANSWERS = 5_000
