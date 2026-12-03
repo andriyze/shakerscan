@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import json
+import re
 from typing import Any
 import urllib.parse
 import uuid
@@ -437,6 +438,10 @@ def _sign_in_outlines(value: Any, depth: int = 0) -> list[dict[str, Any]]:
     return found
 
 
+# A withheld marker (``[withheld:3]``) or the plain mask (``***``) in place of a field name.
+_MASKED_NAME_RE = re.compile(r"\[withheld:[0-9]+\]|\*\*\*")
+
+
 def login_request_for_form(form: Mapping[str, Any], profile_id: str, page_path: Any) -> dict[str, Any] | None:
     """The exact ``http.request`` input that signs in through ``form`` with a saved login, or None
     when the form has no user and password field. Field names come from the page; the values are
@@ -446,6 +451,10 @@ def login_request_for_form(form: Mapping[str, Any], profile_id: str, page_path: 
     user = next((str(f.get("name")) for f in fields if f.get("type") in {"text", "email", None, ""}
                  and f.get("name") and str(f.get("name")) != password), None)
     if not password or not user or "/" in user + password or "~" in user + password:
+        return None
+    if any(_MASKED_NAME_RE.search(name) for name in (user, password)):
+        # A field name the page masking withheld is not the name the form posts: the request
+        # would sign in with the wrong field (401). No suggestion is better than a wrong one.
         return None
     path = str(form.get("action") or page_path or "/")
     if not path.startswith("/"):
