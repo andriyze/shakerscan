@@ -4,8 +4,8 @@ name: Python suite
 # changes run focused Python contracts; the candidate runs the complete suite when there is
 # no full-suite report for its exact SHA.
 #
-# The complete suite runs as three shards in parallel, each running its tests in one pytest-xdist
-# worker per CPU, so the required check takes a few minutes instead of the ~35 one serial runner
+# The complete suite runs as six shards in parallel, each running its tests in two pytest-xdist
+# workers, so the required check takes a few minutes instead of the ~35 one serial runner
 # needs. Each shard runs a fixed, disjoint slice of both import-layout groups, balanced by the
 # committed per-file durations (scripts/python_suite_durations.py), each group still in its own
 # fresh interpreters, and records the exact files it ran. The
@@ -74,7 +74,7 @@ jobs:
           echo "change scope: $scope"
 
   python-shard:
-    name: python-suite shard ${{ matrix.shard }}/3
+    name: python-suite shard ${{ matrix.shard }}/6
     needs: changes
     if: needs.changes.outputs.scope == 'code'
     runs-on: ubuntu-latest
@@ -83,8 +83,8 @@ jobs:
       # Every shard reports, so one failure does not hide the state of the others.
       fail-fast: false
       matrix:
-        # Keep in step with `--shard .../3` below and `--merge-shards 3` in the python-suite job.
-        shard: [1, 2, 3]
+        # Keep in step with `--shard .../6` below and `--merge-shards 6` in the python-suite job.
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -119,15 +119,15 @@ jobs:
         if: steps.changes.outputs.python_mode == 'full'
         run: |
           mkdir -p artifacts
-          python scripts/run_complete_python_suite.py --artifacts-dir artifacts --shard "${{ matrix.shard }}/3" --workers auto
+          python scripts/run_complete_python_suite.py --artifacts-dir artifacts --shard "${{ matrix.shard }}/6" --workers 2
       - name: Upload this shard's JUnit report and manifest
         if: always() && steps.changes.outputs.python_mode == 'full'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: python-suite-shard-${{ matrix.shard }}-of-3-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          name: python-suite-shard-${{ matrix.shard }}-of-6-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           path: |
-            artifacts/v2-shard-${{ matrix.shard }}-of-3-python.xml
-            artifacts/v2-shard-${{ matrix.shard }}-of-3-manifest.json
+            artifacts/v2-shard-${{ matrix.shard }}-of-6-python.xml
+            artifacts/v2-shard-${{ matrix.shard }}-of-6-manifest.json
           if-no-files-found: error
           retention-days: 14
 
@@ -423,7 +423,7 @@ jobs:
           merge-multiple: true
       - name: Prove the shards ran the complete partitioned Python suite once
         if: always() && steps.changes.outputs.python_mode == 'full' && needs.changes.outputs.scope == 'code'
-        run: python scripts/run_complete_python_suite.py --artifacts-dir artifacts --merge-shards 3
+        run: python scripts/run_complete_python_suite.py --artifacts-dir artifacts --merge-shards 6
       - name: Collect the database-backed shard reports
         if: always() && steps.changes.outputs.python_mode == 'full' && needs.changes.outputs.scope == 'code'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
