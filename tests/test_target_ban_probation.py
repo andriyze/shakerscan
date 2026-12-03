@@ -16,7 +16,7 @@ import pytest
 from api.runtime import target_backoff, target_friction
 from api.runtime.target_backoff import (
     BAN_BASE_SECONDS,
-    MAX_BAN_HOLD_SECONDS,
+    BAN_PROBE_HOLD_SECONDS,
     PROBE_WAIT_SECONDS,
     RECENT_BAN_STREAK,
     TargetBackoff,
@@ -70,7 +70,7 @@ async def _probe_round(backoff: TargetBackoff) -> float:
     return left
 
 
-def test_a_ban_that_persists_is_held_again_for_twice_as_long_until_a_probe_is_served():
+def test_a_ban_that_persists_uses_bounded_probation_holds_until_a_probe_is_served():
     clock = _Clock()
     backoff = TargetBackoff(clock)
     prober = _Prober([403, 403, 403, 403, 200])
@@ -87,10 +87,54 @@ def test_a_ban_that_persists_is_held_again_for_twice_as_long_until_a_probe_is_se
         return holds
 
     holds = asyncio.run(scenario())
-    assert holds == [BAN_BASE_SECONDS, 60.0, 120.0, 240.0, MAX_BAN_HOLD_SECONDS, 0.0]
+    assert holds == [*BAN_PROBE_HOLD_SECONDS, 60.0, 60.0, 0.0]
     # One probe per hold, each a replay of the lightest request the target served.
     assert prober.targets == ["/"] * 5
     assert backoff.probes_sent == 5
+
+
+def test_a_recovered_ban_learns_its_duration_and_confirms_subsequent_streaks():
+    """Repeated 120 s WAF bans learn the 120 s duration instead of escalating into 240-300 s holds,
+    and blocked payloads after recovery that do not actually ban cause zero pause."""
+    clock = _Clock()
+    backoff = TargetBackoff(clock)
+    # Ban 1: 30s (403), 60s (403), 120s (200 -> learned 120s).
+    # Streak 1 (not actually banned): instant confirm probe returns 200 -> zero hold.
+    # Streak 2 (real ban): instant confirm probe returns 403 -> holds learned 120s -> probe 200.
+    prober = _Prober([403, 403, 200, 200, 403, 200])
+
+    async def scenario():
+        backoff.register_prober(ORIGIN, prober)
+        _banned(backoff)
+        first_ban_holds = [backoff.remaining(ORIGIN)]
+        for _ in range(3):
+            clock.now += backoff.remaining(ORIGIN)
+            assert await _probe_round(backoff) == PROBE_WAIT_SECONDS
+            first_ban_holds.append(backoff.remaining(ORIGIN))
+        # Four blocked payloads that did NOT ban: instant probe gets 200 -> zero hold.
+        clock.now += 10.0
+        for index in range(RECENT_BAN_STREAK):
+            _get(backoff, 403, f"/item?id=1'{index}")
+        for _ in range(5):
+            await asyncio.sleep(0)
+        false_alarm_hold = backoff.remaining(ORIGIN)
+        # Four 403s during a real ban: instant probe gets 403 -> holds learned 120 s -> probe 200.
+        clock.now += 5.0
+        for index in range(RECENT_BAN_STREAK):
+            _get(backoff, 403, f"/item?id=2'{index}")
+        for _ in range(5):
+            await asyncio.sleep(0)
+        second_ban_hold = backoff.remaining(ORIGIN)
+        clock.now += second_ban_hold
+        assert await _probe_round(backoff) == PROBE_WAIT_SECONDS
+        after_second = backoff.remaining(ORIGIN)
+        return first_ban_holds, false_alarm_hold, second_ban_hold, after_second
+
+    first_ban_holds, false_alarm_hold, second_ban_hold, after_second = asyncio.run(scenario())
+    assert first_ban_holds == [30.0, 30.0, 60.0, 0.0]
+    assert false_alarm_hold == 0.0
+    assert second_ban_hold == pytest.approx(120.0)
+    assert after_second == 0.0
 
 
 def test_the_scans_lanes_and_paused_tools_wait_for_the_probe(monkeypatch):
@@ -111,8 +155,8 @@ def test_the_scans_lanes_and_paused_tools_wait_for_the_probe(monkeypatch):
         assert target_friction.held_seconds([HOST]) == PROBE_WAIT_SECONDS
         for _ in range(5):
             await asyncio.sleep(0)
-        assert target_friction.held_seconds([HOST]) == pytest.approx(60.0)
-        clock.now += 60.0
+        assert target_friction.held_seconds([HOST]) == pytest.approx(BAN_PROBE_HOLD_SECONDS[1])
+        clock.now += BAN_PROBE_HOLD_SECONDS[1]
         assert target_friction.held_seconds([HOST]) == PROBE_WAIT_SECONDS
         for _ in range(5):
             await asyncio.sleep(0)
@@ -350,8 +394,8 @@ def test_a_ban_proven_on_root_still_probes_root_on_probation():
         assert _get(backoff, 403, "/") == "banned"
         clock.now += BAN_BASE_SECONDS
         assert await _probe_round(backoff) == PROBE_WAIT_SECONDS
-        assert backoff.remaining(ORIGIN) == pytest.approx(60.0)
-        clock.now += 60.0
+        assert backoff.remaining(ORIGIN) == pytest.approx(BAN_PROBE_HOLD_SECONDS[1])
+        clock.now += BAN_PROBE_HOLD_SECONDS[1]
         assert await _probe_round(backoff) == PROBE_WAIT_SECONDS
         return backoff.remaining(ORIGIN)
 
