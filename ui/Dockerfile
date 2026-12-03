@@ -7,12 +7,16 @@ WORKDIR /app
 # Pin the small security delta so a candidate cannot silently resolve different
 # package revisions, and retry only this network-bound repository operation.
 ARG APK_TOOLS_VERSION=3.0.8-r0
+ARG BUSYBOX_VERSION=1.37.0-r32
 ARG OPENSSL_VERSION=3.5.10-r0
 RUN set -eu; \
     attempt=1; \
     until apk add --no-cache --upgrade \
       "apk-tools=${APK_TOOLS_VERSION}" \
       "libapk=${APK_TOOLS_VERSION}" \
+      "busybox=${BUSYBOX_VERSION}" \
+      "busybox-binsh=${BUSYBOX_VERSION}" \
+      "ssl_client=${BUSYBOX_VERSION}" \
       "libcrypto3=${OPENSSL_VERSION}" \
       "libssl3=${OPENSSL_VERSION}"; do \
       if [ "$attempt" -ge 4 ]; then \
@@ -49,12 +53,16 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 ARG APK_TOOLS_VERSION=3.0.8-r0
+ARG BUSYBOX_VERSION=1.37.0-r32
 ARG OPENSSL_VERSION=3.5.10-r0
 RUN set -eu; \
     attempt=1; \
     until apk add --no-cache --upgrade \
       "apk-tools=${APK_TOOLS_VERSION}" \
       "libapk=${APK_TOOLS_VERSION}" \
+      "busybox=${BUSYBOX_VERSION}" \
+      "busybox-binsh=${BUSYBOX_VERSION}" \
+      "ssl_client=${BUSYBOX_VERSION}" \
       "libcrypto3=${OPENSSL_VERSION}" \
       "libssl3=${OPENSSL_VERSION}"; do \
       if [ "$attempt" -ge 4 ]; then \
