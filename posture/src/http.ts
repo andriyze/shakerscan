@@ -1,7 +1,4 @@
-import { abortable, Budget } from './budget.ts';
-import { isPublicAddress } from './safety.ts';
 import { normalizeTarget } from './target.ts';
-import type { Check } from './types.ts';
 
 export interface Head { status: number; headers: Map<string, string> }
 const HEADER_CAP = 32768;
@@ -14,9 +11,6 @@ const DUPLICATE_FORBIDDEN = new Set([
   'location', 'strict-transport-security', 'content-security-policy', 'x-content-type-options',
   'referrer-policy', 'permissions-policy', 'access-control-allow-origin', 'access-control-allow-credentials'
 ]);
-class ProbeError extends Error {
-  constructor(readonly stage: string) { super('Probe unavailable'); }
-}
 export function parseHead(text: string): Head {
   if (text.length > HEADER_CAP || /[^\x09\x0a\x0d\x20-\x7e]/.test(text)) throw new Error('Invalid headers');
   const lines = text.split('\r\n');

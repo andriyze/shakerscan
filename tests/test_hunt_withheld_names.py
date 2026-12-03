@@ -227,3 +227,19 @@ def test_no_saved_login_request_is_suggested_for_a_withheld_field_name():
         form = {"fields": [{"name": "username", "type": "text"}, {"name": name, "type": "password"}],
                 "action": "/hub/login"}
         assert login_request_for_form(form, "00000000-0000-4000-8000-000000000302", "/hub/") is None
+
+
+def test_shadowed_values_stay_local_and_never_invalidate_collector_scrubbers():
+    """Shadowed values from one body must not permanently pollute the collector or rebuild its
+    known-value scrubbers on unrelated strings (e.g. HTML outline labels)."""
+    collector = WithheldValues(ACTION)
+    collector.bind_known(["api_key"], found=True)
+    initial_scrubbers = collector.known_scrubbers()
+    with collecting_withheld_values(collector):
+        # Short value under a shadowed key is masked inside this body...
+        masked_first = mask_body_text(json.dumps({"api_key": "yes"}))
+        assert '"yes"' not in masked_first
+        # ...but does not leak as a permanent substring scrubber into later calls,
+        # and the collector's scrubbers stay cached across calls.
+        assert mask_body_text("yesterday", edges=False) == "yesterday"
+        assert collector.known_scrubbers() is initial_scrubbers
