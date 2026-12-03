@@ -75,9 +75,8 @@ export function pinnedOptions(host: string, ip: string, secure: boolean, probe: 
     agent: false, ...(ipTarget ? {} : { servername: host }), rejectUnauthorized: true, minVersion: 'TLSv1.2',
     ...(secure ? { ALPNProtocols: ['http/1.1'] } : {}),
     ...(probe === 'tls12' ? { maxVersion: 'TLSv1.2' as const } : {}),
-    ...(probe === 'tls13' ? { minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const } : {}),
-    ...(probe === 'hybrid' ? { minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const, ecdhCurve: HYBRID_GROUP } :
-      secure && runtimeOffersHybrid() ? { ecdhCurve: OFFERED_GROUPS } : {}),
+    ...(probe === 'tls13' || probe === 'hybrid' ? { minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const } : {}),
+    ...(!secure ? {} : probe === 'hybrid' ? { ecdhCurve: HYBRID_GROUP } : runtimeOffersHybrid() ? { ecdhCurve: OFFERED_GROUPS } : {}),
     family: isIP(ip),
     lookup: (_name, _options, callback) => callback(null, ip, isIP(ip)),
     maxHeaderSize: 16384, headers: { Host: isIP(host) === 6 ? `[${host}]` : host, 'User-Agent': 'ShakerScan-Public/0.4', Accept: '*/*', Connection: 'close',
