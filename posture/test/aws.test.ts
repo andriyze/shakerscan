@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pinnedOptions, pinnedHead, webChecks, selectAddressSamples, httpsResponseStatus, redirectChain, postQuantumKeyExchange, refusedByAlert, runtimeOffersHybrid, HYBRID_GROUP, type TLSHead } from '../src/checks/probe.ts';
+import { pinnedOptions, pinnedHead, webChecks, selectAddressSamples, httpsResponseStatus, redirectChain, postQuantumKeyExchange, refusedByAlert, runtimeOffersHybrid, hybridOnlyGroupsList, offeredGroupsList, HYBRID_GROUP, type TLSHead } from '../src/checks/probe.ts';
 import { handle, type Event } from '../src/checks/service.ts';
 import { Budget } from '../src/budget.ts';
 import { observation } from '../src/check.ts';
@@ -262,14 +262,15 @@ test('v1 serves the factual format and the former v2 route no longer exists', as
   assert.equal(gone.statusCode, 404);
 });
 
-test('the hybrid probe offers one post-quantum group on TLS 1.3 only', () => {
+test('the hybrid probe offers supported post-quantum groups on TLS 1.3 only', () => {
   const options = pinnedOptions('example.com', '8.8.8.8', true, 'hybrid');
-  assert.equal(options.ecdhCurve, 'X25519MLKEM768');
+  assert.equal(options.ecdhCurve, hybridOnlyGroupsList());
+  if (runtimeOffersHybrid()) assert.match(String(options.ecdhCurve), /^X25519MLKEM768(?::SecP256r1MLKEM768)?$/);
   assert.equal(options.minVersion, 'TLSv1.3');
   assert.equal(options.maxVersion, 'TLSv1.3');
   // Other HTTPS probes offer the hybrid group first with classical fallbacks, whatever the
   // TLS library's own default is; a runtime that cannot offer it keeps the library list.
-  assert.equal(pinnedOptions('example.com', '8.8.8.8', true).ecdhCurve, runtimeOffersHybrid() ? '*X25519MLKEM768:*X25519:P-256:P-384:P-521' : undefined);
+  assert.equal(pinnedOptions('example.com', '8.8.8.8', true).ecdhCurve, runtimeOffersHybrid() ? offeredGroupsList() : undefined);
   assert.equal(pinnedOptions('example.com', '8.8.8.8', true, 'tls12').ecdhCurve, pinnedOptions('example.com', '8.8.8.8', true).ecdhCurve);
   assert.equal(pinnedOptions('example.com', '8.8.8.8', false).ecdhCurve, undefined);
 });
@@ -319,7 +320,7 @@ test('a classical default handshake is followed by one hybrid-only handshake', a
   assert.equal(refused.evidence.post_quantum_key_exchange, 'not_supported');
   assert.deepEqual(refused.hybridCalls, ['8.8.8.8 hybrid']);
   assert.equal(refused.status, 'pass', 'a classical key exchange is an observation, not a failed check');
-  assert.match(refused.detail, /offering only X25519MLKEM768 was refused/);
+  assert.match(refused.detail, /offering only X25519MLKEM768(?: or SecP256r1MLKEM768)? was refused/);
   assert.equal((await run({ '8.8.8.8': 'X25519' }, 'accept')).evidence.post_quantum_key_exchange, 'supported_not_preferred');
   assert.equal((await run({ '8.8.8.8': 'X25519' }, 'timeout')).evidence.post_quantum_key_exchange, 'inconclusive');
   assert.equal((await run({ '8.8.8.8': 'X25519MLKEM768', '1.1.1.1': 'X25519' }, 'alert')).evidence.post_quantum_key_exchange, 'mixed');

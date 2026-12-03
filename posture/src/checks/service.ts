@@ -8,7 +8,7 @@ import { normalizeTarget } from '../target.ts';
 import { errorResponse, json, PublicError } from '../response.ts';
 import { selectAddressSamples, webChecks, type WebFact } from './probe.ts';
 import { dkimCheck } from './dkim.ts';
-import { factualResponse } from './factual.ts';
+import { factualResponse, FRESH_COOLDOWN_MS } from './factual.ts';
 import { caaPolicy } from './caa.ts';
 import { dmarcPolicy } from './dmarc.ts';
 import { mxTargets } from './mx.ts';
@@ -41,7 +41,7 @@ export const INSTANCE_POLICY: ServicePolicy = { restrictTargets: false, screenIp
 
 export async function handle(event: Event, store: Store, secret: string, enabled: boolean, fetcher: Fetcher = fetch,
   ipinfoToken = '', ipinfoFetcher: Fetcher = fetch, geoEnabled = false, policy: ServicePolicy = HOSTED_POLICY) {
-  const started = Date.now(), requestId = crypto.randomUUID(), budget = new Budget(8000, undefined, 100);
+  const started = Date.now(), requestId = crypto.randomUUID(), budget = new Budget(10000, undefined, 100);
   const route = event.rawPath === '/health' ? 'health' : event.rawPath === '/v1/check' ? 'check' : 'unknown';
   let response: Response, hit = false, outcome = 'ok', allow: string | undefined;
   try {
@@ -64,7 +64,7 @@ export async function handle(event: Event, store: Store, secret: string, enabled
       if (body.byteLength > 2048) throw new PublicError('body_too_large');
       const headers = new Headers();
       for (const [key, value] of Object.entries(event.headers)) if (value !== undefined && ['content-type', 'content-length', 'content-encoding'].includes(key.toLowerCase())) headers.set(key, value);
-      const input = await readCheckRequest(new Request(`https://public.invalid${event.rawPath}`, { method: 'POST', headers, body }), budget, true);
+      const input = await readCheckRequest(new Request(`https://public.invalid${event.rawPath}`, { method: 'POST', headers, body }), budget, true, true);
       const ipTarget = parseIpTarget(input.target);
       const target = ipTarget ?? normalizeTarget(input.target);
       if (!ipTarget && policy.restrictTargets && isRestrictedTarget(target)) throw new PublicError('target_restricted');
@@ -74,6 +74,11 @@ export async function handle(event: Event, store: Store, secret: string, enabled
       if (!enabled) throw new PublicError('service_unavailable');
       let data = await store.get(target, selector, budget, path); hit = data !== null;
       if (ipinfoToken && data?.v2_extras?.[0]?.result?.enrichment === 'unconfigured') { data = null; hit = false; }
+      // Callers may request a fresh check after the 60-second anti-hammer cooldown;
+      // bypassed cache misses still consume the caller's hourly and daily quotas.
+      if (input.fresh && data && (Date.now() - Date.parse(data.checked_at)) >= FRESH_COOLDOWN_MS) {
+        data = null; hit = false;
+      }
       if (!data) {
         let screened: Record<string, unknown> | undefined;
         if (ipTarget) {
@@ -138,7 +143,7 @@ export async function handle(event: Event, store: Store, secret: string, enabled
               scope: 'Status, negotiated key-exchange group, leaf key and signature, certificate chain exposed by Node TLS (up to four entries), and negotiated ALPN from up to two pinned IPv4 HTTPS connections offering HTTP/1.1',
               result: { connections: webFacts } }
           ]));
-          data.limitations[0] = 'Up to seven initial HEAD requests, one GET and one OPTIONS CORS probe, fixed-path security.txt and optional MTA-STS GETs, and up to three same-host redirect hops. IPv6 egress is unavailable; negotiated ciphers, protocol versions and key-exchange groups are samples, and one further HEAD request offers only a hybrid post-quantum group when the sampled group was classical.';
+          data.limitations[0] = 'Up to three initial HEAD requests, one GET and one OPTIONS CORS probe, bounded TLS-only protocol (TLS 1.0–1.3) and hybrid post-quantum handshakes, fixed-path security.txt and optional MTA-STS GETs, and up to three same-host redirect hops. IPv6 egress is unavailable; negotiated ciphers, protocol versions and key-exchange groups are samples.';
           data.limitations[1] = selector ? 'The selected DKIM DNS key was checked; no email signature was verified. SPF sender authorization was not evaluated. Name-server reachability and delegation are sampled.' : 'DKIM requires a caller-supplied selector. SPF sender authorization was not evaluated. Name-server reachability and delegation are sampled.';
         }
         data.summary = summarize(data.checks);

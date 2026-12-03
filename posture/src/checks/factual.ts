@@ -12,7 +12,7 @@ const scope: Record<string, string> = {
   'mail.dkim': 'TXT key at <selector>._domainkey.<target> when a selector was supplied',
   'http.response': 'HTTPS HEAD / on up to two validated IPv4 addresses',
   'tls.handshake': 'Certificate and TLS data from the sampled HTTPS connections',
-  'tls.ciphers': 'Ciphers and protocol versions negotiated by bounded TLS 1.2, TLS 1.3 and default HTTPS handshakes on up to two IPv4 addresses, and the key-exchange group the default handshakes negotiated when offering X25519MLKEM768 ahead of classical groups; when that group is classical, one TLS 1.3 handshake offering only X25519MLKEM768 on one address. Failed probes do not prove a version or group is unsupported',
+  'tls.ciphers': 'Ciphers and protocol versions negotiated by bounded TLS 1.2, TLS 1.3, legacy TLS 1.0/1.1 and default handshakes on up to two IPv4 addresses, and the key-exchange group the default handshakes negotiated when offering hybrid post-quantum groups (X25519MLKEM768, SecP256r1MLKEM768) ahead of classical groups; when classical, one TLS 1.3 handshake offering only hybrid groups on one address. Failed probes do not prove a version or group is unsupported',
   'http.headers': 'Selected headers from HTTPS HEAD / on one validated IPv4 address',
   'http.cors': 'HTTPS GET and OPTIONS on the result path with one fixed foreign Origin on one validated IPv4 address; absent, empty and returned origin values are distinguished',
   'http.redirect': 'HTTP HEAD / and up to three same-host redirect hops on one validated IPv4 address'
@@ -40,12 +40,18 @@ function scopeFor(id: string, ipTarget: boolean): string | undefined {
   return HOSTNAME_ONLY.includes(id) ? 'Not applicable to an IP address target' : scope[id];
 }
 
+export const FRESH_COOLDOWN_MS = 60000;
+
 export function factualResponse(data: Observation, hit: boolean, requestId: string) {
   const ipTarget = isIP(data.target) !== 0;
+  const ageMs = Math.max(0, Date.now() - Date.parse(data.checked_at));
+  const refreshAfter = hit && Number.isFinite(ageMs) ? Math.max(0, Math.ceil((FRESH_COOLDOWN_MS - ageMs) / 1000)) : undefined;
   return {
     schema_version: '2', target: data.target, checked_at: data.checked_at,
     observations: [...data.checks.map(check => ({ id: check.id, name: check.name, group: check.group,
       scope: scopeFor(check.id, ipTarget), result: measured(check) })), ...(data.v2_extras ?? [])],
-    limitations: data.limitations, cache: { hit }, request_id: requestId
+    limitations: data.limitations,
+    cache: hit ? { hit, refresh_after_seconds: refreshAfter ?? 0 } : { hit },
+    request_id: requestId
   };
 }

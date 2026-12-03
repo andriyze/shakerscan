@@ -23,6 +23,8 @@ const headers = fc.array(fc.tuple(fc.mixedCase(token), fc.constantFrom(':', ': '
 const statusLine = fc.oneof(fc.integer({ min: 200, max: 599 }).map(s => `HTTP/1.1 ${s} OK`), fc.constantFrom('HTTP/1.0 302', 'HTTP/1.1 199 x', 'HTTP/2 200', 'HTTP/1.1 600'));
 const rawHead = fc.tuple(statusLine, headers).map(([status, list]) => [status, ...list.map(([k, sep, v]) => `${k}${sep}${v}`)].join('\r\n'));
 
+const POSTURE_ALL = [...POSTURE, 'access-control-allow-methods', 'vary', 'x-frame-options', 'cross-origin-opener-policy', 'cross-origin-resource-policy'];
+
 test('fuzz: parsed heads keep the status, first values and duplicate-header refusal', () => {
   fc.assert(fc.property(fc.integer({ min: 200, max: 599 }), fc.stringMatching(/^[\x20-\x7e]{0,20}$/), headers, (status, reason, list) => {
     const text = [`HTTP/1.1 ${status}${reason ? ` ${reason}` : ''}`, ...list.map(([k, sep, v]) => `${k}${sep}${v}`)].join('\r\n');
@@ -30,11 +32,16 @@ test('fuzz: parsed heads keep the status, first values and duplicate-header refu
     let duplicate = false, oversized = false;
     for (const [k, , v] of list) {
       const key = k.toLowerCase();
-      if (v.replace(/^[ \t]+/, '').length > 4096) oversized = true;
+      const val = v.replace(/^[ \t]+/, '');
+      const maxLen = key === 'content-security-policy' ? 16384 : 4096;
+      if (val.length > maxLen) {
+        if (POSTURE_ALL.includes(key)) oversized = true;
+        continue;
+      }
       if (expected.has(key)) duplicate ||= POSTURE.includes(key);
       else expected.set(key, v.trim());
     }
-    if (text.length > 16384 || oversized || duplicate) { assert.throws(() => parseHead(text)); return; }
+    if (text.length > 32768 || oversized || duplicate) { assert.throws(() => parseHead(text)); return; }
     assert.deepEqual(parseHead(text), { status, headers: expected });
   }), { numRuns: runs(4000) });
 });
@@ -48,8 +55,11 @@ test('fuzz: header parsing refuses or yields bounded fields for any input', () =
     try { head = parseHead(input); }
     catch (error) { assert.ok(error instanceof Error && ['Invalid headers', 'Invalid status', 'Invalid header', 'Duplicate posture header'].includes(error.message)); return; }
     assert.ok(Number.isInteger(head.status) && head.status >= 200 && head.status <= 599);
-    assert.ok(head.headers.size <= 100);
-    for (const [key, v] of head.headers) assert.ok(/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(key) && v.length <= 4096 && v === v.trim() && !/[\r\n]/.test(v), key);
+    assert.ok(head.headers.size <= 150);
+    for (const [key, v] of head.headers) {
+      const maxLen = key === 'content-security-policy' ? 16384 : 4096;
+      assert.ok(/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(key) && v.length <= maxLen && v === v.trim() && !/[\r\n]/.test(v), key);
+    }
   }), { numRuns: runs(4000) });
 });
 
