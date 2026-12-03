@@ -5,8 +5,10 @@ import { isObservation } from '../src/cache.ts';
 import { parseHead } from '../src/http.ts';
 import { parseCheckRequest } from '../src/request.ts';
 import {
+  clampCertificateDays,
   ecKeyBits,
   postQuantumKeyExchange,
+  runtimeAllowsSecLevel0,
   webChecks,
   type TLSInfo,
   type TlsProbeMode,
@@ -180,4 +182,35 @@ test('fresh: true honors 60s cooldown and consumes quota on bypass', async () =>
   assert.equal(secondBody.cache.hit, false);
   assert.ok(consumed.some(k => k.startsWith('hour:')));
   assert.ok(consumed.some(k => k.startsWith('day:')));
+});
+
+test('clampCertificateDays keeps extreme unverified cert dates within cache bounds', () => {
+  assert.equal(clampCertificateDays(2_900_000), 36500);
+  assert.equal(clampCertificateDays(-500_000), -36500);
+  assert.equal(clampCertificateDays(90), 90);
+  assert.equal(typeof runtimeAllowsSecLevel0(), 'boolean');
+});
+
+test('webChecks evaluates tls13Refused on the fallback address when primary TLS fails', async () => {
+  const budget = new Budget(5000, undefined, 50);
+  const hybridCalls: string[] = [];
+  const failProbe = (async () => { throw new Error('connect failed'); }) as unknown as typeof import('../src/checks/probe.ts').pinnedHead;
+  const stubTls = async (_host: string, ip: string, _budget: Budget, mode: TlsProbeMode = 'default'): Promise<TLSInfo> => {
+    if (mode === 'hybrid') hybridCalls.push(ip);
+    if (ip === '93.184.216.34') throw new Error('timeout');
+    if (mode === 'default' || mode === 'tls12') {
+      return { protocol: 'TLSv1.2', cipher: 'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256', keyExchangeGroup: 'X25519', certificateDaysRemaining: 60, certificateVerified: true };
+    }
+    if (mode === 'tls13') {
+      const err = new Error('SSL alert number 70') as Error & { code?: string };
+      err.code = 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION';
+      throw err;
+    }
+    throw new Error('refused');
+  };
+  try {
+    const checks = await webChecks('example.com', ['93.184.216.34', '93.184.216.35'], budget, '/', undefined, failProbe, stubTls);
+    assert.equal(checks[2]!.evidence?.post_quantum_key_exchange, 'not_supported');
+    assert.deepEqual(hybridCalls, []);
+  } finally { budget.close(); }
 });
