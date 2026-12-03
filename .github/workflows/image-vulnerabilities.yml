@@ -103,6 +103,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      # True only when the read-only Docker Hub secrets exist; otherwise Trivy pulls anonymously.
+      HAS_DH_READ: ${{ secrets.DOCKERHUB_READ_USERNAME != '' && secrets.DOCKERHUB_READ_TOKEN != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -143,6 +146,15 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.candidate_sha }}
           persist-credentials: false
+
+      # Ten scans pull from Docker Hub at once; a read-only login avoids the anonymous rate limit.
+      # Trivy reads the credentials the login writes to the Docker client configuration.
+      - name: Log in to Docker Hub for read-only pulls
+        if: env.HAS_DH_READ == 'true'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
+        with:
+          username: ${{ secrets.DOCKERHUB_READ_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_READ_TOKEN }}
 
       - name: Validate active vulnerability waivers
         run: |
