@@ -71,6 +71,13 @@ MAX_HOLD_SECONDS = 120.0
 THROTTLE_BASE_SECONDS = 5.0
 BAN_BASE_SECONDS = 30.0
 MAX_BAN_HOLD_SECONDS = 300.0
+# When a cleartext prober can check a single GET without releasing scanner traffic, probe at
+# 30 s, 60 s, 120 s, then every 60 s for longer bans, and remember the observed ban duration
+# (capped at MAX_LEARNED_BAN_SECONDS) so later bans on the same origin wake right when the ban
+# lifts instead of escalating into 240-300 s holds. Without a prober (HTTPS), the hold still
+# doubles up to MAX_BAN_HOLD_SECONDS because releasing traffic itself is the probe.
+BAN_PROBE_HOLD_SECONDS = (BAN_BASE_SECONDS, BAN_BASE_SECONDS, 60.0)
+MAX_LEARNED_BAN_SECONDS = 120.0
 # Replays of served requests that must be refused, with nothing served in between, before the
 # origin is held: one 403 for one request is that request's answer (a rule that fired, a session
 # that ended), not a ban.
@@ -92,7 +99,7 @@ MAX_PROBE_FAILURES = 3
 # between, are the ban again: the target that banned once bans again as soon as it is sent
 # what it blocks, and its ban answers every request alike. A target that only refuses some
 # requests answers others in between; one never banned is never judged by this.
-RECENT_BAN_STREAK = 8
+RECENT_BAN_STREAK = 4
 # Methods whose request is the request line alone; any other is a replay only when the caller
 # says its body is the same (``fingerprint``).
 _BODILESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -257,8 +264,9 @@ class ResponseReader:
 
 class _Origin:
     __slots__ = ("until", "reason", "throttles", "bans", "known_good", "locked",
-                 "silent", "outages", "replays_refused", "ban_until", "probation", "probing",
-                 "probe_failures", "probe_target", "refusal_streak")
+                 "silent", "outages", "replays_refused", "ban_until", "ban_started",
+                 "ban_duration", "probation", "probing",
+                 "probe_failures", "probe_holds", "probe_target", "refusal_streak")
 
     def __init__(self) -> None:
         self.until = 0.0
@@ -273,10 +281,13 @@ class _Origin:
         # Refusals of replays of served requests, since the origin last served anything.
         self.replays_refused: dict[tuple[str, str, str, str], int] = {}
         self.ban_until = 0.0
+        self.ban_started = 0.0
+        self.ban_duration = 0.0
         # Banned, and nothing has shown the ban is over since: see PROBE_WAIT_SECONDS.
         self.probation = False
         self.probing = False
         self.probe_failures = 0
+        self.probe_holds = 0
         # Last known anonymous GET target preserved across ban pruning so probation can still probe
         # even when `/` itself was the request whose 403 replays proved the ban.
         self.probe_target: str | None = None
@@ -397,6 +408,13 @@ class TargetBackoff:
                 return self._ban(origin, state, "403 again once the ban's hold ended")
             if (not held and state.bans and now - state.ban_until <= BAN_DECAY_SECONDS
                     and state.refusal_streak >= RECENT_BAN_STREAK):
+                if self._prober(origin, state) is not None:
+                    # Confirm with a single GET before committing to a full ban hold, so blocked
+                    # attack payloads that did not actually trigger a ban cause zero pause.
+                    state.refusal_streak = 0
+                    state.probation = True
+                    if self._start_probe(origin, state):
+                        return None
                 return self._ban(origin, state, f"{RECENT_BAN_STREAK} 403s in a row after a ban")
             return None
         state.refusal_streak = 0
@@ -406,18 +424,29 @@ class TargetBackoff:
                 # It serves: whatever was refused before this was not a ban.
                 state.replays_refused = {}
                 if not held:
-                    state.probation, state.probe_failures = False, 0
+                    self._clear_ban_probation(state, now)
                 if comparable and len(state.known_good) < MAX_KNOWN_GOOD:
                     state.known_good.add(key)
         return None
 
+    @staticmethod
+    def _clear_ban_probation(state: _Origin, now: float) -> None:
+        if state.ban_started > 0.0:
+            elapsed = max(BAN_BASE_SECONDS, now - state.ban_started)
+            state.ban_duration = min(MAX_LEARNED_BAN_SECONDS, elapsed)
+            state.ban_started = 0.0
+        state.probation, state.probe_failures, state.probe_holds = False, 0, 0
+
     def _ban(self, origin: str, state: _Origin, reason: str) -> str:
-        """Hold a banning origin; a ban within BAN_DECAY_SECONDS of the last one's hold doubles
-        the hold, up to MAX_BAN_HOLD_SECONDS. The origin stays on probation until a probe (or,
-        without a prober, the first answer after the hold) shows the ban is over."""
+        """Hold a banning origin; when a prober is registered, hold on the bounded
+        ``BAN_PROBE_HOLD_SECONDS`` cadence (or the origin's learned ban duration on subsequent
+        bans) so a single GET detects ban expiry promptly without releasing scanner traffic.
+        Without a prober, a ban within ``BAN_DECAY_SECONDS`` doubles up to
+        ``MAX_BAN_HOLD_SECONDS``."""
         now = self._clock()
         if state.bans and now - state.ban_until > BAN_DECAY_SECONDS:
             state.bans = 0  # a quiet period: the next ban starts from the base hold
+            state.ban_duration = 0.0
         state.bans += 1
         candidate = self._probe_target(state)
         if candidate is not None:
@@ -425,8 +454,18 @@ class TargetBackoff:
         state.known_good.difference_update(state.replays_refused)
         state.replays_refused = {}
         state.refusal_streak = 0
+        if state.ban_started <= 0.0:
+            state.ban_started = now
+            state.probe_holds = 0
         state.probation = True
-        hold = min(MAX_BAN_HOLD_SECONDS, BAN_BASE_SECONDS * 2 ** min(state.bans - 1, 4))
+        if self._prober(origin, state) is not None:
+            if state.probe_holds == 0 and state.ban_duration > BAN_BASE_SECONDS:
+                hold = state.ban_duration
+            else:
+                hold = BAN_PROBE_HOLD_SECONDS[min(state.probe_holds, len(BAN_PROBE_HOLD_SECONDS) - 1)]
+            state.probe_holds += 1
+        else:
+            hold = min(MAX_BAN_HOLD_SECONDS, BAN_BASE_SECONDS * 2 ** min(state.bans - 1, 4))
         state.ban_until = max(state.ban_until, now + hold)
         self._hold(origin, state, hold, reason)
         if self._live:
@@ -513,7 +552,8 @@ class TargetBackoff:
         if answer is None:
             state.probe_failures += 1
             if state.probe_failures >= MAX_PROBE_FAILURES:
-                state.probation, state.probe_failures = False, 0
+                state.ban_started = 0.0
+                state.probation, state.probe_failures, state.probe_holds = False, 0, 0
             else:
                 self._hold(origin, state, PROBE_RETRY_SECONDS, "the ban's probe got no answer")
             return
@@ -521,7 +561,7 @@ class TargetBackoff:
         if int(status) == 403:
             self._ban(origin, state, "the ban's probe was refused")
             return
-        state.probation, state.probe_failures = False, 0
+        self._clear_ban_probation(state, self._clock())
         self.observe(origin, int(status), dict(headers or {}), request)
 
     def observe_silence(self, origin: str) -> str | None:
