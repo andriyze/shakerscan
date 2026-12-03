@@ -201,6 +201,16 @@ def test_ci_databases_are_the_production_images_and_checkouts_keep_no_token():
         assert checkouts and all(step["with"]["persist-credentials"] is False for step in checkouts)
 
 
+_FOUND: dict = {}
+
+
+def _found():
+    """discover(ROOT) parses every test file; the shard tests share one result."""
+    if not _FOUND:
+        _FOUND.update(discover(ROOT))
+    return dict(_FOUND)
+
+
 def _write_pg_shards(root: Path, artifacts: Path, found, count: int, *, drop=None, duplicate=None):
     artifacts.mkdir(exist_ok=True)
     for index in range(1, count + 1):
@@ -224,7 +234,7 @@ def _module(root: Path, path: Path) -> str:
 
 
 def test_postgres_shards_split_the_discovered_files_into_disjoint_exhaustive_slices():
-    found = discover(ROOT)
+    found = _found()
     package, compatibility = (set(group) for group in partition_test_files(ROOT))
     for count in (1, 4, 5):
         slices = [set(shard_files(ROOT, found, index, count)) for index in range(1, count + 1)]
@@ -236,7 +246,7 @@ def test_postgres_shards_split_the_discovered_files_into_disjoint_exhaustive_sli
 
 
 def test_merged_postgres_shards_must_cover_every_discovered_file_exactly_once(tmp_path):
-    found = discover(ROOT)
+    found = _found()
     artifacts = tmp_path / "artifacts"
     _write_pg_shards(ROOT, artifacts, found, 4)
     assert merge_shards(ROOT, artifacts, 4, found) == []
@@ -268,7 +278,7 @@ def test_merged_postgres_shards_must_cover_every_discovered_file_exactly_once(tm
 
 
 def test_a_merged_postgres_report_with_a_database_skip_fails(tmp_path):
-    found = discover(ROOT)
+    found = _found()
     artifacts = tmp_path / "artifacts"
     _write_pg_shards(ROOT, artifacts, found, 2)
     first = next(iter(shard_files(ROOT, found, 1, 2)))
