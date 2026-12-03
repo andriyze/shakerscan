@@ -10,15 +10,22 @@ function evidenceSafe(id: string, value: unknown): boolean {
   if (value === undefined) return true;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const evidence = value as Record<string, unknown>;
-  if (id === 'tls.ciphers') return keysOnly(evidence, ['negotiated_ciphers', 'address_ciphers', 'negotiated_protocols', 'address_protocol_probes']) &&
-    Object.entries(evidence).every(([key, v]) => Array.isArray(v) && v.length <= (key === 'address_ciphers' ? 6 : key === 'address_protocol_probes' ? 4 : key === 'negotiated_protocols' ? 2 : 6) &&
+  if (id === 'tls.ciphers') return keysOnly(evidence, ['negotiated_ciphers', 'address_ciphers', 'negotiated_protocols', 'address_protocol_probes', 'negotiated_groups', 'address_groups', 'post_quantum_key_exchange', 'legacy_protocols', 'legacy_protocols_probed']) &&
+    Object.entries(evidence).every(([key, v]) => key === 'post_quantum_key_exchange' ?
+      ['negotiated', 'mixed', 'supported_not_preferred', 'not_supported', 'inconclusive', 'not_measured'].includes(v as string) :
+      key === 'legacy_protocols_probed' ? typeof v === 'boolean' :
+      Array.isArray(v) && v.length <= (key === 'address_ciphers' || key === 'address_protocol_probes' ? 6 : key === 'negotiated_protocols' ? 4 : key === 'negotiated_groups' || key === 'address_groups' || key === 'legacy_protocols' ? 2 : 6) &&
       v.every(x => typeof x === 'string' && (key === 'address_ciphers' ?
-        /^(?:\d{1,3}\.){3}\d{1,3} (?:TLSv1\.[23])\/[A-Za-z0-9_-]{1,100}$/.test(x) : key === 'negotiated_ciphers' ?
-          /^(?:TLSv1\.[23])\/[A-Za-z0-9_-]{1,100}$/.test(x) : key === 'negotiated_protocols' ?
-            /^(?:TLSv1\.[23])$/.test(x) :
-            /^(?:\d{1,3}\.){3}\d{1,3} TLSv1\.[23] (?:negotiated|not_observed)$/.test(x))));
-  if (id === 'tls.handshake') return keysOnly(evidence, ['certificate_days_remaining', 'verified_addresses', 'certificate_expiry_by_address']) && Object.entries(evidence).every(([key, v]) => {
-    if (key === 'certificate_days_remaining') return Number.isInteger(v) && Number(v) >= -1 && Number(v) <= 36500;
+        /^(?:\d{1,3}\.){3}\d{1,3} (?:TLSv1(?:\.[123])?)\/[A-Za-z0-9_-]{1,100}$/.test(x) : key === 'negotiated_ciphers' ?
+          /^(?:TLSv1(?:\.[123])?)\/[A-Za-z0-9_-]{1,100}$/.test(x) : key === 'negotiated_protocols' ?
+            /^(?:TLSv1(?:\.[123])?)$/.test(x) : key === 'legacy_protocols' ?
+              /^(?:TLSv1|TLSv1\.1)$/.test(x) : key === 'negotiated_groups' ?
+                /^[A-Za-z0-9_-]{1,40}$/.test(x) : key === 'address_groups' ?
+                  /^(?:\d{1,3}\.){3}\d{1,3} [A-Za-z0-9_-]{1,40}$/.test(x) :
+                  /^(?:\d{1,3}\.){3}\d{1,3} TLSv1(?:\.[123])? (?:negotiated|not_observed)$/.test(x))));
+  if (id === 'tls.handshake') return keysOnly(evidence, ['certificate_days_remaining', 'verified_addresses', 'certificate_expiry_by_address', 'certificate_error']) && Object.entries(evidence).every(([key, v]) => {
+    if (key === 'certificate_days_remaining') return Number.isInteger(v) && Number(v) >= -36500 && Number(v) <= 36500;
+    if (key === 'certificate_error') return safeText(v, 120);
     if (key === 'verified_addresses') return Array.isArray(v) && v.length <= 2 && v.every(x => typeof x === 'string' && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(x));
     return Array.isArray(v) && v.length <= 2 && v.every(x => typeof x === 'string' && /^(?:\d{1,3}\.){3}\d{1,3} -?\d{1,5}$/.test(x));
   });

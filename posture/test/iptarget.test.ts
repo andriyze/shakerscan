@@ -89,6 +89,8 @@ test('an IP observation keeps the cached schema and marks DNS and mail checks no
     assert.equal(body.observations[0]!.scope, 'The IP address target itself; no DNS lookup is made');
     for (const item of body.observations.slice(1, 8)) assert.equal(item.scope, 'Not applicable to an IP address target', item.id);
     assert.match(String(body.observations[8]!.scope), /HTTPS HEAD/);
+    assert.match(String(body.observations[19]!.scope), /key-exchange group/);
+    assert.match(data.limitations[0]!, /hybrid post-quantum group/);
     assert.deepEqual((body.observations[14]!.result as Record<string, unknown>).reverse_dns, ['dns.google']);
   } finally { budget.close(); }
 });

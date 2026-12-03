@@ -17,7 +17,7 @@ export function transientResult(data: Observation): boolean {
     data.v2_extras?.[0]?.result?.enrichment === 'unavailable';
 }
 // Result cache key; hosted stores and the in-process store share it.
-export const resultCacheKey = (host: string, selector?: string, path = '/') => `cache:v2:deep-r17:${host}:${selector ?? '-'}:${path}`;
+export const resultCacheKey = (host: string, selector?: string, path = '/') => `cache:v2:deep-r18:${host}:${selector ?? '-'}:${path}`;
 
 /** A store with no admission limits and no cache: every call is a fresh, unlimited check. */
 export function unlimitedStore(): Store {

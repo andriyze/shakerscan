@@ -97,11 +97,11 @@ export async function ipObservation(ip: string, network: Record<string, unknown>
     contact,
     { id: 'dns.https', name: 'HTTPS DNS record', group: 'dns', scope: 'Not applicable to an IP address target', result: null },
     { id: 'http.connections', name: 'Sampled HTTPS connections', group: 'http',
-      scope: 'Status, leaf key and signature, certificate chain and whether the certificate lists the IP address, from a pinned HTTPS connection sent without SNI',
+      scope: 'Status, negotiated key-exchange group, leaf key and signature, certificate chain and whether the certificate lists the IP address, from a pinned HTTPS or TLS connection sent without SNI',
       result: { connections } }
   ];
   return { schema_version: '1', target: ip, checked_at: new Date().toISOString(), summary: summarize(checks), checks,
-    limitations: ['Up to seven HEAD requests, one GET and one OPTIONS CORS probe, a fixed-path security.txt GET and up to three same-address redirect hops. No SNI is sent; the certificate chain is verified and its IP identity is reported. IPv6 egress is unavailable.',
+    limitations: ['Bounded HTTP/HTTPS probes plus TLS-only protocol, hybrid post-quantum group and legacy TLS 1.0/1.1 handshakes, a fixed-path security.txt GET and up to three same-address redirect hops. No SNI is sent; the certificate chain is verified and its IP identity is reported. IPv6 egress is unavailable.',
       'DNS and email-policy checks apply to hostnames and were not performed for an IP address target.'],
     v2_extras: JSON.parse(JSON.stringify(extras)) };
 }
