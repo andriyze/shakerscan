@@ -728,7 +728,12 @@ async def _execute_broker_action_plan(
     wave_max_workers = scan_wave_worker_ceiling(options)
     # Parallel waves until the target pushes back, then one action at a time per target lane
     # for the rest of this Scan: every continuation round shares this instance.
-    target_lanes = TargetLanes(target_friction.scan_probe(target_friction.binding_hosts(target)))
+    # While the target holds the Scan off (a 429's Retry-After, a WAF ban) no action of it
+    # starts; its running tools are paused by _execute_agent_scanner_process.
+    target_hosts = target_friction.binding_hosts(target)
+    target_lanes = TargetLanes(
+        target_friction.scan_probe(target_hosts), hold=target_friction.scan_hold(target_hosts),
+    )
     orchestration = await ScanOrchestrator(
         backend=backend,
         executor=executor,

@@ -39,15 +39,26 @@ through Redis (``share``; key ``scan:origin_hold:<origin>``, expiring with the h
 another worker container waits too; without Redis they hold this process only. Every
 hold is counted in the tunnel record (``holds``), and the answers' statuses reach the archive,
 where ``target_pacing`` sees them for the next attempt.
+
+A tunnel hold stops the next request, not the tool: a tool kept sending into the hold, its
+requests timed out at its own client while they waited, and its wall clock ran out during the
+cooldown. A 429 or ban hold is therefore also recorded with its length in ``target_friction``,
+where the Scan's queued actions wait it out before they start (``TargetLanes``) and the worker
+pauses a running tool for it (``ToolPause``: the process tree is stopped, the time paused is not
+tool time). Once an attempt ends, the answers the tool recorded itself (``observe_tool_answers``:
+its wire log, the statuses in its output) are read by the same rules, so an HTTPS target whose
+tool traffic the tunnel cannot read still switches the Scan's lanes when it pushed back.
 """
 from __future__ import annotations
 
 import asyncio
 from collections import deque
 from email.utils import parsedate_to_datetime
+import hashlib
 import re
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Mapping
+import urllib.parse
 
 from . import target_friction
 
@@ -245,8 +256,12 @@ class _Origin:
 class TargetBackoff:
     """Holds per origin, set by the target's answers and observed by every tunnel to it."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic, *, lazy_store: bool = False) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic, *, lazy_store: bool = False,
+                 live: bool = True) -> None:
         self._clock = clock
+        # A live instance's holds are happening now; one that reads a finished attempt's answers
+        # (``observe_tool_answers``) records the friction kind but no hold.
+        self._live = live
         self._origins: dict[str, _Origin] = {}
         self._store: Any = None
         self._store_tried = not lazy_store
@@ -326,8 +341,9 @@ class TargetBackoff:
         if status == 429 or (status in {403, 503} and retry is not None):
             state.throttles += 1
             hold = retry if retry is not None else THROTTLE_BASE_SECONDS * 2 ** min(state.throttles - 1, 5)
-            self._hold(origin, state, min(MAX_HOLD_SECONDS, max(1.0, hold)), f"{status} from the target")
-            target_friction.note(origin, "throttled")
+            hold = min(MAX_HOLD_SECONDS, max(1.0, hold))
+            self._hold(origin, state, hold, f"{status} from the target")
+            target_friction.note(origin, "throttled", hold_seconds=hold if self._live else None)
             return "throttled"
         if status == 403:
             if comparable and (key in state.known_good or key in state.replays_refused):
@@ -343,7 +359,7 @@ class TargetBackoff:
                 hold = min(MAX_BAN_HOLD_SECONDS, BAN_BASE_SECONDS * 2 ** min(state.bans - 1, 4))
                 state.ban_until = max(state.ban_until, now + hold)
                 self._hold(origin, state, hold, "403 for requests the target served before")
-                target_friction.note(origin, "banned")
+                target_friction.note(origin, "banned", hold_seconds=hold if self._live else None)
                 return "banned"
             return None
         if status < 500:
@@ -401,6 +417,10 @@ class TargetBackoff:
             return self.remaining(origin)
         return await asyncio.to_thread(self.remaining, origin)
 
+    async def held_seconds(self, origin: str) -> float:
+        """Seconds the origin is still held, here or by another worker (0.0 when it is not)."""
+        return await self._remaining(origin)
+
     async def wait(self, origin: str, sleep: Callable[[float], Any] = asyncio.sleep, *,
                    max_seconds: float | None = None) -> float:
         """Wait while the origin is held (here or by another worker); returns the seconds waited.
@@ -441,4 +461,140 @@ class TargetBackoff:
 
 BACKOFF = TargetBackoff(lazy_store=True)
 
-__all__ = ["BACKOFF", "ResponseReader", "TargetBackoff", "retry_after_seconds"]
+# What one finished attempt's answers are read for, at most.
+MAX_TOOL_ANSWERS = 5_000
+_IDENTITY_HEADER = re.compile(r"authorization|cookie|token|api[-_]?key|session|auth", re.IGNORECASE)
+_KIND_RANK = {"throttled": 1, "banned": 2}
+
+
+def _answer_request(answer: Mapping[str, Any]) -> dict[str, str]:
+    """``observe``'s request view of one recorded answer: method, request-target, and opaque
+    prints of the sender identity and the body (never kept)."""
+    url = str(answer.get("url") or "")
+    try:
+        parts = urllib.parse.urlsplit(url)
+        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "") if url else ""
+    except ValueError:
+        target = ""
+    headers = answer.get("request_headers")
+    identity = sorted(
+        f"{name}:{value}".lower() for name, value in (
+            headers.items() if isinstance(headers, Mapping) else ()
+        ) if _IDENTITY_HEADER.search(str(name))
+    )
+    body = answer.get("request_body")
+    return {
+        "method": str(answer.get("method") or "").upper(),
+        "target": target,
+        "principal": hashlib.sha256("\n".join(identity).encode()).hexdigest() if identity else "",
+        "fingerprint": hashlib.sha256(str(body).encode()).hexdigest() if body else "",
+    }
+
+
+def observe_tool_answers(origin: str, answers: Iterable[Mapping[str, Any]]) -> str | None:
+    """Read the answers a finished tool attempt recorded itself, in the order it got them, by
+    ``TargetBackoff``'s rules: a 429 (or a 403/503 with ``Retry-After``) is ``throttled``, 403s
+    for replays of requests the target served before are ``banned``; any other refusal is not
+    friction. The strongest kind found is recorded in ``target_friction`` (the Scan's lanes
+    switch to one action at a time) and returned. No hold is set: the attempt is over and the
+    cooldown it saw may be too.
+
+    An answer is a mapping with ``status_code`` (or ``status``) and, when the tool logged them,
+    ``method``, ``url``, ``request_headers``, ``request_body`` and ``response_headers``."""
+    reader = TargetBackoff(lambda: 0.0, live=False)
+    strongest: str | None = None
+    for index, answer in enumerate(answers):
+        if index >= MAX_TOOL_ANSWERS:
+            break
+        if not isinstance(answer, Mapping):
+            continue
+        try:
+            status = int(answer.get("status_code") or answer.get("status") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not 100 <= status <= 599:
+            continue
+        raw_headers = answer.get("response_headers")
+        headers = {
+            str(name).strip().lower().encode("latin-1", "replace"):
+                str(value).strip().encode("latin-1", "replace")
+            for name, value in (raw_headers.items() if isinstance(raw_headers, Mapping) else ())
+        }
+        kind = reader.observe(origin, status, headers, _answer_request(answer))
+        if kind in _KIND_RANK and _KIND_RANK[kind] > _KIND_RANK.get(strongest or "", 0):
+            strongest = kind
+    return strongest
+
+
+# A tool is paused for one hold at most this long in all; past it the tunnel still holds each
+# request, and the tool's own wall clock decides.
+MAX_TOOL_PAUSE_SECONDS = 330.0
+
+
+class ToolPause:
+    """Pause a running external tool while its target holds the Scan off.
+
+    ``poll`` is called from the tool's supervisor loop: while ``held()`` reports a live 429 or
+    ban hold (``target_friction.held_seconds`` for the tool's host) it calls ``pause`` once (the
+    worker stops the tool's process tree), and when the hold ends, or the tool has been paused
+    ``max_pause_seconds`` in all, it calls ``resume``. ``paused_seconds`` is the time spent
+    paused, which the supervisor adds to the tool's deadline and leaves out of its wall time.
+    ``release`` resumes a paused tool (the supervisor calls it before it stops or reaps one).
+    """
+
+    def __init__(
+        self,
+        held: Callable[[], float],
+        *,
+        pause: Callable[[], Any],
+        resume: Callable[[], Any],
+        clock: Callable[[], float] = time.monotonic,
+        max_pause_seconds: float = MAX_TOOL_PAUSE_SECONDS,
+    ) -> None:
+        self._held = held
+        self._pause = pause
+        self._resume = resume
+        self._clock = clock
+        self._max = float(max_pause_seconds)
+        self._since: float | None = None
+        self._total = 0.0
+        self.pauses = 0
+
+    @property
+    def paused(self) -> bool:
+        return self._since is not None
+
+    @property
+    def paused_seconds(self) -> float:
+        return self._total + (self._clock() - self._since if self._since is not None else 0.0)
+
+    def poll(self) -> bool:
+        """Pause or resume for the hold as it stands now; returns whether the tool is paused."""
+        try:
+            held = float(self._held() or 0.0) > 0.0
+        except Exception:  # noqa: BLE001 - the hold is advisory: no answer, no pause
+            held = False
+        if self._since is None:
+            if held and self.paused_seconds < self._max:
+                self._pause()
+                self._since = self._clock()
+                self.pauses += 1
+        elif not held or self.paused_seconds >= self._max:
+            self.release()
+        return self._since is not None
+
+    def release(self) -> None:
+        if self._since is None:
+            return
+        self._total += self._clock() - self._since
+        self._since = None
+        self._resume()
+
+    def receipt(self) -> dict[str, Any]:
+        return {"pauses": self.pauses, "paused_seconds": round(self.paused_seconds, 1)}
+
+
+__all__ = [
+    "BACKOFF", "MAX_TOOL_PAUSE_SECONDS", "ResponseReader", "TargetBackoff", "ToolPause",
+    "observe_tool_answers", "retry_after_seconds",
+]

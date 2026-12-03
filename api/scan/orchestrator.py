@@ -132,6 +132,13 @@ _FRICTION_REASONS = frozenset({CapabilityResultReason.TARGET_UNAVAILABLE})
 #: Async callable naming why an action's target has pushed back (a 429, a WAF ban, a pacing
 #: slowdown seen during this Scan), or None. Advisory: an error counts as no evidence.
 FrictionProbe = Callable[[ScanAction], Awaitable[str | None]]
+#: Async callable giving the seconds left of a live 429 or WAF-ban hold on an action's target
+#: (0.0 when none). Advisory: an error counts as no hold.
+HoldProbe = Callable[[ScanAction], Awaitable[float]]
+# The longest one action waits, in all, for its target's holds before it starts anyway (its
+# tunnel still holds each request). Longer than the longest single hold TargetBackoff sets.
+MAX_HOLD_WAIT_SECONDS = 330.0
+HOLD_POLL_SECONDS = 5.0
 
 
 def _network_requirements(action: ScanAction) -> Mapping[str, Any] | None:
@@ -202,17 +209,29 @@ class TargetLanes:
     the other needs; parallel members never wait on a lane, so the drain ends when they
     finish.
 
+    While the target holds the Scan off -- a 429's ``Retry-After`` or a WAF ban, live
+    (``hold``) -- no network action of that target starts: each waits, holding no lock beyond
+    its tool lock, no worker slot and no lease, until the hold ends (``wait_out_hold``; at most
+    ``MAX_HOLD_WAIT_SECONDS`` per action, and never past a cancellation). The tools already
+    running are paused by their worker (``target_backoff.ToolPause``).
+
     What reaches the probe over HTTPS: the external tools reach an HTTPS target through the
-    pinned SOCKS tunnel, which cannot read their encrypted answers, so a 429 or WAF ban seen
-    only by nuclei, katana, ffuf, sqlmap or Dalfox sets no friction there. What still does:
-    the engine's own HTTP requests (baseline probes, built-in verifiers and proofs through
+    pinned SOCKS tunnel, which cannot read their encrypted answers live. What does: the
+    engine's own HTTP requests (baseline probes, built-in verifiers and proofs through
     ``capabilities.http``), which feed ``TargetBackoff`` on any scheme; ``target_pacing``,
-    which reads those requests' archived statuses; and settled ``target_unavailable``
-    results. Over cleartext HTTP the tunnels feed it too.
+    which reads those requests' archived statuses; the answers each tool recorded itself,
+    read when its attempt ends (``target_backoff.observe_tool_answers``); and settled
+    ``target_unavailable`` results. Over cleartext HTTP the tunnels feed it live too.
     """
 
-    def __init__(self, probe: FrictionProbe | None = None) -> None:
+    def __init__(
+        self, probe: FrictionProbe | None = None, *, hold: HoldProbe | None = None,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    ) -> None:
         self._probe = probe
+        self._hold = hold
+        self._sleep = sleep
+        self.held_waits = 0
         self._serialized: dict[str, str] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._parallel: dict[str, int] = {}
@@ -252,6 +271,45 @@ class TargetLanes:
         if reason:
             self.serialize(action.target_binding_digest, str(reason))
 
+    async def _held_seconds(self, action: ScanAction) -> float:
+        if self._hold is None or _network_requirements(action) is None:
+            return 0.0
+        try:
+            return max(0.0, float(await self._hold(action) or 0.0))
+        except Exception:
+            # Hold evidence is advisory: a failed probe starts the action (its tunnel still
+            # holds each request).
+            return 0.0
+
+    async def wait_out_hold(
+        self, action: ScanAction, *, stop: Callable[[], Awaitable[bool]] | None = None,
+    ) -> float:
+        """Wait, before the action starts, while its target holds the Scan off; returns the
+        seconds waited. Only network actions wait; ``stop`` (the Scan's cancellation) ends the
+        wait early, and no action waits longer than ``MAX_HOLD_WAIT_SECONDS`` in all."""
+        waited = 0.0
+        while waited < MAX_HOLD_WAIT_SECONDS:
+            left = await self._held_seconds(action)
+            if left <= 0:
+                break
+            if waited == 0.0:
+                self.held_waits += 1
+                print(
+                    f"[scan] target holds the Scan off ({left:.0f} s left): action "
+                    f"{action.action_id} waits before it starts",
+                    file=sys.stderr, flush=True,
+                )
+            if stop is not None:
+                try:
+                    if await stop():
+                        break
+                except Exception:
+                    pass
+            step = min(left, HOLD_POLL_SECONDS, MAX_HOLD_WAIT_SECONDS - waited)
+            await self._sleep(step)
+            waited += step
+        return waited
+
     def _idle_event(self, lane: str) -> asyncio.Event:
         event = self._idle.get(lane)
         if event is None:
@@ -265,6 +323,8 @@ class TargetLanes:
         lane: str | None,
         slots: asyncio.Semaphore,
         call: Callable[[], Awaitable[tuple[ScanAction, CapabilityResultReference]]],
+        *,
+        stop: Callable[[], Awaitable[bool]] | None = None,
     ) -> tuple[ScanAction, CapabilityResultReference]:
         """Run ``call`` for one action in its lane's current mode, inside a worker slot.
 
@@ -274,7 +334,10 @@ class TargetLanes:
         no slot) until the parallel members already running have finished, then takes a slot.
         The caller holds the action's tool lock; lock order is always tool, lane, slot, and a
         parallel member holds no lane lock, so no waiter can hold what another needs.
+        A network action first waits out its target's live hold (``wait_out_hold``), holding
+        no slot.
         """
+        await self.wait_out_hold(action, stop=stop)
         if lane is None:
             async with slots:
                 return await self._settle(action, call)
@@ -300,6 +363,8 @@ class TargetLanes:
         async with self._locks.setdefault(lane, asyncio.Lock()):
             while self._parallel.get(lane, 0):
                 await self._idle_event(lane).wait()
+            # A hold that began while this action queued for the lane is waited out too.
+            await self.wait_out_hold(action, stop=stop)
             async with slots:
                 return await self._settle(action, call)
 
@@ -595,10 +660,11 @@ class ScanOrchestrator:
             def call() -> Awaitable[tuple[ScanAction, CapabilityResultReference]]:
                 return run_one(action, dependencies)
 
+            stop = self._backend.cancellation_requested
             if key is None:
-                return await lanes.run(action, lane, semaphore, call)
+                return await lanes.run(action, lane, semaphore, call, stop=stop)
             async with tool_locks.setdefault(key, asyncio.Lock()):
-                return await lanes.run(action, lane, semaphore, call)
+                return await lanes.run(action, lane, semaphore, call, stop=stop)
 
         tasks = [
             asyncio.ensure_future(bounded(action, dependencies))
@@ -755,6 +821,9 @@ class ScanOrchestrator:
                 return action, result
 
             if len(ready) == 1 or self._max_concurrency <= 1:
+                await self._target_lanes.wait_out_hold(
+                    ready[0][0], stop=self._backend.cancellation_requested,
+                )
                 wave_results = [await _run_one(ready[0][0], ready[0][1])]
                 self._target_lanes.observe_result(*wave_results[0])
             else:

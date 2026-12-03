@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -316,7 +317,11 @@ from scanner_tools import http_archive_capture as scanner_http_capture
 from scanner_tools.tool_wire_log import scanner_archive_origin, tunnel_with_wire_log
 from scan.rescan_verification import verify_fixed_after_scan
 from scanner_tools.browser_profile import seed_browser_profile
-from scanner_tools.process_memory import ProcessTreeMemoryCeiling, kill_process_tree
+from scanner_tools.process_memory import (
+    ProcessTreeMemoryCeiling,
+    kill_process_tree,
+    signal_process_tree,
+)
 from scan.finalizer import finalize_scan_report
 from scan.orchestrator import ScanOrchestrator, TargetLanes, scan_wave_worker_ceiling
 from scan.worker_action_executor import ReceiptScanActionExecutor, scan_traffic_attribution
@@ -11221,9 +11226,12 @@ async def _execute_reserved_deterministic_scan(
     # Parallel waves until the target pushes back (a 429, a WAF ban, a pacing slowdown, a
     # service that stopped serving), then one action at a time per target lane for the rest
     # of this Scan: every continuation round shares this instance.
-    target_lanes = TargetLanes(target_friction.scan_probe(
-        target_friction.binding_hosts(execution.target_binding),
-    ))
+    # While the target holds the Scan off (a 429's Retry-After, a WAF ban) no action of it
+    # starts; its running tools are paused by _execute_agent_scanner_process.
+    target_hosts = target_friction.binding_hosts(execution.target_binding)
+    target_lanes = TargetLanes(
+        target_friction.scan_probe(target_hosts), hold=target_friction.scan_hold(target_hosts),
+    )
     orchestration = await ScanOrchestrator(
         backend=backend,
         executor=executor,
@@ -18189,6 +18197,54 @@ def _agent_scanner_network_binding(name: str | None) -> str:
     )
 
 
+# The tools a worker pauses (stops, then continues) while their target holds the Scan off. Not
+# sqlmap: its time-based checks time each answer, and a stopped process would read the pause
+# as the target's delay. Its next request still waits in the tunnel.
+_PAUSED_ON_HOLD_TOOLS = frozenset(target_pacing.PACED_TOOLS - {"sqlmap"})
+
+
+def _agent_tool_pause(
+    name: str, proc: asyncio.subprocess.Process, pinned_proxy: Any,
+) -> target_backoff.ToolPause | None:
+    """The pause of one running tool for its target's live 429 or ban holds, or None."""
+    if pinned_proxy is None or name not in _PAUSED_ON_HOLD_TOOLS:
+        return None
+    origin = str(getattr(pinned_proxy, "paced_origin", "") or "")
+    if not origin:
+        return None
+    return target_backoff.ToolPause(
+        lambda: target_friction.held_seconds((origin,)),
+        pause=lambda: signal_process_tree(proc.pid, signal.SIGSTOP),
+        resume=lambda: signal_process_tree(proc.pid, signal.SIGCONT),
+    )
+
+
+def _note_agent_tool_answers(
+    name: str,
+    execution_target: str,
+    typed_output: Mapping[str, Any],
+    wire_log_archive: tuple[list[dict[str, Any]], int] | None,
+) -> str | None:
+    """Read the answers a finished tool recorded itself for friction (a 429, a WAF ban)."""
+    answers: list[Mapping[str, Any]] = [
+        item for item in (wire_log_archive[0] if wire_log_archive else ())
+        if isinstance(item, Mapping)
+    ]
+    answers.extend(
+        record for record in typed_output.get("records") or ()
+        if isinstance(record, Mapping) and record.get("status") is not None
+    )
+    if not answers:
+        return None
+    try:
+        kind = target_backoff.observe_tool_answers(execution_target, answers)
+    except Exception:  # noqa: BLE001 - friction evidence never decides the attempt
+        return None
+    if kind:
+        print(f"[scan] {name} recorded the target pushing back ({kind})", file=sys.stderr, flush=True)
+    return kind
+
+
 def _terminate_agent_tool_process_group(proc: asyncio.subprocess.Process) -> None:
     # The tool's whole tree: a headless crawler's browser runs in process groups of its own.
     if proc.returncode is None and not kill_process_tree(proc.pid):
@@ -18314,6 +18370,7 @@ async def _execute_agent_scanner_process(
     # The tool's own logged transactions, for the Scan archive (read with the counter).
     wire_log_archive: tuple[list[dict[str, Any]], int] | None = None
     memory_ceiling: ProcessTreeMemoryCeiling | None = None
+    tool_pause: target_backoff.ToolPause | None = None
     name = str(job_data.get("tool_name") or "").strip().lower()
     execution_target = str(job_data.get("execution_target") or "")
     registered_target = str(job_data.get("registered_target") or "")
@@ -18497,6 +18554,10 @@ async def _execute_agent_scanner_process(
         )
         process_started = True
         memory_ceiling = ProcessTreeMemoryCeiling(proc.pid, memory_limit, source=memory_source)
+        # Stopped while the target holds the Scan off (a 429's Retry-After, a WAF ban): a tool
+        # that kept running sent into the hold, timed out on its held requests and spent its
+        # wall clock on the cooldown. The time paused extends its deadline and is not tool time.
+        tool_pause = _agent_tool_pause(name, proc, pinned_proxy)
         overflow = asyncio.Event()
         read_streams = asyncio.create_task(
             _read_agent_tool_streams(
@@ -18526,7 +18587,9 @@ async def _execute_agent_scanner_process(
                 status, error = "failed", "connection_limit_exceeded"
                 _terminate_agent_tool_process_group(proc)
                 break
-            if loop.time() >= deadline:
+            if tool_pause is not None:
+                tool_pause.poll()
+            if loop.time() >= deadline + (tool_pause.paused_seconds if tool_pause is not None else 0.0):
                 status, error = "timeout", "timeout"
                 _terminate_agent_tool_process_group(proc)
                 break
@@ -18537,6 +18600,14 @@ async def _execute_agent_scanner_process(
                 await heartbeat()
                 next_heartbeat = loop.time() + 15.0
             await asyncio.sleep(0.05)
+        if tool_pause is not None:
+            tool_pause.release()
+            if tool_pause.pauses:
+                monotonic_started += tool_pause.paused_seconds
+                print(
+                    f"[scan] {name} paused {tool_pause.paused_seconds:.0f} s while the target held "
+                    "the Scan off", file=sys.stderr, flush=True,
+                )
         await wait_process
         out, err = await read_streams
         returncode = proc.returncode
@@ -18603,6 +18674,8 @@ async def _execute_agent_scanner_process(
         error = f"worker_fault:{type(exc).__name__}"
         execution_uncertain = process_started
     finally:
+        if tool_pause is not None:
+            tool_pause.release()  # never leave a stopped process behind
         heavy_slot.release()
         if httpx_configuration is not None:
             httpx_configuration.close()
@@ -18639,6 +18712,9 @@ async def _execute_agent_scanner_process(
         ),
         wire_log=wire_log_counter,
     )
+    # A 429 or WAF ban the tool saw itself (over HTTPS the tunnel could not read it) switches the
+    # Scan's target lanes to one action at a time.
+    _note_agent_tool_answers(name, execution_target, typed_output, wire_log_archive)
     # Apply known identity values before any parsed output or error can be persisted.
     identity_values = agent_tools.scanner_credential_redaction_values(job_data.get("trusted_headers"))
     if identity_values:

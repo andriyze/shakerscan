@@ -114,6 +114,32 @@ def kill_process_tree(
     return killed
 
 
+def signal_process_tree(
+    root_pid: int,
+    sig: int,
+    *,
+    proc_root: str | Path = "/proc",
+) -> int:
+    """Send ``sig`` to the tool's process group and every process in its tree; returns the count.
+
+    The worker stops (SIGSTOP) and continues (SIGCONT) a running tool this way while its target
+    holds the Scan off: a headless crawler's browser runs in process groups of its own."""
+    targets = tuple(process_tree(root_pid, proc_root=proc_root))
+    sent = 0
+    try:
+        os.killpg(root_pid, sig)
+        sent += 1
+    except (AttributeError, ProcessLookupError, PermissionError, OSError):
+        pass
+    for pid in targets:
+        try:
+            os.kill(pid, sig)
+            sent += 1
+        except (ProcessLookupError, PermissionError, OSError):
+            continue
+    return sent
+
+
 class ProcessTreeMemoryCeiling:
     """Sample a tool's process tree and report when it crosses ``limit_bytes``.
 
