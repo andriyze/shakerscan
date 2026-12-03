@@ -290,6 +290,32 @@ def smoke_shards(paths: Iterable[str]) -> dict[str, bool]:
     return {"dast": dast_shard_needed(changed), "browser": browser_shard_needed(changed)}
 
 
+# The smoke shards (e2e-pr.yml). `ui` is the UI contracts and production build, which need no stack.
+SMOKE_SHARDS = ("dast", "core", "browser", "ui")
+
+
+def active_smoke_shards(event: str, selection: dict[str, object]) -> list[str]:
+    """The smoke shards that have work for this event and selection; only these start a runner.
+
+    The same rules as the shard job's "Select this shard's work" step and its UI steps:
+    tests/test_ci_parallel_checks.py proves the two agree for every combination.
+    """
+    full = event != "merge_group"
+    backend, ui, stack = (selection[key] is True for key in ("backend", "ui", "stack"))
+    area = selection["e2e_area"]
+    active = []
+    if full and backend and area in {"all", "dast"} and selection["dast"] is True:
+        active.append("dast")
+    if full and backend and area != "dast":
+        active.append("core")
+    if (full and stack and selection["browser"] is True) or (
+            ui and (event == "merge_group" or not stack)):
+        active.append("browser")
+    if ui and full and stack:
+        active.append("ui")
+    return active
+
+
 def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
     changed = set(paths)
     backend = any(_backend_path(path) for path in changed)
@@ -385,11 +411,18 @@ def main() -> None:
         "--all", action="store_true",
         help="select every check (a push to main): no diff is read",
     )
+    parser.add_argument(
+        "--event", default="pull_request",
+        help="the triggering event, which decides the active smoke shards (smoke_shards=)",
+    )
     args = parser.parse_args()
     if args.all:
         if args.base or args.head or args.list_tests:
             parser.error("--all reads no diff; it takes no --base, --head or --list-tests")
         print(ALL_SELECTED, end="")
+        selection = {"backend": True, "ui": True, "stack": True, "dast": True, "browser": True,
+                     "e2e_area": "all"}
+        print(f"smoke_shards={json.dumps(active_smoke_shards(args.event, selection))}")
         return
     if not args.base or not args.head:
         parser.error("--base and --head are required")
@@ -398,11 +431,14 @@ def main() -> None:
         root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
         print(json.dumps(scoped_test_files(paths, root), indent=2))
         return
-    for key, enabled in {**classify_paths(paths), **smoke_shards(paths)}.items():
+    selection: dict[str, object] = {**classify_paths(paths), **smoke_shards(paths)}
+    for key, enabled in selection.items():
         print(f"{key}={str(enabled).lower()}")
     print(f"python_mode={python_mode(paths)}")
-    print(f"e2e_area={e2e_area(paths)}")
+    selection["e2e_area"] = e2e_area(paths)
+    print(f"e2e_area={selection['e2e_area']}")
     print(f"scope={pr_scope(paths)}")
+    print(f"smoke_shards={json.dumps(active_smoke_shards(args.event, selection))}")
 
 
 if __name__ == "__main__":

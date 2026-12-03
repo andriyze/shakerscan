@@ -95,7 +95,7 @@ def test_cli_classifies_an_actual_commit_diff(tmp_path: Path):
     )
     assert output.splitlines() == [
         "backend=false", "ui=true", "stack=false", "dast=false", "browser=true",
-        "python_mode=ui", "e2e_area=all", "scope=code",
+        "python_mode=ui", "e2e_area=all", "scope=code", 'smoke_shards=["browser"]',
     ]
 
 
@@ -123,6 +123,7 @@ def test_cli_counts_the_old_path_when_runtime_code_is_moved(tmp_path: Path):
     assert output.splitlines() == [
         "backend=true", "ui=true", "stack=true", "dast=true", "browser=true",
         "python_mode=full", "e2e_area=all", "scope=code",
+        'smoke_shards=["dast", "core", "browser", "ui"]',
     ]
 
 
@@ -254,7 +255,10 @@ def test_heavy_jobs_run_for_code_and_required_checks_always_report():
         jobs = _jobs(name)
         for job in job_names:
             assert jobs[job]["needs"] == "changes", (name, job)
-            assert jobs[job]["if"] == "needs.changes.outputs.scope == 'code'", (name, job)
+            expected = "needs.changes.outputs.scope == 'code'"
+            if job == "smoke-shard":  # and only when a shard has work
+                expected += " && needs.changes.outputs.smoke_shards != '[]'"
+            assert jobs[job]["if"] == expected, (name, job)
     # CodeQL is not required: it analyses every language on each push to main and nightly, never
     # on a pull request.
     codeql = yaml.safe_load((WORKFLOWS / "codeql.yml").read_text(encoding="utf-8"))

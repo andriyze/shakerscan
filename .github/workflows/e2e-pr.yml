@@ -10,15 +10,16 @@ name: E2E smoke
 # This required check always reports, including for unrelated changes. A pull request that changes
 # only docs or workflow metadata (the `changes` job, scripts/ci_smoke_scope.py) starts no shard.
 #
-# The work runs as four parallel shards, each on its own runner and its own stack built from the
-# same source: `dast` (the DAST area), `core` (every other E2E area and the stored-SSH Hunt check),
-# `browser` (UI contracts and build, real-stack and mocked browser acceptance) and `images` (the
-# image build and stack start, plus the UI contracts when the stack is built). A pull request runs
+# The work runs as up to four parallel shards, each on its own runner, those with acceptance work on
+# their own stack built from the same source: `dast` (the DAST area), `core` (every other E2E area and the stored-SSH Hunt check),
+# `browser` (real-stack browser acceptance, or the UI contracts, build and mocked browser contracts
+# when no stack is built) and `ui` (the UI contracts and production build, with no stack, when the
+# stack is built elsewhere). Only the shards with work start (`changes` lists them). A PR runs
 # `dast` and `browser` only when a changed path can affect them (scripts/ci_smoke_scope.py
 # smoke_shards); a push to main runs every shard in full, and the release candidate certifies every
 # area and the real-stack browser acceptance against its exact images. The high/critical image
 # vulnerability gate runs on main's image build, nightly and in the release candidate
-# (image-vulnerabilities.yml, release-candidate.yml), not on pull requests. Every shard builds
+# (image-vulnerabilities.yml, release-candidate.yml), not on pull requests. Every stack is built
 # with `./scanner.sh build`; a cache-only bake first restores unchanged layers from the GitHub
 # Actions cache (.github/smoke-image-cache.hcl), which main's image build keeps warm. The required
 # `smoke` job passes only when every shard passed, and it applies the completeness gate to the
@@ -36,20 +37,30 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its older run; runs on main and in the merge queue are never
-# cancelled (each gets its own group).
+# A newer push to a pull request cancels its older run. On main a newer merge also cancels the
+# older run: no release workflow reads this workflow's results (the release candidate certifies
+# its own exact images), so only the newest main commit needs the full smoke. Merge-queue runs each
+# get their own group and are never cancelled.
 concurrency:
-  group: e2e-smoke-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: e2e-smoke-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
-  # Decides which pull-request jobs run (scripts/ci_smoke_scope.py, pr_scope): docs, workflows
-  # or code. Every event other than a pull request or merge group is code, so it runs as before.
+  # Classifies the change once for every job (scripts/ci_smoke_scope.py): the pull-request scope
+  # (docs, workflows or code), the finer selection the shards use, and the shards that have work
+  # (smoke_shards), so a scoped-out shard starts no runner. A push to main selects everything.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
+      backend: ${{ steps.scope.outputs.backend }}
+      ui: ${{ steps.scope.outputs.ui }}
+      stack: ${{ steps.scope.outputs.stack }}
+      dast: ${{ steps.scope.outputs.dast }}
+      browser: ${{ steps.scope.outputs.browser }}
+      e2e_area: ${{ steps.scope.outputs.e2e_area }}
+      smoke_shards: ${{ steps.scope.outputs.smoke_shards }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -65,26 +76,30 @@ jobs:
         run: |
           scope=code
           if [[ "$EVENT" == pull_request || "$EVENT" == merge_group ]]; then
-            scope="$(python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" | sed -n 's/^scope=//p')"
+            python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" --event "$EVENT" > "$RUNNER_TEMP/scope"
+          else
+            python3 scripts/ci_smoke_scope.py --all --event "$EVENT" > "$RUNNER_TEMP/scope"
           fi
+          scope="$(sed -n 's/^scope=//p' "$RUNNER_TEMP/scope")"
           case "$scope" in
             docs|workflows|code) ;;
             *) echo "::error::unknown change scope '$scope'"; exit 1 ;;
           esac
-          echo "scope=$scope" >> "$GITHUB_OUTPUT"
-          echo "change scope: $scope"
+          cat "$RUNNER_TEMP/scope" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/scope"
 
   smoke-shard:
     name: smoke shard (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.scope == 'code'
+    if: needs.changes.outputs.scope == 'code' && needs.changes.outputs.smoke_shards != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       # Every shard reports, so one failure does not hide the state of the others.
       fail-fast: false
       matrix:
-        shard: [dast, core, browser, images]
+        # Only the shards with work (scripts/ci_smoke_scope.py SMOKE_SHARDS, active_smoke_shards).
+        shard: ${{ fromJSON(needs.changes.outputs.smoke_shards) }}
     env:
       # True only when the read-only Docker Hub secrets exist; forks and Dependabot get false
       # and keep pulling anonymously, as before.
@@ -98,23 +113,27 @@ jobs:
       MODEL_INTAKE_OPERATOR_TOKEN: ci-model-intake-operator-token-00000000000001
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          fetch-depth: 0
 
+      # The `changes` job's classification, so this job needs no Git history.
       - name: Classify changed paths
         id: changes
         shell: bash
         env:
-          EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          BACKEND: ${{ needs.changes.outputs.backend }}
+          UI: ${{ needs.changes.outputs.ui }}
+          STACK: ${{ needs.changes.outputs.stack }}
+          DAST: ${{ needs.changes.outputs.dast }}
+          BROWSER: ${{ needs.changes.outputs.browser }}
+          E2E_AREA: ${{ needs.changes.outputs.e2e_area }}
         run: |
-          # A pull request or merge group selects work from its diff; a push to main runs all of it.
-          if [[ "$EVENT" == pull_request || "$EVENT" == merge_group ]]; then
-            python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
-          else
-            python3 scripts/ci_smoke_scope.py --all >> "$GITHUB_OUTPUT"
-          fi
+          {
+            echo "backend=$BACKEND"
+            echo "ui=$UI"
+            echo "stack=$STACK"
+            echo "dast=$DAST"
+            echo "browser=$BROWSER"
+            echo "e2e_area=$E2E_AREA"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Select this shard's work
         id: shard
@@ -160,7 +179,6 @@ jobs:
             case "$SHARD" in
               dast|core) if [[ -n "$e2e_args" ]]; then stack=true; fi ;;
               browser) if [[ "$BROWSER" == true ]]; then stack=true; fi ;;
-              images) stack=true ;;
             esac
           fi
           echo "e2e_args=$e2e_args" >> "$GITHUB_OUTPUT"
@@ -168,7 +186,7 @@ jobs:
           echo "shard $SHARD: stack=$stack e2e=${e2e_args:-none}"
 
       - name: Set up supported Node runtime
-        if: steps.changes.outputs.ui == 'true' && (matrix.shard == 'browser' || (matrix.shard == 'images' && github.event_name != 'merge_group' && steps.changes.outputs.stack == 'true'))
+        if: steps.changes.outputs.ui == 'true' && (matrix.shard == 'browser' || (matrix.shard == 'ui' && github.event_name != 'merge_group' && steps.changes.outputs.stack == 'true'))
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 26
@@ -273,8 +291,9 @@ jobs:
           SCANNER_VERSION: ${{ steps.identity.outputs.version }}
           GIT_COMMIT: ${{ steps.identity.outputs.version }}
           SHAKERSCAN_EXPECTED_API_FINGERPRINT: ${{ steps.identity.outputs.fingerprint }}
-          # Only one shard writes this pull request's cache entries; the others read them.
-          SMOKE_CACHE_WRITE: ${{ matrix.shard == 'images' }}
+          # Only one shard writes this pull request's cache entries; the others read them. `core`
+          # builds the stack for every backend change.
+          SMOKE_CACHE_WRITE: ${{ matrix.shard == 'core' }}
         with:
           source: .
           files: |
@@ -367,10 +386,10 @@ jobs:
         if: github.event_name != 'merge_group' && steps.changes.outputs.backend == 'true' && (steps.changes.outputs.e2e_area == 'all' || steps.changes.outputs.e2e_area == 'hunt') && matrix.shard == 'core'
         run: python3 tests/e2e/run_hunt_ssh_acceptance.py | tee artifacts/hunt-ssh-acceptance.log
 
-      # Exactly one shard runs the UI contracts: `images` when this pull request builds the stack
-      # (it has the most slack), otherwise `browser`, which then also runs the mocked contracts.
+      # Exactly one shard runs the UI contracts: `ui`, which needs no stack, when this pull request
+      # builds the stack; otherwise `browser`, which then also runs the mocked contracts.
       - name: Run UI contracts and production build
-        if: steps.changes.outputs.ui == 'true' && ((matrix.shard == 'images' && github.event_name != 'merge_group' && steps.changes.outputs.stack == 'true') || (matrix.shard == 'browser' && (github.event_name == 'merge_group' || steps.changes.outputs.stack != 'true')))
+        if: steps.changes.outputs.ui == 'true' && ((matrix.shard == 'ui' && github.event_name != 'merge_group' && steps.changes.outputs.stack == 'true') || (matrix.shard == 'browser' && (github.event_name == 'merge_group' || steps.changes.outputs.stack != 'true')))
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -486,23 +505,27 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          fetch-depth: 0
 
+      # The `changes` job's classification, so this job needs no Git history.
       - name: Classify changed paths
         id: changes
         shell: bash
         env:
-          EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          BACKEND: ${{ needs.changes.outputs.backend }}
+          UI: ${{ needs.changes.outputs.ui }}
+          STACK: ${{ needs.changes.outputs.stack }}
+          DAST: ${{ needs.changes.outputs.dast }}
+          BROWSER: ${{ needs.changes.outputs.browser }}
+          E2E_AREA: ${{ needs.changes.outputs.e2e_area }}
         run: |
-          # A pull request or merge group selects work from its diff; a push to main runs all of it.
-          if [[ "$EVENT" == pull_request || "$EVENT" == merge_group ]]; then
-            python3 scripts/ci_smoke_scope.py --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
-          else
-            python3 scripts/ci_smoke_scope.py --all >> "$GITHUB_OUTPUT"
-          fi
+          {
+            echo "backend=$BACKEND"
+            echo "ui=$UI"
+            echo "stack=$STACK"
+            echo "dast=$DAST"
+            echo "browser=$BROWSER"
+            echo "e2e_area=$E2E_AREA"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Skip smoke tests for unrelated changes
         if: steps.changes.outputs.ui != 'true'
@@ -517,15 +540,22 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           SCOPE: ${{ needs.changes.outputs.scope }}
           SHARDS: ${{ needs.smoke-shard.result }}
+          ACTIVE: ${{ needs.changes.outputs.smoke_shards }}
         run: |
-          echo "scope: ${SCOPE:-unknown}; smoke shards: $SHARDS"
+          echo "scope: ${SCOPE:-unknown}; active smoke shards: ${ACTIVE:-unknown}; result: $SHARDS"
           if [[ "$CHANGES" != success ]]; then
             echo "::error::the change could not be classified"
             exit 1
           fi
           case "$SCOPE" in
             code)
-              if [[ "$SHARDS" != success ]]; then
+              # No shard has work only when nothing the smoke covers changed; then none may run.
+              if [[ "$ACTIVE" == "[]" ]]; then
+                if [[ "$SHARDS" != skipped ]]; then
+                  echo "::error::no smoke shard was selected, yet the shard job reported $SHARDS"
+                  exit 1
+                fi
+              elif [[ "$SHARDS" != success ]]; then
                 echo "::error::a smoke shard did not pass"
                 exit 1
               fi ;;
