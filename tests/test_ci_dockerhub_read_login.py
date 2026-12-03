@@ -145,8 +145,25 @@ def test_every_pr_buildx_builder_uses_the_mirror():
                     builders += 1
                     assert re.fullmatch(r"docker/setup-buildx-action@[0-9a-f]{40}", step["uses"]), (path.name, name)
                     assert step["with"]["buildkitd-config-inline"] == BUILDKIT_MIRROR, (path.name, name)
-                    assert step["with"]["driver-opts"] == "image=mirror.gcr.io/moby/buildkit:buildx-stable-1", (path.name, name)
-    assert builders == 2
+                    # The builder image is pre-pulled by digest with retries and a Docker Hub
+                    # fallback, and buildx starts exactly the image that pull returned.
+                    assert step["with"]["driver-opts"] == "image=${{ steps.buildkit.outputs.image }}", (path.name, name)
+                    pull = next(s for s in job["steps"] if s.get("id") == "buildkit")
+                    assert job["steps"].index(pull) < job["steps"].index(step), (path.name, name)
+                    assert re.search(r"scripts/ci_pull_pinned_image\.sh mirror\.gcr\.io/moby/buildkit:buildx-stable-1@sha256:[0-9a-f]{64}\)", pull["run"]), (path.name, name)
+            # Three attempts: each later one runs only after every earlier one failed, and the
+            # last one is fatal, so a builder that never came up still fails the job.
+            attempts = [step for step in job.get("steps", [])
+                        if step.get("uses", "").startswith("docker/setup-buildx-action@")]
+            if attempts:
+                assert [step["id"] for step in attempts] == ["buildx_1", "buildx_2", "buildx_3"]
+                assert attempts[0].get("continue-on-error") is True and "if" not in attempts[0]
+                assert attempts[1]["if"] == "steps.buildx_1.outcome == 'failure'"
+                assert attempts[2]["if"] == (
+                    "steps.buildx_1.outcome == 'failure' && steps.buildx_2.outcome == 'failure'")
+                assert attempts[1].get("continue-on-error") is True
+                assert not attempts[2].get("continue-on-error")
+    assert builders == 6
 
 
 def test_mirror_action_merges_the_daemon_config_and_waits_for_it():
