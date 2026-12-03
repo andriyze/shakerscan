@@ -61,7 +61,26 @@ def _user(key_value: str) -> str:
     })
 
 
-# --- Defect 1: a found secret *name* never hides a key name ------------------------------------
+# --- Defect 1: a found value that is also a key name never unmasks the value under it ----------
+
+DESCRIPTOR_ANSWER = json.dumps({"template": {"api_key": {
+    "name": "api_key", "display_name": "API Key", "type": "str", "value": "Tpl-fixture-key-77",
+}}})
+
+
+def test_the_original_case_seals_no_key_name_so_the_next_answer_shows_it():
+    """A descriptor answer, then a user record, as the Hunt saw them: what the first answer
+    showed withheld is sealed and found in the second."""
+    first, collector = _masked(DESCRIPTOR_ANSWER)
+    assert '"name": "api_key"' in first and "Tpl-fixture-key-77" not in first
+    sealed = list(collector.shown_values(first).values())
+    assert "api_key" not in sealed and sealed
+    for value in (OPAQUE_KEY, STRIPE_TEST):
+        second, _collector = _masked(_user(value), found=sealed)
+        shown = json.loads(second)
+        assert value not in second and PASSWORD not in second and MFA_SECRET not in second
+        assert shown["api_key"].startswith("[withheld:")  # the key name is shown, its value not
+
 
 @pytest.mark.parametrize("found", [["api_key"], ["api_key", "header", "string", "X-API-Key", "API Key"]])
 @pytest.mark.parametrize("value", [OPAQUE_KEY, STRIPE_TEST])
@@ -69,8 +88,20 @@ def test_a_found_key_name_never_unmasks_the_value_under_that_key(found, value):
     masked, _collector = _masked(_user(value), found=found)
     assert value not in masked
     assert PASSWORD not in masked and MFA_SECRET not in masked
-    shown = json.loads(masked)
-    assert "api_key" in shown and shown["api_key"].startswith("[withheld:")
+    # A found value stays withheld wherever it stands, a key name included.
+    assert '"api_key"' not in masked
+
+
+@pytest.mark.parametrize("weak", ["secretpassword", "admin_password", "SuperSecretToken", "changeme_secret"])
+def test_a_found_weak_secret_shaped_like_a_key_name_is_still_withheld(weak):
+    """A digit-free secret that also reads as a secret name (a default credential, a leaked
+    ``.env`` value) stays withheld in every later answer."""
+    later = json.dumps({"note": f"temporary login {weak} for the kiosk", "owner": weak,
+                        "items": [weak], "api_key": OPAQUE_KEY})
+    masked, _collector = _masked(later, found=[weak])
+    assert weak not in masked and OPAQUE_KEY not in masked
+    masked, _collector = _masked(f"user=kiosk\npassword_hint: {weak}\nmotd: {weak}\n", found=[weak])
+    assert weak not in masked
 
 
 @pytest.mark.parametrize("text", [

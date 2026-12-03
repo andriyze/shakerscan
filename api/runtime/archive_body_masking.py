@@ -148,6 +148,9 @@ class WithheldValues:
         # Values withheld without a reference (a saved login's secret): masked wherever the
         # target echoes them, never numbered, so no ``withheld://`` reference can send them on.
         self.unreferenced: list[str] = []
+        # Values a body withholds under its own key names, read before the found values are masked
+        # (``shadowed_values``): matched anywhere in that body, like values this action sends.
+        self.shadowed: list[str] = []
         self._known_scrubbers: list[KnownValueScrubber] | None = None
         self._unreferenced_scrubber: KnownValueScrubber | None = None
         # SQL dump column knowledge, by resource path: carried between windows of one dump, so a
@@ -180,11 +183,6 @@ class WithheldValues:
             # (``Welcome back, <value>!``): both forms are searched for, and an echo is withheld
             # (and referenced) as the form that was echoed.
             for form in dict.fromkeys((text, text.strip())):
-                if found and names_a_secret(form):
-                    # A found value that is itself a secret *name* (``api_key``, sealed from a
-                    # descriptor's ``name``) is not searched for: withheld where it names a key,
-                    # it hid the name the key-name rules read and showed the value under it.
-                    continue
                 if (len(form) >= minimum and form not in target and form not in self.unreferenced
                         and _encodable(form)):
                     target.append(form)
@@ -210,9 +208,23 @@ class WithheldValues:
         if self._known_scrubbers is None:
             self._known_scrubbers = [
                 KnownValueScrubber(values, whole_tokens=found)
-                for values, found in ((self.known, False), (self.found, True)) if values
+                for values, found in ((self.known, False), (self.found, True), (self.shadowed, False))
+                if values
             ]
         return self._known_scrubbers
+
+    def found_secret_names(self) -> bool:
+        """Whether a found value reads like a secret's *name* (``api_key``, ``secretpassword``):
+        masked wherever it stands, it can hide a key name the key-name rules need to read."""
+        return any(names_a_secret(value) for value in self.found)
+
+    def bind_shadowed(self, values: Any) -> None:
+        for value in values or ():
+            text = str(value)
+            if (len(text) >= _MIN_KNOWN_VALUE_CHARS and text not in self.shadowed
+                    and text not in self.unreferenced and _encodable(text)):
+                self.shadowed.append(text)
+        self._known_scrubbers = None
 
     def __repr__(self) -> str:
         return f"WithheldValues(action_id={self.action_id!r}, count={len(self.values)}, values_visible=False)"
@@ -3567,15 +3579,34 @@ def mask_body_text(text: str, *, _depth: int = 0, window: bool = False, edges: b
     a known value's fragment at its start or end is not a cut value (``KnownValueScrubber``)."""
     if len(text) > MAX_MASKED_BODY_CHARS:
         return withheld_body_notice(len(text))
+    collector = _COLLECTOR.get()
+    if collector is not None and collector.found_secret_names():
+        # A found value may also be a key name (a weak password ``secretpassword``, or a word
+        # sealed from a descriptor): it stays withheld wherever it stands, the key name included,
+        # so the key-name rules below would no longer see that key. Read the body's own key-named
+        # values first, as written, and withhold them wherever they stand too.
+        collector.bind_shadowed(shadowed_values(text, window=window))
     text = _mask_known_values(text, edges=edges)
-    if _is_json_text(text):
-        text = _mask_json_led(text, _depth, window=window)
-    else:
-        text = _mask_text_passes(text)
+    text = _mask_format_passes(text, _depth, window=window)
     # Over the whole text as written, JSON-led or not: a URL in a string the nested passes did not
     # decode (a string in a string in a string), never spanning a string's end.
     text = mask_url_userinfo_loose(mask_url_userinfo(text, form="escaped"))
     return mask_provider_secrets(text)
+
+
+def _mask_format_passes(text: str, depth: int, *, window: bool = False) -> str:
+    return _mask_json_led(text, depth, window=window) if _is_json_text(text) else _mask_text_passes(text)
+
+
+def shadowed_values(text: str, *, window: bool = False) -> list[str]:
+    """The values the format passes withhold from ``text`` as written, with no known value masked
+    first. Read with a scratch collector: the active one's numbering, dump knowledge and COPY
+    position are untouched."""
+    probe = WithheldValues("shadow")
+    probe.limit = MAX_WITHHELD_VALUES
+    with collecting_withheld_values(probe):
+        _mask_format_passes(text, 0, window=window)
+    return list(probe.values)
 
 
 def _mask_nested_text(text: str, depth: int) -> str:
