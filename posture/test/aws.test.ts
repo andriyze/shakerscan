@@ -267,7 +267,11 @@ test('the hybrid probe offers one post-quantum group on TLS 1.3 only', () => {
   assert.equal(options.ecdhCurve, 'X25519MLKEM768');
   assert.equal(options.minVersion, 'TLSv1.3');
   assert.equal(options.maxVersion, 'TLSv1.3');
-  assert.equal(pinnedOptions('example.com', '8.8.8.8', true).ecdhCurve, undefined, 'the default probe keeps the library group list');
+  // Other HTTPS probes offer the hybrid group first with classical fallbacks, whatever the
+  // TLS library's own default is; a runtime that cannot offer it keeps the library list.
+  assert.equal(pinnedOptions('example.com', '8.8.8.8', true).ecdhCurve, runtimeOffersHybrid() ? '*X25519MLKEM768:*X25519:P-256:P-384:P-521' : undefined);
+  assert.equal(pinnedOptions('example.com', '8.8.8.8', true, 'tls12').ecdhCurve, pinnedOptions('example.com', '8.8.8.8', true).ecdhCurve);
+  assert.equal(pinnedOptions('example.com', '8.8.8.8', false).ecdhCurve, undefined);
 });
 test('post-quantum key exchange is read from negotiated groups, never from cipher names', () => {
   assert.equal(postQuantumKeyExchange(['X25519MLKEM768'], true), 'negotiated');

@@ -29,15 +29,20 @@ export function httpsResponseStatus(statuses: number[]): Check['status'] {
 // HTTP Host, TLS SNI and Node's default certificate/hostname verification.
 type Probe = 'default' | 'tls12' | 'tls13' | 'hybrid' | 'cors' | 'preflight' | 'file';
 // The key-exchange group is negotiated separately from the cipher suite, so a hybrid
-// post-quantum handshake still reports an ordinary TLS 1.3 cipher name. The default probe
-// offers the TLS library's own group list; the 'hybrid' probe offers this group alone.
+// post-quantum handshake still reports an ordinary TLS 1.3 cipher name. Every HTTPS probe
+// states its group list, because a TLS library's own default differs between runtimes and
+// some never offer a hybrid group: the hybrid group first, then classical groups, with key
+// shares ('*') for the first two so that neither choice costs the server a retry. The
+// 'hybrid' probe offers the hybrid group alone.
 export const HYBRID_GROUP = 'X25519MLKEM768';
+export const OFFERED_GROUPS = `*${HYBRID_GROUP}:*X25519:P-256:P-384:P-521`;
 export const isHybridGroup = (group: string | undefined): boolean => /MLKEM|KYBER/i.test(group ?? '');
 let hybridOffered: boolean | undefined;
 /** Whether this runtime's TLS library can offer the hybrid group at all (OpenSSL 3.5 or later). */
 export function runtimeOffersHybrid(): boolean {
   if (hybridOffered === undefined) {
-    try { createSecureContext({ ecdhCurve: HYBRID_GROUP }); hybridOffered = true; } catch { hybridOffered = false; }
+    try { createSecureContext({ ecdhCurve: HYBRID_GROUP }); createSecureContext({ ecdhCurve: OFFERED_GROUPS }); hybridOffered = true; }
+    catch { hybridOffered = false; }
   }
   return hybridOffered;
 }
@@ -71,7 +76,8 @@ export function pinnedOptions(host: string, ip: string, secure: boolean, probe: 
     ...(secure ? { ALPNProtocols: ['http/1.1'] } : {}),
     ...(probe === 'tls12' ? { maxVersion: 'TLSv1.2' as const } : {}),
     ...(probe === 'tls13' ? { minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const } : {}),
-    ...(probe === 'hybrid' ? { minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const, ecdhCurve: HYBRID_GROUP } : {}),
+    ...(probe === 'hybrid' ? { minVersion: 'TLSv1.3' as const, maxVersion: 'TLSv1.3' as const, ecdhCurve: HYBRID_GROUP } :
+      secure && runtimeOffersHybrid() ? { ecdhCurve: OFFERED_GROUPS } : {}),
     family: isIP(ip),
     lookup: (_name, _options, callback) => callback(null, ip, isIP(ip)),
     maxHeaderSize: 16384, headers: { Host: isIP(host) === 6 ? `[${host}]` : host, 'User-Agent': 'ShakerScan-Public/0.4', Accept: '*/*', Connection: 'close',
@@ -252,8 +258,8 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
       `${ip} ${version} ${result.status === 'fulfilled' && result.value?.protocol === version ? 'negotiated' : 'not_observed'}`);
     const negotiatedProtocols = [...new Set(samples.map(([, sample]) => sample?.protocol).filter((value): value is string => Boolean(value)))];
     const weak = ciphers.some(cipher => /(?:RC4|3DES|NULL|CBC|TLS_RSA_)/i.test(cipher));
-    // Key exchange is read from the default handshakes only: they offer the TLS library's own
-    // group list, so the group is the server's choice. A classical choice is followed by one
+    // Key exchange is read from the default handshakes only: they offer the hybrid group ahead
+    // of classical ones, so the group is the server's choice. A classical choice is followed by one
     // handshake offering the hybrid group alone, to tell "not preferred" from "not supported".
     const addressGroups = ([[primary, firstHead], [alternate, otherHead]] as const)
       .filter((item): item is readonly [string, TLSHead] => Boolean(item[0] && item[1]?.keyExchangeGroup))
