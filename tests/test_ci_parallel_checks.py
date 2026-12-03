@@ -44,11 +44,12 @@ def _run_e2e_areas() -> list[str]:
     raise AssertionError("run_e2e.py no longer defines AREAS")
 
 
-def _select(tmp_path, *, shard, event, backend, stack, area):
+def _select(tmp_path, *, shard, event, backend, stack, area, dast="true", browser="true"):
     step = _step(_workflow("e2e-pr.yml")["jobs"]["smoke-shard"], "Select this shard's work")
-    output = tmp_path / f"out-{shard}-{event}-{backend}-{stack}-{area}"
+    output = tmp_path / f"out-{shard}-{event}-{backend}-{stack}-{area}-{dast}-{browser}"
     env = {**os.environ, "SHARD": shard, "EVENT": event, "BACKEND": backend,
-           "STACK": stack, "E2E_AREA": area, "GITHUB_OUTPUT": str(output)}
+           "STACK": stack, "E2E_AREA": area, "DAST": dast, "BROWSER": browser,
+           "GITHUB_OUTPUT": str(output)}
     subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=True,
                    capture_output=True, timeout=10)
     return dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -65,13 +66,14 @@ def _areas_for(args: str, areas: list[str]) -> list[str]:
     return [area for area in chosen if area not in excluded]
 
 
+@pytest.mark.parametrize("event", ["pull_request", "push"])
 @pytest.mark.parametrize("area", ["all", "platform", "model_intake", "ai_gate", "dast", "hunt"])
-def test_pr_smoke_shards_run_each_selected_area_once(area, tmp_path):
+def test_pr_smoke_shards_run_each_selected_area_once(area, event, tmp_path):
     areas = _run_e2e_areas()
     expected = areas if area == "all" else [area]
     ran: list[str] = []
     for shard in SHARDS:
-        out = _select(tmp_path, shard=shard, event="pull_request", backend="true",
+        out = _select(tmp_path, shard=shard, event=event, backend="true",
                       stack="true", area=area)
         shard_areas = _areas_for(out["e2e_args"], areas)
         ran.extend(shard_areas)
@@ -92,6 +94,49 @@ def test_pr_smoke_shards_keep_the_ui_only_and_merge_queue_scopes(tmp_path):
         queue = _select(tmp_path, shard=shard, event="merge_group", backend="true",
                         stack="true", area="all")
         assert queue == {"e2e_args": "", "stack": "false"}
+
+
+def test_pr_smoke_scopes_out_only_the_dast_and_browser_shards_a_change_cannot_affect(tmp_path):
+    """DAST=false drops only the DAST area; BROWSER=false drops only the real-stack browser run.
+
+    Every other selected area still runs exactly once, and `core` and `images` keep their stack.
+    """
+    areas = _run_e2e_areas()
+    for area in ("all", "platform", "model_intake", "ai_gate", "hunt"):
+        expected = [name for name in (areas if area == "all" else [area]) if name != "dast"]
+        ran: list[str] = []
+        for shard in SHARDS:
+            out = _select(tmp_path, shard=shard, event="pull_request", backend="true",
+                          stack="true", area=area, dast="false", browser="false")
+            shard_areas = _areas_for(out["e2e_args"], areas)
+            ran.extend(shard_areas)
+            assert out["stack"] == ("true" if shard_areas or shard == "images" else "false"), shard
+        assert sorted(ran) == sorted(expected), area
+    browser_only = _select(tmp_path, shard="browser", event="pull_request", backend="true",
+                           stack="true", area="all", dast="false", browser="true")
+    assert browser_only == {"e2e_args": "", "stack": "true"}
+    # A push to main is classified with --all, which selects both.
+    assert "dast=true\nbrowser=true\n" in subprocess.check_output(
+        [sys.executable, str(ROOT / "scripts" / "ci_smoke_scope.py"), "--all"], text=True)
+    with pytest.raises(subprocess.CalledProcessError):
+        _select(tmp_path, shard="dast", event="pull_request", backend="true",
+                stack="true", area="all", dast="")
+
+
+def test_smoke_completeness_gate_requires_dast_whenever_the_dast_shard_ran():
+    smoke = _workflow("e2e-pr.yml")["jobs"]["smoke"]
+    gate = _step(smoke, "Report actual assertions and validate E2E completeness")
+    assert gate["env"]["DAST"] == "${{ steps.changes.outputs.dast }}"
+    for area in ("platform", "ai_gate", "model_intake", "hunt"):
+        assert f"--require-area {area}" in gate["run"]
+    assert 'if [[ "$DAST" == true ]]; then requirements+=(--require-area dast); fi' in gate["run"]
+    shard = _step(_workflow("e2e-pr.yml")["jobs"]["smoke-shard"], "Select this shard's work")
+    assert shard["env"]["DAST"] == "${{ steps.changes.outputs.dast }}"
+    assert shard["env"]["BROWSER"] == "${{ steps.changes.outputs.browser }}"
+    for job in ("smoke-shard", "smoke"):
+        classify = _step(_workflow("e2e-pr.yml")["jobs"][job], "Classify changed paths")
+        assert "python3 scripts/ci_smoke_scope.py --all" in classify["run"]
+        assert '"$EVENT" == pull_request || "$EVENT" == merge_group' in classify["run"]
 
 
 def test_pr_smoke_shard_selection_refuses_an_unknown_area(tmp_path):
@@ -172,6 +217,21 @@ def test_required_python_suite_fails_unless_every_shard_ran_and_passed():
     assert '"$SHARDS" != success || "$STATIC_GATES" != success || "$POSTGRES" != success' in code
     merge_step = _step(suite, "Prove the shards ran the complete partitioned Python suite once")
     assert f"--merge-shards {count}" in merge_step["run"]
+    # The PostgreSQL shards: every one runs its slice, the merge proves they ran every
+    # database-backed file once, and only then is the merged report cross-checked, once.
+    postgres = workflow["jobs"]["postgres"]
+    assert postgres["strategy"]["fail-fast"] is False
+    pg_count = len(postgres["strategy"]["matrix"]["shard"])
+    assert postgres["strategy"]["matrix"]["shard"] == list(range(1, pg_count + 1)) and pg_count > 1
+    pg_run = _step(postgres, "Run every database-backed test with no database skips")["run"]
+    assert f'--shard "${{{{ matrix.shard }}}}/{pg_count}"' in pg_run
+    names = [step.get("name") for step in suite["steps"]]
+    pg_merge = _step(suite, "Prove the PostgreSQL shards ran every database-backed test once")
+    assert f"run_postgres_suite.py --artifacts-dir artifacts --merge-shards {pg_count}" in pg_merge["run"]
+    cross = "Prove every test the shards skipped for a missing database passed with one"
+    assert names.index(pg_merge["name"]) < names.index(cross)
+    assert names.index(merge_step["name"]) < names.index(cross)
+    assert sum("--cross-check" in step.get("run", "") for step in suite["steps"]) == 1
     for job in workflow["jobs"].values():
         assert not job.get("continue-on-error")
         assert not any(step.get("continue-on-error") for step in job["steps"])
@@ -242,7 +302,7 @@ def test_ui_contracts_run_in_exactly_one_shard_for_every_scope():
     contracts = _step(shard_job, "Run UI contracts and production build")
     for command in ("npm --prefix ui ci", "npm --prefix ui run test:unit", "npm --prefix ui run build"):
         assert command in contracts["run"]
-    for event in ("pull_request", "merge_group"):
+    for event in ("pull_request", "merge_group", "push"):
         for stack in ("true", "false"):
             running = [shard for shard in SHARDS if _github_if(
                 contracts["if"], **{"steps.changes.outputs.ui": "true",
@@ -292,3 +352,26 @@ def test_target_instruction_editor_spec_runs_without_the_real_stack():
     shard_job = _workflow("e2e-pr.yml")["jobs"]["smoke-shard"]
     mocked = _step(shard_job, "Run mocked browser contracts")
     assert "target-skill.spec.ts" in mocked["run"].split()
+
+
+def test_pull_request_runs_cancel_only_their_own_older_runs():
+    """A newer push to a pull request cancels its older run; main, merge-queue, scheduled and
+    release runs each get their own group, so none of them is ever cancelled or replaced."""
+    checked = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        triggers = document.get("on", document.get(True)) or {}
+        if "pull_request" not in triggers:
+            continue
+        concurrency = document.get("concurrency")
+        assert concurrency, f"{path.name} has no concurrency group"
+        assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}", path.name
+        assert concurrency["group"].endswith(
+            "${{ github.event_name == 'pull_request' && format('pr-{0}', "
+            "github.event.pull_request.number) || format('run-{0}', github.run_id) }}"), path.name
+        checked.append(path.name)
+    assert {"python-suite.yml", "e2e-pr.yml", "commit-policy.yml"} <= set(checked)
+    prefixes = [_workflow(name)["concurrency"]["group"].split("${{")[0] for name in checked]
+    assert len(prefixes) == len(set(prefixes)), prefixes
+    codeql = _workflow("codeql.yml")
+    assert "pull_request" not in codeql.get("on", codeql.get(True))

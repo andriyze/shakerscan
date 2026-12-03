@@ -9,6 +9,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a pull request cancels its older run; every other run (main, the merge queue,
+# a release or a dispatch) gets its own group and is never cancelled.
+concurrency:
+  group: sbom-toolchain-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   bootstrap:
     runs-on: ubuntu-latest

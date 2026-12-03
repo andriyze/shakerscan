@@ -10,8 +10,9 @@ receive.  This runner partitions tests by their static import contract and
 executes both exhaustive groups in fresh interpreters.
 
 CI can split the same run across machines with ``--shard K/N``: every shard runs
-a fixed, disjoint slice of both groups (still each group in its own fresh
-interpreter) and writes a manifest of the exact files it ran.  ``--merge-shards
+a fixed, disjoint slice of both groups, balanced by the committed per-file
+durations (scripts/python_suite_durations.py), still each group in its own fresh
+interpreter, and writes a manifest of the exact files it ran.  ``--merge-shards
 N`` then refuses to produce the complete report unless the N manifests together
 cover the whole partition exactly once, so a shard cannot silently drop tests.
 """
@@ -27,6 +28,11 @@ import site
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+
+try:
+    from scripts.python_suite_durations import balance, load as load_durations
+except ImportError:  # run as a script: its own directory is on sys.path
+    from python_suite_durations import balance, load as load_durations
 
 
 class CompleteSuiteError(RuntimeError):
@@ -145,11 +151,25 @@ def parse_shard(value: str) -> tuple[int, int]:
     return index, count
 
 
-def shard_paths(paths: tuple[Path, ...], index: int, count: int) -> tuple[Path, ...]:
-    """Deterministic round-robin slice of a sorted group: shard K of N takes every Nth file."""
+def shard_paths(
+    repo_root: Path,
+    groups: tuple[tuple[Path, ...], ...],
+    index: int,
+    count: int,
+    durations: dict[str, float] | None = None,
+) -> tuple[tuple[Path, ...], ...]:
+    """Shard K of N's slice of each group, balanced by recorded file durations.
+
+    The files of every group are assigned together (scripts/python_suite_durations.py), so the
+    shards' total durations, not their file counts, come out even. The assignment depends only
+    on the file list, the committed durations and N: every shard computes the same partition.
+    """
+    if durations is None:
+        durations = load_durations("python")
+    names = {path: path.relative_to(repo_root).as_posix() for group in groups for path in group}
+    chosen = set(balance(list(names.values()), count, durations)[index - 1])
     return tuple(
-        path for position, path in enumerate(sorted(paths))
-        if position % count == index - 1
+        tuple(path for path in sorted(group) if names[path] in chosen) for group in groups
     )
 
 
@@ -394,10 +414,10 @@ def main(argv: list[str] | None = None) -> int:
             shard = parse_shard(args.shard)
         except CompleteSuiteError as exc:
             parser.error(str(exc))
-        selected = {
-            "package": shard_paths(package, *shard),
-            "compatibility": shard_paths(compatibility, *shard),
-        }
+        package_slice, compatibility_slice = shard_paths(
+            repo_root, (package, compatibility), *shard,
+        )
+        selected = {"package": package_slice, "compatibility": compatibility_slice}
     stem: str | None = None
     if shard is not None:
         stem = _shard_stem(*shard)

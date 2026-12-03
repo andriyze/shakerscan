@@ -33,9 +33,11 @@ permissions:
   contents: read
   actions: read
 
+# A newer push to a pull request cancels its older run; every other run (main, the merge queue,
+# a release or a dispatch) gets its own group and is never cancelled.
 concurrency:
-  group: upgrade-path-${{ github.ref }}-${{ inputs.candidate_sha || github.sha }}
-  cancel-in-progress: true
+  group: upgrade-path-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   baselines:

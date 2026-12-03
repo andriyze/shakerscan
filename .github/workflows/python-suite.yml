@@ -4,17 +4,20 @@ name: Python suite
 # changes run focused Python contracts; the candidate runs the complete suite when there is
 # no full-suite report for its exact SHA.
 #
-# The complete suite runs as four shards in parallel, so the required check takes a few minutes
-# instead of the ~10 one runner needs. Each shard runs a fixed, disjoint slice of both import-layout
-# groups, each group still in its own fresh interpreter, and records the exact files it ran. The
+# The complete suite runs as six shards in parallel, so the required check takes a few minutes
+# instead of the ~35 one runner needs. Each shard runs a fixed, disjoint slice of both import-layout
+# groups, balanced by the committed per-file durations (scripts/python_suite_durations.py), each
+# group still in its own fresh interpreter, and records the exact files it ran. The
 # required `python-suite` job passes only when every shard and the static gates passed and the
 # shard manifests cover the whole partition exactly once
 # (scripts/run_complete_python_suite.py --merge-shards); it then publishes the same single
 # v2-full-python.xml report the release candidate reuses.
 #
-# The shards have no database, so database-backed tests skip there. The `postgres` job runs every
-# one of them against real PostgreSQL and Redis and fails on any skip for a missing database
-# (scripts/run_postgres_suite.py); `python-suite` requires it and cross-checks the two reports.
+# The shards have no database, so database-backed tests skip there. The four `postgres` shards run
+# every one of them against real PostgreSQL and Redis and fail on any skip for a missing database
+# (scripts/run_postgres_suite.py --shard). `python-suite` requires them, proves that their
+# manifests cover every database-backed file exactly once (--merge-shards), and cross-checks the
+# merged report against the complete suite's once.
 #
 # A pull request that changes only docs, or only docs and workflow metadata (the `changes` job,
 # scripts/ci_smoke_scope.py), skips the shards and the PostgreSQL job: the static gates, the tests
@@ -31,9 +34,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run; runs on main and in the merge queue are never
+# cancelled (each gets its own group).
 concurrency:
-  group: python-suite-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.sha }}
-  cancel-in-progress: true
+  group: python-suite-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Decides which pull-request jobs run (scripts/ci_smoke_scope.py, pr_scope): docs, workflows
@@ -68,7 +73,7 @@ jobs:
           echo "change scope: $scope"
 
   python-shard:
-    name: python-suite shard ${{ matrix.shard }}/4
+    name: python-suite shard ${{ matrix.shard }}/6
     needs: changes
     if: needs.changes.outputs.scope == 'code'
     runs-on: ubuntu-latest
@@ -77,8 +82,8 @@ jobs:
       # Every shard reports, so one failure does not hide the state of the others.
       fail-fast: false
       matrix:
-        # Keep in step with `--shard .../4` below and `--merge-shards 4` in the python-suite job.
-        shard: [1, 2, 3, 4]
+        # Keep in step with `--shard .../6` below and `--merge-shards 6` in the python-suite job.
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -110,15 +115,15 @@ jobs:
         if: steps.changes.outputs.python_mode == 'full'
         run: |
           mkdir -p artifacts
-          python scripts/run_complete_python_suite.py --artifacts-dir artifacts --shard "${{ matrix.shard }}/4"
+          python scripts/run_complete_python_suite.py --artifacts-dir artifacts --shard "${{ matrix.shard }}/6"
       - name: Upload this shard's JUnit report and manifest
         if: always() && steps.changes.outputs.python_mode == 'full'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: python-suite-shard-${{ matrix.shard }}-of-4-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          name: python-suite-shard-${{ matrix.shard }}-of-6-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           path: |
-            artifacts/v2-shard-${{ matrix.shard }}-of-4-python.xml
-            artifacts/v2-shard-${{ matrix.shard }}-of-4-manifest.json
+            artifacts/v2-shard-${{ matrix.shard }}-of-6-python.xml
+            artifacts/v2-shard-${{ matrix.shard }}-of-6-manifest.json
           if-no-files-found: error
           retention-days: 14
 
@@ -186,15 +191,22 @@ jobs:
           python -m pytest -q -p no:cacheprovider tests/test_undefined_names_gate.py
 
   # Every database-backed test (scripts/run_postgres_suite.py discovers them) against a real
-  # PostgreSQL and Redis. The shards above have no database, so these tests skip there; this job
-  # fails when any of them skips for a missing database, and the python-suite job then proves
-  # that every test the shards skipped for a missing database passed here.
+  # PostgreSQL and Redis, split into four shards balanced by recorded durations, each with its own
+  # databases. The shards above have no database, so these tests skip there; each postgres shard
+  # fails when any of its tests skips for a missing database, and the python-suite job then proves
+  # that the postgres shards ran every database-backed file exactly once and that every test the
+  # Python shards skipped for a missing database passed here.
   postgres:
-    name: python-suite postgres
+    name: python-suite postgres ${{ matrix.shard }}/4
     needs: changes
     if: needs.changes.outputs.scope == 'code'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in step with `--shard .../4` below and `--merge-shards 4` in the python-suite job.
+        shard: [1, 2, 3, 4]
     # The PostgreSQL and Redis images are the production defaults of docker-compose.release.yml.
     services:
       redis:
@@ -236,7 +248,7 @@ jobs:
         run: |
           # A labelled, auto-removed, loopback-only container: the dump/restore acceptance
           # inspects exactly these properties before it touches the database.
-          container="python-suite-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          container="python-suite-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.shard }}"
           docker run --detach --rm --name "$container" \
             --label shakerscan.assurance_restore_fixture=true \
             --publish 127.0.0.1::5432 \
@@ -256,15 +268,15 @@ jobs:
         run: |
           python scripts/run_postgres_suite.py --artifacts-dir artifacts \
             --postgres-url "$PG_URL" --redis-url redis://127.0.0.1:6379 \
-            --postgres-container "$PG_CONTAINER"
-      - name: Upload the database-backed JUnit report and manifest
+            --postgres-container "$PG_CONTAINER" --shard "${{ matrix.shard }}/4"
+      - name: Upload this shard's database-backed JUnit report and manifest
         if: always() && steps.changes.outputs.python_mode == 'full'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: python-suite-postgres-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          name: python-suite-postgres-shard-${{ matrix.shard }}-of-4-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           path: |
-            artifacts/postgres-python.xml
-            artifacts/postgres-manifest.json
+            artifacts/postgres-shard-${{ matrix.shard }}-of-4-python.xml
+            artifacts/postgres-shard-${{ matrix.shard }}-of-4-manifest.json
           if-no-files-found: error
           retention-days: 14
 
@@ -328,8 +340,9 @@ jobs:
           retention-days: 14
 
   # The required status check. It always reports. For code it passes only when every shard and the
-  # static gates passed, the shards together ran the complete suite exactly once, and the PostgreSQL
-  # job ran every test the shards skipped for a missing database. For a docs or workflows change it
+  # static gates passed, the shards together ran the complete suite exactly once, the PostgreSQL
+  # shards together ran every database-backed file exactly once, and they passed every test the
+  # Python shards skipped for a missing database. For a docs or workflows change it
   # passes only when the static gates and the scoped tests passed.
   python-suite:
     needs: [changes, python-shard, static-gates, postgres, scoped-tests]
@@ -396,13 +409,17 @@ jobs:
           merge-multiple: true
       - name: Prove the shards ran the complete partitioned Python suite once
         if: always() && steps.changes.outputs.python_mode == 'full' && needs.changes.outputs.scope == 'code'
-        run: python scripts/run_complete_python_suite.py --artifacts-dir artifacts --merge-shards 4
-      - name: Collect the database-backed report
+        run: python scripts/run_complete_python_suite.py --artifacts-dir artifacts --merge-shards 6
+      - name: Collect the database-backed shard reports
         if: always() && steps.changes.outputs.python_mode == 'full' && needs.changes.outputs.scope == 'code'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: python-suite-postgres-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          pattern: python-suite-postgres-shard-*
           path: artifacts
+          merge-multiple: true
+      - name: Prove the PostgreSQL shards ran every database-backed test once
+        if: always() && steps.changes.outputs.python_mode == 'full' && needs.changes.outputs.scope == 'code'
+        run: python scripts/run_postgres_suite.py --artifacts-dir artifacts --merge-shards 4
       - name: Prove every test the shards skipped for a missing database passed with one
         if: always() && steps.changes.outputs.python_mode == 'full' && needs.changes.outputs.scope == 'code'
         run: python scripts/run_postgres_suite.py --cross-check artifacts/v2-full-python.xml artifacts/postgres-python.xml
@@ -423,6 +440,17 @@ jobs:
         with:
           name: python-suite-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           path: artifacts/v2-full-python.xml
+          if-no-files-found: error
+          retention-days: 14
+      # The release candidate reuses this merged report for its exact SHA.
+      - name: Upload the merged database-backed JUnit report and manifest
+        if: always() && steps.changes.outputs.python_mode == 'full' && needs.changes.outputs.scope == 'code'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-suite-postgres-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          path: |
+            artifacts/postgres-python.xml
+            artifacts/postgres-manifest.json
           if-no-files-found: error
           retention-days: 14
       - name: Upload UI Python report

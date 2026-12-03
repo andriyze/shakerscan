@@ -6,10 +6,10 @@
 * ``docs``: only prose (``docs/**`` outside ``docs/generated/``, and top-level ``*.md`` the
   installer does not ship: README.md and AGENTS.md are in install/MANIFEST.sha256). The
   static gates (documentation policy, generated files, repository hygiene) and every test that
-  reads documentation run; the Python shards, PostgreSQL suite, smoke shards, CodeQL and the
-  acceptance jobs are skipped.
-* ``workflows``: ``.github`` metadata and workflows, optionally with docs. Adds actionlint, the
-  workflow contract tests and CodeQL's Actions analysis to the docs set.
+  reads documentation run; the Python shards, PostgreSQL suite, smoke shards and the acceptance
+  jobs are skipped.
+* ``workflows``: ``.github`` metadata and workflows, optionally with docs. Adds actionlint and the
+  workflow contract tests to the docs set.
 * ``code``: anything else, alone or mixed with the above. Every check runs, as before.
 
 A file the installer ships (install/MANIFEST.sha256) or an image build copies (every COPY/ADD
@@ -19,6 +19,11 @@ source outside ui/ also selects the backend image and smoke checks.
 
 A workflow that defines a scoped job is code: changing it must exercise the jobs it defines.
 The finer ``python_mode``/``e2e_area``/stack outputs still select work inside a code run.
+
+``dast`` and ``browser`` decide whether a pull request runs the two slowest smoke shards
+(``smoke_shards``). Each is true unless every changed runtime path is one that shard provably does
+not exercise; anything not listed as independent of the shard selects it. Pushes to main and the
+release candidate always run both (``--all``).
 """
 
 from __future__ import annotations
@@ -77,7 +82,6 @@ PYTHON_FULL_METADATA = frozenset({"RELEASES.md", "install/STABLE_VERSION"})
 SCOPED_CI_FILES = frozenset({
     ".github/workflows/python-suite.yml",
     ".github/workflows/e2e-pr.yml",
-    ".github/workflows/codeql.yml",
     ".github/workflows/hunt-ssh-acceptance.yml",
     ".github/workflows/data-lifecycle.yml",
     ".github/workflows/commit-policy.yml",
@@ -224,13 +228,71 @@ def python_mode(paths: Iterable[str]) -> str:
     return "full"
 
 
-def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
-    changed = set(paths)
-    backend = any(
+def _backend_path(path: str) -> bool:
+    return (
         path in BACKEND_FILES or path.startswith(BACKEND_ROOTS)
         or (copied_into_image(path) and not path.startswith("ui/"))
-        for path in changed
     )
+
+
+# Acceptance runners the DAST and browser shards never execute: each drives another workflow or
+# E2E area. tests/e2e/run_e2e.py, harness.py and the fixtures are shared and stay relevant.
+OTHER_ACCEPTANCE_RUNNERS = frozenset({
+    "tests/e2e/hunt_authz_proof.py",
+    "tests/e2e/run_device_physical_acceptance.py",
+    "tests/e2e/run_external_wire_acceptance.py",
+    "tests/e2e/run_hunt_ssh_acceptance.py",
+    "tests/e2e/run_model_intake_physical_acceptance.py",
+})
+# Worker-side scanner payloads the real-stack browser acceptance never reaches: it drives the UI
+# against the API, and the one Scan it starts is cancelled before a tool runs. A change here that
+# broke the API's startup still fails the `core` shard, which starts the same stack.
+BROWSER_INDEPENDENT_ROOTS = (
+    "scanner/scanner_tools/",
+    "scanner/payloads/",
+    "scanner/wordlists/",
+    "scanner/model_intake_tools/",
+)
+BROWSER_INDEPENDENT_FILES = frozenset({
+    "scanner/Dockerfile.model-intake",
+    "scripts/merge_e2e_scorecards.py",
+    *OTHER_ACCEPTANCE_RUNNERS,
+})
+
+
+def dast_shard_needed(paths: Iterable[str]) -> bool:
+    """The DAST E2E area can be affected: a backend path outside the isolated Hunt, Model Intake
+    and AI Gate areas and the other areas' acceptance runners changed."""
+    return any(
+        _backend_path(path)
+        and isolated_e2e_area(path) is None
+        and path not in OTHER_ACCEPTANCE_RUNNERS
+        for path in paths
+    )
+
+
+def browser_shard_needed(paths: Iterable[str]) -> bool:
+    """The real-stack browser acceptance can be affected: the UI, a UI contract or image file, or
+    any backend path other than the worker-side scanner payloads and other acceptance runners."""
+    return any(
+        path.startswith("ui/") or path in UI_CONTRACT_FILES or path in UI_IMAGE_FILES
+        or (
+            _backend_path(path)
+            and not path.startswith(BROWSER_INDEPENDENT_ROOTS)
+            and path not in BROWSER_INDEPENDENT_FILES
+        )
+        for path in paths
+    )
+
+
+def smoke_shards(paths: Iterable[str]) -> dict[str, bool]:
+    changed = set(paths)
+    return {"dast": dast_shard_needed(changed), "browser": browser_shard_needed(changed)}
+
+
+def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
+    changed = set(paths)
+    backend = any(_backend_path(path) for path in changed)
     ui = backend or any(
         path.startswith("ui/") or path in UI_CONTRACT_FILES
         for path in changed
@@ -304,21 +366,39 @@ def changed_paths(base: str, head: str) -> list[str]:
     return [path.decode() for path in result.stdout.split(b"\0") if path]
 
 
+# Every output a code change that touches everything produces.
+ALL_SELECTED = "".join(f"{line}\n" for line in (
+    "backend=true", "ui=true", "stack=true", "dast=true", "browser=true",
+    "python_mode=full", "e2e_area=all", "scope=code",
+))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", required=True)
-    parser.add_argument("--head", required=True)
+    parser.add_argument("--base")
+    parser.add_argument("--head")
     parser.add_argument(
         "--list-tests", action="store_true",
         help="print the JSON list of tests that read the changed docs or workflow files",
     )
+    parser.add_argument(
+        "--all", action="store_true",
+        help="select every check (a push to main): no diff is read",
+    )
     args = parser.parse_args()
+    if args.all:
+        if args.base or args.head or args.list_tests:
+            parser.error("--all reads no diff; it takes no --base, --head or --list-tests")
+        print(ALL_SELECTED, end="")
+        return
+    if not args.base or not args.head:
+        parser.error("--base and --head are required")
     paths = changed_paths(args.base, args.head)
     if args.list_tests:
         root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
         print(json.dumps(scoped_test_files(paths, root), indent=2))
         return
-    for key, enabled in classify_paths(paths).items():
+    for key, enabled in {**classify_paths(paths), **smoke_shards(paths)}.items():
         print(f"{key}={str(enabled).lower()}")
     print(f"python_mode={python_mode(paths)}")
     print(f"e2e_area={e2e_area(paths)}")

@@ -85,7 +85,8 @@ def test_pr_ci_summary_rejects_missing_selected_evidence(selected_area, tmp_path
     scorecard = artifacts / 'e2e-scorecard.json'
     command = report['run'].replace(
         'scripts/summarize_e2e_debt.py', str(ROOT / 'scripts/summarize_e2e_debt.py'))
-    env = {**os.environ, 'E2E_AREA': selected_area}
+    # DAST=true: the shard selection ran the DAST area whenever it was selected (always on main).
+    env = {**os.environ, 'E2E_AREA': selected_area, 'DAST': 'true'}
 
     scorecard.write_text(json.dumps(card))
     assert subprocess.run(['bash', '-e', '-c', command], cwd=tmp_path, env=env,

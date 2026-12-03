@@ -19,6 +19,7 @@ from scripts.run_complete_python_suite import (
     partition_test_files,
     shard_paths,
 )
+from scripts.python_suite_durations import balance, load as load_durations
 
 
 def test_partition_is_exhaustive_disjoint_and_keeps_import_worlds_separate():
@@ -108,11 +109,11 @@ def _write_shards(tmp_path, artifacts, count, *, drop=None, duplicate=None):
     package, compatibility = partition_test_files(tmp_path)
     artifacts.mkdir(exist_ok=True)
     for index in range(1, count + 1):
+        package_slice, compatibility_slice = shard_paths(
+            tmp_path, (package, compatibility), index, count, {})
         groups = {
-            "package": [p.relative_to(tmp_path).as_posix()
-                        for p in shard_paths(package, index, count)],
-            "compatibility": [p.relative_to(tmp_path).as_posix()
-                              for p in shard_paths(compatibility, index, count)],
+            "package": [p.relative_to(tmp_path).as_posix() for p in package_slice],
+            "compatibility": [p.relative_to(tmp_path).as_posix() for p in compatibility_slice],
         }
         for names in groups.values():
             if drop in names:
@@ -129,14 +130,39 @@ def _write_shards(tmp_path, artifacts, count, *, drop=None, duplicate=None):
         )
 
 
-def test_shards_split_each_group_into_disjoint_exhaustive_slices():
+@pytest.mark.parametrize("count", [4, 6])
+def test_shards_split_each_group_into_disjoint_exhaustive_slices(count):
     root = Path(__file__).resolve().parents[1]
     package, compatibility = partition_test_files(root)
-    for group in (package, compatibility):
-        slices = [set(shard_paths(group, index, 4)) for index in range(1, 5)]
-        assert set().union(*slices) == set(group)
-        assert sum(len(part) for part in slices) == len(group)
-        assert all(part for part in slices)
+    slices = [shard_paths(root, (package, compatibility), index, count)
+              for index in range(1, count + 1)]
+    for position, group in enumerate((package, compatibility)):
+        parts = [set(part[position]) for part in slices]
+        assert set().union(*parts) == set(group)
+        assert sum(len(part) for part in parts) == len(group)
+    assert all(part[0] or part[1] for part in slices)
+
+
+def test_shards_are_balanced_by_the_recorded_durations():
+    """Each of the six CI shards gets about a sixth of the recorded suite time, and a file with
+    no recorded time (a new test) still lands in exactly one shard."""
+    root = Path(__file__).resolve().parents[1]
+    durations = load_durations("python")
+    assert durations, "scripts/python_suite_durations.json has no python table"
+    package, compatibility = partition_test_files(root)
+    totals = []
+    for index in range(1, 7):
+        chosen = shard_paths(root, (package, compatibility), index, 6, durations)
+        totals.append(sum(durations.get(p.relative_to(root).as_posix(), 0.0)
+                          for group in chosen for p in group))
+    assert max(totals) - min(totals) <= max(durations.values()), totals
+    files = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_new.py"]
+    shards = balance(files, 2, {"tests/test_a.py": 10.0, "tests/test_b.py": 6.0,
+                                "tests/test_c.py": 5.0})
+    assert sorted(name for shard in shards for name in shard) == sorted(files)
+    # Longest first: a (10), the new file at the mean (7), b (6), c (5).
+    assert shards == [["tests/test_a.py", "tests/test_c.py"], ["tests/test_b.py", "tests/test_new.py"]]
+    assert balance(files, 2, {}) == balance(list(reversed(files)), 2, {})
 
 
 @pytest.mark.parametrize("value", ["0/4", "5/4", "1", "a/b", "2/0"])
