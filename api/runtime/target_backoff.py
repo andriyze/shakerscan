@@ -258,7 +258,7 @@ class ResponseReader:
 class _Origin:
     __slots__ = ("until", "reason", "throttles", "bans", "known_good", "locked",
                  "silent", "outages", "replays_refused", "ban_until", "probation", "probing",
-                 "probe_failures", "refusal_streak")
+                 "probe_failures", "probe_target", "refusal_streak")
 
     def __init__(self) -> None:
         self.until = 0.0
@@ -277,6 +277,9 @@ class _Origin:
         self.probation = False
         self.probing = False
         self.probe_failures = 0
+        # Last known anonymous GET target preserved across ban pruning so probation can still probe
+        # even when `/` itself was the request whose 403 replays proved the ban.
+        self.probe_target: str | None = None
         # 403s in a row, nothing else answered in between (RECENT_BAN_STREAK).
         self.refusal_streak = 0
 
@@ -416,6 +419,9 @@ class TargetBackoff:
         if state.bans and now - state.ban_until > BAN_DECAY_SECONDS:
             state.bans = 0  # a quiet period: the next ban starts from the base hold
         state.bans += 1
+        candidate = self._probe_target(state)
+        if candidate is not None:
+            state.probe_target = candidate
         state.known_good.difference_update(state.replays_refused)
         state.replays_refused = {}
         state.refusal_streak = 0
@@ -453,9 +459,9 @@ class TargetBackoff:
     def _probe_target(state: _Origin) -> str | None:
         """The request-target of the lightest anonymous GET the origin served, ``/`` first."""
         targets = [key[2] for key in state.known_good if not key[0] and key[1] == "GET" and not key[3]]
-        if not targets:
-            return None
-        return "/" if "/" in targets else min(targets, key=lambda item: (len(item), item))
+        if targets:
+            return "/" if "/" in targets else min(targets, key=lambda item: (len(item), item))
+        return state.probe_target
 
     def _prober(self, origin: str, state: _Origin) -> tuple[Any, Callable[[str], Any], str] | None:
         probers = self._probers.get(origin)
@@ -473,8 +479,14 @@ class TargetBackoff:
         if chosen is None:
             return False
         loop, prober, target = chosen
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        target_loop = loop or running
+        if target_loop is None or target_loop.is_closed():
+            return False
         state.probing = True
-        self.probes_sent += 1
 
         async def run() -> None:
             try:
@@ -484,17 +496,14 @@ class TargetBackoff:
             self._resolve_probe(origin, state, answer, {"method": "GET", "target": target})
 
         try:
-            running = asyncio.get_running_loop()
-        except RuntimeError:
-            running = None
-        try:
-            if loop is not None and loop is not running:
-                loop.call_soon_threadsafe(lambda: loop.create_task(run()))
+            if target_loop is not running:
+                target_loop.call_soon_threadsafe(lambda: target_loop.create_task(run()))
             else:
-                (running or loop).create_task(run())
+                target_loop.create_task(run())
         except Exception:  # noqa: BLE001 - no loop to probe on: the first answer decides
             state.probing = False
             return False
+        self.probes_sent += 1
         return True
 
     def _resolve_probe(self, origin: str, state: _Origin, answer: Any, request: dict) -> None:

@@ -336,5 +336,29 @@ def test_an_https_tunnel_registers_no_prober():
     assert asyncio.run(scenario()) is False
 
 
+def test_a_ban_proven_on_root_still_probes_root_on_probation():
+    """When `/` is the only anonymous GET served and its own 403 replays prove the ban,
+    pruning `replays_refused` from `known_good` must not disable probation probing."""
+    clock = _Clock()
+    backoff = TargetBackoff(clock)
+    prober = _Prober([403, 200])
+
+    async def scenario():
+        backoff.register_prober(ORIGIN, prober)
+        _get(backoff, 200, "/")
+        _get(backoff, 403, "/")
+        assert _get(backoff, 403, "/") == "banned"
+        clock.now += BAN_BASE_SECONDS
+        assert await _probe_round(backoff) == PROBE_WAIT_SECONDS
+        assert backoff.remaining(ORIGIN) == pytest.approx(60.0)
+        clock.now += 60.0
+        assert await _probe_round(backoff) == PROBE_WAIT_SECONDS
+        return backoff.remaining(ORIGIN)
+
+    assert asyncio.run(scenario()) == 0.0
+    assert prober.targets == ["/", "/"]
+    assert backoff.probes_sent == 2
+
+
 def test_the_shared_backoff_feeds_target_frictions_hold():
     assert target_backoff.BACKOFF.held_for_host in target_friction._hold_sources

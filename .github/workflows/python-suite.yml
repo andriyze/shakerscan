@@ -5,10 +5,11 @@ name: Python suite
 # no full-suite report for its exact SHA.
 #
 # The complete suite runs as six shards in parallel, each running its tests in two pytest-xdist
-# workers and each holding files of one import-layout group only, so it collects one group, so the required check takes a few minutes instead of the ~35 one serial runner
-# needs. Each shard runs a fixed, disjoint slice of both import-layout groups, balanced by the
-# committed per-file durations (scripts/python_suite_durations.py), each group still in its own
-# fresh interpreters, and records the exact files it ran. The
+# workers and holding files of one import-layout group only (so it collects one group), bringing
+# the required check down to a few minutes instead of the ~35 one serial runner needs. Each shard
+# runs a fixed, disjoint slice of its import-layout group, balanced by the committed per-file
+# durations (scripts/python_suite_durations.py) in fresh interpreters, and records the exact files
+# it ran. The
 # required `python-suite` job passes only when every shard and the static gates passed and the
 # shard manifests cover the whole partition exactly once
 # (scripts/run_complete_python_suite.py --merge-shards); it then publishes the same single

@@ -1,4 +1,3 @@
-import { abortable, Budget } from './budget.ts';
 import type { Observation } from './types.ts';
 export const CACHE_PREFIX = 'check:v1:posture-r4:';
 const IDS = ['dns.addresses', 'dns.nameservers', 'dns.dnssec', 'dns.caa', 'mail.mx', 'mail.spf', 'mail.dmarc', 'mail.dkim'];

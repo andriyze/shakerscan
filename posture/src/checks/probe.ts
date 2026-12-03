@@ -50,6 +50,8 @@ export const OFFERED_GROUPS = `*${HYBRID_GROUP}:*X25519:P-256:P-384:P-521`;
 export const isHybridGroup = (group: string | undefined): boolean => /MLKEM|KYBER/i.test(group ?? '');
 
 let cachedHybridGroups: string[] | undefined;
+let cachedOfferedGroups: string | null | undefined;
+let cachedHybridOnlyGroups: string | null | undefined;
 /** Hybrid post-quantum groups this runtime's OpenSSL supports (OpenSSL 3.5+). */
 export function supportedHybridGroups(): string[] {
   if (cachedHybridGroups === undefined) {
@@ -65,22 +67,32 @@ export function runtimeOffersHybrid(): boolean {
   return supportedHybridGroups().length > 0;
 }
 export function offeredGroupsList(): string | undefined {
-  const hybrids = supportedHybridGroups();
-  if (!hybrids.length) return undefined;
-  const [first, ...rest] = hybrids;
-  const list = `*${first}:*X25519:${[...rest, 'P-256', 'P-384', 'P-521'].join(':')}`;
-  try { createSecureContext({ ecdhCurve: list }); return list; }
-  catch {
-    try { createSecureContext({ ecdhCurve: OFFERED_GROUPS }); return OFFERED_GROUPS; }
-    catch { return undefined; }
+  if (cachedOfferedGroups === undefined) {
+    const hybrids = supportedHybridGroups();
+    if (!hybrids.length) cachedOfferedGroups = null;
+    else {
+      const [first, ...rest] = hybrids;
+      const list = `*${first}:*X25519:${[...rest, 'P-256', 'P-384', 'P-521'].join(':')}`;
+      try { createSecureContext({ ecdhCurve: list }); cachedOfferedGroups = list; }
+      catch {
+        try { createSecureContext({ ecdhCurve: OFFERED_GROUPS }); cachedOfferedGroups = OFFERED_GROUPS; }
+        catch { cachedOfferedGroups = null; }
+      }
+    }
   }
+  return cachedOfferedGroups ?? undefined;
 }
 export function hybridOnlyGroupsList(): string | undefined {
-  const hybrids = supportedHybridGroups();
-  if (!hybrids.length) return undefined;
-  const list = hybrids.join(':');
-  try { createSecureContext({ ecdhCurve: list }); return list; }
-  catch { return hybrids[0]; }
+  if (cachedHybridOnlyGroups === undefined) {
+    const hybrids = supportedHybridGroups();
+    if (!hybrids.length) cachedHybridOnlyGroups = null;
+    else {
+      const list = hybrids.join(':');
+      try { createSecureContext({ ecdhCurve: list }); cachedHybridOnlyGroups = list; }
+      catch { cachedHybridOnlyGroups = hybrids[0] ?? null; }
+    }
+  }
+  return cachedHybridOnlyGroups ?? undefined;
 }
 
 let legacyTlsSupported: boolean | undefined;
@@ -93,6 +105,18 @@ export function runtimeOffersLegacyTls(): boolean {
     } catch { legacyTlsSupported = false; }
   }
   return legacyTlsSupported;
+}
+
+let secLevel0Supported: boolean | undefined;
+/** Whether this runtime's OpenSSL allows SECLEVEL=0 for inspecting weak certificates (RSA-1024, SHA-1). */
+export function runtimeAllowsSecLevel0(): boolean {
+  if (secLevel0Supported === undefined) {
+    try {
+      createSecureContext({ ciphers: 'DEFAULT@SECLEVEL=0' });
+      secLevel0Supported = true;
+    } catch { secLevel0Supported = false; }
+  }
+  return secLevel0Supported;
 }
 
 /** A server that shares no group or protocol version answers with a fatal alert:
@@ -146,6 +170,10 @@ const printable = (value: unknown, max = 250): string | undefined =>
 
 const ALLOWED_PROTOCOLS = new Set(['TLSv1', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3']);
 
+export const MAX_CERT_DAYS = 36500;
+export const clampCertificateDays = (days: number): number =>
+  Math.max(-MAX_CERT_DAYS, Math.min(MAX_CERT_DAYS, days));
+
 function extractTlsInfo(socket: TLSSocket, identityMatched?: boolean): TLSInfo {
   const info: TLSInfo = { certificateVerified: socket.authorized };
   if (!socket.authorized && socket.authorizationError) {
@@ -164,7 +192,9 @@ function extractTlsInfo(socket: TLSSocket, identityMatched?: boolean): TLSInfo {
   const cert = socket.getPeerCertificate();
   if (cert && Object.keys(cert).length > 0) {
     const validTo = Date.parse(cert.valid_to ?? '');
-    if (Number.isFinite(validTo)) info.certificateDaysRemaining = Math.floor((validTo - Date.now()) / 86400000);
+    if (Number.isFinite(validTo)) {
+      info.certificateDaysRemaining = clampCertificateDays(Math.floor((validTo - Date.now()) / 86400000));
+    }
     const san = (cert.subjectaltname ?? '').split(', ').filter(value => value.startsWith('DNS:'))
       .map(value => value.slice(4)).filter(value => printable(value, 253)).slice(0, 12);
     let keyType: string | undefined, keyBits: number | undefined, keyCurve: string | undefined, signatureAlgorithm: string | undefined;
@@ -175,9 +205,6 @@ function extractTlsInfo(socket: TLSSocket, identityMatched?: boolean): TLSInfo {
       keyType = printable(key.asymmetricKeyType, 32);
       const details = key.asymmetricKeyDetails;
       if (details && 'modulusLength' in details && Number.isSafeInteger(details.modulusLength)) keyBits = details.modulusLength;
-      if (details && 'divisorLength' in details && keyType === 'dsa' && !keyBits && 'modulusLength' in details && Number.isSafeInteger(details.modulusLength)) {
-        keyBits = details.modulusLength;
-      }
       if (details && 'namedCurve' in details) keyCurve = printable(details.namedCurve, 64);
       if (keyType === 'ec' || keyCurve) keyBits = ecKeyBits(keyCurve, key) ?? keyBits;
       if (keyType === 'ed25519') keyBits = 256;
@@ -233,7 +260,7 @@ export async function pinnedTls(host: string, ip: string, budget: Budget, mode: 
     ...(mode === 'tls11' ? { maxVersion: 'TLSv1.1' as const } : {}),
     ...(mode === 'tls12' ? { maxVersion: 'TLSv1.2' as const } : {}),
     ...(mode === 'tls13' || mode === 'hybrid' ? { maxVersion: 'TLSv1.3' as const } : {}),
-    ...(legacy || (unverified && runtimeOffersLegacyTls()) ? { ciphers: 'DEFAULT@SECLEVEL=0' } : {}),
+    ...(legacy || (unverified && runtimeAllowsSecLevel0()) ? { ciphers: 'DEFAULT@SECLEVEL=0' } : {}),
     ...(!legacy && groups ? { ecdhCurve: groups } : {}),
     ...(verify && ipTarget ? { checkServerIdentity: (name: string, cert: tls.PeerCertificate) => { identityMatched = !checkServerIdentity(name, cert); return undefined; } } : {})
   };
@@ -259,6 +286,7 @@ export async function pinnedTls(host: string, ip: string, budget: Budget, mode: 
       } catch (error) { finish(error); }
     });
     socket.once('error', error => finish(error));
+    socket.once('close', () => finish(new Error('tls_closed')));
   });
 }
 
@@ -432,6 +460,12 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
     checks[3] = headerCheck(head);
   }
 
+  const legacySamples: Array<readonly [string, 'TLSv1' | 'TLSv1.1', PromiseSettledResult<TLSInfo | undefined>]> = legacyProbed
+    ? [[primary, 'TLSv1', tls10], [primary, 'TLSv1.1', tls11]] : [];
+  const legacyProtocols = legacySamples
+    .filter(([, version, result]) => result.status === 'fulfilled' && result.value?.protocol === version)
+    .map(([, version]) => version);
+
   if (firstTls || otherTls) {
     const primaryInfo = firstTls ?? otherTls!;
     const headAddress = firstTls ? primary : alternate!;
@@ -443,12 +477,6 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
       detail: `${isIP(host) ? ipMismatch ? 'Certificate chain trust and validity passed; the certificate does not list this IP address.' : 'Certificate trust, validity and IP address identity passed.' : 'Certificate trust, validity and hostname verification passed.'}${primaryInfo.certificateDaysRemaining !== undefined ? ` Certificate expires in ${primaryInfo.certificateDaysRemaining} days.` : ''}`,
       evidence: { ...(primaryInfo.certificateDaysRemaining === undefined ? {} : { certificate_days_remaining: primaryInfo.certificateDaysRemaining }),
         verified_addresses: verified, certificate_expiry_by_address: expiry } };
-
-    const legacySamples: Array<readonly [string, 'TLSv1' | 'TLSv1.1', PromiseSettledResult<TLSInfo | undefined>]> = legacyProbed
-      ? [[primary, 'TLSv1', tls10], [primary, 'TLSv1.1', tls11]] : [];
-    const legacyProtocols = legacySamples
-      .filter(([, version, result]) => result.status === 'fulfilled' && result.value?.protocol === version)
-      .map(([, version]) => version);
 
     const samples = [[primary, firstTls], [primary, tls12.status === 'fulfilled' ? tls12.value : undefined],
       [primary, tls13.status === 'fulfilled' ? tls13.value : undefined], [alternate, otherTls],
@@ -476,8 +504,9 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
       .map(([ip, sample]) => `${ip} ${sample.keyExchangeGroup}`);
     const groups = [...new Set(addressGroups.map(value => value.slice(value.indexOf(' ') + 1)))];
     const offered = runtimeOffersHybrid();
+    const headTls13 = firstTls ? tls13 : other13;
     const tls13Refused = !negotiatedProtocols.includes('TLSv1.3') &&
-      tls13.status === 'rejected' && refusedByAlert(tls13.reason);
+      headTls13.status === 'rejected' && refusedByAlert(headTls13.reason);
     let hybridOnly: string | undefined;
     if (offered && groups.length && !groups.some(isHybridGroup)) {
       if (tls13Refused) hybridOnly = 'refused';
@@ -512,11 +541,6 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
         certificate_expiry_by_address: unverifiedPrimary.certificateDaysRemaining !== undefined ? [`${primary} ${unverifiedPrimary.certificateDaysRemaining}`] : [],
         ...(errText ? { certificate_error: errText } : {})
       } };
-    const legacySamples: Array<readonly [string, 'TLSv1' | 'TLSv1.1', PromiseSettledResult<TLSInfo | undefined>]> = legacyProbed
-      ? [[primary, 'TLSv1', tls10], [primary, 'TLSv1.1', tls11]] : [];
-    const legacyProtocols = legacySamples
-      .filter(([, version, result]) => result.status === 'fulfilled' && result.value?.protocol === version)
-      .map(([, version]) => version);
     if (unverifiedPrimary.protocol && unverifiedPrimary.cipher) {
       const cipherEntry = `${unverifiedPrimary.protocol}/${unverifiedPrimary.cipher}`;
       const protocols = [...new Set([unverifiedPrimary.protocol, ...legacyProtocols])];
