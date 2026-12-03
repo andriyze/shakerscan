@@ -204,7 +204,7 @@ def test_a_queued_action_never_waits_past_the_scans_time_limit(clock):
         clock.now += seconds
 
     lanes = TargetLanes(
-        hold=target_friction.scan_hold([HOST]), sleep=fake_sleep, deadline=_Deadline(),
+        hold=target_friction.scan_hold([HOST]), sleep=fake_sleep, time_limit=_Deadline(),
     )
     waited = asyncio.run(lanes.wait_out_hold(action))
     assert waited == pytest.approx(30.0)

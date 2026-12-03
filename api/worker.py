@@ -11231,7 +11231,7 @@ async def _execute_reserved_deterministic_scan(
     target_hosts = target_friction.binding_hosts(execution.target_binding)
     target_lanes = TargetLanes(
         target_friction.scan_probe(target_hosts), hold=target_friction.scan_hold(target_hosts),
-        deadline=deadline,
+        time_limit=deadline,
     )
     orchestration = await ScanOrchestrator(
         backend=backend,

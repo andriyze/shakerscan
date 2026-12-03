@@ -213,7 +213,7 @@ class TargetLanes:
     (``hold``) -- no network action of that target starts: each waits, holding no lock beyond
     its tool lock, no worker slot and no lease, until the hold ends (``wait_out_hold``; at most
     ``MAX_HOLD_WAIT_SECONDS`` per action, never past a cancellation, and never past the Scan's
-    time limit, ``deadline``: the action then starts and is settled as cut off by it). The
+    time limit, ``time_limit``: the action then starts and is settled as cut off by it). The
     tools already running are paused by their worker (``target_backoff.ToolPause``).
 
     What reaches the probe over HTTPS: the external tools reach an HTTPS target through the
@@ -228,13 +228,13 @@ class TargetLanes:
     def __init__(
         self, probe: FrictionProbe | None = None, *, hold: HoldProbe | None = None,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
-        deadline: Any = None,
+        time_limit: Any = None,
     ) -> None:
         self._probe = probe
         self._hold = hold
         self._sleep = sleep
         # The Scan's ScanDeadline (``remaining_seconds``), or None without a time limit.
-        self._deadline = deadline
+        self._deadline = time_limit
         self.held_waits = 0
         self._serialized: dict[str, str] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -290,7 +290,7 @@ class TargetLanes:
     ) -> float:
         """Wait, before the action starts, while its target holds the Scan off; returns the
         seconds waited. Only network actions wait; ``stop`` (the Scan's cancellation) ends the
-        wait early, as does the Scan's time limit (``deadline``), and no action waits longer
+        wait early, as does the Scan's time limit (``time_limit``), and no action waits longer
         than ``MAX_HOLD_WAIT_SECONDS`` in all."""
         waited = 0.0
         while waited < MAX_HOLD_WAIT_SECONDS:
