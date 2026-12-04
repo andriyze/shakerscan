@@ -23,7 +23,6 @@
 /api/worker.py @andriyze
 /api/broker_worker.py @andriyze
 /api/parallel_scan.py @andriyze
-/scanner/scanner.py @andriyze
 /scanner/scanner_tools/request_meter.py @andriyze
 /scanner/scanner_tools/request_replay.py @andriyze
 /db/ @andriyze

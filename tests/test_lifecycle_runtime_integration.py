@@ -19,7 +19,7 @@ def _layout(root: Path, *, installed: bool) -> Path:
         (package / name).write_text("REVISION = 1\n", encoding="utf-8")
     if not installed:
         (root / "scanner").mkdir()
-        (root / "scanner/scanner.py").write_text("SCANNER = 1\n")
+        (root / "scanner/findings.py").write_text("FINDINGS = 1\n")
         (root / "api/worker.py").write_text("WORKER = 1\n")
     return package
 

@@ -194,11 +194,12 @@ def test_a_queue_failure_releases_the_apex():
 
 def test_the_worker_revalidates_a_queued_domain_and_spawns_nothing(monkeypatch):
     import worker
+    from scanner_tools import subdomain_discovery
 
     async def forbidden(*_args, **_kwargs):
-        raise AssertionError("no process may be spawned for an invalid queued domain")
+        raise AssertionError("discover_subdomains must not run for an invalid queued domain")
 
-    monkeypatch.setattr(worker.asyncio, "create_subprocess_exec", forbidden)
+    monkeypatch.setattr(subdomain_discovery, "discover_subdomains", forbidden)
     for queued in ("co.uk", "-oProxyCommand=x", "x.com; id", "https://x.com", None):
         outcome = asyncio.run(worker.run_discovery(queued))
         assert outcome["subdomains"] == [] and outcome["error"].startswith("Cannot discover subdomains")
@@ -206,20 +207,21 @@ def test_the_worker_revalidates_a_queued_domain_and_spawns_nothing(monkeypatch):
 
 def test_the_worker_runs_the_normalized_domain(monkeypatch):
     import worker
+    from scanner_tools import subdomain_discovery
 
-    seen: list[tuple] = []
+    seen: list[str] = []
 
-    class Proc:
-        async def communicate(self):
-            return b'{"subdomains": ["a.example.com"], "by_source": {"subfinder": 1}, "subdomain_count": 1}', b""
+    async def fake_discover(domain, **_kwargs):
+        seen.append(domain)
+        return {
+            "subdomains": ["a.example.com"],
+            "by_source": {"subfinder": 1},
+            "count": 1,
+        }
 
-    async def spawn(*argv, **_kwargs):
-        seen.append(argv)
-        return Proc()
-
-    monkeypatch.setattr(worker.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(subdomain_discovery, "discover_subdomains", fake_discover)
     outcome = asyncio.run(worker.run_discovery("Example.COM"))
-    assert seen == [("python3", worker.SCANNER_PATH, "example.com", "--subfinder", "--quick")]
+    assert seen == ["example.com"]
     assert outcome == {"subdomains": ["a.example.com"], "name_sources": {}, "by_source": {"subfinder": 1}, "total": 1,
                        "source_errors": {}, "sources_answered": None}
 

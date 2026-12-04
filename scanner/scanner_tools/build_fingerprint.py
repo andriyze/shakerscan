@@ -8,7 +8,6 @@ from pathlib import Path
 
 # logical name, source-checkout relative path, container-runtime relative path
 FINGERPRINT_SOURCE_FILES: tuple[tuple[str, str, str], ...] = (
-    ("scanner.py", "scanner/scanner.py", "scanner.py"),
     ("active_checks.py", "scanner/scanner_tools/active_checks.py", "scanner_tools/active_checks.py"),
     ("parallel_scan.py", "api/parallel_scan.py", "parallel_scan.py"),
     ("finding_validator.py", "scanner/scanner_tools/finding_validator.py", "scanner_tools/finding_validator.py"),
@@ -108,7 +107,7 @@ def source_file_map(workspace_root: str = "/workspace") -> dict[str, str]:
     # never match the worker image. Require both execution anchors before
     # enumerating a workspace; otherwise return the complete legacy manifest so
     # require_all=True fails and callers correctly fall back to /app.
-    if not _is_file(scanner_root / "scanner.py") or not _is_file(api_root / "worker.py"):
+    if not _is_file(scanner_root / "findings.py") or not _is_file(api_root / "worker.py"):
         return {
             name: os.path.join(workspace_root, source_relative)
             for name, source_relative, _ in FINGERPRINT_SOURCE_FILES

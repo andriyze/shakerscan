@@ -119,10 +119,8 @@ def test_production_sources_do_not_transport_placement_bodies_in_environment():
     transport_source = (ROOT / "api" / "scan" / "placement_transport.py").read_text(
         encoding="utf-8",
     )
-    scanner_source = (ROOT / "scanner" / "scanner.py").read_text(encoding="utf-8")
     obsolete_name = "SHAKERSCAN_CANONICAL_SCAN_" + "PLACEMENTS"
     assert obsolete_name not in worker_source
-    assert obsolete_name not in scanner_source
     assert PLACEMENT_FILE_ENV in transport_source
     assert PLACEMENT_DIGEST_ENV in transport_source
     assert PLACEMENT_FILE_ENV not in worker_source

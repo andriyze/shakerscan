@@ -336,8 +336,7 @@ RUN chmod -R 755 /app/scanner_tools /app/wordlists /app/payloads /app/skills/web
 RUN useradd --uid 10001 --user-group --create-home scanner
 
 # Fail image builds where the scanner/import graph is inconsistent.
-RUN python3 /app/scanner.py --help >/dev/null && \
-    python3 -c "from findings import apply_dast_precision_policy; from constants import resolve_scan_budget"
+RUN python3 -c "from findings import apply_dast_precision_policy; from constants import resolve_scan_budget"
 
 # Add tools to PATH
 ENV PATH="/opt/tools:/usr/local/bin:${PATH}"

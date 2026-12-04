@@ -119,9 +119,11 @@ def test_worker_preflight_warms_the_nuclei_index_before_taking_jobs(monkeypatch,
     monkeypatch.setattr(
         worker.worker_queue_policy_module, "refresh_model_intake_scanner_data", lambda *_a: None,
     )
-    # Stop right after the warm-up: a missing, optional scanner entrypoint ends preflight.
-    monkeypatch.setattr(worker, "SCANNER_PATH", str(tmp_path / "missing-scanner.py"))
-    monkeypatch.setenv("WORKER_PREFLIGHT_REQUIRE_SCANNER", "false")
+    monkeypatch.setattr(
+        worker.subprocess,
+        "run",
+        lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": "{}", "stderr": ""})(),
+    )
 
     worker.run_worker_preflight()
 

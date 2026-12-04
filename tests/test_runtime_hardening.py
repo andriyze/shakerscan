@@ -435,7 +435,7 @@ def test_dockerfile_copies_all_scanner_modules_without_drift():
     if not glob_copy:
         # Fallback: if listed individually, every runtime-imported top-level
         # module must appear. target_context is the one that bit us.
-        for module in ("scanner.py", "constants.py", "grading.py", "findings.py",
+        for module in ("constants.py", "grading.py", "findings.py",
                        "reporting.py", "signals.py", "target_context.py"):
             assert f"COPY scanner/{module} /app/{module}" in dockerfile, (
                 f"Dockerfile must COPY scanner/{module} (or use the glob)"
@@ -490,9 +490,7 @@ def test_worker_preflight_checks_scanner_subprocess_modules_and_symbols():
 
     assert "scanner module symbol check" in worker
     assert "apply_dast_precision_policy" in worker
-    # Preflight pins the interpreter to sys.executable so a missing/shadowed
-    # python3 on PATH cannot quietly run the CLI check against the wrong runtime.
-    assert "sys.executable, SCANNER_PATH, \"--help\"" in worker
+    assert "[sys.executable, \"-c\", import_check]" in worker
     assert "sha256_16" in worker
 
 

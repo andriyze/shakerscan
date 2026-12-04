@@ -325,17 +325,6 @@ def test_unauthenticated_httpx_probes_keep_the_clients_redirects(mock_httpx):
     assert any("collector.attacker.example" in url for _method, url, _key in mock_httpx)
 
 
-def test_race_condition_burst_with_session_headers_stops_at_cross_origin_redirect():
-    pytest.importorskip("aiohttp")
-    from scanner_tools import race_condition_tests
-
-    with _servers() as (target, _target_hits, collector_hits):
-        asyncio.run(race_condition_tests.send_concurrent_requests(
-            f"{target}/cross", "GET", {"X-API-Key": SECRET}, None, 2, 5,
-        ))
-    assert _leaked(collector_hits) == []
-
-
 def test_dalfox_with_session_headers_never_runs_its_unproxied_headless_browser(monkeypatch):
     commands: list[list[str]] = []
 

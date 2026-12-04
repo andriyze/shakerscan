@@ -271,29 +271,6 @@ def test_scan_coverage_lists_the_reasons_without_changing_its_status():
         assert reason in _REASON_LABELS
 
 
-def test_scanner_report_coverage_carries_the_browser_session_reasons():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(
-        "shaker_scanner_main_session_headers", str(ROOT / "scanner" / "scanner.py"))
-    scanner_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(scanner_mod)
-    report = {"http": {"browser_session_headers": {"reasons": [REFUSED], "counts": {REFUSED: 1}}}}
-    coverage = {"status": "complete", "grade_reliable": True, "issues": [], "reasons": ["existing"]}
-    scanner_mod.apply_browser_session_header_coverage(report, coverage)
-    assert coverage["reasons"] == ["existing", REFUSED]
-    assert coverage["status"] == "complete" and coverage["grade_reliable"] is True
-    assert coverage["browser_session_headers"] == {REFUSED: 1}
-    # A dalfox run that withheld the session from its headless browser is listed the same way.
-    report["session_header_coverage"] = {"reasons": ["session_header_withheld_from_headless"],
-                                         "counts": {"session_header_withheld_from_headless": 2}}
-    scanner_mod.apply_browser_session_header_coverage(report, coverage)
-    assert "session_header_withheld_from_headless" in coverage["reasons"]
-    # The http block records what the browser fetch reported.
-    source = (ROOT / "scanner" / "scanner.py").read_text()
-    assert '"browser_session_headers": (' in source
-
-
 def test_ai_widget_basic_auth_answers_only_the_endpoint_origin():
     import base64
     from ai_gate.targets.widget_playwright import WidgetPlaywrightConversationTarget

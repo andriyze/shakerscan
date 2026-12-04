@@ -2804,7 +2804,7 @@ reload_services() {
     worker=$(running_scan_worker_containers | head -n1)
     if [ -n "$worker" ]; then
         sleep 4
-        for f in scanner.py constants.py grading.py findings.py reporting.py signals.py target_context.py; do
+        for f in constants.py grading.py findings.py reporting.py signals.py target_context.py; do
             host_sha=$(shasum -a 256 "$SCRIPT_DIR/scanner/$f" 2>/dev/null | awk '{print $1}')
             cont_sha=$(docker exec "$worker" sha256sum "/app/$f" 2>/dev/null | awk '{print $1}')
             if [ -n "$host_sha" ] && [ "$host_sha" != "$cont_sha" ]; then

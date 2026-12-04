@@ -9,7 +9,6 @@ from api.capabilities import tls as tls_capability
 from api.capabilities.tls import inspect_tls_binding, inspect_tls_origin
 from api.capabilities.tls_legacy_probe import PROBE_COUNT as LEGACY_PROBES
 from api.runtime.models import TargetBinding
-from scanner import scanner as scanner_main
 
 
 def _target(*, origin: str = "https://app.example.test") -> TargetBinding:
@@ -218,63 +217,6 @@ def test_shared_tls_capability_blocks_origin_outside_binding(monkeypatch):
     }
 
 
-def test_scanner_adapts_placed_tls_without_network_execution(monkeypatch):
-    async def unexpected_connection(**_kwargs):
-        raise AssertionError("report assembly repeated TLS traffic")
-
-    monkeypatch.setattr(asyncio, "open_connection", unexpected_connection)
-    summary = {
-        "status": "success",
-        "observations": [{
-            "kind": "tls_protocol",
-            "origin": "https://app.example.test",
-            "server_hostname": "app.example.test",
-            "pinned_address": "192.0.2.10",
-            "port": 443,
-            "protocol": "TLSv1.3",
-            "cipher": "TLS_AES_256_GCM_SHA384",
-            "alpn_protocol": "h2",
-            "certificate_sha256": "a" * 64,
-            "certificate_bytes": 11,
-            "certificate_trust": "not_evaluated",
-        }],
-        "budget_consumed": {
-            "tcp_ports_attempted": 1,
-            "tool_wall_seconds": 1,
-        },
-        "receipt": {"receipt_hash": "b" * 64},
-    }
-    result = scanner_main._canonical_tls_placement_result(
-        summary,
-        {"target_binding_digest": "c" * 64},
-        host="app.example.test",
-        port=443,
-        scheme="https",
-    )
-
-    assert result["runtime"]["canonical_capability"] == "tls.inspect"
-    assert result["runtime"]["tcp_ports_attempted"] == 1
-    assert result["tlsx"]["endpoints"][0]["tlsversion"] == "TLSv1.3"
-    assert result["nmap"]["skipped"] is True
-    assert result["testssl"]["skipped"] is True
-    assert result["sslyze"]["skipped"] is True
-
-
-def test_scanner_never_falls_back_to_in_process_tls():
-    result = scanner_main._canonical_tls_placement_result(
-        None,
-        {"target_binding_digest": "d" * 64},
-        host="app.example.test",
-        port=443,
-        scheme="https",
-    )
-
-    assert result["runtime"]["status"] == "blocked"
-    assert result["runtime"]["reason"] == "tls_capability_placement_missing"
-    assert result["runtime"]["tcp_ports_attempted"] == 0
-    assert result["tlsx"] == {"endpoints": [], "certificate": {}}
-
-
 def _cdn_target() -> TargetBinding:
     # A CDN name: several A records plus AAAA records, all frozen at submission.
     return TargetBinding(
@@ -471,46 +413,3 @@ def test_worker_route_gap_reads_the_kernel_tables_without_opening_a_socket(monke
         "address_family": "ipv6",
         "errno": "EAFNOSUPPORT",
     }
-
-
-def test_scanner_tls_projection_ignores_addresses_that_were_never_contacted():
-    unexamined = {
-        "kind": "tls_protocol",
-        "origin": "https://app.example.test",
-        "server_hostname": "app.example.test",
-        "pinned_address": "2001:db8::10",
-        "port": 443,
-        "status": "not_examined",
-        "examination_gap": {"reason": "worker_route_unavailable"},
-    }
-    examined = {
-        "kind": "tls_protocol",
-        "origin": "https://app.example.test",
-        "server_hostname": "app.example.test",
-        "pinned_address": "192.0.2.10",
-        "port": 443,
-        "status": "success",
-        "protocol": "TLSv1.3",
-        "certificate_sha256": "a" * 64,
-    }
-    result = scanner_main._canonical_tls_placement_result(
-        {
-            "status": "success",
-            "observations": [unexamined, examined],
-            "budget_consumed": {"tcp_ports_attempted": 4, "tool_wall_seconds": 2},
-            "receipt": {"receipt_hash": "b" * 64},
-        },
-        {"target_binding_digest": "c" * 64},
-        host="app.example.test",
-        port=443,
-        scheme="https",
-    )
-    assert [item["ip"] for item in result["tlsx"]["endpoints"]] == ["192.0.2.10"]
-    assert result["tlsx"]["certificate"]["fingerprints"] == {"sha256": "a" * 64}
-
-    validation = scanner_main._canonical_pre_scan_validation(
-        "https://app.example.test",
-        {"target_binding": {"allowed_addresses": ["2001:db8::10"]}},
-        {"tls.inspect": {"observations": [unexamined]}},
-    )
-    assert validation["connectivity"]["reachable"] is False
