@@ -113,6 +113,11 @@ except ModuleNotFoundError:
     from api.runtime.ttl_memo import TtlMemo
 
 try:
+    from runtime.redis_pool import get_pooled_redis
+except ModuleNotFoundError:
+    from api.runtime.redis_pool import get_pooled_redis
+
+try:
     from scanner_tools.device_posture import DEVICE_PROFILES, normalize_device_locator
 except ModuleNotFoundError:
     from scanner.scanner_tools.device_posture import DEVICE_PROFILES, normalize_device_locator
@@ -1496,9 +1501,15 @@ def _attach_parallel_shard_rollup(result: dict[str, Any], shards: list[dict[str,
 
 
 def get_redis():
-    """Get Redis connection. Like the worker's client it carries connect and socket timeouts, so
-    an unreachable Redis fails a call instead of hanging it (e.g. startup cancel signals)."""
-    return redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=10, socket_timeout=35)
+    """Get pooled Redis connection. Like the worker's client it carries connect and socket timeouts,
+    so an unreachable Redis fails a call instead of hanging it (e.g. startup cancel signals)."""
+    return get_pooled_redis(
+        REDIS_URL,
+        decode_responses=True,
+        socket_connect_timeout=10,
+        socket_timeout=35,
+        redis_module=redis,
+    )
 
 
 def _redis_text(value: Any) -> str:
@@ -11566,7 +11577,7 @@ async def get_scan(
         )
 
         canonical_stage_checkpoint = None
-        if scan.get("job_id"):
+        if scan.get("job_id") and not action_rows:
             try:
                 canonical_stage_checkpoint = await (
                     PostgresScanStageCheckpointStore().load_prefix(
@@ -18642,32 +18653,34 @@ def docker_socket_request(method: str, path: str, body: dict = None) -> tuple[in
 
     docker_socket = "/var/run/docker.sock"
     s = sock_module.socket(sock_module.AF_UNIX, sock_module.SOCK_STREAM)
-    s.settimeout(30)
-    s.connect(docker_socket)
+    try:
+        s.settimeout(30)
+        s.connect(docker_socket)
 
-    if body:
-        body_str = json_module.dumps(body)
-        request = (
-            f"{method} {path} HTTP/1.1\r\n"
-            f"Host: localhost\r\n"
-            f"Content-Type: application/json\r\n"
-            f"Content-Length: {len(body_str)}\r\n"
-            f"Connection: close\r\n"
-            f"\r\n{body_str}"
-        )
-    else:
-        request = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        if body:
+            body_str = json_module.dumps(body)
+            request = (
+                f"{method} {path} HTTP/1.1\r\n"
+                f"Host: localhost\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: {len(body_str)}\r\n"
+                f"Connection: close\r\n"
+                f"\r\n{body_str}"
+            )
+        else:
+            request = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
 
-    s.sendall(request.encode())
+        s.sendall(request.encode())
 
-    # Read response
-    response = b""
-    while True:
-        chunk = s.recv(4096)
-        if not chunk:
-            break
-        response += chunk
-    s.close()
+        # Read response
+        response = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            response += chunk
+    finally:
+        s.close()
 
     # Parse HTTP response (bytes-safe for chunked payloads).
     status_code = 0

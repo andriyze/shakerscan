@@ -21,7 +21,9 @@ from typing import Any, Awaitable, Callable
 #: Scanner tools whose processes are CPU-heavy (template engines loading thousands of templates).
 HEAVY_SCANNER_TOOLS = frozenset({"nuclei"})
 SLOTS_ENV = "SHAKERSCAN_HEAVY_SCANNER_SLOTS"
+HOST_ID_ENV = "SHAKERSCAN_HOST_ID"
 SLOT_KEY = "heavy_scanner_slot:{index}"
+HOST_SLOT_KEY = "heavy_scanner_slot:{host}:{index}"
 WAIT_POLL_SECONDS = 2.0
 HEARTBEAT_SECONDS = 15.0
 #: How long a scanner process may queue for a slot. The wait is not tool time and must not be
@@ -57,9 +59,22 @@ def host_slots(environ: dict[str, str] | None = None, cpu_count: int | None = No
 class HeavyScannerSlot:
     """One heavy process's hold on a host slot (a no-op for other tools or without Redis)."""
 
-    def __init__(self, redis_client: Any | None, tool: str, *, slots: int | None = None) -> None:
+    def __init__(
+        self,
+        redis_client: Any | None,
+        tool: str,
+        *,
+        slots: int | None = None,
+        host_id: str | None = None,
+    ) -> None:
         self._redis = redis_client if str(tool or "").lower() in HEAVY_SCANNER_TOOLS else None
         self._slots = slots or host_slots()
+        resolved_host = (
+            str(host_id).strip()
+            if host_id is not None
+            else str(os.environ.get(HOST_ID_ENV) or "").strip()
+        )
+        self._host_id = resolved_host or None
         self._token = secrets.token_hex(16)
         self._key: str | None = None
 
@@ -67,9 +82,14 @@ class HeavyScannerSlot:
     def held(self) -> bool:
         return self._key is not None
 
+    def _slot_key(self, index: int) -> str:
+        if self._host_id:
+            return HOST_SLOT_KEY.format(host=self._host_id, index=index)
+        return SLOT_KEY.format(index=index)
+
     def _try_take(self, ttl_seconds: int) -> bool:
         for index in range(self._slots):
-            key = SLOT_KEY.format(index=index)
+            key = self._slot_key(index)
             if self._redis.set(key, self._token, nx=True, ex=ttl_seconds):
                 self._key = key
                 return True

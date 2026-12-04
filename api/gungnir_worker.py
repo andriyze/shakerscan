@@ -144,7 +144,17 @@ class ApexDailyCap:
 
 
 def get_redis():
-    return redis.from_url(REDIS_URL, decode_responses=True)
+    try:
+        from runtime.redis_pool import get_pooled_redis
+    except ModuleNotFoundError:
+        from api.runtime.redis_pool import get_pooled_redis
+    return get_pooled_redis(
+        REDIS_URL,
+        decode_responses=True,
+        socket_connect_timeout=10,
+        socket_timeout=35,
+        redis_module=redis,
+    )
 
 
 async def init_db():
