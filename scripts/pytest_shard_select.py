@@ -15,6 +15,31 @@ from pathlib import Path
 
 SELECT_ENV = "SHAKERSCAN_PYTEST_SHARD_FILES"
 
+_PRELOAD_INSTALLED = (
+    "fastapi",
+    "fastapi.responses",
+    "fastapi.middleware.cors",
+    "fastapi.testclient",
+    "pydantic",
+    "httpx",
+    "redis",
+    "asyncpg",
+)
+
+
+def pytest_configure(config):
+    """Preload real installed runtime libraries before test collection.
+
+    Several legacy unit tests install partial stubs via ``if 'fastapi' not in sys.modules:``.
+    In a direct-collected subset (``--direct``), one of those files may be collected first and
+    shadow the real installed package for later tests in the same worker.
+    """
+    for module_name in _PRELOAD_INSTALLED:
+        try:
+            __import__(module_name)
+        except Exception:  # noqa: BLE001 - optional in minimal local envs
+            pass
+
 
 def pytest_collection_modifyitems(config, items):
     selection = os.environ.get(SELECT_ENV)

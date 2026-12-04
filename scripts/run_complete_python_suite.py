@@ -351,6 +351,10 @@ def _run_group(
             raise CompleteSuiteError("a shard selection needs a selection file")
         select_file.write_text(json.dumps(_relative(repo_root, select)), encoding="utf-8")
         pytest_args.extend(["-p", "scripts.pytest_shard_select"])
+    elif select is not None and direct:
+        # Direct subsets still load the plugin so pytest_configure preloads real installed
+        # packages before legacy sys.modules stubs can shadow them.
+        pytest_args.extend(["-p", "scripts.pytest_shard_select"])
     if workers:
         # pytest-xdist: every worker collects the same whole group (so module-level import side
         # effects still match the complete run) and steals queued tests from the others.
