@@ -7,7 +7,8 @@ use `../release-process.md` plus `RELEASES.md` at the repository root.
 
 ## 2.16 line
 
-- [`2.16.0.md`](2.16.0.md) — integration candidate on `release/2.16.0`; follows 2.15.1.
+- [`2.16.1.md`](2.16.1.md) — integration candidate on `release/2.16.1`; follows 2.16.0 (pre-release) and 2.15.1.
+- [`2.16.0.md`](2.16.0.md) — published 2026-12-02 as pre-release; not promoted to the stable channel (superseded by 2.16.1).
 
 ## 2.15 line
 
