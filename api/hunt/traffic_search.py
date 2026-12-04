@@ -13,6 +13,9 @@ that Hunt wrote. Nothing here grants authority or is proof.
 """
 from __future__ import annotations
 
+import base64
+from datetime import datetime
+import json
 import uuid
 from typing import Any, Mapping
 
@@ -33,6 +36,24 @@ class TrafficQueryError(ValueError):
     """A filter this search does not take, or a value outside its bounds."""
 
 
+def _encode_traffic_cursor(at: datetime, tx_id: uuid.UUID) -> str:
+    raw = json.dumps({"at": at.isoformat(), "id": str(tx_id)}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_traffic_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+    if not isinstance(cursor, str) or not cursor.strip() or len(cursor) > 512:
+        raise TrafficQueryError("invalid traffic cursor")
+    padded = cursor.strip() + "=" * (-len(cursor.strip()) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        at = datetime.fromisoformat(str(payload["at"]))
+        tx_id = uuid.UUID(str(payload["id"]))
+    except Exception as exc:
+        raise TrafficQueryError("invalid traffic cursor") from exc
+    return at, tx_id
+
+
 def _text(filters: Mapping[str, Any], key: str, maximum: int = 200) -> str | None:
     value = filters.get(key)
     if value is None:
@@ -42,8 +63,15 @@ def _text(filters: Mapping[str, Any], key: str, maximum: int = 200) -> str | Non
     return value.strip()
 
 
-async def target_traffic(conn: Any, target_id: Any, *, filters: Mapping[str, Any] | None = None,
-                         limit: int = 100, current_hunt_id: Any = None) -> dict[str, Any]:
+async def target_traffic(
+    conn: Any,
+    target_id: Any,
+    *,
+    filters: Mapping[str, Any] | None = None,
+    limit: int = 100,
+    cursor: str | None = None,
+    current_hunt_id: Any = None,
+) -> dict[str, Any]:
     """Archived calls to this target's asset, newest first, as one bounded page."""
     supplied = dict(filters or {})
     unknown = set(supplied) - set(FILTERS)
@@ -95,6 +123,11 @@ async def target_traffic(conn: Any, target_id: Any, *, filters: Mapping[str, Any
         mine = bind(uuid.UUID(str(current_hunt_id)))
         where.append(f"t.hunt_run_id = {mine}" if by == "this_hunt"
                      else f"t.hunt_run_id IS DISTINCT FROM {mine}")
+    if cursor is not None:
+        cursor_at, cursor_id = _decode_traffic_cursor(cursor)
+        at_ref = bind(cursor_at)
+        id_ref = bind(cursor_id)
+        where.append(f"(COALESCE(t.started_at, t.created_at), t.id) < ({at_ref}, {id_ref})")
     bound = max(1, min(int(limit), MAX_ROWS))
     rows = await conn.fetch(
         f"""SELECT t.id, t.plane, t.scan_id, t.hunt_run_id, t.hunt_action_id, t.capability_name,
@@ -106,6 +139,8 @@ async def target_traffic(conn: Any, target_id: Any, *, filters: Mapping[str, Any
             ORDER BY COALESCE(t.started_at, t.created_at) DESC, t.id DESC
             LIMIT {bound + 1}""", *params)
     mine_id = str(current_hunt_id) if current_hunt_id is not None else None
+    has_more = len(rows) > bound
+    visible_rows = rows[:bound]
     page = [{
         "transaction_id": str(row["id"]), "plane": row["plane"],
         "scan_id": str(row["scan_id"]) if row["scan_id"] else None,
@@ -117,11 +152,14 @@ async def target_traffic(conn: Any, target_id: Any, *, filters: Mapping[str, Any
         "response_body_bytes": row["response_body_bytes"], "elapsed_ms": row["elapsed_ms"],
         "errored": row["errored"], "truncated": row["truncated"],
         "at": row["at"].isoformat() if row["at"] else None,
-    } for row in rows[:bound]]
+    } for row in visible_rows]
+    next_cursor = None
+    if has_more and visible_rows and visible_rows[-1].get("at") is not None:
+        next_cursor = _encode_traffic_cursor(visible_rows[-1]["at"], uuid.UUID(str(visible_rows[-1]["id"])))
     return {"kind": "traffic", "supported": True, "rows": page, "count": len(page),
-            "has_more": len(rows) > bound, "next_cursor": None, "is_proof": False,
-            "note": ("Call metadata only: the URL is the masked origin and path. A run's own archive "
-                     "export holds the redacted exchange; narrow the filters to see older calls.")}
+            "has_more": has_more, "next_cursor": next_cursor, "is_proof": False,
+            "note": ("Call metadata only: the URL is the masked origin and path. Follow next_cursor "
+                     "with the same filters to page older calls; use kind=traffic_body for redacted bodies.")}
 
 
 MAX_TRAFFIC_BODY_EXCERPT_CHARS = 8_192
@@ -188,7 +226,7 @@ async def target_traffic_body(
     never shown as empty.
     """
     supplied = dict(filters or {})
-    unknown = set(supplied) - {"transaction_id"}
+    unknown = set(supplied) - {"transaction_id", "offset", "limit_chars"}
     if unknown:
         raise TrafficQueryError("Unsupported traffic_body filters: " + ", ".join(sorted(unknown)))
     raw_tx = supplied.get("transaction_id")
@@ -198,6 +236,18 @@ async def target_traffic_body(
         tx_uuid = uuid.UUID(raw_tx.strip())
     except ValueError as exc:
         raise TrafficQueryError("transaction_id must be a UUID") from exc
+    raw_offset = supplied.get("offset", 0)
+    if isinstance(raw_offset, bool) or not isinstance(raw_offset, int) or raw_offset < 0:
+        raise TrafficQueryError("offset must be a non-negative integer")
+    raw_limit = supplied.get("limit_chars", MAX_TRAFFIC_BODY_EXCERPT_CHARS)
+    if (
+        isinstance(raw_limit, bool)
+        or not isinstance(raw_limit, int)
+        or not 1 <= raw_limit <= MAX_TRAFFIC_BODY_EXCERPT_CHARS
+    ):
+        raise TrafficQueryError(
+            f"limit_chars must be an integer between 1 and {MAX_TRAFFIC_BODY_EXCERPT_CHARS}"
+        )
     if current_hunt_id is None:
         raise TrafficQueryError("traffic_body reads a call of the asking Hunt only")
     hunt = uuid.UUID(str(current_hunt_id))
@@ -209,6 +259,14 @@ async def target_traffic_body(
         f"""SELECT t.id, t.plane, t.hunt_run_id, t.capability_name, t.method, t.search_url,
                    t.status_code, t.metadata_json,
                    t.response_body_sha256, t.response_body_bytes, t.truncated,
+                   rqh.content AS request_headers,
+                   rqh.storage_uri AS request_headers_storage_uri,
+                   rqh.content_sha256 AS request_headers_content_sha256,
+                   rqh.size_bytes AS request_headers_size_bytes,
+                   rqb.content AS request_body,
+                   rqb.storage_uri AS request_body_storage_uri,
+                   rqb.content_sha256 AS request_body_content_sha256,
+                   rqb.size_bytes AS request_body_size_bytes,
                    sh.content AS response_headers,
                    sh.storage_uri AS response_headers_storage_uri,
                    sh.content_sha256 AS response_headers_content_sha256,
@@ -218,6 +276,8 @@ async def target_traffic_body(
                    sb.content_sha256 AS response_body_content_sha256,
                    sb.size_bytes AS response_body_size_bytes
             FROM http_transactions t
+            LEFT JOIN evidence_objects rqh ON rqh.id = t.request_headers_object_id
+            LEFT JOIN evidence_objects rqb ON rqb.id = t.request_body_object_id
             LEFT JOIN evidence_objects sh ON sh.id = t.response_headers_object_id
             LEFT JOIN evidence_objects sb ON sb.id = t.response_body_object_id
             WHERE t.id = $1
@@ -234,7 +294,17 @@ async def target_traffic_body(
         raise TrafficQueryError("archived transaction not found among this Hunt's calls")
 
     record = dict(row)
-    fields = ("response_headers", "response_body")
+    has_request_columns = (
+        "request_headers" in record
+        or "request_body" in record
+        or "request_headers_storage_uri" in record
+        or "request_body_storage_uri" in record
+    )
+    fields = (
+        ("request_headers", "request_body", "response_headers", "response_body")
+        if has_request_columns
+        else ("response_headers", "response_body")
+    )
     import os
     from pathlib import Path
     # A browse page's read budget: an externally stored payload is read within it, and one past
@@ -259,6 +329,8 @@ async def target_traffic_body(
         if reason is not None:
             headers, reasons["response_headers"] = {}, reason
     excerpt, excerpt_truncated = "", False
+    total_chars = 0
+    next_offset: int | None = None
     if not bodies["response_body"]:
         reasons["response_body"] = PRIVATE_WORKFLOW
     elif "response_body" not in unavailable and "response_body" not in reasons and body_raw is not None:
@@ -269,8 +341,11 @@ async def target_traffic_body(
         if reason is not None:
             reasons["response_body"] = reason
         elif text is not None:
-            excerpt_truncated = len(text) > MAX_TRAFFIC_BODY_EXCERPT_CHARS
-            excerpt = text[:MAX_TRAFFIC_BODY_EXCERPT_CHARS]
+            total_chars = len(text)
+            excerpt = text[raw_offset : raw_offset + raw_limit]
+            end_pos = raw_offset + len(excerpt)
+            excerpt_truncated = end_pos < total_chars
+            next_offset = end_pos if excerpt_truncated else None
     result = {
         "transaction_id": str(item["id"]),
         "plane": item.get("plane"),
@@ -279,6 +354,9 @@ async def target_traffic_body(
         "status_code": item.get("status_code"),
         "response_headers": headers or {},
         "response_body_excerpt": excerpt,
+        "response_body_offset": raw_offset,
+        "response_body_total_chars": total_chars,
+        "next_offset": next_offset,
         "response_body_bytes": item.get("response_body_bytes"),
         "truncated": bool(item.get("truncated") or excerpt_truncated),
         "redacted": True,
@@ -288,9 +366,32 @@ async def target_traffic_body(
         "payload_omitted": sorted(reasons),
         "payload_omitted_reasons": dict(sorted(reasons.items())),
     }
+    if has_request_columns:
+        req_headers_raw = record.get("request_headers")
+        req_body_raw = record.get("request_body")
+        req_headers: Any = {}
+        if "request_headers" not in unavailable and "request_headers" not in reasons:
+            req_headers, _rsize, rreason = redaction.encode_payload("headers", req_headers_raw, True, private)
+            if rreason is not None:
+                req_headers, reasons["request_headers"] = {}, rreason
+        req_excerpt = ""
+        if not bodies.get("request_body", True):
+            reasons["request_body"] = PRIVATE_WORKFLOW
+        elif "request_body" not in unavailable and "request_body" not in reasons and req_body_raw is not None:
+            try:
+                rtext, rreason = redaction.masked_body_text(req_body_raw)
+            except Exception:
+                rtext, rreason = None, redaction.MASKING_FAILED
+            if rreason is not None:
+                reasons["request_body"] = rreason
+            elif rtext is not None:
+                req_excerpt = rtext[:raw_limit]
+        result["request_headers"] = req_headers or {}
+        result["request_body_excerpt"] = req_excerpt
+        result["payload_omitted"] = sorted(reasons)
+        result["payload_omitted_reasons"] = dict(sorted(reasons.items()))
     # The Hunt's own known secrets (saved logins, credential profiles) echoed anywhere, as the
     # masked export withholds them over its whole document.
-    import json
     secrets = [*await redaction.hunt_saved_login_secrets(conn, hunt),
                *await redaction.hunt_credential_secrets(conn, hunt)]
     if secrets:

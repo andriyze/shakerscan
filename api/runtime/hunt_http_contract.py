@@ -65,7 +65,10 @@ def validate_http_request_input(values: Mapping[str, Any]) -> None:
             raise ValueError(f"raw_body exceeds {MAX_RAW_BODY_BYTES} bytes")
     elif bodies:
         body = values[bodies[0]]
-        if not isinstance(body, dict):
+        if bodies[0] == "json_body":
+            if not isinstance(body, (dict, list)):
+                raise ValueError("json_body must be a JSON object or array")
+        elif not isinstance(body, dict):
             raise ValueError(f"{bodies[0]} must be an object")
         if method not in WRITE_METHODS:
             raise ValueError("request bodies require an explicitly authorized write method")

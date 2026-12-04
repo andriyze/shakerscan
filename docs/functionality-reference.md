@@ -2089,7 +2089,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 22 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 430 | Python sources + Compose manifests |
+| Runtime environment keys | 432 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 125 | `scanner/scanner_tools/` |
 | UI pages | 39 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -2971,6 +2971,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `PLAYWRIGHT_BROWSERS_PATH` | `api/ai_gate/targets/widget_playwright.py`, `scanner/scanner_tools/form_login.py`, `scanner/scanner_tools/http_scanner.py` |
 | `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD` | `scanner/scanner_tools/form_login.py`, `scanner/scanner_tools/http_scanner.py` |
 | `POSTGRES_IMAGE` | `docker-compose.release.yml`, `docker-compose.yml` |
+| `POSTGRES_MAX_CONNECTIONS` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `POSTGRES_PASSWORD` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `POSTGRES_PORT` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `PROOF_REQUIRED_FOR_SMART` | `api/api.py`, `api/retest_contract.py`, `api/worker.py` |
@@ -3142,6 +3143,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_QUEUE_ROUTE_MAX` | `api/job_queue.py` |
 | `SHAKERSCAN_QUEUE_SCAN_MAX_ENTRIES` | `api/job_queue.py` |
 | `SHAKERSCAN_QUEUE_VISIBILITY_TIMEOUT_SECONDS` | `api/worker.py`, `docker-compose.release.yml`, `docker-compose.worker.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_REDIS_MAX_CONNECTIONS` | `api/runtime/redis_pool.py` |
 | `SHAKERSCAN_RELEASE_MANIFEST` | `scanner/release_identity.py` |
 | `SHAKERSCAN_REQUEST_BUDGET_MODE` | `api/worker.py` |
 | `SHAKERSCAN_RUNTIME_DIR` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |

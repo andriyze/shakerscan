@@ -1647,10 +1647,15 @@ print(json.dumps(report, sort_keys=True))
 
 
 def get_redis():
-    return redis.from_url(
+    try:
+        from runtime.redis_pool import get_pooled_redis
+    except ModuleNotFoundError:
+        from api.runtime.redis_pool import get_pooled_redis
+    return get_pooled_redis(
         REDIS_URL,
         socket_timeout=WORKER_REDIS_SOCKET_TIMEOUT_SECONDS,
         socket_connect_timeout=10,
+        redis_module=redis,
     )
 
 
@@ -2387,8 +2392,8 @@ def _int_env(name: str, default: int) -> int:
 async def init_db():
     """Initialize database connection pool."""
     global db_pool
-    db_pool_min = _int_env("DB_POOL_MIN_SIZE", 2)
-    db_pool_max = _int_env("DB_POOL_MAX_SIZE", 8)
+    db_pool_min = _int_env("DB_POOL_MIN_SIZE", 1)
+    db_pool_max = _int_env("DB_POOL_MAX_SIZE", 4)
     db_statement_timeout_ms = _int_env("DB_STATEMENT_TIMEOUT_MS", 60000)
 
     # Per-worker statement timeout, longer than the API default because save_findings can run a
@@ -23029,45 +23034,34 @@ async def async_main():
     )
 
     loop = asyncio.get_event_loop()
-    last_stale_check_monotonic = 0.0
-    last_secret_sweep_monotonic = 0.0
     build_report_task = asyncio.create_task(worker_queue_policy_module.heartbeat_worker_build_report(
         report_worker_build_fingerprint, interval_seconds=WORKER_BUILD_REPORT_INTERVAL_SECONDS,
     ))
-    # The budget sweep is a task of its own: a leader busy with a long job still sweeps.
+    # Background sweeps run under loop_leader so only one worker in a multi-worker fleet
+    # executes each periodic database sweep, and a leader busy with a long job still sweeps.
     reservation_sweep_task = asyncio.create_task(loop_leader.run_led_loop(
         db_pool, "sweep_stale_budget_reservations", sweep_stale_budget_reservations,
         interval=BUDGET_RESERVATION_SWEEP_INTERVAL_SECONDS, timeout=BUDGET_RESERVATION_SWEEP_TICK_TIMEOUT,
     )) if BUDGET_RESERVATION_SWEEP_INTERVAL_SECONDS > 0 else None
 
+    async def _run_stale_retest_sweep() -> None:
+        await reap_stale_retests()
+        await requeue_circuit_recovered_retests()
+
+    retest_sweep_task = asyncio.create_task(loop_leader.run_led_loop(
+        db_pool, "reap_stale_retests", _run_stale_retest_sweep,
+        interval=RETEST_STALE_CHECK_INTERVAL_SECONDS,
+        timeout=max(30.0, float(RETEST_STALE_CHECK_INTERVAL_SECONDS)),
+    )) if RETEST_STALE_CHECK_INTERVAL_SECONDS > 0 else None
+    secret_sweep_task = asyncio.create_task(loop_leader.run_led_loop(
+        db_pool, "sweep_discovered_secrets", sweep_discovered_secrets,
+        interval=DISCOVERED_SECRET_SWEEP_INTERVAL_SECONDS,
+        timeout=max(30.0, float(DISCOVERED_SECRET_SWEEP_INTERVAL_SECONDS)),
+    )) if DISCOVERED_SECRET_SWEEP_INTERVAL_SECONDS > 0 else None
+
     try:
         while True:
             try:
-                now_mono = loop.time()
-                if (
-                    RETEST_STALE_CHECK_INTERVAL_SECONDS > 0
-                    and now_mono - last_stale_check_monotonic >= RETEST_STALE_CHECK_INTERVAL_SECONDS
-                ):
-                    try:
-                        await reap_stale_retests()
-                        await requeue_circuit_recovered_retests()
-                    except Exception as stale_err:
-                        print(f"[watchdog] stale retest sweep error: {stale_err}", flush=True)
-                    finally:
-                        last_stale_check_monotonic = now_mono
-
-                if now_mono - last_secret_sweep_monotonic >= DISCOVERED_SECRET_SWEEP_INTERVAL_SECONDS:
-                    try:
-                        await sweep_discovered_secrets()
-                    except Exception as secret_sweep_err:
-                        print(
-                            "[watchdog] discovered-secret sweep error: "
-                            f"{type(secret_sweep_err).__name__}",
-                            flush=True,
-                        )
-                    finally:
-                        last_secret_sweep_monotonic = now_mono
-
                 if not await _fleet_node_accepts_work():
                     await asyncio.sleep(min(5, WORKER_QUEUE_BLOCK_SECONDS))
                     continue
@@ -23135,6 +23129,12 @@ async def async_main():
         if reservation_sweep_task is not None:
             reservation_sweep_task.cancel()
             await worker_queue_policy_module.finish_cancelled_task(reservation_sweep_task)
+        if retest_sweep_task is not None:
+            retest_sweep_task.cancel()
+            await worker_queue_policy_module.finish_cancelled_task(retest_sweep_task)
+        if secret_sweep_task is not None:
+            secret_sweep_task.cancel()
+            await worker_queue_policy_module.finish_cancelled_task(secret_sweep_task)
         # A clean container replacement should disappear from lightweight fleet identity
         # immediately. Crash/kill remnants still age out server-side, while graceful rebuilds do
         # not leave a transient false mismatch in the sidebar.
