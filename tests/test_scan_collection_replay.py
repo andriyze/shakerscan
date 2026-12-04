@@ -611,7 +611,7 @@ def test_scan_worker_routes_collections_through_shared_durable_executor():
     process = worker[process_start:process_end]
     scheduler_start = worker.index("async def _execute_reserved_deterministic_scan")
     scheduler_end = worker.index(
-        "\n\nasync def _execute_scan_subdomain_discovery", scheduler_start,
+        "\n\ndef _attach_scan_network_summary", scheduler_start,
     )
     scheduler = worker[scheduler_start:scheduler_end]
     dispatcher = (root / "api" / "scan" / "action_adapter.py").read_text()
