@@ -42,7 +42,7 @@ def test_worker_rejects_write_without_a_real_reservation(dimension, value):
 @pytest.mark.parametrize("values", [
     {"method": "PUT", "json_body": {}, "form_body": {}},
     {"method": "PUT", "json_body": None},
-    {"method": "PUT", "json_body": []},
+    {"method": "PUT", "json_body": "scalar"},
     {"method": "PUT", "form_body": {"nested": {"x": 1}}},
     {"method": "PUT", "json_body": {"n": float("nan")}},
     {"method": "GET", "json_body": {"x": 1}},

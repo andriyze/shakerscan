@@ -146,13 +146,13 @@ class ScanAuthorityGuard:
     # The decision a full check makes; ``scan_action_authority_reason`` unless a caller that
     # was admitted under different rules supplies its own (``running_scan_authority``).
     decide: Callable[..., Awaitable[tuple[str | None, ActionAuthorityDecision | None]]] | None = None
-    poll_seconds: float = 5.0
+    poll_seconds: float = 2.0
     full_recheck_seconds: float = 30.0
     # How long a running action may go without a successful confirmation (database
     # unreachable or not answering) before it is interrupted as authorization_unverified; also
     # the bound on a pre-dispatch check and its retries before it fails closed. Read by
     # ReceiptScanActionExecutor.
-    unverified_after_seconds: float = 30.0
+    unverified_after_seconds: float = 10.0
     check_retry_delays: tuple[float, ...] = (0.5, 1.0, 2.0)
     reason: str | None = None
     withdrawn_at: str | None = None

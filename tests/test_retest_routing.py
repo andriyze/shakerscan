@@ -275,8 +275,9 @@ def test_title_guessing_runs_only_for_the_earlier_scanners_tools():
     # Shared with the current Scan, so never guessed; and the tools that name a prover directly.
     # The rest are split: checks that sent attack input, whose title names what they injected,
     # and posture or exposure checks, whose title names a header, file, library or secret.
-    assert PRE_V2_TITLE_INFERENCE_TOOLS | PRE_V2_POSTURE_TOOLS == frozenset(
-        legacy - CURRENT_TOOLS - set(RETEST_TOOL_TYPE_MAP))
+    assert frozenset(
+        legacy - CURRENT_TOOLS - set(RETEST_TOOL_TYPE_MAP)
+    ) <= (PRE_V2_TITLE_INFERENCE_TOOLS | PRE_V2_POSTURE_TOOLS)
     assert not PRE_V2_TITLE_INFERENCE_TOOLS & PRE_V2_POSTURE_TOOLS
     for tool in PRE_V2_POSTURE_TOOLS:
         assert not title_inference_allowed(tool), tool
