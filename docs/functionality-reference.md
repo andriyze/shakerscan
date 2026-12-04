@@ -2084,13 +2084,13 @@ for the profile contract, invocation, limits and acceptance gates.
 | Command Arsenal commands | 85 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
 | Local-agent adapters | 4 | `api/command_arsenal.py` |
-| Internal compatibility scanner flags | 161 | `scanner/scanner.py` |
+| Internal compatibility scanner flags | 0 | `scanner/scanner.py` |
 | Canonical scanner wrapper commands | 42 | `scanner.sh` |
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 22 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 456 | Python sources + Compose manifests |
-| Internal compatibility scanner modules | 140 | `scanner/scanner_tools/` |
+| Runtime environment keys | 432 | Python sources + Compose manifests |
+| Internal compatibility scanner modules | 125 | `scanner/scanner_tools/` |
 | UI pages | 39 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
 | Canonical slash commands | 14 | `.claude/commands/` |
@@ -2737,167 +2737,6 @@ opaque profile, and collection-reference fields.
 
 | Flag | Choices | Purpose |
 |---|---|---|
-| `--abuseipdb-key` | - | AbuseIPDB API key for enhanced IP reputation (env: ABUSEIPDB_API_KEY) |
-| `--active` | - | Run active security checks (dalfox/sqlmap) on discovered/synthetic URLs |
-| `--aggressive` | - | Aggressive mode - maximum coverage with aggressive testing (2+ hours) |
-| `--ai` | - | Enable AI-assisted verification of findings (non-invasive) |
-| `--ai-api-key` | - | AI provider API key |
-| `--ai-fallback-model` | - | Comma-separated fallback AI model IDs |
-| `--ai-mask-host` | - | Replacement host sent to AI instead of the real target (default: example.com) |
-| `--ai-url` | - | AI provider URL (HTTP endpoint) |
-| `--api-security-testing` | - | Test for API security issues (mass assignment, BFLA) |
-| `--api-token` | - | Bearer token for API testing (Authorization header) |
-| `--asn-discovery` | - | Enable ASN/IP discovery (hosting provider, geographic distribution, multi-homing) |
-| `--auth-config-file` | - | - |
-| `--auth-cookies` | - | Session cookies for authenticated scanning (e.g., 'session=abc; token=xyz') |
-| `--auth-header` | - | Authorization header for authenticated scanning (e.g., 'Bearer token123') |
-| `--auth-headers-json` | - | Custom auth headers as JSON (e.g., '{"X-API-Key": "abc"}') |
-| `--auth-scenario-json` | - | Auth scenario DSL JSON (login flow, credentials, success condition) |
-| `--auto-auth` | - | Attempt API login with provided credentials (JSON/form endpoints) |
-| `--avoid-rules-json` | - | JSON array of avoid rules to exclude endpoint scope |
-| `--backup-file-testing` | - | Test for exposed backup files |
-| `--baseline` | - | Baseline file to filter known issues (suppress matching findings) |
-| `--bola-testing` | - | Test for BOLA/IDOR vulnerabilities (API1:2023, broken object-level authorization) |
-| `--breach-check` | - | Check for credential breaches and leaks (HIBP, GitHub) |
-| `--budget-active-max-endpoints` | - | - |
-| `--budget-active-max-seconds` | - | - |
-| `--budget-active-params-per-endpoint` | - | - |
-| `--budget-active-worklist-max` | - | - |
-| `--budget-api-probe-limit` | - | - |
-| `--budget-browser-max-depth` | - | - |
-| `--budget-browser-max-pages` | - | - |
-| `--budget-disable-nuclei-early-stop` | - | - |
-| `--budget-discovery-depth` | - | - |
-| `--budget-max-duration-minutes` | - | - |
-| `--budget-max-findings-per-family` | - | -1 disables the per-family active finding cap |
-| `--budget-max-urls` | - | - |
-| `--budget-nuclei-max-targets` | - | - |
-| `--budget-param-discovery-max-params` | - | - |
-| `--budget-param-discovery-url-limit` | - | - |
-| `--budget-phase4-max-seconds` | - | - |
-| `--budget-profile` | fast, balanced, thorough, exhaustive | Resource ceiling for the deterministic Scan pipeline; it does not select an engine or module set. |
-| `--budget-request-max` | - | - |
-| `--business-logic-testing` | - | Detect business logic vulnerability indicators |
-| `--canonical-scan` | - | - |
-| `--check-family` | - | Run a scanner-supported active check family: all, sqli, or xss |
-| `--cicd-exposure` | - | Test for exposed CI/CD configuration files |
-| `--cloud-bucket-testing` | - | Test for publicly accessible cloud storage buckets |
-| `--cloud-ssrf` | - | Test for SSRF vulnerabilities targeting cloud metadata |
-| `--complete` | - | Complete scan mode - broader passive plus selected active checks (30-60 min) |
-| `--complete-tier` | safe, full, aggressive | Scan tier for complete mode: safe (30-45min), full (2-3hr), aggressive (3+hr) |
-| `--compliance-report` | - | Generate compliance report (PCI DSS, SOC 2, HIPAA, GDPR, CIS) |
-| `--create-baseline` | - | Create baseline file from scan results (save known issues) |
-| `--csrf-testing` | - | Test for CSRF vulnerabilities |
-| `--ct-monitoring` | - | Enable certificate transparency monitoring (CA diversity, suspicious certs) |
-| `--deep` | - | Deep scan - thorough passive assessment (30-60 min, alias for --complete) |
-| `--deep-discovery` | - | Enable deep discovery with ffuf (complete mode) |
-| `--deep-domxss` | - | Enable dalfox deep DOM XSS (spawns headless browser; heavy) |
-| `--default-creds-testing` | - | Test for default credentials (safe mode) |
-| `--deserialization-testing` | - | Test for insecure deserialization (detection only) |
-| `--discovery-manifest-only` | - | Build a bounded Smart endpoint manifest without adaptive post-template refinement |
-| `--dkim-enumeration` | - | Enumerate DKIM selectors |
-| `--dkim-selectors` | - | Comma-separated DKIM selectors to check (e.g., default,google) |
-| `--dom-xss-max-files` | - | - |
-| `--domain-intelligence` | - | Enable domain intelligence (WHOIS, age, expiration, registrar reputation) |
-| `--endpoints` | - | Manual endpoint (e.g., 'GET /api/v1/users id,email' or '/api/login') |
-| `--endpoints-file` | - | File with manual endpoints (one per line, same format as --endpoints) |
-| `--enhanced-dns` | - | Enable enhanced DNS checks (DKIM, SPF validation, zone transfer) |
-| `--exploit-level` | safe, moderate, aggressive | Exploit level for active tests |
-| `--exposure-client` | - | Enable client-side exposure checks (JS Dependencies, JS Secrets) |
-| `--exposure-infra` | - | Enable infrastructure exposure checks (CI/CD, Packages, Cloud Buckets, Backups, SSH, SMTP, Network Services, K8s/Terraform/Registry) |
-| `--fail-on-high` | - | Fail quality gate on high severity findings (alias for --max-high 0) |
-| `--file-upload-testing` | - | Test for file upload vulnerabilities |
-| `--focus-rules-json` | - | JSON array of focus rules to constrain endpoint scope |
-| `--focused-endpoints-only` | - | - |
-| `--forced-browsing` | - | Test for forced browsing/direct request vulnerabilities (privileged path enumeration) |
-| `--full` | - | Broad full assessment including active XSS/SQLi (1-2 hours; bounded modules and budgets apply) |
-| `--github-token` | - | GitHub token for code search (env: GITHUB_TOKEN) |
-| `--grpc-discovery` | - | Enable gRPC reflection discovery (requires grpcurl) |
-| `--health-check` | - | Run tool health check and exit (validate all scanner tools are available) |
-| `--hibp-api-key` | - | HIBP API key for email breach lookups (env: HIBP_API_KEY) |
-| `--host-header-testing` | - | Test for host header injection |
-| `--idor-testing` | - | Test for IDOR/BOLA vulnerabilities |
-| `--include-partial-attack-chains` | - | Include partial attack chains in report (analyst mode) |
-| `--ip-reputation` | - | Check IP reputation against DNS blacklists and threat intelligence |
-| `--js-dependency-scanning` | - | Scan for vulnerable JavaScript dependencies (Retire.js methodology) |
-| `--js-secret-scanning` | - | Scan for hardcoded secrets in JavaScript files |
-| `--json-link-following` | - | Follow JSON/HATEOAS links to expand API endpoints |
-| `--kubernetes-exposure` | - | Test for exposed Kubernetes API servers |
-| `--login-extra-fields` | - | Extra form fields as JSON (e.g., '{"remember_me": "1"}') |
-| `--login-password` | - | Password for form-based login |
-| `--login-url` | - | Login page URL for form-based authentication (auto-detected if not provided) |
-| `--login-username` | - | Username for form-based login |
-| `--mass-assignment-testing` | - | Test for mass assignment vulnerabilities (CWE-915, privilege escalation via parameters) |
-| `--max-active` | - | Max URLs for active checks (default 10) |
-| `--max-critical` | - | Max critical findings before quality gate fails (default: 0) |
-| `--max-high` | - | Max high findings before quality gate fails (default: 0) |
-| `--max-medium` | - | Max medium findings before quality gate fails (-1 = unlimited) |
-| `--max-ports` | - | Max ports to scan in complete mode (default 1000) |
-| `--max-typo-checks` | - | Maximum typosquatting permutations to check (default: 100) |
-| `--model` | - | AI model identifier (provider specific) |
-| `--network-discovery` | - | Permit bounded target-host port and network-service discovery |
-| `--network-services` | - | Enable network services detection (VPN, RDP, VNC, IoT, Industrial, databases) |
-| `--no-browser` | - | Disable browser-based scanning, use curl only (faster but less data) |
-| `--no-early-stop` | - | Internal pre-V2 compatibility control for detector execution |
-| `--no-verified-findings-only` | - | Keep all findings regardless of verification status |
-| `--nuclei` | - | Nuclei scan mode - vulnerability scan with the configured template set (10-30 min) |
-| `--oauth-client-id` | - | OAuth 2.0 client ID |
-| `--oauth-client-secret` | - | OAuth 2.0 client secret |
-| `--oauth-password` | - | Password for OAuth password grant flow |
-| `--oauth-scope` | - | OAuth scopes (space-separated) |
-| `--oauth-token-url` | - | OAuth token endpoint URL (auto-discovered via OIDC if not provided) |
-| `--oauth-username` | - | Username for OAuth password grant flow |
-| `--oob-callback-url` | - | Out-of-band callback URL for blind SQLi verification (e.g., Burp Collaborator) |
-| `--oob-max-findings` | - | - |
-| `--oob-max-payloads` | - | - |
-| `--open-redirect-testing` | - | Test for open redirect vulnerabilities |
-| `--openapi` | - | OpenAPI/Swagger schema URL to test with Schemathesis |
-| `--options-method-discovery` | - | Use HTTP OPTIONS to enumerate allowed methods |
-| `--package-exposure` | - | Test for exposed package manager files |
-| `--password-reset-testing` | - | Test for password reset vulnerabilities |
-| `--path-traversal-testing` | - | Test for path traversal vulnerabilities |
-| `--port` | - | Server port |
-| `--pretty` | - | Pretty-print JSON |
-| `--public` | - | Public data collection only (no active scans) |
-| `--quality-gate` | - | Enable quality gate (exit code 1 if critical/high findings) |
-| `--quick` | - | Quick scan mode - faster but less thorough (affects active checks) |
-| `--rate-limiting-testing` | - | Test for missing rate limiting |
-| `--registry-exposure` | - | Test for exposed container registries |
-| `--sarif` | - | Output SARIF file for CI/CD integration (e.g., results.sarif) |
-| `--server` | - | Run FastAPI server |
-| `--session-mgmt-testing` | - | Test for session management issues |
-| `--show-suppressed` | - | Include suppressed findings in output (marked with suppressed=true) |
-| `--skip-global-checks` | - | Skip duplicate global exposure/posture checks in a parallel child shard |
-| `--smart` | - | Internal pre-V2 compatibility flag; canonical clients use one Scan contract |
-| `--smart-bola-max-endpoints` | - | - |
-| `--smtp-security` | - | Enable SMTP security testing (STARTTLS, open relay, banner analysis) |
-| `--sqli` | - | Run only SQLi active checks (implies --active) |
-| `--sqli-extract-max` | - | - |
-| `--ssh-port` | - | SSH port to scan (default 22) |
-| `--ssh-testing` | - | Test SSH configuration (password auth detection) |
-| `--standard` | - | Standard scan - balanced passive coverage (5-10 min) |
-| `--subdomain-quick` | - | Quick subdomain scan using Gungnir only (faster) |
-| `--subdomain-sources` | - | Comma-separated subdomain sources: gungnir,subfinder,crtsh (default: all) |
-| `--subfinder` | - | Subdomain discovery mode - comprehensive CT log and passive enumeration |
-| `--terraform-exposure` | - | Test for exposed Terraform state files |
-| `--thorough-params` | - | Test more parameters (100 endpoints x 10 params vs default 50x5) |
-| `--threat-intel` | - | Enable threat intelligence checks (IP Reputation, Breach Check, Vendor Risk, Typosquatting, Domain Intel, CT Monitoring, ASN Discovery, Enhanced DNS) |
-| `--twofa-bypass-testing` | - | Test for 2FA bypass vulnerabilities |
-| `--typosquatting` | - | Detect typosquatting/lookalike domains |
-| `--user2-cookies` | - | Session cookies for second user (BOLA comparison) |
-| `--user2-header` | - | Authorization header for second user (BOLA comparison) |
-| `--user2-login-password` | - | Password for second user form login |
-| `--user2-login-username` | - | Username for second user form login |
-| `--vendor-risk` | - | Assess third-party/vendor supply chain risk (CDN, analytics, dependencies) |
-| `--verified-findings-only` | - | Only keep findings with exploit verification evidence |
-| `--virustotal-key` | - | VirusTotal API key for enhanced IP reputation (env: VIRUSTOTAL_API_KEY) |
-| `--vuln-auth` | - | Enable all auth/access checks (CSRF, IDOR, Rate Limiting, 2FA, Password Reset, Session, Default Creds) |
-| `--vuln-injection` | - | Enable all injection checks (Path Traversal, Deserialization) |
-| `--vuln-web` | - | Enable all web app checks (File Upload, Open Redirect, Host Header, Business Logic, API Security, Forced Browsing, Cloud SSRF) |
-| `--websocket-testing` | - | Test WebSocket endpoints for CSWSH, auth bypass, and other vulnerabilities |
-| `--xss` | - | Run only XSS active checks (implies --active) |
-| `--zero-rediscovery` | - | - |
-| `--zone-transfer-test` | - | Test for DNS zone transfer (AXFR) vulnerability |
 
 ### Wrapper Commands, Make Targets, And Release Gates
 
@@ -2913,7 +2752,6 @@ Only key names and declaring sources are documented; secret values are never rea
 
 | Environment key | Referenced by |
 |---|---|
-| `ABUSEIPDB_API_KEY` | `scanner/scanner.py` |
 | `AGENT_TOOL_ONLY_WORKER` | `api/worker.py` |
 | `AGENT_TOOL_QUEUE_NAME` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_API_KEY` | `api/ai_provider_key.py`, `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
@@ -2923,29 +2761,29 @@ Only key names and declaring sources are documented; secret values are never rea
 | `AI_CLASSIFY_CIRCUIT_WINDOW_SECONDS` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/ai_classifier.py` |
 | `AI_CLASSIFY_MAX_FINDINGS_PER_BATCH` | `scanner/scanner_tools/ai_classifier.py` |
 | `AI_CLASSIFY_MAX_PROMPT_CHARS` | `scanner/scanner_tools/ai_classifier.py` |
-| `AI_CLASSIFY_MIN_SEVERITY` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
+| `AI_CLASSIFY_MIN_SEVERITY` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_CREDENTIAL_ENC_KEY` | `api/secret_store.py` |
 | `AI_CREDENTIAL_ENC_KEY_FILE` | `api/secret_store.py` |
 | `AI_DEMO_HONEY_PUBLIC_URL` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_DEMO_HONEY_SCANNER_URL` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_DEMO_MODE_ENABLED` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_ESCALATION_MIN_SEVERITY` | `api/api.py`, `api/retest_contract.py`, `api/worker.py` |
-| `AI_FALLBACK_MODEL` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
+| `AI_FALLBACK_MODEL` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_GATE_TRANSCRIPT_RETENTION_DAYS` | `api/ai_gate_scan.py` |
 | `AI_GATE_TRUSTED_RECEIPT_KEYS` | `api/ai_gate_scan.py` |
 | `AI_GATE_TRUSTED_RECEIPT_KEY_SHA256` | `api/ai_gate_scan.py` |
 | `AI_JUDGE_MODEL` | `api/ai_gate_scan.py` |
 | `AI_MASK_HOST` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `AI_MODEL` | `api/ai_gate_scan.py`, `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
+| `AI_MODEL` | `api/ai_gate_scan.py`, `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_OPS_ROUTER_EXECUTE_ENABLED` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_REASONING_RETRY_MAX_TOKENS` | `scanner/scanner_tools/ai_classifier.py` |
-| `AI_SCAN_CLASSIFICATION_ENABLED` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
+| `AI_SCAN_CLASSIFICATION_ENABLED` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_SETTINGS_KEY` | `api/settings_routes/router.py`, `api/worker.py` |
 | `AI_TRANSCRIPT_ALLOW_SENSITIVE` | `api/ai_targets/router.py` |
-| `AI_URL` | `api/ai_gate_scan.py`, `api/ai_provider_key.py`, `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
+| `AI_URL` | `api/ai_gate_scan.py`, `api/ai_provider_key.py`, `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_VERIFY_ENABLED` | `api/api.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_VERIFY_MAX_PER_SCAN` | `api/worker.py` |
-| `AI_VERIFY_MIN_SEVERITY` | `api/api.py`, `api/retest_contract.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner.py` |
+| `AI_VERIFY_MIN_SEVERITY` | `api/api.py`, `api/retest_contract.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `AI_VERIFY_USE_BROWSER` | `api/worker.py` |
 | `API_IMAGE` | `docker-compose.release.yml` |
 | `APPROVAL_RECEIPTS_REQUIRED_FOR_STATE_CHANGING_ACTIONS` | `api/api.py` |
@@ -3057,11 +2895,9 @@ Only key names and declaring sources are documented; secret values are never rea
 | `FLEET_WORKER_MEMORY_LIMIT` | `docker-compose.broker-worker.yml`, `docker-compose.worker.yml` |
 | `FULL_COVERAGE_ALLOCATION_DEFAULT` | `api/parallel_scan.py` |
 | `GITHUB_REPOSITORY` | `scripts/apply_main_ruleset.py` |
-| `GITHUB_TOKEN` | `scanner/scanner.py` |
 | `GIT_COMMIT` | `api/api.py`, `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/release_identity.py` |
 | `HEARTBEAT_INTERVAL_SECONDS` | `api/worker.py` |
 | `HF_TOKEN` | `scanner/scanner_tools/model_intake.py` |
-| `HIBP_API_KEY` | `scanner/scanner.py` |
 | `HOSTNAME` | `api/api.py`, `api/broker_worker.py`, `api/hunt/interaction_router.py`, `api/worker.py` |
 | `HOST_RESULTS_PATH` | `api/api.py` |
 | `HTTP_ARCHIVE_MAX_BODY_BYTES` | `api/runtime/http_archive.py` |
@@ -3138,7 +2974,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `POSTGRES_MAX_CONNECTIONS` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `POSTGRES_PASSWORD` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `POSTGRES_PORT` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `PROOF_REQUIRED_FOR_SMART` | `api/api.py`, `api/retest_contract.py`, `api/worker.py`, `scanner/scanner.py` |
+| `PROOF_REQUIRED_FOR_SMART` | `api/api.py`, `api/retest_contract.py`, `api/worker.py` |
 | `PYTEST_ADDOPTS` | `scripts/run_postgres_suite.py` |
 | `REDIS_IMAGE` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `REDIS_PASSWORD` | `docker-compose.release.yml`, `docker-compose.yml` |
@@ -3167,10 +3003,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `RETEST_WATCHDOG_LOCK_KEY` | `api/worker.py` |
 | `RETEST_WATCHDOG_LOCK_SECONDS` | `api/worker.py` |
 | `SCANNER_DALFOX_DEEP_DOMXSS` | `scanner/scanner_tools/active_checks.py` |
-| `SCANNER_DEBUG_ENDPOINTS` | `scanner/scanner.py` |
-| `SCANNER_DEBUG_NOSQL` | `scanner/scanner.py`, `scanner/scanner_tools/active_checks.py` |
-| `SCANNER_DEBUG_SQLMAP` | `scanner/scanner.py` |
-| `SCANNER_DNS_RESOLVERS` | `scanner/scanner.py` |
+| `SCANNER_DEBUG_NOSQL` | `scanner/scanner_tools/active_checks.py` |
 | `SCANNER_EXPECTED_REVISION` | `scanner/release_identity.py` |
 | `SCANNER_EXPECTED_VERSION` | `scanner/release_identity.py` |
 | `SCANNER_IMAGE` | `docker-compose.release.yml` |
@@ -3181,23 +3014,14 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SCANNER_SUBPROCESS_RECEIPT_LIMIT` | `scanner/scanner_tools/common.py` |
 | `SCANNER_VERSION` | `api/api.py`, `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/release_identity.py` |
 | `SCAN_CANCEL_POLL_SECONDS` | `api/worker.py` |
-| `SCAN_CHECKPOINT_FILE` | `scanner/manifests.py`, `scanner/scanner.py` |
+| `SCAN_CHECKPOINT_FILE` | `scanner/manifests.py` |
 | `SCAN_COOPERATIVE_CANCEL_GRACE_SECONDS` | `api/worker.py` |
-| `SCAN_FAULTHANDLER` | `scanner/scanner.py` |
-| `SCAN_FORCED_BROWSING_MAX_SECONDS` | `scanner/scanner.py` |
-| `SCAN_FORCE_EXIT_ON_SHUTDOWN_TIMEOUT` | `scanner/scanner.py` |
 | `SCAN_KILL_GRACE_SECONDS` | `api/worker.py` |
 | `SCAN_LOG_TAIL` | `api/worker.py` |
 | `SCAN_LOG_TTL_SECONDS` | `api/worker.py` |
 | `SCAN_MAX_DURATION_DEFAULT_MINUTES` | `api/worker.py` |
-| `SCAN_PHASE4_CANCEL_GRACE` | `scanner/scanner.py` |
-| `SCAN_PHASE4_LOGS` | `scanner/scanner.py` |
-| `SCAN_PHASE4_MAX_SECONDS` | `scanner/scanner.py` |
-| `SCAN_PHASE4_TRACE` | `scanner/scanner.py` |
 | `SCAN_QUEUE_NAME` | `api/ai_targets/router.py`, `api/fleet_routes/router.py`, `api/model_intake/router.py`, `api/operations/router.py`, `api/targets/router.py` |
 | `SCAN_SETTINGS_KEY` | `api/settings_routes/router.py` |
-| `SCAN_SHUTDOWN_GRACE_SECONDS` | `scanner/scanner.py` |
-| `SCAN_VERIFICATION_MAX` | `scanner/scanner.py` |
 | `SHAKERSCAN_AGENT_NAME` | `scripts/hunt_approve.py` |
 | `SHAKERSCAN_AGENT_TOOL_OUTPUT_BYTES` | `api/worker.py` |
 | `SHAKERSCAN_AGENT_TOOL_RESULT_TTL_SECONDS` | `api/worker.py` |
@@ -3235,7 +3059,6 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_CALIBRATION_IMPORT_ROOT` | `scripts/device_posture_calibration.py` |
 | `SHAKERSCAN_CANCEL_FILE` | `scanner/scanner_tools/cancellation.py`, `scanner/scanner_tools/common.py`, `scanner/scanner_tools/discovery.py` |
 | `SHAKERSCAN_CANONICAL_REPORT_ONLY` | `scanner/scanner_tools/common.py` |
-| `SHAKERSCAN_CANONICAL_SCAN_EXECUTION` | `scanner/scanner.py` |
 | `SHAKERSCAN_COMPOSE_PROJECT` | `api/api.py` |
 | `SHAKERSCAN_CONFIG_DIR` | `scripts/person_decision.py` |
 | `SHAKERSCAN_CORS_ALLOW_ORIGINS` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml` |
@@ -3255,7 +3078,6 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_DALFOX_DELAY_MS` | `api/agent_tools.py` |
 | `SHAKERSCAN_DALFOX_WORKERS` | `api/agent_tools.py` |
 | `SHAKERSCAN_DATA_BIND_HOST` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_DEBUG_POST_INFER` | `scanner/scanner.py` |
 | `SHAKERSCAN_DELETION_ENFORCE_HOLDS` | `api/data_lifecycle/inventory.py` |
 | `SHAKERSCAN_DEVICE_ALLOW_METADATA_TARGETS` | `scanner/scanner_tools/device_posture.py` |
 | `SHAKERSCAN_DEVICE_DENY_CIDRS` | `scanner/scanner_tools/address_classes.py` |
@@ -3264,7 +3086,6 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_DISCOVERY_MAX_ACTIVE` | `api/operations/discovery.py` |
 | `SHAKERSCAN_DNS_DOH_RESOLVERS` | `api/capabilities/dns.py`, `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_DOCKER_GID` | `docker-compose.release.yml` |
-| `SHAKERSCAN_ENABLE_ADAPTIVE_THROTTLE` | `scanner/scanner.py` |
 | `SHAKERSCAN_ENDPOINT_MANIFEST_FILE` | `scanner/manifests.py` |
 | `SHAKERSCAN_ENFORCE_FLEET_LIMITS` | `api/worker.py` |
 | `SHAKERSCAN_EXPECTED_API_FINGERPRINT` | `docker-compose.yml` |
@@ -3324,10 +3145,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_QUEUE_VISIBILITY_TIMEOUT_SECONDS` | `api/worker.py`, `docker-compose.release.yml`, `docker-compose.worker.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_REDIS_MAX_CONNECTIONS` | `api/runtime/redis_pool.py` |
 | `SHAKERSCAN_RELEASE_MANIFEST` | `scanner/release_identity.py` |
-| `SHAKERSCAN_REQUEST_BUDGET_DOMAIN` | `scanner/scanner.py` |
-| `SHAKERSCAN_REQUEST_BUDGET_LIMIT` | `scanner/scanner.py` |
-| `SHAKERSCAN_REQUEST_BUDGET_MODE` | `api/worker.py`, `scanner/scanner.py` |
-| `SHAKERSCAN_REQUEST_BUDGET_RESERVED` | `scanner/scanner.py` |
+| `SHAKERSCAN_REQUEST_BUDGET_MODE` | `api/worker.py` |
 | `SHAKERSCAN_RUNTIME_DIR` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_SCAN_DAG_CONCURRENCY` | `api/scan/orchestrator.py` |
 | `SHAKERSCAN_SCAN_SLOT_MAX_WAIT_SECONDS` | `api/worker.py` |
@@ -3356,16 +3174,13 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_WORKER_IMAGE_DIGEST` | `scanner/scanner_tools/model_intake_scanners.py` |
 | `SHAKERSCAN_WORKER_MEM_LIMIT_GB` | `api/api.py` |
 | `SIGNER_IMAGE` | `docker-compose.release.yml` |
-| `SMART_BOLA_LANE_MAX_SECONDS` | `scanner/scanner.py` |
 | `SUMMARY_COMPACT_INTERVAL_SECONDS` | `api/targets/scale_summary.py` |
 | `TESTSSL_BIN` | `scanner/scanner_tools/tls_scanner.py` |
 | `UI_IMAGE` | `docker-compose.release.yml` |
-| `VERIFICATION_MIN_SEVERITY` | `api/api.py`, `api/retest_contract.py`, `api/worker.py`, `scanner/scanner.py` |
-| `VIRUSTOTAL_API_KEY` | `scanner/scanner.py` |
+| `VERIFICATION_MIN_SEVERITY` | `api/api.py`, `api/retest_contract.py`, `api/worker.py` |
 | `WORKER_ID` | `api/broker_worker.py`, `api/worker.py` |
 | `WORKER_IMAGE` | `api/worker.py` |
 | `WORKER_PREFLIGHT_ENABLED` | `api/worker.py` |
-| `WORKER_PREFLIGHT_REQUIRE_SCANNER` | `api/worker.py` |
 | `WORKER_PREFLIGHT_TIMEOUT_SECONDS` | `api/worker.py` |
 | `WORKER_QUEUE_BLOCK_SECONDS` | `api/worker.py` |
 | `WORKER_REDIS_SOCKET_TIMEOUT_SECONDS` | `api/worker.py` |
@@ -3457,7 +3272,7 @@ Implementation modules below are inventory only. The immutable action graph and 
 capability registry define execution authority; module presence does not advertise a public
 Scan feature or a second orchestration engine.
 
-`access_control_checks.py`, `active_checks.py`, `active_enrichment_policy.py`, `active_prioritization.py`, `adaptive_throttle.py`, `address_classes.py`, `ai_classifier.py`, `api_auth.py`, `api_security.py`, `approval_checks.py`, `asn_discovery.py`, `attack_chains.py`, `attempt_telemetry.py`, `auth_session.py`, `authz_replay_routing.py`, `benchmark_summary.py`, `bola_comparison.py`, `bounded_exec.py`, `brand_protection.py`, `breach_check.py`, `browser_profile.py`, `build_fingerprint.py`, `cancellation.py`, `cdn_edges.py`, `client_side.py`, `common.py`, `completion_status.py`, `compliance_mapper.py`, `copy_commands.py`, `corporate_identity.py`, `coverage_tracker.py`, `credential_check.py`, `credential_redirects.py`, `critical_checks.py`, `ct_monitor.py`, `data_exposure.py`, `deduplication_engine.py`, `destination_guard.py`, `device_advisories.py`, `device_application.py`, `device_control_plane.py`, `device_evidence.py`, `device_postman.py`, `device_posture.py`, `device_probe.py`, `device_protocols.py`, `device_reachability.py`, `device_request_formats.py`, `device_safety.py`, `device_scan_scope.py`, `device_service_identity.py`, `device_shell.py`, `device_web.py`, `discovered_names.py`, `discovery.py`, `discovery_policy.py`, `dns_enhanced.py`, `domain_intel.py`, `exposure_markers.py`, `finding_validator.py`, `focused_scope.py`, `form_login.py`, `frontend_http.py`, `graphql_schema_recovery.py`, `grpc_discovery.py`, `gungnir.py`, `har_discovery.py`, `hash_routes.py`, `health_check.py`, `host_names.py`, `http_archive_capture.py`, `http_scanner.py`, `hunter_summary.py`, `infrastructure_checks.py`, `injection_extra_checks.py`, `intel_bundle.py`, `ip_reputation.py`, `log_text.py`, `model_intake.py`, `model_intake_acquisition.py`, `model_intake_adapter_self_test.py`, `model_intake_admission.py`, `model_intake_archives.py`, `model_intake_attestation.py`, `model_intake_evaluation.py`, `model_intake_licenses.py`, `model_intake_providers.py`, `model_intake_registry.py`, `model_intake_retention.py`, `model_intake_runtime.py`, `model_intake_safetensors_runtime.py`, `model_intake_safetensors_selftest.py`, `model_intake_sandbox.py`, `model_intake_scanners.py`, `network_services.py`, `nmap.py`, `nuclei.py`, `oauth_auth.py`, `oauth_tests.py`, `phase4_checks.py`, `process_memory.py`, `proof_of_exploit.py`, `race_condition_tests.py`, `registrable.py`, `remediation_kb.py`, `remediation_kb_devices.py`, `remediation_kb_findings.py`, `remediation_kb_tls.py`, `report_gating.py`, `request_collections.py`, `request_meter.py`, `request_replay.py`, `resource_propagation.py`, `sarif_output.py`, `scan_delta.py`, `service_identity.py`, `service_protocols.py`, `shell_words.py`, `signal_types.py`, `smtp_scanner.py`, `ssh_scanner.py`, `subdomain_discovery.py`, `subfinder.py`, `subfinder_providers.py`, `surface_hints.py`, `tech_discovery.py`, `tls_scanner.py`, `tool_wire_log.py`, `traffic_attribution.py`, `unsafe_actions.py`, `url_redaction.py`, `v2_fingerprint_hardening.py`, `v2_request_replay_hardening.py`, `vendor_risk.py`, `verification_engine.py`, `verification_phase.py`, `web_identity.py`, `webhook_checks.py`, `websocket_security.py`, `xss_evidence.py`
+`access_control_checks.py`, `active_checks.py`, `active_enrichment_policy.py`, `active_prioritization.py`, `adaptive_throttle.py`, `address_classes.py`, `ai_classifier.py`, `api_auth.py`, `api_security.py`, `approval_checks.py`, `asn_discovery.py`, `attack_chains.py`, `attempt_telemetry.py`, `auth_session.py`, `authz_replay_routing.py`, `benchmark_summary.py`, `bola_comparison.py`, `bounded_exec.py`, `browser_profile.py`, `build_fingerprint.py`, `cancellation.py`, `cdn_edges.py`, `client_side.py`, `common.py`, `completion_status.py`, `copy_commands.py`, `corporate_identity.py`, `credential_check.py`, `credential_redirects.py`, `ct_monitor.py`, `data_exposure.py`, `deduplication_engine.py`, `destination_guard.py`, `device_advisories.py`, `device_application.py`, `device_control_plane.py`, `device_evidence.py`, `device_postman.py`, `device_posture.py`, `device_probe.py`, `device_protocols.py`, `device_reachability.py`, `device_request_formats.py`, `device_safety.py`, `device_scan_scope.py`, `device_service_identity.py`, `device_shell.py`, `device_web.py`, `discovered_names.py`, `discovery.py`, `discovery_policy.py`, `domain_intel.py`, `exposure_markers.py`, `finding_validator.py`, `form_login.py`, `frontend_http.py`, `graphql_schema_recovery.py`, `grpc_discovery.py`, `gungnir.py`, `har_discovery.py`, `hash_routes.py`, `health_check.py`, `host_names.py`, `http_archive_capture.py`, `http_scanner.py`, `infrastructure_checks.py`, `intel_bundle.py`, `ip_reputation.py`, `log_text.py`, `model_intake.py`, `model_intake_acquisition.py`, `model_intake_adapter_self_test.py`, `model_intake_admission.py`, `model_intake_archives.py`, `model_intake_attestation.py`, `model_intake_evaluation.py`, `model_intake_licenses.py`, `model_intake_providers.py`, `model_intake_registry.py`, `model_intake_retention.py`, `model_intake_runtime.py`, `model_intake_safetensors_runtime.py`, `model_intake_safetensors_selftest.py`, `model_intake_sandbox.py`, `model_intake_scanners.py`, `network_services.py`, `nmap.py`, `nuclei.py`, `oauth_auth.py`, `process_memory.py`, `proof_of_exploit.py`, `registrable.py`, `remediation_kb.py`, `remediation_kb_devices.py`, `remediation_kb_findings.py`, `remediation_kb_tls.py`, `report_gating.py`, `request_collections.py`, `request_meter.py`, `request_replay.py`, `sarif_output.py`, `scan_delta.py`, `service_identity.py`, `service_protocols.py`, `shell_words.py`, `signal_types.py`, `smtp_scanner.py`, `ssh_scanner.py`, `subdomain_discovery.py`, `subfinder.py`, `subfinder_providers.py`, `surface_hints.py`, `tls_scanner.py`, `tool_wire_log.py`, `traffic_attribution.py`, `unsafe_actions.py`, `url_redaction.py`, `v2_fingerprint_hardening.py`, `v2_request_replay_hardening.py`, `vendor_risk.py`, `verification_engine.py`, `verification_phase.py`, `web_identity.py`, `webhook_checks.py`, `xss_evidence.py`
 
 ### Durable Storage Inventory
 

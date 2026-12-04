@@ -191,6 +191,8 @@ def local_agents() -> list[dict[str, Any]]:
 
 def cli_flags() -> list[dict[str, Any]]:
     path = ROOT / "scanner" / "scanner.py"
+    if not path.exists():
+        return []
     tree = ast.parse(path.read_text(encoding="utf-8"))
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()

@@ -91,9 +91,7 @@ GATES: dict[str, tuple[str, ...]] = {
     ),
     "test:scanner-registry-coverage": (
         "tests/test_check_registry.py",
-        "tests/test_scanner_check_family_scope.py",
         "tests/test_attempt_telemetry.py",
-        "tests/test_active_execution_honesty.py",
         "tests/test_asm_inventory.py::test_coverage_summary_treats_completed_without_endpoint_telemetry_as_partial",
         "tests/test_asm_inventory.py::test_campaign_attempt_summary_uses_expected_denominator_and_telemetry_guard",
     ),

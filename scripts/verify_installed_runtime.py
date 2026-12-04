@@ -20,7 +20,7 @@ REQUIRED_MODULES = (
     "scan.execution",
     "scanner_tools.request_replay",
 )
-REQUIRED_FILES = ("api.py", "worker.py", "scanner.py", "release_identity.py")
+REQUIRED_FILES = ("api.py", "worker.py", "release_identity.py")
 
 
 def _within(path: Path, root: Path) -> bool:

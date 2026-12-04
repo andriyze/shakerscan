@@ -509,7 +509,6 @@ MODEL_INTAKE_QUEUE_NAME = os.environ.get("MODEL_INTAKE_QUEUE_NAME", "model_intak
 ASM_RECON_RUN_KINDS = {"asm_recon"}
 ASM_BATCH_RUN_KINDS = {"asm_batch", "asm_dynamic_batch"}
 _RESEARCH_DISPATCH_CORRELATION_KEY = "research_dispatch_correlation"
-SCANNER_PATH = '/app/scanner.py'
 SCAN_LOG_TAIL = int(os.environ.get('SCAN_LOG_TAIL', '200'))
 SCAN_LOG_TTL_SECONDS = int(os.environ.get('SCAN_LOG_TTL_SECONDS', '86400'))
 HEARTBEAT_INTERVAL_SECONDS = int(os.environ.get('HEARTBEAT_INTERVAL_SECONDS', '30'))
@@ -1594,19 +1593,13 @@ def run_worker_preflight() -> None:
             "worker preflight failed: findings.apply_dast_precision_policy is unavailable"
         ) from exc
 
-    scanner_path = Path(SCANNER_PATH)
-    if not scanner_path.exists():
-        if os.environ.get("WORKER_PREFLIGHT_REQUIRE_SCANNER", "true").lower() in {"1", "true", "yes", "on"}:
-            raise RuntimeError(f"worker preflight failed: scanner entrypoint missing at {SCANNER_PATH}")
-        print(f"[preflight] scanner entrypoint missing at {SCANNER_PATH}; skipping CLI import check", flush=True)
-        return
-
     timeout = int(os.environ.get("WORKER_PREFLIGHT_TIMEOUT_SECONDS", "30"))
+    runtime_dir = Path("/app") if Path("/app/findings.py").exists() else Path(__file__).resolve().parent.parent / "scanner"
 
     def _run_check(label: str, cmd: list[str]) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
             cmd,
-            cwd=str(scanner_path.parent),
+            cwd=str(runtime_dir),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -1618,8 +1611,6 @@ def run_worker_preflight() -> None:
                 f"worker preflight failed: {label} exited {result.returncode}: {output[:2000]}"
             )
         return result
-
-    _run_check("scanner CLI import check", [sys.executable, SCANNER_PATH, "--help"])
 
     import_check = r"""
 import hashlib
@@ -1653,9 +1644,6 @@ print(json.dumps(report, sort_keys=True))
     module_summary = module_result.stdout.strip()
     if module_summary:
         print(f"[preflight] scanner module symbols passed: {module_summary}", flush=True)
-
-    entrypoint_digest = hashlib.sha256(scanner_path.read_bytes()).hexdigest()[:16]
-    print(f"[preflight] worker scanner import check passed: scanner.py sha256_16={entrypoint_digest}", flush=True)
 
 
 def get_redis():
@@ -2645,20 +2633,27 @@ def _effective_request_budget_mode(options: dict[str, Any] | None) -> str:
 
 
 async def run_discovery(root_domain: str) -> dict:
-    """Execute subdomain discovery; a queued domain that fails validation spawns nothing."""
+    """Execute subdomain discovery directly via scanner_tools.subdomain_discovery."""
     refused = queued_domain_refusal(root_domain)
     if refused:
         return refused
-    cmd = ['python3', SCANNER_PATH, discovery_domain(root_domain), '--subfinder', '--quick']
-    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    stdout, stderr = await proc.communicate()
     try:
-        result = json.loads(stdout.decode())
-    except json.JSONDecodeError:
-        return {'error': stderr.decode(), 'root_domain': root_domain, 'subdomains': []}
-    found = {'subdomains': result.get('subdomains', []), 'name_sources': result.get('name_sources', {}),
-             'by_source': result.get('by_source', {}), 'total': result.get('subdomain_count', 0),
-             'source_errors': discovery_outcome.source_errors(result), 'sources_answered': result.get('sources_answered')}
+        from scanner_tools.subdomain_discovery import discover_subdomains
+    except ModuleNotFoundError:
+        from scanner.scanner_tools.subdomain_discovery import discover_subdomains
+    try:
+        result = await discover_subdomains(discovery_domain(root_domain))
+    except Exception as exc:  # noqa: BLE001
+        return {'error': str(exc), 'root_domain': root_domain, 'subdomains': []}
+    subdomains = result.get('subdomains', [])
+    found = {
+        'subdomains': subdomains,
+        'name_sources': result.get('name_sources', {}),
+        'by_source': result.get('by_source', {}),
+        'total': result.get('count', len(subdomains)),
+        'source_errors': discovery_outcome.source_errors(result),
+        'sources_answered': result.get('sources_answered'),
+    }
     failed = discovery_outcome.failed_run_message(found)
     return {**found, 'error': failed} if failed else found
 

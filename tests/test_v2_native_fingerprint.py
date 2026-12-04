@@ -22,7 +22,7 @@ def _write(path: Path, content: str = "x = 1\n") -> None:
 
 def test_source_fingerprint_natively_includes_every_v2_authority_package(tmp_path):
     root = tmp_path / "workspace"
-    _write(root / "scanner" / "scanner.py")
+    _write(root / "scanner" / "findings.py")
     _write(root / "api" / "worker.py")
     _write(root / "scanner" / "scanner_tools" / "base.py")
     _write(root / "skills" / "web" / "01-baseline.md", "methodology = one\n")

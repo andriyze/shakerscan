@@ -13,7 +13,7 @@ def test_shared_fingerprint_manifest_covers_current_execution_contracts():
     assert len(names) == len(FINGERPRINT_SOURCE_FILES)
     assert {
         "worker.py",
-        "scanner.py",
+        "findings.py",
         "attempt_telemetry.py",
         "request_meter.py",
         "build_fingerprint.py",
@@ -112,7 +112,7 @@ def test_security_rule_guest_lock_and_guest_code_changes_invalidate_fingerprint(
     (workspace / "runner" / "guest").mkdir(parents=True)
     (workspace / "scanner" / "payloads" / "sqli").mkdir(parents=True)
     (workspace / "api").mkdir()
-    (workspace / "scanner" / "scanner.py").write_text("SCAN = 1\n", encoding="utf-8")
+    (workspace / "scanner" / "findings.py").write_text("FINDINGS = 1\n", encoding="utf-8")
     scanner_dockerfile = workspace / "scanner" / "Dockerfile"
     scanner_dockerfile.write_text("FROM python:3.12\n", encoding="utf-8")
     payload_pack = workspace / "scanner" / "payloads" / "sqli" / "custom.txt"
@@ -153,7 +153,7 @@ def test_installed_support_directory_is_not_mistaken_for_source_checkout(tmp_pat
     files = source_file_map(str(workspace))
 
     assert "model_intake_control_plane.py" not in files
-    assert files["scanner.py"] == str(workspace / "scanner" / "scanner.py")
+    assert files["findings.py"] == str(workspace / "scanner" / "findings.py")
     assert hash_source_files(files, require_all=True) is None
 
 
@@ -165,7 +165,7 @@ def test_apt_build_helper_has_matching_source_and_runtime_identity(tmp_path):
     inputs = tmp_path / "build-inputs"
     for folder in (workspace / "scanner", workspace / "api", runtime, inputs):
         folder.mkdir(parents=True)
-    for source, destination in (("scanner/scanner.py", "scanner.py"), ("api/worker.py", "worker.py")):
+    for source, destination in (("scanner/findings.py", "findings.py"), ("api/worker.py", "worker.py")):
         (workspace / source).write_text("# identical execution anchor\n")
         (runtime / destination).write_text("# identical execution anchor\n")
     (workspace / "scanner/apt_install.sh").write_text("# first build helper\n")

@@ -15,29 +15,9 @@ from scanner_tools import active_checks  # noqa: E402
 from scanner_tools import nuclei as nuclei_module  # noqa: E402
 from scanner_tools.finding_validator import apply_validation_to_finding, validate_finding, validate_sqli, validate_ssrf, validate_xss  # noqa: E402
 from scanner_tools.tls_scanner import build_crypto_inventory  # noqa: E402
-
-SCANNER_MAIN_PATH = os.path.join(os.path.dirname(__file__), "..", "scanner", "scanner.py")
-SCANNER_MAIN_SPEC = importlib.util.spec_from_file_location("scanner_main_for_tests", SCANNER_MAIN_PATH)
-scanner_main = importlib.util.module_from_spec(SCANNER_MAIN_SPEC)
-assert SCANNER_MAIN_SPEC and SCANNER_MAIN_SPEC.loader
-SCANNER_MAIN_SPEC.loader.exec_module(scanner_main)
 sys.path.pop(0)
-_refresh_ai_quality_metrics = scanner_main._refresh_ai_quality_metrics
-apply_post_ai_precision_policy = scanner_main.apply_post_ai_precision_policy
 
 
-def test_scanner_unraisablehook_filters_asyncio_subprocess_shutdown_noise():
-    noisy = types.SimpleNamespace(
-        exc_value=RuntimeError("Event loop is closed"),
-        object="<function BaseSubprocessTransport.__del__ at 0xabc>",
-    )
-    real_error = types.SimpleNamespace(
-        exc_value=RuntimeError("different failure"),
-        object="<function BaseSubprocessTransport.__del__ at 0xabc>",
-    )
-
-    assert scanner_main._is_asyncio_subprocess_shutdown_unraisable(noisy) is True
-    assert scanner_main._is_asyncio_subprocess_shutdown_unraisable(real_error) is False
 
 
 def test_nuclei_wave_does_not_inflate_coverage_when_process_times_out(monkeypatch):
@@ -729,67 +709,10 @@ def test_grade_does_not_full_weight_generic_verified_without_proof():
     assert generic_grade["score"] > proven_grade["score"]
 
 
-def test_quick_public_scan_accepts_basic_tls_probe_for_completeness():
-    report = _healthy_grade_report([])
-    report["http"]["status"] = "HTTP/2 200"
-    report["dns"]["a"] = ["203.0.113.10"]
-    report["tls"]["sslyze"] = {"reason": "public_quick_mode", "skipped": True}
-    report["tls"]["testssl"] = {"reason": "public_quick_mode", "skipped": True}
-    report["tls"]["nmap"] = {"reason": "public_quick_mode", "skipped": True}
-    report["tls"]["cipher_suites"] = {}
-
-    coverage = scanner_main.assess_scan_completeness(
-        report,
-        public_only=True,
-        quick_mode=True,
-    )
-
-    assert coverage["status"] == "complete"
-    assert coverage["grade_reliable"] is True
-    assert coverage["modules"]["tls"]["details"]["quick_public_tls"] is True
-    assert coverage["issues"] == []
 
 
-def test_quick_scan_does_not_expect_nuclei_for_completeness():
-    report = _healthy_grade_report([])
-    report["http"]["status"] = "HTTP/2 200"
-    report["dns"]["a"] = ["203.0.113.10"]
-    report["tls"]["nmap"] = {"scan_completed": True}
-    report["discovery"] = {
-        "nuclei": {"scan_completed": False, "templates_used": 0, "skipped": True}
-    }
-
-    coverage = scanner_main.assess_scan_completeness(
-        report,
-        public_only=False,
-        quick_mode=True,
-    )
-
-    assert coverage["status"] == "complete"
-    assert coverage["grade_reliable"] is True
-    assert "nuclei" not in coverage["modules"]
-    assert coverage["issues"] == []
 
 
-def test_non_quick_public_scan_does_not_accept_basic_tls_probe_only():
-    report = _healthy_grade_report([])
-    report["http"]["status"] = "HTTP/2 200"
-    report["dns"]["a"] = ["203.0.113.10"]
-    report["tls"]["sslyze"] = {"reason": "missing", "skipped": True}
-    report["tls"]["testssl"] = {"reason": "missing", "skipped": True}
-    report["tls"]["nmap"] = {"reason": "missing", "skipped": True}
-    report["tls"]["cipher_suites"] = {}
-
-    coverage = scanner_main.assess_scan_completeness(
-        report,
-        public_only=True,
-        quick_mode=False,
-    )
-
-    assert coverage["status"] == "failed"
-    assert coverage["grade_reliable"] is False
-    assert coverage["modules"]["tls"]["details"]["basic_tls_probe"] is True
-    assert coverage["modules"]["tls"]["details"]["quick_public_tls"] is False
 
 
 def test_grade_only_discounts_trusted_ai_false_positives():
@@ -1210,69 +1133,8 @@ def test_ai_rule_verdict_does_not_trust_generic_verified_flags_as_proof():
     assert "verified exploitation evidence" not in rationale
 
 
-def test_ai_quality_metrics_refresh_after_ai_review():
-    report = {
-        "findings": [
-            {"id": "f1", "ai_verdict": "true_positive"},
-            {"id": "f2", "ai_verdict": "false_positive"},
-        ],
-        "quality_metrics": {
-            "ai_validation": {
-                "enabled": False,
-                "verdicts": {"true_positive": 0, "false_positive": 0, "unclear": 0},
-            },
-            "reliability_notes": [],
-        },
-    }
-    summary = {
-        "classification_enabled": True,
-        "used_provider": True,
-        "provider_attempted": True,
-        "provider_models_used": ["mock-model"],
-        "provider_partial": True,
-        "classification_source_counts": {"provider": 1, "heuristic_fallback": 1},
-        "classification_min_severity": "medium",
-        "classification_eligible_findings": 2,
-        "classification_skipped_disabled": 0,
-        "classification_skipped_by_min_severity": 3,
-    }
-
-    _refresh_ai_quality_metrics(report, summary)
-
-    ai_quality = report["quality_metrics"]["ai_validation"]
-    assert ai_quality["enabled"] is True
-    assert ai_quality["used_provider"] is True
-    assert ai_quality["provider_models_used"] == ["mock-model"]
-    assert ai_quality["verdicts"] == {"true_positive": 1, "false_positive": 1, "unclear": 0}
-    assert ai_quality["classification_source_counts"] == {"provider": 1, "heuristic_fallback": 1}
-    assert "1 AI-eligible finding(s) used heuristic fallback classification" in report["quality_metrics"]["reliability_notes"]
 
 
-def test_post_ai_precision_policy_applies_ai_false_positive_downgrade():
-    report = _healthy_grade_report([
-        {
-            "id": "dom-xss-1",
-            "tool": "dom_xss",
-            "title": "DOM XSS static sink",
-            "severity": "high",
-            "confidence": 0.9,
-            "cvss_score": 8.0,
-            "evidence": {"verified": True, "file": "https://cdn.jsdelivr.net/lib.js"},
-            "ai_verdict": "false_positive",
-            "ai_confidence": 0.92,
-            "ai_classification_source": "provider",
-        }
-    ])
-    report["input"] = {"normalized_host": "app.example.test"}
-
-    apply_post_ai_precision_policy(report)
-
-    finding = report["findings"][0]
-    assert finding["verified"] is False
-    assert finding["severity"] == "info"
-    assert finding["precision_policy"]["confidence_cap_reason"] == "ai_false_positive"
-    assert finding["precision_policy"]["generic_verified_ignored"] is True
-    assert "ai_overrode_reason" not in finding["precision_policy"]
 
 
 def test_focused_fallback_summary_uses_focused_remediation_only():
@@ -1423,70 +1285,10 @@ def test_ssti_ignores_generic_next_html_shell_with_incidental_49(monkeypatch):
     assert result["evidence"] == []
 
 
-def test_append_bola_finding_preserves_evidence_and_triage():
-    # Regression for the "enrichment silently dropped" class: the shared BOLA
-    # report builder must carry the cross-user evidence AND the triage fields
-    # (normalize_finding keeps neither on its own).
-    report = {"findings": []}
-    finding = {
-        "title": "BOLA: Cross-user data access at /rest/basket/6",
-        "severity": "high",
-        "suspected": True,
-        "needs_verification": True,
-        "verification_reason": "two users received equivalent user-specific data",
-        "confidence": 0.6,
-        "evidence": {
-            "url": "https://x.test/rest/basket/6",
-            "responses_equivalent": True,
-            "response_similarity": 1.0,
-            "user_specific_signals": ["field:userid"],
-        },
-    }
-
-    nf = scanner_main._append_bola_finding(
-        report, finding, tool="smart_bola", default_title="BOLA/IDOR Vulnerability"
-    )
-
-    assert report["findings"] == [nf]
-    # Triage classification preserved.
-    assert nf["suspected"] is True
-    assert nf["needs_verification"] is True
-    assert nf["confidence"] == 0.6
-    assert "equivalent" in nf["verification_reason"]
-    # Cross-user evidence preserved through normalize_finding.
-    ev = nf["evidence"]
-    assert ev["response_similarity"] == 1.0
-    assert ev["user_specific_signals"] == ["field:userid"]
-    assert ev["responses_equivalent"] is True
 
 
-def test_append_bola_finding_caps_response_snippet():
-    report = {"findings": []}
-    finding = {
-        "title": "BOLA",
-        "severity": "high",
-        "evidence": {"response_snippet": "A" * 5000},
-    }
-    nf = scanner_main._append_bola_finding(
-        report, finding, tool="bola_idor", default_title="BOLA", default_severity="critical"
-    )
-    assert len(nf["evidence"]["response_snippet"]) == 300
 
 
-def test_append_bola_finding_uses_defaults_when_missing():
-    report = {"findings": []}
-    nf = scanner_main._append_bola_finding(
-        report, {"evidence": {}}, tool="bola_idor",
-        default_title="Broken Object Level Authorization", default_severity="critical",
-    )
-    assert nf["title"] == "Broken Object Level Authorization"
-    # severity passes through normalize_finding's CVSS validation (which may
-    # adjust an unsupported "critical" down) — just confirm it's a real band.
-    assert nf["severity"] in {"critical", "high", "medium", "low", "info"}
-    assert nf["tool"] == "bola_idor"
-    # No triage fields leaked onto a bare finding.
-    assert nf.get("suspected") is not True
-    assert nf.get("needs_verification") is not True
 
 
 def test_canonical_original_severity_set_on_precision_downgrade():

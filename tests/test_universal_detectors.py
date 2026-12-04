@@ -157,12 +157,3 @@ def test_iframe_domxss_vector_present_in_hash_route_payloads():
     # The vector that survives Angular/React sanitizers (Juice Shop's headline DOM XSS).
     assert 'iframe src=\\"javascript:alert(1)\\"' in src or 'iframe src="javascript:alert(1)"' in src
     assert "iframe_js_uri" in src
-
-
-def test_smart_scan_enables_infrastructure_exposure():
-    src = open(os.path.join(_SCANNER_DIR, "scanner.py")).read()
-    # Within the --smart preset block, exposure_infra must be enabled.
-    smart_idx = src.index("if args.smart:")
-    # find the end of the smart block (next dedented 'if args.' at col 4)
-    tail = src[smart_idx: smart_idx + 2000]
-    assert "args.exposure_infra = True" in tail
