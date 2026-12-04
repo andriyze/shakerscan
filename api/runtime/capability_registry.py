@@ -381,6 +381,17 @@ def _validate_schema_value(
     if depth > 12:
         raise CapabilityInputContractError(f"{path} is nested too deeply")
     expected = schema.get("type")
+    if isinstance(expected, (list, tuple)):
+        last_error: CapabilityInputContractError | None = None
+        for option in expected:
+            try:
+                _validate_schema_value({**schema, "type": option}, value, path=path, depth=depth)
+                return
+            except CapabilityInputContractError as exc:
+                last_error = exc
+        if last_error is not None:
+            raise last_error
+        raise CapabilityInputContractError(f"{path} has invalid type")
     if expected == "object":
         if not isinstance(value, Mapping):
             raise CapabilityInputContractError(f"{path} must be an object")
@@ -1521,7 +1532,7 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
             _http_principal_schema({
                 "method": {"type": "string", "enum": ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]},
                 **HTTP_EXCHANGE_PROPERTIES,
-                "json_body": {"type": "object", "description": "JSON body template for an authorized write. Use request_bindings for PINs/tokens; mutually exclusive with form_body and raw_body."},
+                "json_body": {"type": ["object", "array"], "description": "JSON object or array body for an authorized write. Use request_bindings for PINs/tokens; mutually exclusive with form_body and raw_body."},
                 "form_body": {"type": "object", "description": "Non-secret form fields for an authorized write. Mutually exclusive with json_body and raw_body."},
                 "raw_body": {"type": "string", "maxLength": 65536, "description": "Raw UTF-8 body (XML, top-level JSON array, GraphQL, or custom text) for an authorized write. Mutually exclusive with json_body and form_body."},
                 "content_type": {"type": "string", "maxLength": 200, "description": "Optional Content-Type header for raw_body (e.g. application/xml, application/json, text/plain)."},
