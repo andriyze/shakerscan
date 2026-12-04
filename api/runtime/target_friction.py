@@ -36,6 +36,7 @@ the cooldown it describes may already be over.
 from __future__ import annotations
 
 import ipaddress
+import threading
 import time
 from typing import Any, Awaitable, Callable, Iterable
 import urllib.parse
@@ -43,6 +44,8 @@ import urllib.parse
 KINDS = frozenset({"throttled", "banned", "pacing_slowed", "pacing_paused"})
 MAX_HOSTS = 4_096
 
+# Guard shared process-local friction state across proxy threads and the asyncio event loop.
+_lock = threading.RLock()
 # host -> (sequence number of its latest record, kind). A sequence, not a clock: a Scan that
 # starts after a record never inherits it, even within one clock tick.
 _seen: dict[str, tuple[int, str]] = {}
@@ -109,55 +112,60 @@ def note(origin: str, kind: str, *, hold_seconds: float | None = None) -> None:
     host = host_of(origin)
     if host is None or kind not in KINDS:
         return
-    if host not in _seen and len(_seen) >= MAX_HOSTS:
-        _seen.pop(min(_seen, key=lambda item: _seen[item][0]))
-        for stale in [item for item in _held_until if item not in _seen]:
-            _held_until.pop(stale, None)
-    _sequence += 1
-    _seen[host] = (_sequence, kind)
-    if kind in HOLD_KINDS and hold_seconds is not None and hold_seconds > 0:
-        until = _clock() + float(hold_seconds)
-        if until > _held_until.get(host, 0.0):
-            _held_until[host] = until
+    with _lock:
+        if host not in _seen and len(_seen) >= MAX_HOSTS:
+            _seen.pop(min(_seen, key=lambda item: _seen[item][0]))
+            for stale in [item for item in _held_until if item not in _seen]:
+                _held_until.pop(stale, None)
+        _sequence += 1
+        _seen[host] = (_sequence, kind)
+        if kind in HOLD_KINDS and hold_seconds is not None and hold_seconds > 0:
+            until = _clock() + float(hold_seconds)
+            if until > _held_until.get(host, 0.0):
+                _held_until[host] = until
 
 
 def held_seconds(hosts: Iterable[str]) -> float:
     """Seconds left of the longest live 429 or ban hold on any of ``hosts`` (0.0 when none),
     a ban's probation included (``register_hold_source``)."""
     now = _clock()
-    left = 0.0
-    for value in hosts:
-        host = host_of(value)
-        if not host:
-            continue
-        left = max(left, _held_until.get(host, 0.0) - now)
-        for source in _hold_sources:
+    normalized = [host for value in hosts if (host := host_of(value))]
+    if not normalized:
+        return 0.0
+    with _lock:
+        left = max((_held_until.get(host, 0.0) - now for host in normalized), default=0.0)
+        sources = tuple(_hold_sources)
+    for host in normalized:
+        for source in sources:
             try:
                 left = max(left, float(source(host) or 0.0))
             except Exception:  # noqa: BLE001 - a hold source is advisory
                 continue
-    return left
+    return max(0.0, left)
 
 
 def register_hold_source(source: Callable[[str], float]) -> None:
     """Also count ``source(host)`` (seconds) as a live hold on ``host``."""
-    if source not in _hold_sources:
-        _hold_sources.append(source)
+    with _lock:
+        if source not in _hold_sources:
+            _hold_sources.append(source)
 
 
 def current_sequence() -> int:
     """The sequence number of the latest record; later records are strictly greater."""
-    return _sequence
+    with _lock:
+        return _sequence
 
 
 def seen_since(hosts: Iterable[str], since: int) -> str | None:
     """The latest friction kind any of ``hosts`` showed after sequence ``since``, or None."""
     latest: tuple[int, str] | None = None
-    for value in hosts:
-        host = host_of(value)
-        record = _seen.get(host) if host else None
-        if record is not None and record[0] > since and (latest is None or record[0] > latest[0]):
-            latest = record
+    with _lock:
+        for value in hosts:
+            host = host_of(value)
+            record = _seen.get(host) if host else None
+            if record is not None and record[0] > since and (latest is None or record[0] > latest[0]):
+                latest = record
     return None if latest is None else latest[1]
 
 
@@ -205,8 +213,9 @@ def scan_hold(hosts: Iterable[str]) -> Callable[[Any], Awaitable[float]]:
 
 def clear() -> None:
     """Forget every record (tests)."""
-    _seen.clear()
-    _held_until.clear()
+    with _lock:
+        _seen.clear()
+        _held_until.clear()
 
 
 __all__ = [
