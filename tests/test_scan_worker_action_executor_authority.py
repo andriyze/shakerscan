@@ -155,9 +155,9 @@ def test_a_longer_outage_interrupts_as_unverified_not_revoked():
 def test_the_production_tolerance_is_time_based():
     from api.scan.worker_action_executor import AUTHORITY_UNVERIFIED_AFTER_SECONDS
     from api.scan.action_authority_guard import ScanAuthorityGuard
-    assert AUTHORITY_UNVERIFIED_AFTER_SECONDS == 30.0
+    assert AUTHORITY_UNVERIFIED_AFTER_SECONDS == 10.0
     guard = ScanAuthorityGuard(pool=None, target_binding=None, scope_receipt_id=None, approval_receipt_id=None)
-    assert guard.unverified_after_seconds == 30.0 and guard.poll_seconds == 5.0
+    assert guard.unverified_after_seconds == 10.0 and guard.poll_seconds == 2.0
 
 
 def test_the_report_finalizer_is_exempt():

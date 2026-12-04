@@ -99,12 +99,12 @@ def test_heavy_slots_optional_host_id_namespace(monkeypatch):
     assert slot_scoped._key == "heavy_scanner_slot:node-east-2:0"
 
 
-def test_scan_authority_guard_defaults_tuned_for_fleet_stability():
+def test_scan_authority_guard_defaults_preserve_live_revocation_sla():
     guard = ScanAuthorityGuard(
         pool=None,
         target_binding=None,
         scope_receipt_id=None,
         approval_receipt_id=None,
     )
-    assert guard.poll_seconds == 5.0
-    assert guard.unverified_after_seconds == 30.0
+    assert guard.poll_seconds == 2.0
+    assert guard.unverified_after_seconds == 10.0

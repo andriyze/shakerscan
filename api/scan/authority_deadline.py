@@ -31,7 +31,7 @@ from .capability_result import CapabilityResultReason
 # a longer outage, or a check that does not answer, interrupts it as authorization_unverified.
 # Before work starts the check is retried after each delay below, all within the same bound,
 # and then fails closed, unverified.
-AUTHORITY_UNVERIFIED_AFTER_SECONDS = 30.0
+AUTHORITY_UNVERIFIED_AFTER_SECONDS = 10.0
 AUTHORITY_CHECK_RETRY_DELAYS = (0.5, 1.0, 2.0)
 # How long a timed-out check may take to unwind after it is cancelled (an asyncpg acquire or
 # query releases its connection on cancellation) before it is abandoned.

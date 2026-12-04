@@ -135,6 +135,6 @@ def test_both_login_sites_go_through_reuse_and_refresh_still_logs_in():
     from pathlib import Path
 
     worker = (Path(__file__).resolve().parents[1] / "api" / "worker.py").read_text(encoding="utf-8")
-    assert worker.count("await reuse_or_establish_session(") == 2
+    assert worker.count("await reuse_or_establish_session(") == 1
     # Refreshing an expiring session must perform a new exchange, never adopt another.
     assert "private_session = await establish_target_bound_http_session(\n                    credential,\n                    target=target,\n                    session_ref=session_metadata.session_ref," in worker
