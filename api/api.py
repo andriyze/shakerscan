@@ -18588,13 +18588,22 @@ except (TypeError, ValueError):
     WORKER_MEM_LIMIT_BYTES = 4 * (1024 ** 3)
 
 
-def _worker_hostconfig(network: str, binds: list) -> dict:
+def _worker_hostconfig(
+    network: str,
+    binds: list,
+    extra_hosts: list | None = None,
+    dns: list | None = None,
+) -> dict:
     """HostConfig for a scaler-created worker, incl. the hard memory cap."""
     hc = {
         "NetworkMode": network,
         "RestartPolicy": {"Name": "unless-stopped"},
         "Binds": binds,
     }
+    if extra_hosts:
+        hc["ExtraHosts"] = list(extra_hosts)
+    if dns:
+        hc["Dns"] = list(dns)
     if WORKER_MEM_LIMIT_BYTES > 0:
         hc["Memory"] = WORKER_MEM_LIMIT_BYTES
         # MemorySwap == Memory disables swap for the container (no swap thrash);
@@ -19396,12 +19405,14 @@ async def scale_workers(request: WorkerScaleRequest):
                     next_num = max(existing_numbers) + 1 if existing_numbers else 1
                     created = 0
 
-                    # Get env vars and bind mounts from an existing worker (via inspect)
+                    # Get env vars, bind mounts, ExtraHosts, and Dns from an existing worker (via inspect)
                     existing_env = [f"REDIS_URL={REDIS_URL}", f"DATABASE_URL={DATABASE_URL}"]
                     existing_binds = [f"{os.environ.get('HOST_RESULTS_PATH', '/tmp/scanner-results')}:/results:rw"]
+                    existing_extra_hosts: list = []
+                    existing_dns: list = []
 
                     if ref_pool:
-                        # Inspect a running worker to copy its env + bind mounts.
+                        # Inspect a running worker to copy its env, bind mounts, ExtraHosts, and Dns.
                         ref_worker = ref_pool[0]
                         ref_id = ref_worker.get("Id", "")
                         if ref_id:
@@ -19427,6 +19438,16 @@ async def scale_workers(request: WorkerScaleRequest):
                                 if binds:
                                     existing_binds = binds
 
+                                ref_hc = inspect_data.get("HostConfig") or {}
+                                if isinstance(ref_hc.get("ExtraHosts"), list):
+                                    existing_extra_hosts = [
+                                        h for h in ref_hc["ExtraHosts"] if isinstance(h, str) and h.strip()
+                                    ]
+                                if isinstance(ref_hc.get("Dns"), list):
+                                    existing_dns = [
+                                        d for d in ref_hc["Dns"] if isinstance(d, str) and d.strip()
+                                    ]
+
                     for i in range(needed):
                         worker_num = next_num + i
                         name = f"{project}-worker-{worker_num}"
@@ -19443,7 +19464,12 @@ async def scale_workers(request: WorkerScaleRequest):
                             "Cmd": ["python3", "/app/worker.py"],
                             "Env": existing_env,
                             "Labels": labels,
-                            "HostConfig": _worker_hostconfig(network, existing_binds),
+                            "HostConfig": _worker_hostconfig(
+                                network,
+                                existing_binds,
+                                extra_hosts=existing_extra_hosts,
+                                dns=existing_dns,
+                            ),
                         }
 
                         create_path = f"/containers/create?name={urllib.parse.quote(name)}"

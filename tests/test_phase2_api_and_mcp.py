@@ -99,3 +99,13 @@ def test_operations_get_system_resources_does_not_block_event_loop(monkeypatch):
     assert result["cpus"] == 8
     # If get_system_resources had blocked the event loop for 150 ms, ticker() could not run concurrently.
     assert ticks == 5
+
+
+def test_worker_hostconfig_preserves_extra_hosts_and_dns():
+    """Scaler-created workers must retain reference ExtraHosts and Dns entries."""
+    source = (ROOT / "api" / "api.py").read_text(encoding="utf-8")
+    assert 'hc["ExtraHosts"] = list(extra_hosts)' in source
+    assert 'hc["Dns"] = list(dns)' in source
+    assert 'ref_hc.get("ExtraHosts")' in source
+    assert 'ref_hc.get("Dns")' in source
+
