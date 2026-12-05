@@ -15345,6 +15345,7 @@ async def _execute_agent_scanner_process(
         if name not in _DIRECT_ADDRESS_SCANNERS:
             # The target's holds (429 Retry-After, a ban) are shared with every worker through Redis.
             target_backoff.BACKOFF.share(redis_client)
+            target_friction.share_redis(redis_client)
             pinned_proxy = await PinnedSocksProxy(
                 hostname=str(parsed_execution.hostname or ""),
                 pinned_addresses=job_data.get("authorized_addresses") or (),
