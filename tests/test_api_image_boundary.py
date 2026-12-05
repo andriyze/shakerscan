@@ -12,12 +12,10 @@ API = ROOT / "api"
 API_PROCESS_SUBPROCESS_MODULES = {
     "api/asm_inventory.py",
     "api/command_arsenal.py",
-    "api/model_intake/router.py",
     "api/public_check.py",
 }
 NON_API_ENTRYPOINT_SUBPROCESS_MODULES = {
     "api/gungnir_worker.py",
-    "api/model_intake_firecracker_runner.py",
     # Builds nuclei's template index once at worker/broker-worker start: a fixed,
     # offline argv with no target (``-duc -silent -no-color -tl``).
     "api/runtime/nuclei_index.py",
@@ -74,12 +72,9 @@ def test_api_process_has_no_unreviewed_direct_go_scanner_execution():
 def test_api_process_execution_reasons_remain_narrow_and_named():
     asm = (API / "asm_inventory.py").read_text(encoding="utf-8")
     arsenal = (API / "command_arsenal.py").read_text(encoding="utf-8")
-    model_intake = (API / "model_intake" / "router.py").read_text(encoding="utf-8")
 
     assert '"curl", "-sS"' in asm
     assert "version probe" in arsenal
-    assert 'shutil.which("docker")' in model_intake
-    assert "subprocess.Popen" in model_intake
     # The public posture check runs only the bundled engine with a fixed argv and a
     # minimal environment; target input travels on stdin, never in argv.
     public_check = (API / "public_check.py").read_text(encoding="utf-8")
@@ -100,8 +95,6 @@ def test_api_image_omits_worker_executables_and_defaults_to_non_root():
 def test_release_api_uses_host_identity_and_socket_supplementary_group():
     compose = (ROOT / "docker-compose.release.yml").read_text(encoding="utf-8")
     assert 'user: "${SHAKERSCAN_API_UID:-10002}:${SHAKERSCAN_API_GID:-10002}"' in compose
-    # The sandbox keeps 10001; the API identity must differ from it by default.
-    assert 'user: "${MODEL_INTAKE_SANDBOX_UID:-10001}:${MODEL_INTAKE_SANDBOX_GID:-10001}"' in compose
     assert '"${SHAKERSCAN_DOCKER_GID:-0}"' in compose
     launcher = (ROOT / "scanner.sh").read_text(encoding="utf-8")
     assert "resolve_docker_socket_gid" in launcher

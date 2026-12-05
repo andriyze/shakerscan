@@ -117,9 +117,6 @@ def test_worker_preflight_warms_the_nuclei_index_before_taking_jobs(monkeypatch,
     monkeypatch.setattr(worker, "ensure_nuclei_template_index", lambda: calls.append("index"))
     monkeypatch.setenv("WORKER_PREFLIGHT_ENABLED", "true")
     monkeypatch.setattr(
-        worker.worker_queue_policy_module, "refresh_model_intake_scanner_data", lambda *_a: None,
-    )
-    monkeypatch.setattr(
         worker.subprocess,
         "run",
         lambda *_a, **_kw: type("R", (), {"returncode": 0, "stdout": "{}", "stderr": ""})(),

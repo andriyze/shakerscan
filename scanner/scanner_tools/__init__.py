@@ -49,7 +49,6 @@ __all__ = [
     "form_login",
     "grpc_discovery",
     "http_scanner",
-    "model_intake",
     "network_services",
     "nmap",
     "nuclei",

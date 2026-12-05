@@ -152,7 +152,7 @@ def test_non_dast_run_kinds_bypass_scan_admission():
     assert is_deterministic_dast({"run_kind": "asm_recon"}) is True
     assert is_deterministic_dast({"run_kind": "asm_batch"}) is True
     assert is_deterministic_dast({"run_kind": "device_posture"}) is False
-    assert is_deterministic_dast({"run_kind": "model_intake"}) is False
+    assert is_deterministic_dast({"run_kind": "ai_api"}) is False
 
 
 def test_primary_worker_rejects_monolithic_dast_dispatch():

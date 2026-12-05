@@ -17,7 +17,7 @@ from scripts.validate_promotion_receipt import (
 SOURCE = "a" * 40
 IMAGES = {
     name: f"sha256:{index:064x}"
-    for index, name in enumerate(("scanner", "api", "ui", "signer", "model_intake"), start=1)
+    for index, name in enumerate(("scanner", "api", "ui"), start=1)
 }
 
 
@@ -79,7 +79,7 @@ def _evidence(tmp_path: Path):
         "baseline": {"version": "2.1.0"},
         "candidate": {
             "source_sha": SOURCE,
-            "images": {key: IMAGES[key] for key in ("scanner", "api", "ui", "model_intake")},
+            "images": {key: IMAGES[key] for key in ("scanner", "api", "ui")},
         },
         "rollback_boundary": "pre-upgrade pg_dump restore",
         "checks": checks,
@@ -114,7 +114,7 @@ def _evidence(tmp_path: Path):
                     "detail": "",
                 }] if area == "hunt" else []),
             }
-            for area in ("platform", "ai_gate", "dast", "hunt", "model_intake")
+            for area in ("platform", "ai_gate", "dast", "hunt")
         ],
     }
     external_values = {
@@ -153,7 +153,6 @@ def _evidence(tmp_path: Path):
             "source_revision": SOURCE, "consistent": True,
             "all_artifacts_truthful": True,
         },
-        "model_intake_physical": {"candidate_sha": SOURCE, "status": "pass"},
         "device_physical": {"candidate_sha": SOURCE, "status": "pass"},
     }
     external_evidence = {
@@ -212,7 +211,6 @@ def test_release_cli_contract_requires_both_upgrade_baselines(tmp_path):
 def test_optional_physical_boundaries_are_recorded_as_not_run(tmp_path):
     candidate, upgrade, preservation, e2e, paths = _evidence(tmp_path)
     paths["external_evidence"].pop("real_fleet_parity")
-    paths["external_evidence"].pop("model_intake_physical")
     paths["external_evidence"].pop("device_physical")
     receipt = certify_receipt(
         candidate=candidate,
@@ -223,7 +221,7 @@ def test_optional_physical_boundaries_are_recorded_as_not_run(tmp_path):
         **paths,
     )
     assert receipt["certification"]["scope_exclusions"] == [
-        "real_fleet_parity", "model_intake_physical", "device_physical",
+        "real_fleet_parity", "device_physical",
     ]
     assert receipt["certification"]["checks"]["real_fleet_parity"] == (
         "not_run_optional_boundary"

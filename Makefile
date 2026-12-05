@@ -3,7 +3,7 @@ PY ?= python3
 UV ?= uv
 UVX ?= uvx
 
-.PHONY: e2e e2e-model-intake e2e-model-intake-fixture e2e-ai-gate e2e-dast e2e-hunt e2e-hunt-ssh e2e-platform e2e-scan-parity e2e-wire e2e-api-overlay test \
+.PHONY: e2e e2e-ai-gate e2e-dast e2e-hunt e2e-hunt-ssh e2e-platform e2e-scan-parity e2e-wire e2e-api-overlay test \
 	regen check release-gates dependency-lock dependency-audit installer-smoke installer-upgrade-smoke installed-stack-smoke upgrade-smoke fleet-acceptance
 
 ## Regenerate all derived contracts, inventories, and the installer manifest in one command.
@@ -57,25 +57,15 @@ upgrade-smoke:
 	docker build -f scanner/Dockerfile -t shakerscan-scanner:upgrade-smoke .
 	docker build --build-arg SCANNER_RUNTIME_IMAGE=shakerscan-scanner:upgrade-smoke \
 		-f scanner/Dockerfile.api -t shakerscan-api:upgrade-smoke .
-	docker build --build-arg SCANNER_RUNTIME_IMAGE=shakerscan-scanner:upgrade-smoke \
-		-f scanner/Dockerfile.model-intake -t shakerscan-model-intake:upgrade-smoke .
 	docker build -f ui/Dockerfile -t shakerscan-ui:upgrade-smoke ui
 	SCANNER_IMAGE=shakerscan-scanner:upgrade-smoke \
 		CANDIDATE_API_IMAGE=shakerscan-api:upgrade-smoke \
 		CANDIDATE_UI_IMAGE=shakerscan-ui:upgrade-smoke \
-		CANDIDATE_MODEL_INTAKE_IMAGE=shakerscan-model-intake:upgrade-smoke \
 		scripts/upgrade_smoke.sh
 
 ## Full manual/release end-to-end suite against the live stack + honey targets.
 e2e:
 	$(PY) tests/e2e/run_e2e.py --area all
-
-e2e-model-intake:
-	SHAKERSCAN_E2E_HF=1 $(PY) tests/e2e/run_e2e.py --area model_intake
-
-## Offline/deterministic Model Intake subset for environments without external network access.
-e2e-model-intake-fixture:
-	$(PY) tests/e2e/run_e2e.py --area model_intake
 
 e2e-ai-gate:
 	$(PY) tests/e2e/run_e2e.py --area ai_gate

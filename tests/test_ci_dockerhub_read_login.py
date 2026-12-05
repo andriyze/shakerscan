@@ -50,7 +50,6 @@ STEP_PULLERS = [
      or "scanner.sh" in s.get("run", "")),
     ("installed-upgrade.yml", "installed-upgrade", lambda s: "installed_upgrade_smoke.sh" in s.get("run", "")),
     ("release-sbom.yml", "registry-smoke", lambda s: "docker/setup-buildx-action" in s.get("uses", "")),
-    ("verify-rc-native-tools.yml", "verify", lambda s: "docker/setup-buildx-action" in s.get("uses", "")),
 ]
 
 
@@ -163,7 +162,7 @@ def test_every_pr_buildx_builder_uses_the_mirror():
                     "steps.buildx_1.outcome == 'failure' && steps.buildx_2.outcome == 'failure'")
                 assert attempts[1].get("continue-on-error") is True
                 assert not attempts[2].get("continue-on-error")
-    assert builders == 6
+    assert builders == 3
 
 
 def test_mirror_action_merges_the_daemon_config_and_waits_for_it():
@@ -217,14 +216,6 @@ def test_ci_only_commands_name_the_mirror_directly():
     pull = (ROOT / "scripts/ci_pull_pinned_image.sh").read_text()
     assert 'docker_hub="docker.io/${reference#mirror.gcr.io/}"' in pull
     assert 'for source in "$reference" "$docker_hub"; do' in pull and "@sha256:" in pull
-    build = next(step for step in docs["verify-rc-native-tools.yml"]["jobs"]["verify"]["steps"]
-                 if step.get("name") == "Build and verify patched native scanners")
-    assert "sed -n 's/^ARG MODEL_INTAKE_GO_BUILDER=//p' scanner/Dockerfile.model-intake" in build["run"]
-    assert '--build-arg "MODEL_INTAKE_GO_BUILDER=mirror.gcr.io/library/$builder"' in build["run"]
-    # The mirrored builder stays the Dockerfile's digest-pinned official image.
-    dockerfile = (ROOT / "scanner/Dockerfile.model-intake").read_text()
-    builder = re.search(r"^ARG MODEL_INTAKE_GO_BUILDER=(\S+)$", dockerfile, re.MULTILINE).group(1)
-    assert re.fullmatch(r"[a-z0-9._-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}", builder)
 
 
 @pytest.mark.parametrize("workflow,job_name", sorted(NO_MIRROR))

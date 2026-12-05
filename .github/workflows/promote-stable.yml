@@ -79,7 +79,7 @@ jobs:
             and .checks.image_identity == "pass"
             and .checks.installer_resolution == "pass"
           ' public-smoke-receipt.json >/dev/null
-          for binding in scanner:SCANNER_IMAGE api:API_IMAGE ui:UI_IMAGE signer:SIGNER_IMAGE model_intake:MODEL_INTAKE_IMAGE; do
+          for binding in scanner:SCANNER_IMAGE api:API_IMAGE ui:UI_IMAGE; do
             key="${binding%%:*}"
             variable="${binding#*:}"
             expected="$(sed -n "s/^${variable}=//p" release-image-lock.env)"
@@ -117,9 +117,7 @@ jobs:
           for binding in \
             shakerscan/shakerscan-scanner:SCANNER_IMAGE \
             shakerscan/shakerscan-api:API_IMAGE \
-            shakerscan/shakerscan-ui:UI_IMAGE \
-            shakerscan/shakerscan-model-intake-signer:SIGNER_IMAGE \
-            shakerscan/shakerscan-model-intake:MODEL_INTAKE_IMAGE; do
+            shakerscan/shakerscan-ui:UI_IMAGE; do
             image="${binding%%:*}"
             variable="${binding#*:}"
             locked="$(sed -n "s/^${variable}=//p" release-image-lock.env)"

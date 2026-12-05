@@ -35,11 +35,10 @@ const nextConfig = {
     return [{ source: '/:path*', headers: securityHeaders }]
   },
   async redirects() {
-    // AI Gate and Model Intake moved out of /settings/* to top-level routes.
+    // AI Gate moved out of /settings/* to top-level routes.
     // Keep old links working; query strings are preserved.
     return [
       { source: '/settings/ai-gate', destination: '/ai-gate', permanent: false },
-      { source: '/settings/model-intake', destination: '/model-intake', permanent: false },
       // The AI Investigator (Deep Hunt) moved from /settings/research-agent to
       // the top-level /deep-hunt. Keep old links + backend-emitted deep-links
       // (incl. ?episode_id / ?run query strings) working.

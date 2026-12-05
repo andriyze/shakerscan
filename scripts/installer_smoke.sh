@@ -21,15 +21,9 @@ printf '%s\n' \
   "SCANNER_IMAGE=shakerscan/shakerscan-scanner@sha256:$(printf '1%.0s' {1..64})" \
   "API_IMAGE=shakerscan/shakerscan-api@sha256:$(printf '2%.0s' {1..64})" \
   "UI_IMAGE=shakerscan/shakerscan-ui@sha256:$(printf '3%.0s' {1..64})" \
-  "SIGNER_IMAGE=shakerscan/shakerscan-model-intake-signer@sha256:$(printf '4%.0s' {1..64})" \
-  "MODEL_INTAKE_IMAGE=shakerscan/shakerscan-model-intake@sha256:$(printf '5%.0s' {1..64})" \
   "RUNTIME_MANIFEST_SHA256=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$ROOT_DIR/install/MANIFEST.sha256")" \
   > "$SMOKE_ROOT/assets/v$version/release-image-lock.env"
 export SHAKERSCAN_RELEASE_ASSET_ROOT="file://$SMOKE_ROOT/assets"
-# Docker created this empty directory on affected 0.8.0 installs because the
-# bootstrap omitted the bind-mounted signer role script. The next installer
-# must repair that state rather than nesting the script inside the directory.
-mkdir -p "$SHAKERSCAN_HOME/db/configure-model-intake-signer-role.sh"
 sh "$ROOT_DIR/install/index.sh" >/dev/null
 export PATH="$SHAKERSCAN_BIN_DIR:$PATH"
 
@@ -39,7 +33,6 @@ required_files=(
   docker-compose.worker.yml
   docker-compose.broker-worker.yml
   db/init.sql
-  db/configure-model-intake-signer-role.sh
   VERSION
   release-image-lock.env
   install/release-images.json
@@ -55,18 +48,7 @@ required_files=(
   scripts/scan_cli.py
   scripts/v2_cli.py
   scripts/rebuild_scan_report.py
-  scripts/model_intake_runner_cli.py
-  scripts/build-model-intake-guest-rootfs.sh
-  scripts/provision-model-intake-firecracker.sh
   api/command_arsenal.py
-  api/model_intake_control_plane.py
-  api/model_intake_components.py
-  api/model_intake_loader_profiles.py
-  api/model_intake_runner_inputs.py
-  api/model_intake_runner_controller.py
-  api/model_intake_runner_receipts.py
-  api/model_intake_firecracker_runner.py
-  api/model_intake_runner_service.py
   api/scan/__init__.py
   api/scan/action_plan.py
   api/scan/health_plan.py
@@ -105,14 +87,6 @@ required_files=(
   scanner/scanner_tools/v2_fingerprint_hardening.py
   scanner/scanner_tools/v2_request_replay_hardening.py
   scanner/manifests.py
-  runner/guest/Dockerfile
-  runner/guest/guest-init
-  runner/guest/guest_worker.py
-  runner/guest/requirements.in
-  runner/guest/requirements.lock
-  runner/host/requirements.in
-  runner/host/requirements.lock
-  runner/host/system-requirements.ubuntu.txt
   skills/device-hunt/SKILL.md
   skills/device-hunt/agents/openai.yaml
   skills/device-hunt/references/smart-tv-platforms.md
@@ -148,9 +122,6 @@ done
 
 test -x "$SHAKERSCAN_BIN_DIR/shakerscan"
 test -x "$SHAKERSCAN_HOME/scanner.sh"
-test -x "$SHAKERSCAN_HOME/db/configure-model-intake-signer-role.sh"
-test -x "$SHAKERSCAN_HOME/scripts/build-model-intake-guest-rootfs.sh"
-test -x "$SHAKERSCAN_HOME/scripts/provision-model-intake-firecracker.sh"
 test -x "$SHAKERSCAN_HOME/.claude/hooks/session-start.sh"
 
 installed_version="$(tr -d '[:space:]' < "$SHAKERSCAN_HOME/VERSION")"
@@ -158,8 +129,6 @@ grep -F ": \"\${SCANNER_IMAGE_TAG:=$installed_version}\"" "$SHAKERSCAN_BIN_DIR/s
 grep -F 'export SCANNER_IMAGE_TAG' "$SHAKERSCAN_BIN_DIR/shakerscan" >/dev/null
 
 bash -n "$SHAKERSCAN_HOME/scanner.sh"
-bash -n "$SHAKERSCAN_HOME/scripts/build-model-intake-guest-rootfs.sh"
-bash -n "$SHAKERSCAN_HOME/scripts/provision-model-intake-firecracker.sh"
 python3 -m py_compile \
   "$SHAKERSCAN_HOME/scripts/shakerscan_mcp.py" \
   "$SHAKERSCAN_HOME/scripts/local_planner_adapter.py" \
@@ -168,8 +137,7 @@ python3 -m py_compile \
   "$SHAKERSCAN_HOME/scripts/fleet_acceptance.py" \
   "$SHAKERSCAN_HOME/scripts/scan_cli.py" \
   "$SHAKERSCAN_HOME/scripts/v2_cli.py" \
-  "$SHAKERSCAN_HOME/scripts/rebuild_scan_report.py" \
-  "$SHAKERSCAN_HOME/scripts/model_intake_runner_cli.py"
+  "$SHAKERSCAN_HOME/scripts/rebuild_scan_report.py"
 
 help_commands=(
   "scan --help"

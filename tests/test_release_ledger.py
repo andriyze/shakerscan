@@ -35,7 +35,6 @@ def test_published_digests_are_read_per_image():
     assert ledger.published_image("0.8.18", "scanner", SAMPLE) == "shakerscan/shakerscan-scanner@sha256:" + "a" * 64
     assert ledger.published_image("0.8.18", "api", SAMPLE) == "shakerscan/shakerscan-api@sha256:" + "b" * 64
     assert ledger.published_image("0.8.18", "ui", SAMPLE) == "shakerscan/shakerscan-ui@sha256:" + "c" * 64
-    assert ledger.published_image("0.8.18", "signer", SAMPLE) == "shakerscan/shakerscan-model-intake-signer@sha256:" + "d" * 64
 
 
 def test_pending_or_unpublished_rows_fail_closed():
@@ -49,7 +48,7 @@ def test_pending_or_unpublished_rows_fail_closed():
 
 def test_the_stable_channel_version_has_published_digests_in_the_real_ledger():
     stable = (ROOT / "install" / "STABLE_VERSION").read_text(encoding="utf-8").strip()
-    for image in ("scanner", "api", "ui", "signer"):
+    for image in ("scanner", "api", "ui"):
         run = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "release_ledger.py"), "--version", stable, "--image", image],
             capture_output=True, text=True,
@@ -72,7 +71,7 @@ def test_upgrade_certification_pins_the_oldest_supported_base():
     assert "upgrade-receipt-${baseline}.json" in workflow
 
 
-def test_a_row_that_predates_the_model_intake_image_fails_closed():
-    # 2.0.x rows carry four images; asking them for the Model Intake image must not index past the row.
-    with pytest.raises(ledger.LedgerError, match="predates"):
-        ledger.published_image("0.8.18", "model_intake", SAMPLE)
+def test_retired_model_intake_images_are_rejected_as_unknown():
+    for retired in ("signer", "model_intake"):
+        with pytest.raises(ledger.LedgerError, match="unknown image"):
+            ledger.published_image("0.8.18", retired, SAMPLE)

@@ -708,33 +708,16 @@ compose_config_is_valid() {
     return 1
 }
 
-model_intake_enabled() {
-    [ "${SHAKERSCAN_MODEL_INTAKE_ENABLED:-true}" = "true" ]
-}
-
-# The release images this install uses: the three core images, and the two Model Intake images
-# when the module is on.
+# The three core release images this install uses.
 release_image_refs() {
     printf '%s\n' \
         "${API_IMAGE:-${API_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}" \
         "${SCANNER_IMAGE:-${SCANNER_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}" \
         "${UI_IMAGE:-${UI_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
-    if model_intake_enabled; then
-        model_intake_image_refs
-    fi
 }
 
-model_intake_image_refs() {
-    printf '%s\n' \
-        "${SIGNER_IMAGE:-${MODEL_INTAKE_SIGNER_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}" \
-        "${MODEL_INTAKE_IMAGE:-${MODEL_INTAKE_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
-}
-
-# Every image of this release, the optional modules' included whether on or off (what the image
-# cleanup records and never removes; `model-intake disable --remove-images` removes those).
 release_image_refs_all() {
     release_image_refs
-    model_intake_enabled || model_intake_image_refs
 }
 
 pull_prebuilt_images() {
@@ -752,13 +735,8 @@ pull_prebuilt_images() {
     # instead of as a pull or network problem.
     compose_config_is_valid || return 1
     echo -e "${BLUE}Pulling prebuilt Docker images...${NC}"
-    # The Model Intake images (about 4.8 GB of each release) are pulled only when the module is on.
     local pull_ok=0
-    if model_intake_enabled; then
-        compose --profile model-intake pull api worker ui model-intake-signer model-intake-worker model-intake-sandbox && pull_ok=1
-    else
-        compose pull api worker ui && pull_ok=1
-    fi
+    compose pull api worker ui && pull_ok=1
     if [ "$pull_ok" -ne 1 ]; then
         local image
         for image in $(release_image_refs); do
@@ -1837,16 +1815,14 @@ configure_runtime_mode() {
         # launcher. That launcher normally exports the certified digest lock before scanner.sh
         # parses its arguments; discard those resolved identities so --image-tag actually selects
         # all five repositories at the requested tag.
-        unset SCANNER_IMAGE API_IMAGE UI_IMAGE SIGNER_IMAGE MODEL_INTAKE_IMAGE
+        unset SCANNER_IMAGE API_IMAGE UI_IMAGE
     fi
 
-    # The five release images. Every lifecycle path (pull, cache fallback, status, identity
+    # The three release images. Every lifecycle path (pull, cache fallback, status, identity
     # checks) derives from this one list; keep it in step with install/release-images.json.
     export SCANNER_IMAGE_REPO="${SCANNER_IMAGE_REPO:-${SCANNER_IMAGE_REPO_DEFAULT:-shakerscan/shakerscan-scanner}}"
     export API_IMAGE_REPO="${API_IMAGE_REPO:-${API_IMAGE_REPO_DEFAULT:-shakerscan/shakerscan-api}}"
     export UI_IMAGE_REPO="${UI_IMAGE_REPO:-${UI_IMAGE_REPO_DEFAULT:-shakerscan/shakerscan-ui}}"
-    export MODEL_INTAKE_SIGNER_IMAGE_REPO="${MODEL_INTAKE_SIGNER_IMAGE_REPO:-${SIGNER_IMAGE_REPO_DEFAULT:-shakerscan/shakerscan-model-intake-signer}}"
-    export MODEL_INTAKE_IMAGE_REPO="${MODEL_INTAKE_IMAGE_REPO:-${MODEL_INTAKE_IMAGE_REPO_DEFAULT:-shakerscan/shakerscan-model-intake}}"
     export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-shakerscan}"
     # The source Compose file consumes this exact image identity. Keeping the
     # build and sandbox retag on one explicit contract avoids guessing a tag
@@ -1903,7 +1879,7 @@ configure_runtime_mode() {
         if [ "$USE_PREBUILT" -eq 1 ] && [ -z "$IMAGE_TAG_OVERRIDE" ]; then
             while IFS='=' read -r lock_key lock_value; do
                 case "$lock_key" in
-                    SCANNER_IMAGE|API_IMAGE|UI_IMAGE|SIGNER_IMAGE|MODEL_INTAKE_IMAGE)
+                    SCANNER_IMAGE|API_IMAGE|UI_IMAGE)
                         case "$lock_value" in
                             *@sha256:????????????????????????????????????????????????????????????????)
                                 if [ -z "${!lock_key:-}" ]; then
@@ -1916,7 +1892,7 @@ configure_runtime_mode() {
                                 ;;
                         esac
                         ;;
-                    RUNTIME_MANIFEST_SHA256|''|'#'*) ;;
+                    SIGNER_IMAGE|MODEL_INTAKE_IMAGE|RUNTIME_MANIFEST_SHA256|''|'#'*) ;;
                     *)
                         echo -e "${RED:-}Error: unsupported release image lock key: $lock_key${NC:-}" >&2
                         return 1
@@ -1935,8 +1911,6 @@ configure_runtime_mode() {
     export SCANNER_IMAGE="${SCANNER_IMAGE:-${SCANNER_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
     export API_IMAGE="${API_IMAGE:-${API_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
     export UI_IMAGE="${UI_IMAGE:-${UI_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
-    export SIGNER_IMAGE="${SIGNER_IMAGE:-${MODEL_INTAKE_SIGNER_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
-    export MODEL_INTAKE_IMAGE="${MODEL_INTAKE_IMAGE:-${MODEL_INTAKE_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
 
     if [ "$USE_PREBUILT" -eq 1 ] && [ ! -f "$SCRIPT_DIR/$PREBUILT_COMPOSE_FILE" ]; then
         echo -e "${YELLOW}Prebuilt override file missing ($PREBUILT_COMPOSE_FILE). Falling back to local build mode.${NC}"
@@ -2225,31 +2199,8 @@ prepare_runtime_files() {
     write_dotenv_value SHAKERSCAN_DOCKER_GID "$SHAKERSCAN_DOCKER_GID"
     record_api_sandbox_group
     mkdir -p results
-    mkdir -p results/model-intake-quarantine results/model-intake-sandbox
-    mkdir -p .shakerscan-model-intake-runner-stage
-    # These directories only need their mode set when this user created them.
-    # The Model Intake worker runs as root and takes ownership of the quarantine
-    # tree as soon as it stores its first artifact, after which chmod from the
-    # host user fails -- and an unguarded failure here aborted every later
-    # scanner.sh invocation, including start, restart, and rebuild.
-    ensure_directory_mode results/model-intake-quarantine 755
-    if [ "$(id -u)" = "0" ]; then
-        chown "$MODEL_INTAKE_SANDBOX_UID:$MODEL_INTAKE_SANDBOX_GID" results/model-intake-sandbox
-    fi
-    ensure_directory_mode results/model-intake-sandbox 700
-    # Only the API stages trusted runner inputs here. Workers never mount this
-    # directory, so model-controlled scan output cannot replace a staged guest.
-    ensure_directory_mode .shakerscan-model-intake-runner-stage 700
     mkdir -p .shakerscan-fleet
     ensure_directory_mode .shakerscan-fleet 700
-    # Order matters: the datastore step may bring up PostgreSQL to rotate its password when a data
-    # volume already exists, and that `compose up` interpolates the WHOLE compose file, which fails
-    # closed on every required secret. Every other required secret must therefore exist before it.
-    # (A new install directory beside an older install's volumes hit exactly this: the signer
-    # password was never generated and startup died with a misleading "is required" error.)
-    ensure_model_intake_operator_credential
-    ensure_model_intake_local_session_secret
-    ensure_model_intake_signer_credentials
     ensure_runtime_datastore_credentials
 
     if [ "$USE_PREBUILT" -eq 1 ]; then
@@ -2414,19 +2365,16 @@ verify_running_ui_identity() {
 verify_specialized_worker_identity() {
     local expect_agent="${1:-0}"
     local expect_device="${2:-0}"
-    local expect_model_intake="${3:-0}"
-    local health agent_status device_status model_intake_status elapsed=0
+    local health agent_status device_status elapsed=0
     local timeout="${SHAKERSCAN_BUILD_IDENTITY_TIMEOUT:-90}"
 
-    [ "$expect_agent" -gt 0 ] || [ "$expect_device" -gt 0 ] || [ "$expect_model_intake" -gt 0 ] || return 0
+    [ "$expect_agent" -gt 0 ] || [ "$expect_device" -gt 0 ] || return 0
     while [ "$elapsed" -lt "$timeout" ]; do
         health="$(curl -fsS --max-time 10 "$(api_probe_url)/health" 2>/dev/null || true)"
         agent_status="$(printf '%s' "$health" | jq -r '.agent_tool_worker.status // empty' 2>/dev/null || true)"
         device_status="$(printf '%s' "$health" | jq -r '.device_worker.status // empty' 2>/dev/null || true)"
-        model_intake_status="$(printf '%s' "$health" | jq -r '.model_intake_worker.status // empty' 2>/dev/null || true)"
         if { [ "$expect_agent" -lt 1 ] || [ "$agent_status" = "ready" ]; } \
-            && { [ "$expect_device" -lt 1 ] || [ "$device_status" = "ready" ]; } \
-            && { [ "$expect_model_intake" -lt 1 ] || [ "$model_intake_status" = "ready" ]; }; then
+            && { [ "$expect_device" -lt 1 ] || [ "$device_status" = "ready" ]; }; then
             echo -e "${GREEN}Specialized worker identity verified${NC}"
             return 0
         fi
@@ -2436,7 +2384,6 @@ verify_specialized_worker_identity() {
     echo -e "${RED}Error: specialized worker build identity did not converge.${NC}" >&2
     echo "  agent scanner: ${agent_status:-unavailable}" >&2
     echo "  device worker: ${device_status:-not requested}" >&2
-    echo "  model intake worker: ${model_intake_status:-not requested}" >&2
     return 1
 }
 
@@ -2501,7 +2448,6 @@ print_help() {
     echo "  catalog [section]  What ShakerScan can do and how an agent drives it (tools, routes, decisions)"
     echo "  gungnir <cmd>      CT monitor: start, stop, status, logs"
     echo "  devices <cmd>      Network worker: start, stop, restart, status, logs"
-    echo "  model-intake <cmd> Optional Model Intake module: enable, disable [--remove-images], status"
     echo "  fleet init [...]   Initialize a WireGuard or outbound-HTTPS broker fleet"
     echo "  fleet preflight    Validate fleet prerequisites without changing state"
     echo "  fleet join-token   Mint a bounded ready-to-paste worker join command"
@@ -2509,8 +2455,6 @@ print_help() {
     echo "  fleet reconcile    Reconcile registered workers into local WireGuard state"
     echo "  fleet accept       Run physical multi-node acceptance checks"
     echo "  join <url> [...]   Join this Linux host as a worker-only fleet node"
-    echo "  model-intake-runner status   Report microVM (Firecracker/KVM) host capability"
-    echo "  model-intake-runner install  Opt-in install of the Model Intake microVM tier (root)"
     echo "  build              Build Docker images"
     echo "  rebuild [opts]     Rebuild Docker images (cached by default)"
     echo "                       --no-cache  Full rebuild (slow, 10-20 min)"
@@ -2611,8 +2555,6 @@ start_services() {
         echo "  api:     ${API_IMAGE:-${API_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
         echo "  scanner: ${SCANNER_IMAGE:-${SCANNER_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
         echo "  ui:      ${UI_IMAGE:-${UI_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"
-        echo "  signer:  ${SIGNER_IMAGE:-}"
-        echo "  model intake: ${MODEL_INTAKE_IMAGE:-}"
         # Before anything is downloaded or stopped: keep the running release's images for rollback,
         # and room for this release's.
         remember_running_release
@@ -2689,26 +2631,13 @@ start_services() {
         echo -e "${YELLOW}Recreating the Gungnir CT monitor from the selected image...${NC}"
         compose --profile gungnir up --no-build -d --force-recreate gungnir-worker || return 1
     fi
-    if ! model_intake_enabled \
-        && { [ "$(running_compose_service_count model-intake-worker)" -gt 0 ] \
-            || [ "$(running_compose_service_count model-intake-signer)" -gt 0 ]; }; then
-        compose --profile model-intake stop model-intake-worker model-intake-sandbox model-intake-signer || return 1
-    fi
     echo ""
     wait_for_url "API" "$(api_probe_url)/health" 120 || return 1
-    if model_intake_enabled; then
-        # After the API is healthy: its startup migrations create the Model Intake tables the
-        # signer's database role is granted on (an upgraded database may not have them yet).
-        echo -e "${GREEN}Starting Model Intake...${NC}"
-        compose --profile model-intake up --no-build -d \
-            model-intake-signer-db-init model-intake-signer model-intake-worker model-intake-sandbox || return 1
-    fi
     wait_for_url "UI" "$(ui_probe_url)" 120 || return 1
     verify_running_build_identity "$start_workers" || return 1
     verify_specialized_worker_identity \
         "$(running_compose_service_count agent-tool-worker)" \
-        "$restore_device_workers" \
-        "$(running_compose_service_count model-intake-worker)" || return 1
+        "$restore_device_workers" || return 1
     if [ "$USE_PREBUILT" -eq 1 ]; then
         record_runtime_mode prebuilt || return 1
         # This release is running: remember it (and the one before it, for rollback) and remove
@@ -2795,9 +2724,6 @@ reload_services() {
     if [ "$(running_compose_service_count agent-tool-worker)" -gt 0 ]; then
         compose restart agent-tool-worker || return 1
     fi
-    if [ "$(running_compose_service_count model-intake-worker)" -gt 0 ]; then
-        compose restart model-intake-worker || return 1
-    fi
 
     # Verify host<->container parity for the single-file-mounted modules.
     local host_sha cont_sha drift=0 worker
@@ -2854,7 +2780,6 @@ show_status() {
         echo -e "API Health: ${GREEN}$(echo $HEALTH | jq -r '.status')${NC}"
         echo "  Database: $(echo $HEALTH | jq -r '.database')"
         echo "  Redis: $(echo $HEALTH | jq -r '.redis')"
-        echo "  Model Intake worker: $(echo $HEALTH | jq -r '.model_intake_worker.status // "unknown"')$(echo $HEALTH | jq -r '.model_intake_worker.reason // empty | if . == "" then "" else " (" + . + ")" end')"
     else
         echo -e "API Health: ${RED}Not responding${NC}"
     fi
@@ -3279,10 +3204,8 @@ begin_build_receipt() {
 
 local_application_images_ready() {
     local worker_image="${SCANNER_LOCAL_WORKER_IMAGE:-shakerscan-worker:local}"
-    local sandbox_image="${MODEL_INTAKE_SANDBOX_IMAGE:-shakerscan-model-intake-sandbox:local}"
     local api_image="${COMPOSE_PROJECT_NAME:-shakerscan}-api:latest"
     local ui_image="${COMPOSE_PROJECT_NAME:-shakerscan}-ui:latest"
-    local signer_image="${COMPOSE_PROJECT_NAME:-shakerscan}-model-intake-signer:latest"
     local image
 
     # Only a successful full build is an atomic application image set. A
@@ -3298,7 +3221,7 @@ local_application_images_ready() {
         return 1
     fi
 
-    for image in "$worker_image" "$sandbox_image" "$api_image" "$ui_image" "$signer_image"; do
+    for image in "$worker_image" "$api_image" "$ui_image"; do
         docker image inspect "$image" >/dev/null 2>&1 || return 1
     done
 }
@@ -3449,10 +3372,8 @@ build_local_scanner_family() {
     local no_cache="${1:-}"
     local worker_image_id
     local worker_image="${SCANNER_LOCAL_WORKER_IMAGE:-shakerscan-worker:local}"
-    local sandbox_image="${MODEL_INTAKE_SANDBOX_IMAGE:-shakerscan-model-intake-sandbox:local}"
 
-    # Build the scanner runtime once. Model Intake and the slim API image use it
-    # as a content-addressed source stage; neither recompiles the toolchain.
+    # Build the scanner runtime once. The slim API image uses it as a source stage.
     run_build_step scanner_runtime compose build $no_cache worker
     # The source Compose service builds and tags this exact explicit image.
     # Querying a running worker here can return the retired pre-build ID.
@@ -3460,12 +3381,6 @@ build_local_scanner_family() {
         fail_build 1 "could not resolve the newly built worker image"
         return 1
     fi
-    # Build the Model Intake image as an overlay on the exact worker runtime (like the API image),
-    # then bind the sandbox tag to it. The Model Intake toolchain lives only in this image; the
-    # worker and sandbox services both run it. Even --no-cache must never rebuild the scanner base.
-    run_build_step model_intake_overlay docker build $no_cache \
-        --build-arg "SCANNER_RUNTIME_IMAGE=${worker_image}" \
-        -f scanner/Dockerfile.model-intake -t "$sandbox_image" .
     run_build_step api_overlay compose build $no_cache api
 }
 
@@ -3476,7 +3391,7 @@ build_local_images() {
     # receipt) reaches this; after the first check the probe is a no-op.
     ensure_build_network_supported
     build_local_scanner_family "$no_cache"
-    run_build_step ui_and_signer compose build $no_cache ui model-intake-signer
+    run_build_step ui compose build $no_cache ui
 }
 
 build_images() {
@@ -3507,9 +3422,6 @@ rebuild_images() {
     local existing_device_workers
     local existing_api
     local existing_ui
-    local existing_model_intake_signer
-    local existing_model_intake_sandbox
-    local existing_model_intake_worker
 
     # Parse arguments
     while [[ $# -gt 0 ]]; do
@@ -3576,9 +3488,6 @@ rebuild_images() {
         fi
     fi
     existing_ui="$(running_compose_service_count ui)"
-    existing_model_intake_signer="$(running_compose_service_count model-intake-signer)"
-    existing_model_intake_sandbox="$(running_compose_service_count model-intake-sandbox)"
-    existing_model_intake_worker="$(running_compose_service_count model-intake-worker)"
 
     if [ "$SERVICES" = "ui" ]; then
         run_build_step ui compose build $NO_CACHE ui
@@ -3586,22 +3495,19 @@ rebuild_images() {
         build_local_scanner_family "$NO_CACHE"
     else
         build_local_scanner_family "$NO_CACHE"
-        run_build_step ui_and_signer compose build $NO_CACHE ui model-intake-signer
+        run_build_step ui compose build $NO_CACHE ui
     fi
 
     record_runtime_mode local
 
     if [ "$REFRESH_WORKERS" -eq 1 ] && \
-        [ "$((${existing_api:-0} + ${existing_workers:-0} + ${existing_device_workers:-0} + ${existing_agent_tool_worker:-0} + ${existing_model_intake_worker:-0}))" -gt 0 ]; then
+        [ "$((${existing_api:-0} + ${existing_workers:-0} + ${existing_device_workers:-0} + ${existing_agent_tool_worker:-0}))" -gt 0 ]; then
         source "$SCRIPT_DIR/scripts/target_upgrade_backup.sh"
         ensure_target_upgrade_backup || return 1
     fi
     if [ "$REFRESH_WORKERS" -eq 1 ]; then
-        refresh_workers_after_rebuild "$existing_workers" "$existing_model_intake_sandbox"
+        refresh_workers_after_rebuild "$existing_workers"
         refresh_running_service_after_rebuild agent-tool-worker "$existing_agent_tool_worker"
-        # The Model Intake worker runs the rebuilt overlay image; recreate it with the
-        # rest of the execution tier so it cannot keep the pre-rebuild image ID.
-        refresh_running_service_after_rebuild model-intake-worker "$existing_model_intake_worker"
         refresh_device_worker_after_rebuild "$existing_device_workers"
     fi
 
@@ -3612,7 +3518,6 @@ rebuild_images() {
     else
         refresh_running_service_after_rebuild api "$existing_api"
         refresh_running_service_after_rebuild ui "$existing_ui"
-        refresh_running_service_after_rebuild model-intake-signer "$existing_model_intake_signer"
     fi
 
     if [ "$SERVICES" = "ui" ] && [ "${existing_ui:-0}" -gt 0 ]; then
@@ -3629,7 +3534,7 @@ rebuild_images() {
         wait_for_url "API" "$(api_probe_url)/health" 120
         wait_for_url "UI" "$(ui_probe_url)" 120
         verify_running_build_identity
-        verify_specialized_worker_identity "$existing_agent_tool_worker" "$existing_device_workers" "$existing_model_intake_worker"
+        verify_specialized_worker_identity "$existing_agent_tool_worker" "$existing_device_workers"
     fi
 
     finish_build_receipt
@@ -3653,13 +3558,6 @@ rebuild_images() {
 
 refresh_workers_after_rebuild() {
     local desired_count="${1:-0}"
-    local sandbox_running_count="${2:-0}"
-    # The sandbox shares the rebuilt worker image tag but is not part of the
-    # worker scale set. Recreate it explicitly so it cannot keep executing the
-    # pre-rebuild image ID behind the updated tag.
-    if [ "$sandbox_running_count" -gt 0 ]; then
-        compose up --no-build -d --no-deps --force-recreate model-intake-sandbox
-    fi
     if [ "$desired_count" -lt 1 ]; then
         remove_scan_worker_containers "Removing stale stopped worker containers after rebuild..."
         return 0
@@ -4469,55 +4367,9 @@ gungnir_cmd() {
     esac
 }
 
-MODEL_INTAKE_SERVICES="model-intake-signer-db-init model-intake-signer model-intake-worker model-intake-sandbox"
-
-# The optional Model Intake module (2.10): off for a new install, kept on for an install that
-# predates the setting. Enabling pulls only its two images (by the same release lock) and starts
-# its services; disabling stops and removes them, and with --remove-images also its images.
 model_intake_cmd() {
-    local subcmd="${1:-status}" option="${2:-}"
-    # enable/disable recreate the API: it needs the environment `start` gives it (its install
-    # directory, release identity), or it reports a runner command for ~/.shakerscan.
-    case "$subcmd" in enable|disable) set_build_env ;; esac
-    case "$subcmd" in
-        enable)
-            if [ "$USE_PREBUILT" -eq 1 ] && is_truthy "${SHAKERSCAN_PULL_IMAGES:-1}"; then
-                echo -e "${BLUE}Pulling the Model Intake images (about 4.8 GB)...${NC}"
-                compose --profile model-intake pull model-intake-signer model-intake-worker model-intake-sandbox || return 1
-            fi
-            export SHAKERSCAN_MODEL_INTAKE_ENABLED=true
-            write_dotenv_value SHAKERSCAN_MODEL_INTAKE_ENABLED true
-            # shellcheck disable=SC2086
-            compose --profile model-intake up --no-build -d $MODEL_INTAKE_SERVICES || return 1
-            # The API reports the module from its environment: recreate it so /health says so.
-            compose up --no-build -d --force-recreate api || return 1
-            echo -e "${GREEN}Model Intake enabled; it starts with the stack from now on${NC}"
-            ;;
-        disable)
-            export SHAKERSCAN_MODEL_INTAKE_ENABLED=false
-            write_dotenv_value SHAKERSCAN_MODEL_INTAKE_ENABLED false
-            # shellcheck disable=SC2086
-            compose --profile model-intake rm -s -f $MODEL_INTAKE_SERVICES || return 1
-            compose up --no-build -d --force-recreate api || return 1
-            if [ "$option" = "--remove-images" ]; then
-                local image
-                for image in "${SIGNER_IMAGE:-${MODEL_INTAKE_SIGNER_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}" \
-                    "${MODEL_INTAKE_IMAGE:-${MODEL_INTAKE_IMAGE_REPO}:${SCANNER_IMAGE_TAG}}"; do
-                    docker_cli image rm "$image" >/dev/null 2>&1 && echo "Removed $image" || echo "Kept $image (in use or not present)"
-                done
-            fi
-            echo -e "${GREEN}Model Intake disabled; existing Model Intake records are kept${NC}"
-            ;;
-        status)
-            echo "Model Intake: $([ "${SHAKERSCAN_MODEL_INTAKE_ENABLED:-true}" = "true" ] && echo enabled || echo disabled)"
-            # shellcheck disable=SC2086
-            compose --profile model-intake ps $MODEL_INTAKE_SERVICES
-            ;;
-        *)
-            echo "Usage: ./scanner.sh model-intake {enable|disable [--remove-images]|status}" >&2
-            return 1
-            ;;
-    esac
+    echo "Model Intake has moved to its own standalone product: https://github.com/andriyze/shakerscan-model-intake" >&2
+    return 1
 }
 
 devices_cmd() {
@@ -4861,14 +4713,7 @@ case $COMMAND in
         exec python3 "$SCRIPT_DIR/scripts/shakerscan_mcp.py"
         ;;
     model-intake-runner)
-        # Opt-in on purpose: this tier needs root, mutates the host, and costs a
-        # multi-gigabyte guest image that most hosts cannot use at all.
-        if [ ! -f "$SCRIPT_DIR/scripts/model_intake_runner_cli.py" ]; then
-            echo -e "${RED}Error: the Model Intake runner installer is missing from this runtime.${NC}"
-            echo "Re-run the ShakerScan installer to refresh runtime files."
-            exit 1
-        fi
-        exec python3 "$SCRIPT_DIR/scripts/model_intake_runner_cli.py" --runtime "$SCRIPT_DIR" "${ARGS[@]}"
+        model_intake_cmd "${ARGS[@]}"
         ;;
     fleet)
         if [ "${ARGS[0]:-}" = "accept" ]; then

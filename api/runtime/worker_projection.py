@@ -9,7 +9,6 @@ import urllib.parse
 AI_GATE_RUN_KINDS = frozenset({
     "ai_api", "ai_rag", "ai_trace", "ai_mcp", "ai_widget",
 })
-MODEL_INTAKE_RUN_KINDS = frozenset({"model_intake"})
 
 
 def truthy_module_output(value: Any) -> bool:
@@ -124,9 +123,6 @@ def runtime_destination_records(
     if run_kind in AI_GATE_RUN_KINDS:
         payload = result.get("ai_gate") if isinstance(result.get("ai_gate"), dict) else {}
         fallback_label = "ai_gate"
-    elif run_kind in MODEL_INTAKE_RUN_KINDS:
-        payload = result.get("model_intake") if isinstance(result.get("model_intake"), dict) else {}
-        fallback_label = "model_intake"
     else:
         payload = None
         fallback_label = ""

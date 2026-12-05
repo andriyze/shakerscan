@@ -373,11 +373,12 @@ def test_certification_requires_upgrading_a_real_installed_stable_release():
     assert "a same-major upgrade migrated" in script
 
 
-LAUNCHER_IMAGE_OVERRIDES = ("SCANNER_IMAGE", "API_IMAGE", "UI_IMAGE", "SIGNER_IMAGE", "MODEL_INTAKE_IMAGE")
+LAUNCHER_IMAGE_OVERRIDES = ("SCANNER_IMAGE", "API_IMAGE", "UI_IMAGE")
+LEGACY_LAUNCHER_IMAGE_OVERRIDES = (*LAUNCHER_IMAGE_OVERRIDES, "SIGNER_IMAGE", "MODEL_INTAKE_IMAGE")
 
 
 def test_the_installed_upgrade_runs_the_locked_images_not_inherited_overrides():
-    """The launcher reads these five names as operator overrides that win over a release image lock.
+    """The launcher reads these three names as operator overrides that win over a release image lock.
 
     installed-upgrade.yml exported them (bare repository names) to the whole job, so the 2.6.0
     candidate's upgrade ran the untagged images, i.e. latest = the 2.5.6 stable, on 2.6.0 runtime
@@ -395,7 +396,7 @@ def test_the_installed_upgrade_runs_the_locked_images_not_inherited_overrides():
         if step.get("name") == "Write the candidate image lock":
             assert names == set(LAUNCHER_IMAGE_OVERRIDES)
     script = (ROOT / "scripts" / "installed_upgrade_smoke.sh").read_text(encoding="utf-8")
-    cleared = script.index("unset " + " ".join(LAUNCHER_IMAGE_OVERRIDES))
+    cleared = script.index("unset " + " ".join(LEGACY_LAUNCHER_IMAGE_OVERRIDES))
     assert cleared < script.index('note "1. install')
 
 
@@ -430,14 +431,11 @@ def test_certification_requires_the_seeded_upgrade_path_sweep():
         if step.get("uses", "").startswith("actions/checkout"):
             assert step["with"]["persist-credentials"] is False
     script = (ROOT / "scripts" / "upgrade_path_smoke.sh").read_text(encoding="utf-8")
-    assert script.index("unset " + " ".join(LAUNCHER_IMAGE_OVERRIDES)) < script.index("== 1. install")
+    assert script.index("unset " + " ".join(LEGACY_LAUNCHER_IMAGE_OVERRIDES)) < script.index("== 1. install")
     # The candidate goes in through this tree's real installer, not a file copy.
     assert 'SHAKERSCAN_RAW_BASE="file://$ROOT"' in script and 'sh "$SMOKE_ROOT/candidate-index.sh"' in script
-    # Every locked image must be present, except the Model Intake images of an install that turned
-    # the module off: the launcher never pulls those.
-    assert "locked_pattern='^[A-Z_]*_IMAGE='" in script
-    assert "! grep -qx 'SHAKERSCAN_MODEL_INTAKE_ENABLED=false' \"$RUNTIME/.env\" || " \
-        "locked_pattern='^(SCANNER|API|UI)_IMAGE='" in script
+    # Every locked core image must be present locally.
+    assert "locked_pattern='^(SCANNER|API|UI)_IMAGE='" in script
 
 
 CLIENT_PUBLISH = ROOT / ".github" / "workflows" / "publish-client.yml"

@@ -19,7 +19,7 @@ const enterprisePolicy = {
   },
   navigation: {
     '/': 'dashboard', '/docs': 'docs', '/schedules': 'schedules', '/settings': 'settings',
-    '/evidence': 'evidence', '/model-intake': 'model_intake',
+    '/evidence': 'evidence',
   },
   ui_routes: ['/', '/docs', '/schedules', '/settings/policy-profiles', '/evidence'],
 }
@@ -125,7 +125,7 @@ test('BRAND-002 the sidebar lockup, the foot and the More row', async ({ page })
   await expect(more).toHaveAccessibleName('More')
   await expect(more).toBeInViewport({ ratio: 1 })
   const opened = nav.locator(`[id="${await more.getAttribute('aria-controls')}"]`).getByRole('link')
-  await expect(opened).toHaveText(['Evidence', 'Timeline', 'Model Intake', 'Policy Profiles', 'Command Arsenal'])
+  await expect(opened).toHaveText(['Evidence', 'Timeline', 'Policy Profiles', 'Command Arsenal'])
   for (const link of await opened.all()) await expect(link).toBeInViewport({ ratio: 1 })
   expect(await page.evaluate(() => window.localStorage.getItem('shakerscan.sidebar.show_all'))).toBe('true')
   await more.click()

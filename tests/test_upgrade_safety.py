@@ -420,13 +420,13 @@ def test_a_superseded_image_still_in_use_stays_listed_for_next_time(tmp_path):
     assert "image rm" not in calls(tmp_path)
 
 
-def test_this_releases_model_intake_images_are_protected_while_the_module_is_off():
+def test_this_releases_images_are_protected_in_upgrade_safety():
     script = SCRIPT.read_text()
     assert "for ref in $(release_image_refs_all)" in script.split("protected_image_ids()", 1)[1].split("}", 1)[0]
     assert 'current="$(release_image_refs_all | sort)"' in script
     launcher = (ROOT / "scanner.sh").read_text()
     body = launcher.split("release_image_refs_all() {", 1)[1].split("\n}", 1)[0]
-    assert "release_image_refs" in body and "model_intake_enabled || model_intake_image_refs" in body
+    assert "release_image_refs" in body
 
 
 _CLOCK = r"""

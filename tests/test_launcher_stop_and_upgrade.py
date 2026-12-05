@@ -495,15 +495,6 @@ def test_after_redis_starts_empty_the_api_and_workers_are_restarted_onto_it():
     assert "compose:restart" not in _start('2', '0', reason='')
 
 
-def test_model_intake_starts_only_after_the_api_is_healthy():
-    """2.10: on an upgraded database the API's startup migrations create the Model Intake tables
-    the signer's role is granted on; starting the signer init before them failed with exit 3
-    (release PR smoke, 2026-10-13)."""
-    output = _start('2', '0', reason='', model_intake=True)
-    assert "wait:API" in output
-    assert output.index("wait:API") < output.index("--profile model-intake up --no-build -d model-intake-signer-db-init")
-
-
 def _real_start_harness(failing: str, tail: str) -> str:
     """START_HARNESS with the real start_services and compose_up, `failing` stubbed to fail."""
     harness = (

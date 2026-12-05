@@ -14,14 +14,13 @@ from scanner.redaction import (
     redact_text,
     redact_url_credentials,
 )
-from scanner.scanner_tools import model_intake
 
 
 def test_unified_keyset_covers_both_historical_sources():
     # Previously API-only gap: AWS/Azure/GCP keys were missing from the API set.
     for key in ("aws_access_key_id", "aws_secret_access_key", "azure_sas_token", "gcp_credentials"):
         assert is_sensitive_key(key), key
-    # Previously model-intake-only gap: API auth keys were missing from its set.
+    # API auth keys remain covered.
     for key in ("auth_header", "auth_cookies", "user2_header", "ai_api_key", "login_password"):
         assert is_sensitive_key(key), key
     for key in ("csrf", "csrf_token", "xsrf", "xsrf_token"):
@@ -34,15 +33,6 @@ def test_key_matching_normalizes_dashes_and_fragments():
     assert is_sensitive_key("MY_SECRET_VALUE")      # case-insensitive exact
     assert not is_sensitive_key("username")
     assert not is_sensitive_key("user_id")
-
-
-def test_model_intake_shares_the_one_keyset():
-    # model_intake's public alias must BE the shared set (single source of truth).
-    assert model_intake.SENSITIVE_METADATA_KEYS is SENSITIVE_KEYS
-    # and it now masks an API-origin key it historically missed.
-    out = model_intake.redact_model_intake_value({"auth_header": "Bearer abc", "note": "ok"})
-    assert out["auth_header"] == "***"
-    assert out["note"] == "ok"
 
 
 def test_redact_sensitive_recurses_and_preserves_empty():

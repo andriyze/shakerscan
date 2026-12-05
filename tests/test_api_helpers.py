@@ -98,21 +98,8 @@ def test_list_results_parses_only_new_or_changed_files_and_a_bounded_number_per_
     assert parsed[-1] == "t0.test" and latest["results"][0]["folder"] == "t0.test"
 
 
-def test_model_intake_review_controller_does_not_start_when_model_intake_is_off(monkeypatch, capsys):
-    class NoPool:
-        def acquire(self):
-            raise AssertionError("a disabled module's controller must not poll the database")
-
-    monkeypatch.setattr(api_module, "model_intake_enabled", lambda: False)
-    asyncio.run(asyncio.wait_for(api_module.model_intake_automatic_review_runner(NoPool()), timeout=2))
-    assert "Model Intake is off" in capsys.readouterr().out
 
 
-def test_model_intake_platform_detection_requires_exact_provider_hosts():
-    assert mi_router_module._detect_model_intake_platform("https://acct.blob.core.windows.net/c/m") == "azure"
-    assert mi_router_module._detect_model_intake_platform("https://acct.blob.core.windows.net.evil.test/c/m") == "http"
-    assert mi_router_module._detect_model_intake_platform("https://bucket.s3.amazonaws.com/m") == "s3"
-    assert mi_router_module._detect_model_intake_platform("https://bucket.s3.amazonaws.com.evil.test/m") == "http"
 
 
 def test_worker_capacity_uses_one_gb_budget_after_platform_reserve(monkeypatch):
@@ -367,7 +354,6 @@ import api as api_module  # noqa: E402
 from operations import router as ops_router_module  # noqa: E402
 from operations import dashboard_data  # noqa: E402
 from settings_routes import router as settings_router_module  # noqa: E402
-from model_intake import router as mi_router_module  # noqa: E402
 from fleet_routes import router as fleet_router_module  # noqa: E402
 from ai_targets import router as ai_router_module  # noqa: E402
 from targets import router as targets_router_module  # noqa: E402
@@ -1520,50 +1506,8 @@ def test_device_http_observation_redacts_query_values_from_path_and_reflection()
 
 
 
-def test_model_intake_stage_manifest_is_bound_to_guest_build_inputs(tmp_path, monkeypatch):
-    stage = tmp_path / "stage"
-    stage.mkdir()
-    kernel = stage / "vmlinux"
-    rootfs = stage / "rootfs.ext4"
-    kernel.write_bytes(b"kernel")
-    rootfs.write_bytes(b"rootfs")
-    kernel_sha = hashlib.sha256(b"kernel").hexdigest()
-    manifest = {
-        "schema_version": "model-intake-runner-stage/v1",
-        "rootfs_inputs_sha256": "old-inputs",
-        "artifacts": {
-            "kernel": {"bytes": 6, "sha256": kernel_sha},
-            "rootfs": {"bytes": 6, "sha256": hashlib.sha256(b"rootfs").hexdigest()},
-        },
-    }
-    (stage / "stage-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    monkeypatch.setattr(mi_router_module, "MODEL_INTAKE_GUEST_KERNEL_SHA256", kernel_sha)
-    monkeypatch.setattr(
-        api_module,
-        "_model_intake_guest_rootfs_inputs_sha256",
-        lambda: "new-inputs",
-    )
-
-    assert mi_router_module._model_intake_stage_manifest(stage) is None
 
 
-def test_stage_manifest_records_the_prebuild_guest_input_snapshot(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        api_module,
-        "_model_intake_guest_rootfs_inputs_sha256",
-        lambda: "b" * 64,
-    )
-    mi_router_module._write_model_intake_stage_manifest(
-        tmp_path,
-        {
-            "kernel": {"sha256": "a" * 64, "bytes": 1},
-            "rootfs": {"sha256": "b" * 64, "bytes": 2},
-        },
-        rootfs_inputs_sha256="a" * 64,
-    )
-
-    manifest = json.loads((tmp_path / "stage-manifest.json").read_text())
-    assert manifest["rootfs_inputs_sha256"] == "a" * 64
 from evidence_storage import store_evidence_content  # noqa: E402
 from scan_verification_state import scan_time_verification_fields  # noqa: E402
 
@@ -1652,79 +1596,8 @@ def test_model_intake_operator_actions_require_explicit_token_even_on_loopback(m
     monkeypatch.delenv("SHAKERSCAN_BIND_HOST", raising=False)
 
 
-def test_model_intake_rescan_strips_stale_authority_and_forces_preflight():
-    options, approval_id, authority_bearing = mi_router_module._prepare_model_intake_rescan_options({
-        "intake_mode": "admission",
-        "require_signed_admission": True,
-        "approval_receipt_id": "approval-id",
-        "scope_receipt_id": "scope-id",
-        "approved_by": "old-operator",
-        "risk_tier": "active",
-        "runtime_scope_guard": {"allowed_hosts": ["internal.example"]},
-        "allow_private_networks": True,
-        "allowed_acquisition_hosts": ["internal.example"],
-    })
-
-    assert approval_id == "approval-id"
-    assert authority_bearing is True
-    assert options["intake_mode"] == "preflight"
-    assert options["require_signed_admission"] is False
-    assert options["run_kind"] == "model_intake"
-    for key in ("approval_receipt_id", "scope_receipt_id", "approved_by", "risk_tier", "runtime_scope_guard"):
-        assert key not in options
 
 
-def test_model_intake_rescan_requires_operator_before_database_access(monkeypatch):
-    monkeypatch.delenv("MODEL_INTAKE_OPERATOR_TOKEN", raising=False)
-    monkeypatch.delenv("FLEET_OPERATOR_TOKEN", raising=False)
-    with pytest.raises(api_module.HTTPException) as caught:
-        asyncio.run(mi_router_module.rescan_model_intake_target(
-            str(uuid.uuid4()),
-            _fleet_request(host="127.0.0.1", scheme="http"),
-        ))
-    assert caught.value.status_code == 401
-    assert "credential" in str(caught.value.detail).lower()
-
-    operator_token = "operator-" + "x" * 40
-    monkeypatch.setenv("FLEET_OPERATOR_TOKEN", operator_token)
-    assert api_module._require_fleet_operator(
-        _fleet_request(host="203.0.113.2", authorization=f"Bearer {operator_token}")
-    ) is None
-    with pytest.raises(api_module.HTTPException) as exc:
-        api_module._require_fleet_operator(
-            _fleet_request(host="203.0.113.2", authorization="Bearer incorrect-token")
-        )
-    assert exc.value.status_code == 403
-
-    # A loopback-published port may carry the token over local HTTP, while a
-    # genuinely remote publish still requires HTTPS.
-    monkeypatch.setenv("SHAKERSCAN_BIND_HOST", "127.0.0.1")
-    assert api_module._require_fleet_operator(
-        _fleet_request(host="192.168.65.1", scheme="http", authorization=f"Bearer {operator_token}")
-    ) is None
-    monkeypatch.setenv("SHAKERSCAN_BIND_HOST", "100.64.0.10")
-    with pytest.raises(api_module.HTTPException) as exc:
-        api_module._require_fleet_operator(
-            _fleet_request(host="192.168.65.1", scheme="http", authorization=f"Bearer {operator_token}")
-        )
-    assert exc.value.status_code == 403
-
-    # scanner.sh marks HTTP as Tailscale-trusted only after its live Tailscale
-    # IPv4 exactly matches the published bind address. Authentication remains
-    # mandatory, and the marker cannot authorize public/wildcard binds.
-    monkeypatch.setenv("SHAKERSCAN_TRUSTED_REMOTE_TRANSPORT", "tailscale")
-    assert api_module._require_fleet_operator(
-        _fleet_request(host="192.168.65.1", scheme="http", authorization=f"Bearer {operator_token}")
-    ) is None
-    with pytest.raises(api_module.HTTPException) as exc:
-        api_module._require_fleet_operator(_fleet_request(host="192.168.65.1", scheme="http"))
-    assert exc.value.status_code == 401
-    monkeypatch.setenv("SHAKERSCAN_BIND_HOST", "0.0.0.0")
-    with pytest.raises(api_module.HTTPException) as exc:
-        api_module._require_fleet_operator(
-            _fleet_request(host="192.168.65.1", scheme="http", authorization=f"Bearer {operator_token}")
-        )
-    assert exc.value.status_code == 403
 
 
 def test_server_side_fleet_lease_probe_reclaims_and_acknowledges_once(monkeypatch):
@@ -5060,240 +4933,20 @@ def test_deployment_decision_exception_hygiene_summary():
     assert decision["exception_summary"]["review_required"] == 3
 
 
-def test_deployment_decision_model_intake_policy_anchor_gap():
-    decision = api_module.build_deployment_decision(
-        {
-            "id": "scan-policy-anchor-gap",
-            "status": "completed",
-            "scan_type": "model_intake",
-            "run_kind": "model_intake",
-            "options": {"environment": "production"},
-            "result": {
-                "model_intake": {
-                    "checks": {"signature_verification": True},
-                    "summary": {
-                        "signature_verified": True,
-                        "signature_trusted_root": False,
-                        "signature_verification_status": "verified_untrusted_root",
-                    },
-                },
-                "result": {"decision": "allow"},
-            },
-        },
-        db_policy_profiles={
-            "production": {
-                "name": "strict-prod",
-                "environment": "production",
-                "minimum_block_severity": "high",
-                "expires_days": 30,
-                "strict_model_intake": True,
-                "id": "production",
-                "required_trust_anchor_ids": ["11111111-1111-4111-8111-111111111111"],
-            }
-        },
-    )
-
-    assert decision["decision"] == "needs_review"
-    gap = next(item for item in decision["required_evidence_missing"] if item["id"] == "policy_required_trust_anchors")
-    assert gap["status"] == "untrusted"
-    assert gap["required_trust_anchor_ids"] == ["11111111-1111-4111-8111-111111111111"]
-    assert gap["signature_trusted_root"] is False
 
 
-def test_model_intake_trust_anchor_merge_adds_saved_material_and_audit_metadata():
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        signature_trusted_key_sha256=["a" * 64],
-        metadata_json={"license": "apache-2.0"},
-    )
-    merged = mi_router_module._merge_model_intake_trust_anchor_material(
-        request,
-        [{
-            "id": "anchor-1",
-            "name": "prod-release-key",
-            "policy_profile": "production",
-            "public_key_pem": "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----",
-            "public_key_sha256": "b" * 64,
-        }],
-    )
-
-    assert merged.signature_trusted_keys == ["-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----"]
-    assert merged.signature_trusted_key_sha256 == ["b" * 64]
-    assert merged.metadata_json["license"] == "apache-2.0"
-    assert merged.metadata_json["selected_trust_anchors"] == [{
-        "id": "anchor-1",
-        "name": "prod-release-key",
-        "policy_profile": "production",
-        "purpose": "publisher_signature",
-        "environment": "",
-        "version": "",
-    }]
 
 
-def test_model_intake_policy_profile_requirements_uses_only_server_required_anchor_ids():
-    explicit = "11111111-1111-4111-8111-111111111111"
-    required = "22222222-2222-4222-8222-222222222222"
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        policy_profile="production",
-        trust_anchor_ids=[explicit],
-        metadata_json={"license": "apache-2.0"},
-    )
-
-    updated = mi_router_module._apply_model_intake_policy_profile_requirements(
-        request,
-        {
-            "name": "Production strict",
-            "product_area": "model_intake",
-            "environment": "production",
-            "strict_model_intake": True,
-            "required_trust_anchor_ids": [required],
-        },
-    )
-
-    assert updated.trust_anchor_ids == [required]
-    assert updated.metadata_json["license"] == "apache-2.0"
-    assert updated.metadata_json["strict_governance"] is True
-    assert updated.metadata_json["policy_required_trust_anchor_ids"] == [required]
-    assert updated.metadata_json["policy_required_trust_anchor_profile"] == "Production strict"
-    assert updated.complete_artifact_download is True
-    assert updated.run_generated_scanners is True
-    assert updated.generated_scanner_names is None
-    assert updated.run_dynamic_sandbox is True
-    assert updated.require_dynamic_sandbox is True
-    assert updated.run_generated_evaluation is True
-    assert updated.require_generated_evaluation is True
-    assert updated.require_signed_admission is True
-    assert updated.require_signature is True
-    assert updated.require_signature_verification is True
-    assert updated.require_cryptographic_signature_verification is True
-    assert updated.require_attestation_verification is True
 
 
-def test_model_intake_admission_uses_server_policy_and_discards_caller_weakening(monkeypatch):
-    class Conn:
-        async def fetchrow(self, *_args):
-            return None
-
-    class Acquire:
-        async def __aenter__(self):
-            return Conn()
-
-        async def __aexit__(self, *_args):
-            return False
-
-    class Pool:
-        def acquire(self):
-            return Acquire()
-
-    monkeypatch.setattr(api_module, "db_pool", Pool())
-    monkeypatch.delenv("MODEL_INTAKE_ADMISSION_POLICY_PROFILE", raising=False)
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="hf://acme/ranker/model.safetensors",
-        intake_mode="admission",
-        policy_profile="development",
-        policy_exceptions=[{"finding_id": "unsafe", "status": "approved"}],
-        complete_artifact_download=False,
-        run_generated_scanners=False,
-    )
-
-    updated = asyncio.run(mi_router_module._expand_model_intake_policy_profile_requirements(request))
-
-    assert updated.intake_mode == "admission"
-    assert updated.policy_profile == "production"
-    assert updated.policy_exceptions is None
-    assert updated.complete_artifact_download is True
-    assert updated.complete_repository_snapshot is True
-    assert updated.run_generated_scanners is True
-    assert updated.require_signed_admission is True
-    assert updated.metadata_json["requested_policy_profile"] == "development"
-    assert updated.metadata_json["server_policy_profile"] == "production"
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("signature_trusted_keys", ["requester-key"]),
-        ("signature_trusted_key_sha256", ["a" * 64]),
-        ("attestation_trusted_keys", ["requester-key"]),
-        ("attestation_trusted_key_sha256", ["b" * 64]),
-        ("allowed_attestation_predicate_types", ["https://example.invalid/predicate"]),
-        ("required_attestation_builder_ids", ["requester-builder"]),
-        ("trust_anchor_ids", ["11111111-1111-4111-8111-111111111111"]),
-        ("deployment_approved", True),
-        ("policy_exceptions", [{"finding_id": "unsafe", "status": "approved"}]),
-        ("require_deployment_approval", False),
-    ],
-)
-def test_model_intake_admission_rejects_requester_authority(field, value):
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        intake_mode="admission",
-        **{field: value},
-    )
-
-    with pytest.raises(api_module.HTTPException) as exc:
-        mi_router_module._validate_model_intake_admission_request_authority(request)
-
-    assert exc.value.status_code == 422
-    assert field in exc.value.detail["fields"]
-    assert exc.value.detail["code"] == "model_intake_admission_requester_authority_forbidden"
 
 
-def test_model_intake_admission_rejects_nested_approval_metadata():
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        intake_mode="admission",
-        metadata_json={"governance": {"approved_by": "requester"}},
-    )
-
-    with pytest.raises(api_module.HTTPException) as exc:
-        mi_router_module._validate_model_intake_admission_request_authority(request)
-
-    assert exc.value.status_code == 422
-    assert "metadata_json.governance.approved_by" in exc.value.detail["fields"]
 
 
-def test_model_intake_preflight_marks_and_strips_declared_authority():
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        intake_mode="preflight",
-        signature_trusted_keys=["requester-key"],
-        trust_anchor_ids=["11111111-1111-4111-8111-111111111111"],
-        deployment_approved=True,
-        policy_exceptions=[{"finding_id": "unsafe", "status": "approved"}],
-        metadata_json={"governance": {"approved_by": "requester"}, "license": "MIT"},
-    )
-
-    updated = mi_router_module._sanitize_model_intake_preflight_authority(request)
-
-    assert updated.signature_trusted_keys is None
-    assert updated.trust_anchor_ids is None
-    assert updated.deployment_approved is False
-    assert updated.policy_exceptions is None
-    assert updated.metadata_json["license"] == "MIT"
-    assert "approved_by" not in updated.metadata_json["governance"]
-    declared = updated.metadata_json["declared_trust_material"]
-    assert declared["provenance_class"] == "DECLARED_UNTRUSTED"
-    assert declared["signature_trusted_key_count"] == 1
-    assert declared["trust_anchor_id_count"] == 1
-    assert declared["deployment_approval_declared"] is True
 
 
-def test_model_intake_preflight_is_explicitly_non_admissible():
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        intake_mode="preflight",
-        policy_profile="development",
-        require_signed_admission=True,
-    )
-
-    updated = asyncio.run(mi_router_module._expand_model_intake_policy_profile_requirements(request))
-
-    assert updated.policy_profile == "development"
-    assert updated.require_signed_admission is False
-    assert updated.metadata_json["admission_eligible"] is False
-    assert updated.metadata_json["policy_requirements_enforced"] is False
 
 
 def test_policy_profile_mutation_requires_model_intake_operator(monkeypatch):
@@ -5321,273 +4974,21 @@ def test_policy_profile_mutation_requires_model_intake_operator(monkeypatch):
     assert exc_info.value.status_code == 403
 
 
-def test_model_intake_policy_profile_requirements_ignore_non_strict_or_other_products():
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        policy_profile="production",
-    )
-    other_product = mi_router_module._apply_model_intake_policy_profile_requirements(
-        request,
-        {
-            "product_area": "ai_gate",
-            "strict_model_intake": True,
-            "required_trust_anchor_ids": ["22222222-2222-4222-8222-222222222222"],
-        },
-    )
-    non_strict = mi_router_module._apply_model_intake_policy_profile_requirements(
-        request,
-        {
-            "product_area": "model_intake",
-            "strict_model_intake": False,
-            "required_trust_anchor_ids": ["22222222-2222-4222-8222-222222222222"],
-        },
-    )
-
-    assert other_product.trust_anchor_ids is None
-    assert non_strict.trust_anchor_ids is None
 
 
-def test_model_intake_complete_acquisition_rejects_conflicting_byte_limits():
-    with pytest.raises(ValueError, match="max_artifact_bytes must be greater"):
-        mi_router_module.ModelIntakeScanRequest(
-            artifact_url="https://models.example/model.safetensors",
-            complete_artifact_download=True,
-            max_download_bytes=20_000,
-            max_artifact_bytes=10_000,
-        )
-
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        complete_artifact_download=True,
-        max_download_bytes=20_000,
-        max_artifact_bytes=20_000,
-    )
-    assert request.max_artifact_bytes == request.max_download_bytes
 
 
-def test_static_scan_attachment_rejects_a_different_model_source(monkeypatch):
-    scan_id = uuid.UUID("11111111-1111-4111-8111-111111111111")
-    submission_id = uuid.UUID("22222222-2222-4222-8222-222222222222")
-    submission_source = "https://huggingface.co/acme/expected/resolve/main/model.safetensors"
-
-    class Context:
-        async def __aenter__(self):
-            return conn
-
-        async def __aexit__(self, *_args):
-            return False
-
-    class Conn:
-        def transaction(self):
-            return Context()
-
-        async def fetchrow(self, query, *_args):
-            if "model_intake_submissions" in query:
-                return {
-                    "id": submission_id,
-                    "expected_artifact_sha256": None,
-                    "source_reference_hash": hashlib.sha256(submission_source.encode()).hexdigest(),
-                }
-            if "FROM scans" in query:
-                return {
-                    "id": scan_id,
-                    "status": "completed",
-                    "scan_type": "model_intake",
-                    "target_url": "https://huggingface.co/acme/other/resolve/main/model.safetensors",
-                    "result": {"model_intake": {"summary": {"sha256": "a" * 64}}},
-                }
-            raise AssertionError(query)
-
-        async def fetch(self, *_args):
-            return []
-
-    conn = Conn()
-
-    class Pool:
-        def acquire(self):
-            return Context()
-
-    monkeypatch.setattr(api_module, "db_pool", Pool())
-    monkeypatch.setattr(api_module, "_model_intake_authenticated_subject", lambda _request: "operator:test")
-    monkeypatch.setattr(mi_router_module, "_model_intake_authenticated_subject", lambda _request: "operator:test")
-
-    with pytest.raises(api_module.HTTPException, match="source does not match") as exc:
-        asyncio.run(mi_router_module.attach_model_intake_static_run(
-            str(submission_id),
-            mi_router_module.ModelSubmissionStaticRunRequest(scan_id=str(scan_id)),
-            _fleet_request(host="127.0.0.1", scheme="http"),
-        ))
-
-    assert exc.value.status_code == 409
 
 
-def test_custom_named_strict_model_intake_profile_enables_strict_governance_without_anchors():
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        policy_profile="mi-prod-v2",
-    )
-
-    updated = mi_router_module._apply_model_intake_policy_profile_requirements(
-        request,
-        {
-            "name": "MI production v2",
-            "product_area": "model_intake",
-            "environment": "corp-prod",
-            "strict_model_intake": True,
-            "required_trust_anchor_ids": [],
-        },
-    )
-
-    assert updated.metadata_json["strict_governance"] is True
-    assert updated.metadata_json["policy_required_trust_anchor_ids"] == []
-    assert updated.complete_artifact_download is True
-    # Strict admission never silently treats one direct artifact URL as a
-    # complete deployable repository; unsupported providers fail closed.
-    assert updated.complete_repository_snapshot is True
-    assert updated.require_dynamic_sandbox is True
 
 
-def test_strict_huggingface_profile_forces_complete_snapshot_and_ignores_weaker_request():
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="hf://acme/ranker/model.safetensors",
-        policy_profile="production",
-        complete_artifact_download=False,
-        complete_repository_snapshot=False,
-        run_generated_scanners=False,
-        generated_scanner_names=["pip-audit"],
-        require_dynamic_sandbox=False,
-        require_generated_evaluation=False,
-        require_signed_admission=False,
-    )
-
-    updated = mi_router_module._apply_model_intake_policy_profile_requirements(request, {
-        "name": "Production strict",
-        "product_area": "model_intake",
-        "environment": "production",
-        "strict_model_intake": True,
-    })
-
-    assert updated.complete_artifact_download is True
-    assert updated.complete_repository_snapshot is True
-    assert updated.run_generated_scanners is True
-    assert updated.generated_scanner_names is None
-    assert updated.require_dynamic_sandbox is True
-    assert updated.require_generated_evaluation is True
-    assert updated.require_signed_admission is True
 
 
-def test_model_intake_evidence_export_is_content_free():
-    scan_id = uuid.uuid4()
-    target_id = uuid.uuid4()
-    payload = {
-        "id": scan_id,
-        "target_id": target_id,
-        "target_url": "https://models.example.com/releases/model.safetensors?token=secret-token",
-        "status": "completed",
-        "run_kind": "model_intake",
-        "created_at": datetime(2026, 7, 6, tzinfo=timezone.utc),
-        "completed_at": datetime(2026, 7, 6, 0, 1, tzinfo=timezone.utc),
-        "score": 91,
-        "grade": "A",
-        "findings_count": 0,
-        "result": {
-            "model_intake": {
-                "summary": {
-                    "artifact_name": "Release model",
-                    "artifact_ref": "https://models.example.com/releases/model.safetensors?token=secret-token",
-                    "source_kind": "http",
-                    "extension": ".safetensors",
-                    "sha256": "a" * 64,
-                    "expected_sha256": "a" * 64,
-                    "checksum_status": "verified",
-                    "checksum_match": True,
-                    "checksum_policy_status": "pass",
-                    "format_posture": "safer_static_format",
-                    "signature_verification_status": "verified",
-                    "signature_verified": True,
-                    "signature_valid": True,
-                    "signature_trusted_root": True,
-                    "signature_key_fingerprint": "f" * 64,
-                    "signature_trust_anchors_configured": True,
-                    "signature_cryptographically_verified": True,
-                    "signature_verifier": "cryptography",
-                    "strict_governance": True,
-                    "deployment_environment": "production",
-                    "deployment_approved": True,
-                    "license_policy_status": "permissive",
-                    "sbom_policy_status": "valid",
-                    "malware_policy_status": "clean",
-                    "eval_policy_status": "passed",
-                    "approval_policy_status": "valid",
-                    "aibom_completeness": 0.95,
-                },
-                "metadata": {
-                    "api_key": "secret-value",
-                    "signature_public_key": "-----BEGIN PUBLIC KEY-----SECRET-----END PUBLIC KEY-----",
-                },
-                "aibom": {
-                    "serial_number": "urn:shakerscan:aibom:test",
-                    "components": [{"name": "tokenizer", "version": "1.0.0"}],
-                    "completeness": {"score": 0.95},
-                },
-                "supply_chain": {
-                    "signature": {"status": "verified", "public_key_pem": "SECRET KEY"},
-                    "license_policy": {"status": "permissive", "license": "apache-2.0"},
-                    "sbom_policy": {"status": "valid"},
-                    "malware_policy": {"status": "clean"},
-                    "eval_policy": {"status": "passed"},
-                    "approval_policy": {"status": "valid"},
-                },
-                "checks": {
-                    "checksum": True,
-                    "signature_verification": True,
-                    "approval_evidence": True,
-                    "unsafe_serialization": True,
-                },
-                "runtime_destinations": [
-                    {
-                        "role": "artifact",
-                        "requested_url": "https://models.example.com/releases/model.safetensors?token=secret-token",
-                        "final_url": "https://cdn.example.com/releases/model.safetensors?token=secret-token",
-                    }
-                ],
-            }
-        },
-    }
-
-    export = mi_router_module._model_intake_evidence_export(
-        payload,
-        generated_at=datetime(2026, 7, 6, tzinfo=timezone.utc),
-    )
-
-    assert export["schema_version"] == "2026-07-06.model-intake-evidence-export.v1"
-    assert len(export["export_hash"]) == 64
-    assert export["content_included"] is False
-    assert export["metadata_included"] is False
-    assert export["artifact_included"] is False
-    assert export["signature_material_included"] is False
-    assert export["artifact"]["artifact_ref_hash"]
-    assert export["artifact"]["label"] == "models.example.com/releases/model.safetensors"
-    assert export["trust_summary"]["signature_verified"] is True
-    assert export["policy_summary"]["deployment_environment"] == "production"
-    assert export["check_statuses"]["checksum"] is True
-    assert export["runtime_destinations"]["destination_count"] == 1
-    assert export["runtime_destinations"]["roles"] == ["artifact"]
-    assert export["replay_plan"]["scan_result_path"] == f"/scans/{scan_id}/result"
-    serialized = json.dumps(export).lower()
-    assert "secret-token" not in serialized
-    assert "secret-value" not in serialized
-    assert "public key" not in serialized
-    assert "final_url" not in serialized
 
 
 def test_state_changing_request_models_accept_approval_receipt_id():
     receipt_id = "11111111-1111-4111-8111-111111111111"
 
-    assert mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        approval_receipt_id=receipt_id,
-    ).approval_receipt_id == receipt_id
     assert ai_router_module.AITargetScanRequest(approval_receipt_id=receipt_id).approval_receipt_id == receipt_id
     assert api_module.FindingRetestRequest(approval_receipt_id=receipt_id).approval_receipt_id == receipt_id
     assert ai_router_module.AIFindingRetestRequest(approval_receipt_id=receipt_id).approval_receipt_id == receipt_id
@@ -10682,38 +10083,6 @@ def test_arsenal_execute_gated_scan_focused_family_dispatches_when_allowed(monke
     assert body.options.require_current_workers is True
 
 
-def test_arsenal_execute_gated_model_intake_scan_dispatches_when_allowed(monkeypatch):
-    monkeypatch.setattr(api_module, "_ai_ops_execute_enabled", lambda: True)
-    captured = {}
-
-    async def fake_validate(*args, **kwargs):
-        return {}
-
-    async def fake_model_intake(body):
-        captured["body"] = body
-        return {"operation_id": "op-model", "scan_id": "scan-model", "status": "queued"}
-
-    monkeypatch.setattr(api_module, "_validate_approval_receipt_for_action", fake_validate)
-    monkeypatch.setattr(api_module, "scan_model_intake", fake_model_intake)
-    monkeypatch.setattr(mi_router_module, "scan_model_intake", fake_model_intake)
-
-    result = asyncio.run(api_module._arsenal_execute(
-        _BlockedRecordingConn(),
-        api_module.ArsenalExecuteRequest(
-            command="model_intake.scan",
-            parameters={"artifact_url": "https://models.example.com/model.safetensors", "policy_profile": "production"},
-            execute=True,
-            confirmations=["confirm_authorized"],
-            approval_receipt_id="r",
-        ),
-    ))
-
-    assert result["dispatched"] is True
-    assert result["operation_id"] == "op-model"
-    body = captured["body"]
-    assert body.artifact_url == "https://models.example.com/model.safetensors"
-    assert body.policy_profile == "production"
-    assert body.approval_receipt_id == "r"
 
 
 def test_arsenal_execute_gated_ai_gate_replay_dispatches_when_allowed(monkeypatch):
@@ -10956,7 +10325,7 @@ def test_arsenal_execute_returns_persisted_command_result_refs(monkeypatch):
             if "SELECT * FROM command_results" in query:
                 return {
                     "id": args[0],
-                    "command": "model_intake.scan",
+                    "command": "asm.improve",
                     "status": "queued",
                     "dry_run": False,
                     "risk_tier": "active",
@@ -10981,18 +10350,18 @@ def test_arsenal_execute_returns_persisted_command_result_refs(monkeypatch):
     async def fake_validate(*args, **kwargs):
         return {}
 
-    async def fake_model_intake(body):
-        return {"operation_id": operation_id, "scan_id": "scan-model", "status": "queued"}
+    async def fake_adapter(parameters, approval_receipt_id):
+        return {"operation_id": operation_id, "scan_id": "scan-asm", "status": "queued"}
 
     monkeypatch.setattr(api_module, "_validate_approval_receipt_for_action", fake_validate)
-    monkeypatch.setattr(api_module, "scan_model_intake", fake_model_intake)
-    monkeypatch.setattr(mi_router_module, "scan_model_intake", fake_model_intake)
+    monkeypatch.setattr(api_module, "_arsenal_gated_adapters", lambda: {"asm.improve": fake_adapter})
+    monkeypatch.setattr(arsenal_router_module, "_arsenal_gated_adapters", lambda: {"asm.improve": fake_adapter})
 
     result = asyncio.run(api_module._arsenal_execute(
         _CommandResultLookupConn(),
         api_module.ArsenalExecuteRequest(
-            command="model_intake.scan",
-            parameters={"artifact_url": "https://models.example.com/model.safetensors"},
+            command="asm.improve",
+            parameters={"domain": "example.com"},
             execute=True,
             confirmations=["confirm_authorized"],
             approval_receipt_id="r",
@@ -11000,7 +10369,7 @@ def test_arsenal_execute_returns_persisted_command_result_refs(monkeypatch):
     ))
 
     assert result["operation_id"] == operation_id
-    assert result["command_result"]["command"] == "model_intake.scan"
+    assert result["command_result"]["command"] == "asm.improve"
     assert result["command_result"]["tool_receipt_ids"] == ["77777777-7777-4777-8777-777777777777"]
     assert result["command_result"]["evidence_object_ids"] == ["eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"]
 
@@ -12721,11 +12090,11 @@ def test_local_agent_candidate_parser_rejects_unbounded_parameters():
     assert "action_0_parameter_above_maximum:max_output_bytes" in result["validation_errors"]
 
 
-def test_policy_profile_required_anchor_ids_must_be_valid_uuids():
+def test_policy_profile_required_anchor_ids_are_rejected_after_model_intake_removal():
     req = api_module.PolicyProfileRequest(
         name="strict",
-        product_area="model_intake",
-        strict_model_intake=True,
+        product_area="dast",
+        strict_model_intake=False,
         required_trust_anchor_ids=["not-a-uuid"],
     )
 
@@ -12733,27 +12102,11 @@ def test_policy_profile_required_anchor_ids_must_be_valid_uuids():
         asyncio.run(api_module._validate_policy_profile_required_anchor_ids(None, req))
 
     assert exc.value.status_code == 422
-    assert "valid UUIDs" in exc.value.detail
+    assert "no longer supported" in exc.value.detail
 
 
-def test_model_intake_trust_anchor_request_requires_material():
-    with pytest.raises(api_module.HTTPException) as exc:
-        mi_router_module._validate_model_intake_trust_anchor_request(
-            mi_router_module.ModelIntakeTrustAnchorRequest(name="empty")
-        )
-
-    assert exc.value.status_code == 422
-    assert "public_key_pem or public_key_sha256" in exc.value.detail
 
 
-def test_model_intake_trust_anchor_request_validates_fingerprint():
-    with pytest.raises(api_module.HTTPException) as exc:
-        mi_router_module._validate_model_intake_trust_anchor_request(
-            mi_router_module.ModelIntakeTrustAnchorRequest(name="bad", public_key_sha256="not-a-sha")
-        )
-
-    assert exc.value.status_code == 422
-    assert "64-character" in exc.value.detail
 
 
 # ----- finding exception queue filters -------------------------------------
@@ -17183,263 +16536,18 @@ def test_compose_propagates_browser_origin_configuration_to_api():
             assert f"- {variable}=${{{variable}" in compose
 
 
-def test_model_admission_endpoint_fails_closed_without_deployment_trust_roots(monkeypatch):
-    token = "model-intake-test-operator-token-that-is-long-enough"
-    monkeypatch.setenv("MODEL_INTAKE_OPERATOR_TOKEN", token)
-    monkeypatch.setattr(api_module, "_model_admission_trusted_keys", lambda: [])
-    monkeypatch.setattr(mi_router_module, "_model_admission_trusted_keys", lambda: [])
-    request = mi_router_module.ModelIntakeAdmissionVerifyRequest(
-        admission_package={"statement": {}},
-        expected_artifact_sha256="a" * 64,
-    )
-
-    with pytest.raises(api_module.HTTPException) as exc_info:
-        asyncio.run(mi_router_module.verify_model_intake_admission(
-            request,
-            _fleet_request(host="127.0.0.1", scheme="http", authorization=f"Bearer {token}"),
-        ))
-
-    assert exc_info.value.status_code == 503
 
 
-def test_model_admission_endpoint_passes_exact_deployment_subjects(monkeypatch):
-    captured = {}
-    token = "model-intake-test-operator-token-that-is-long-enough"
-    monkeypatch.setenv("MODEL_INTAKE_OPERATOR_TOKEN", token)
-    monkeypatch.delenv("MODEL_INTAKE_ALLOW_LEGACY_V1_VERIFICATION", raising=False)
-
-    def verify(package, **kwargs):
-        captured.update({"package": package, **kwargs})
-        return {"verified": True, "status": "PASS", "statement_sha256": "c" * 64}
-
-    class Conn:
-        async def execute(self, *_args):
-            return "UPDATE 0"
-
-        async def fetchrow(self, *_args):
-            return {
-                "id": "00000000-0000-4000-8000-000000000001",
-                "scan_id": "00000000-0000-4000-8000-000000000002",
-                "status": "active",
-                "schema_version": "model-intake-admission/v2",
-                "expires_at": None,
-                "reassessment_due_at": None,
-            }
-
-    class Acquire:
-        async def __aenter__(self):
-            return Conn()
-
-        async def __aexit__(self, *_args):
-            return False
-
-    class Pool:
-        def acquire(self):
-            return Acquire()
-
-    monkeypatch.setattr(api_module, "_model_admission_trusted_keys", lambda: ["trusted-pem"])
-    monkeypatch.setattr(mi_router_module, "_model_admission_trusted_keys", lambda: ["trusted-pem"])
-    monkeypatch.setattr(api_module, "_verify_model_admission_package", verify)
-    monkeypatch.setattr(mi_router_module, "_verify_model_admission_package", verify)
-    monkeypatch.setattr(api_module, "db_pool", Pool())
-    request = mi_router_module.ModelIntakeAdmissionVerifyRequest(
-        admission_package={"statement": {"subject": {}}},
-        expected_artifact_sha256="A" * 64,
-        expected_repository_snapshot_sha256="B" * 64,
-    )
-
-    result = asyncio.run(mi_router_module.verify_model_intake_admission(
-        request,
-        _fleet_request(host="127.0.0.1", scheme="http", authorization=f"Bearer {token}"),
-    ))
-
-    assert result["verified"] is True
-    assert result["status"] == "PASS"
-    assert result["registry"]["status"] == "active"
-    assert captured["trusted_public_keys"] == ["trusted-pem"]
-    assert captured["expected_artifact_sha256"] == "a" * 64
-    assert captured["expected_repository_snapshot_sha256"] == "b" * 64
-    assert captured["allow_legacy_v1"] is False
 
 
-def test_model_admission_endpoint_registry_requirement_cannot_be_disabled():
-    with pytest.raises(Exception):
-        mi_router_module.ModelIntakeAdmissionVerifyRequest(
-            admission_package={"statement": {}},
-            expected_artifact_sha256="a" * 64,
-            require_registered_active_admission=False,
-        )
 
 
-def test_model_reassessment_event_requires_known_trigger_and_explicit_scope(monkeypatch):
-    token = "model-intake-test-operator-token-that-is-long-enough"
-    monkeypatch.setenv("MODEL_INTAKE_OPERATOR_TOKEN", token)
-    with pytest.raises(Exception):
-        mi_router_module.ModelIntakeReassessmentEventRequest(
-            trigger_type="unknown",
-            actor="security",
-            reason="test trigger",
-            all_active=True,
-        )
-    request = mi_router_module.ModelIntakeReassessmentEventRequest(
-        trigger_type="CVE_UPDATE",
-        actor="security",
-        reason="new runtime vulnerability",
-    )
-    assert request.trigger_type == "cve_update"
-    with pytest.raises(api_module.HTTPException) as exc_info:
-        asyncio.run(mi_router_module.create_model_intake_reassessment_event(
-            request,
-            _fleet_request(host="127.0.0.1", scheme="http", authorization=f"Bearer {token}"),
-        ))
-    assert exc_info.value.status_code == 400
-
-    global_request = mi_router_module.ModelIntakeReassessmentEventRequest(
-        trigger_type="cve_update",
-        actor="security",
-        reason="new runtime vulnerability",
-        all_active=True,
-    )
-    with pytest.raises(api_module.HTTPException) as exc_info:
-        asyncio.run(mi_router_module.create_model_intake_reassessment_event(
-            global_request,
-            _fleet_request(host="127.0.0.1", scheme="http", authorization=f"Bearer {token}"),
-        ))
-    assert exc_info.value.status_code == 400
-    assert "confirm_all_active" in str(exc_info.value.detail)
 
 
-def test_model_admission_revocation_audits_actual_previous_status(monkeypatch):
-    captured = {}
-    token = "model-intake-test-operator-token-that-is-long-enough"
-    monkeypatch.setenv("MODEL_INTAKE_OPERATOR_TOKEN", token)
-
-    class Conn:
-        async def fetchrow(self, query, *_args):
-            assert "candidate.previous_status" in query
-            return {
-                "id": "00000000-0000-4000-8000-000000000001",
-                "status": "revoked",
-                "statement_sha256": "a" * 64,
-                "previous_status": "reassessment_required",
-            }
-
-        async def execute(self, query, *_args):
-            captured["query"] = query
-            captured["args"] = _args
-
-    class Acquire:
-        async def __aenter__(self):
-            return Conn()
-
-        async def __aexit__(self, *_args):
-            return False
-
-    class Pool:
-        def acquire(self):
-            return Acquire()
-
-    monkeypatch.setattr(api_module, "db_pool", Pool())
-    request = mi_router_module.ModelIntakeAdmissionRevokeRequest(
-        actor="security",
-        reason="new critical runtime CVE",
-    )
-
-    result = asyncio.run(mi_router_module.revoke_model_intake_admission(
-        "00000000-0000-4000-8000-000000000001",
-        request,
-        _fleet_request(host="127.0.0.1", scheme="http", authorization=f"Bearer {token}"),
-    ))
-
-    assert result["status"] == "revoked"
-    assert captured["args"][3] == "reassessment_required"
-    assert captured["args"][4] == "a" * 64
 
 
-def test_model_intake_retention_execution_requires_operator_auth(monkeypatch):
-    monkeypatch.delenv("MODEL_INTAKE_OPERATOR_TOKEN", raising=False)
-    monkeypatch.delenv("FLEET_OPERATOR_TOKEN", raising=False)
-    request = mi_router_module.ModelIntakeRetentionCleanupRequest(
-        dry_run=False,
-        confirm_delete=True,
-        actor="security",
-        reason="approved retention cleanup",
-    )
-
-    with pytest.raises(api_module.HTTPException) as exc_info:
-        asyncio.run(mi_router_module.cleanup_model_intake_quarantine(
-            request,
-            _fleet_request(host="203.0.113.2", scheme="https"),
-        ))
-
-    assert exc_info.value.status_code == 401
-    assert "bearer credential is required" in str(exc_info.value.detail)
 
 
-def test_model_intake_queue_persists_content_free_evaluation_not_vectors(monkeypatch):
-    captured = {}
-
-    class Conn:
-        async def fetchrow(self, _query, *_args):
-            return {"id": "00000000-0000-4000-8000-000000000001"}
-
-        async def execute(self, _query, *_args):
-            captured["stored_options"] = json.loads(_args[4])
-
-    class Acquire:
-        async def __aenter__(self):
-            return Conn()
-
-        async def __aexit__(self, *_args):
-            return False
-
-    class Pool:
-        def acquire(self):
-            return Acquire()
-
-    class Redis:
-        def hset(self, *_args, **_kwargs):
-            return None
-
-    async def unchanged(request):
-        return request
-
-    async def no_approval(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(api_module, "db_pool", Pool())
-    monkeypatch.setattr(api_module, "get_redis", lambda: Redis())
-    # resolved in both the api module and the fleet router.
-    monkeypatch.setattr(api_module, "enqueue_job", lambda _redis, _queue, job: captured.update({"job": job}))
-    monkeypatch.setattr(mi_router_module, "enqueue_job", lambda _redis, _queue, job: captured.update({"job": job}))
-    monkeypatch.setattr(fleet_router_module, "enqueue_job", lambda _redis, _queue, job: captured.update({"job": job}))
-    monkeypatch.setattr(mi_router_module, "_enrich_model_intake_scan_request", unchanged)
-    monkeypatch.setattr(mi_router_module, "_expand_model_intake_policy_profile_requirements", unchanged)
-    monkeypatch.setattr(mi_router_module, "_expand_model_intake_saved_trust_anchors", unchanged)
-    monkeypatch.setattr(api_module, "_require_approval_receipt_if_policy_enabled", no_approval)
-    monkeypatch.setattr(api_module, "_validate_approval_receipt_for_action", no_approval)
-    monkeypatch.setattr(api_module, "_record_command_result", no_approval)
-    # imported by the model-intake router, so patch it where it is resolved.
-    monkeypatch.setattr(mi_router_module, "_evaluate_model_intake_request", lambda _spec, artifact_sha256: {
-        "schema_version": "model-intake-evaluation/v1",
-        "status": "PASS",
-        "artifact_sha256": artifact_sha256,
-        "evidence_sha256": "c" * 64,
-    })
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="https://models.example/model.safetensors",
-        expected_sha256="a" * 64,
-        run_generated_evaluation=True,
-        evaluation_spec_json={"documents": [{"vector": [0.123456789], "source_text": "synthetic secret"}]},
-    )
-
-    asyncio.run(mi_router_module.scan_model_intake(request))
-
-    serialized = json.dumps(captured)
-    assert "0.123456789" not in serialized
-    assert "synthetic secret" not in serialized
-    assert "evaluation_spec_json" not in captured["stored_options"]
-    assert captured["stored_options"]["generated_evaluation_report"]["status"] == "PASS"
 
 
 def test_queue_delivery_prefers_durable_broker_reclaim_evidence():
@@ -18190,41 +17298,6 @@ def test_lost_handoff_sweep_resumes_after_its_bounded_batch(monkeypatch):
     assert seen_cursors[2] == (rows[3]["created_at"], rows[3]["id"])
 
 
-def test_model_intake_report_summary_preserves_only_safe_file_identity():
-    manifest = mi_router_module._model_intake_repository_manifest_summary({
-        "complete": True,
-        "repository": "example/model",
-        "revision": "abc123",
-        "files": [
-            {"path": "modeling.py", "sha256": "a" * 64, "size_bytes": 12},
-            {"path": "../escape.py", "sha256": "b" * 64, "size_bytes": 9},
-            {"path": "/etc/passwd", "sha256": "c" * 64, "size_bytes": 20},
-        ],
-    })
-    generated = {
-        "results": [{
-            "scanner": {"name": "semgrep", "version": "test"},
-            "subject": {
-                "kind": "repository_snapshot", "filename": "repository",
-                "sha256": "d" * 64, "complete": True,
-            },
-            "execution": {"status": "PASS", "required": True},
-            "summary": {
-                "files_scanned": 2,
-                "scanned_files": ["modeling.py", "../escape.py", "/etc/passwd"],
-            },
-            "findings": [],
-        }],
-    }
-    scanner = mi_router_module._model_intake_scanner_result_summaries(generated)[0]
-
-    assert manifest["total_files"] == 3
-    assert manifest["reported_files"] == 1
-    assert manifest["invalid_entries"] == 2
-    assert manifest["files"][0]["path"] == "modeling.py"
-    assert scanner["summary"]["files_scanned"] == 2
-    assert scanner["summary"]["scanned_files"] == ["modeling.py"]
-    assert scanner["subject"]["sha256"] == "d" * 64
 
 
 def test_data_exposure_proof_does_not_require_an_inert_authenticated_baseline():

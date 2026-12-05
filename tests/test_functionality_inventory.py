@@ -64,7 +64,7 @@ def test_inventory_extractors_cover_known_authoritative_surfaces():
     assert {"scan", "help", "rebuild"} <= set(inventory.scanner_wrapper_commands())
     assert "scan-smart" not in inventory.scanner_wrapper_commands()
     assert inventory.scanner_wrapper_compatibility_commands() == []
-    assert {"test", "release-gates", "e2e-model-intake"} <= set(inventory.make_targets())
+    assert {"test", "release-gates", "e2e-ai-gate"} <= set(inventory.make_targets())
     assert {"test:no-benchmark-fitting", "test:planner-scope"} <= set(inventory.release_gates())
     env_names = {row["name"] for row in inventory.environment_variables()}
     assert {"AI_URL", "DATABASE_URL", "REDIS_URL", "SHAKERSCAN_API_URL"} <= env_names
@@ -109,9 +109,5 @@ def test_minimal_installed_runtime_does_not_link_to_omitted_docs_tree():
 
 def test_installed_skills_do_not_override_the_runtime_api_base():
     skill = (ROOT / "skills/shakerscan/SKILL.md").read_text(encoding="utf-8")
-    model_reference = (
-        ROOT / "skills/shakerscan/references/model-intake.md"
-    ).read_text(encoding="utf-8")
     assert "$API_BASE/openapi.json" in skill
     assert "Use `http://localhost:8080/openapi.json`" not in skill
-    assert "API_BASE=http://localhost:8080  # replace with ./scanner.sh status output on a remote host" in model_reference

@@ -178,16 +178,6 @@ def shipped(path: str) -> bool:
 def isolated_e2e_area(path: str) -> str | None:
     """Return one area only for paths with an unambiguous product owner."""
     if (
-        path.startswith(("api/model_intake/", "api/model_intake_"))
-        or path.startswith("scanner/scanner_tools/model_intake")
-        or path in {
-            "api/worker_handlers/model_intake.py",
-            "scanner/Dockerfile.model-intake",
-            "tests/e2e/run_model_intake_physical_acceptance.py",
-        }
-    ):
-        return "model_intake"
-    if (
         path.startswith(("api/ai_gate/", "api/ai_gate_"))
         or path == "api/worker_handlers/ai_gate.py"
     ):
@@ -242,7 +232,6 @@ OTHER_ACCEPTANCE_RUNNERS = frozenset({
     "tests/e2e/run_device_physical_acceptance.py",
     "tests/e2e/run_external_wire_acceptance.py",
     "tests/e2e/run_hunt_ssh_acceptance.py",
-    "tests/e2e/run_model_intake_physical_acceptance.py",
 })
 # Worker-side scanner payloads the real-stack browser acceptance never reaches: it drives the UI
 # against the API, and the one Scan it starts is cancelled before a tool runs. A change here that
@@ -251,10 +240,8 @@ BROWSER_INDEPENDENT_ROOTS = (
     "scanner/scanner_tools/",
     "scanner/payloads/",
     "scanner/wordlists/",
-    "scanner/model_intake_tools/",
 )
 BROWSER_INDEPENDENT_FILES = frozenset({
-    "scanner/Dockerfile.model-intake",
     "scripts/merge_e2e_scorecards.py",
     *OTHER_ACCEPTANCE_RUNNERS,
 })

@@ -44,10 +44,9 @@ def test_the_installer_ships_its_whole_import_closure():
 
 
 def test_the_modules_the_audit_named_are_shipped():
-    # Regression anchors for the two the release audit reported by name.
+    # Regression anchors for modules the release audit reported by name.
     installed = checker.installed_paths()
     assert "api/runtime/json_fields.py" in installed
-    assert "api/model_intake_runner_storage.py" in installed
     assert "api/targets/hunt_authority.py" in installed
 
 

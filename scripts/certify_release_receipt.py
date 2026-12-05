@@ -29,7 +29,6 @@ CERTIFICATION_CHECK_ACCEPTED_STATES: dict[str, frozenset[str]] = {
     "database_restart_idempotency": frozenset({"pass"}),
     "backup_restore_rollback_boundary": frozenset({"pass"}),
     "mature_subsystem_preservation": frozenset({"pass"}),
-    "model_intake_acceptance": frozenset({"pass"}),
     "source_and_image_identity": frozenset({"pass"}),
     "e2e_subject_binding": frozenset({"pass"}),
     # An authorized declared-debt release records the measured shortfall, never a pass; the
@@ -40,7 +39,6 @@ CERTIFICATION_CHECK_ACCEPTED_STATES: dict[str, frozenset[str]] = {
     "fault_reservation_identity": frozenset({"pass"}),
     "fault_action_resume": frozenset({"pass"}),
     "real_fleet_parity": frozenset({"pass", "not_run_optional_boundary"}),
-    "model_intake_physical": frozenset({"pass", "not_run_optional_boundary"}),
     "device_physical": frozenset({"pass", "not_run_optional_boundary"}),
 }
 
@@ -135,7 +133,7 @@ def certify_receipt(
         raise CertificationError("candidate receipt does not bind the requested source SHA")
     images = candidate.get("images")
     if not isinstance(images, Mapping) or set(images) != set(IMAGE_KEYS):
-        raise CertificationError("candidate receipt must contain the five release images")
+        raise CertificationError("candidate receipt must contain the three release images")
     if not all(SHA256.fullmatch(str(value)) for value in images.values()):
         raise CertificationError("candidate receipt contains a non-exact image digest")
     provenance = candidate.get("provenance")
@@ -170,7 +168,7 @@ def certify_receipt(
         if upgrade_candidate.get("source_sha") != source_sha:
             raise CertificationError("upgrade receipt source does not match the candidate")
         if upgrade_candidate.get("images") != {
-            key: images[key] for key in ("scanner", "api", "ui", "model_intake")
+            key: images[key] for key in ("scanner", "api", "ui")
         }:
             raise CertificationError("upgrade receipt did not run all final runtime manifest digests")
         upgrade_checks = upgrade_receipt.get("checks")
@@ -191,7 +189,7 @@ def certify_receipt(
     if preservation.get("images") != dict(sorted(images.items())):
         raise CertificationError("preservation receipt does not bind the final image digests")
     if preservation.get("scope_exclusions") != []:
-        raise CertificationError("preservation receipt must include deterministic Model Intake")
+        raise CertificationError("preservation receipt must not exclude required programs")
     preservation_debt = preservation.get("declared_debt_controls") or []
     if not isinstance(preservation_debt, list):
         raise CertificationError("preservation declared-debt controls must be a list")
@@ -205,7 +203,7 @@ def certify_receipt(
         raise CertificationError("exact-manifest installed-stack E2E did not pass")
     areas = e2e.get("areas")
     if not isinstance(areas, list) or {item.get("area") for item in areas if isinstance(item, Mapping)} != {
-        "platform", "ai_gate", "dast", "hunt", "model_intake",
+        "platform", "ai_gate", "dast", "hunt",
     }:
         raise CertificationError("exact-manifest E2E did not cover every release area")
     if any(
@@ -278,7 +276,7 @@ def certify_receipt(
         "fault_action_resume",
     }
     optional_external = {
-        "real_fleet_parity", "model_intake_physical", "device_physical",
+        "real_fleet_parity", "device_physical",
     }
     if not required_external.issubset(external) or not set(external).issubset(
         required_external | optional_external
@@ -332,7 +330,7 @@ def certify_receipt(
             or parity.get("all_artifacts_truthful") is not True
         ):
             raise CertificationError("real-fleet parity did not pass for this candidate")
-    for key in ("model_intake_physical", "device_physical"):
+    for key in ("device_physical",):
         if key not in external:
             continue
         evidence = external[key][0]
@@ -353,7 +351,6 @@ def certify_receipt(
             "database_restart_idempotency": "pass",
             "backup_restore_rollback_boundary": "pass",
             "mature_subsystem_preservation": "pass",
-            "model_intake_acceptance": "pass",
             "source_and_image_identity": "pass",
             "e2e_subject_binding": "pass",
             "complete_dast_quality_bar": (
@@ -368,9 +365,6 @@ def certify_receipt(
             "real_fleet_parity": (
                 "pass" if "real_fleet_parity" in external else "not_run_optional_boundary"
             ),
-            "model_intake_physical": (
-                "pass" if "model_intake_physical" in external else "not_run_optional_boundary"
-            ),
             "device_physical": (
                 "pass" if "device_physical" in external else "not_run_optional_boundary"
             ),
@@ -378,7 +372,7 @@ def certify_receipt(
         "scope_exclusions": [
             *[
             name for name in (
-                "real_fleet_parity", "model_intake_physical", "device_physical",
+                "real_fleet_parity", "device_physical",
             )
             if name not in external
             ],
@@ -457,7 +451,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fault-reservation-identity", required=True, type=Path)
     parser.add_argument("--fault-action-resume", required=True, type=Path)
     parser.add_argument("--real-fleet-parity", type=Path)
-    parser.add_argument("--model-intake-physical", type=Path)
     parser.add_argument("--device-physical", type=Path)
     parser.add_argument(
         "--waive-dast-quality-shortfall",
@@ -513,11 +506,6 @@ def main(argv: list[str] | None = None) -> int:
                         _read(args.real_fleet_parity), args.real_fleet_parity,
                     )
                 } if args.real_fleet_parity else {}),
-                **({
-                    "model_intake_physical": (
-                        _read(args.model_intake_physical), args.model_intake_physical,
-                    )
-                } if args.model_intake_physical else {}),
                 **({
                     "device_physical": (
                         _read(args.device_physical), args.device_physical,

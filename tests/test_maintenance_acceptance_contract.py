@@ -26,7 +26,7 @@ def test_ci_summary_rejects_a_missing_required_assertion(workflow, job, tmp_path
             args.extend([token, value])
             if token == '--require-area': areas.add(value)
             else: checks.append(tuple(value.split(':', 1)))
-    assert areas == {'platform', 'ai_gate', 'model_intake', 'dast', 'hunt'}
+    assert areas == {'platform', 'ai_gate', 'dast', 'hunt'}
     assert len(checks) == 3
     card = {'gate': 'pass', 'areas': [
         {'area': area, 'gate': 'pass', 'rows': [
@@ -48,7 +48,7 @@ def test_ci_summary_rejects_a_missing_required_assertion(workflow, job, tmp_path
     assert json.loads(result.stdout)['policy_validated'] is False
 
 
-@pytest.mark.parametrize('selected_area', ['all', 'platform', 'ai_gate', 'model_intake', 'dast', 'hunt'])
+@pytest.mark.parametrize('selected_area', ['all', 'platform', 'ai_gate', 'dast', 'hunt'])
 def test_pr_ci_summary_rejects_missing_selected_evidence(selected_area, tmp_path):
     doc = yaml.safe_load((ROOT / '.github/workflows/e2e-pr.yml').read_text())
     report = next(step for step in doc['jobs']['smoke']['steps']
@@ -57,12 +57,6 @@ def test_pr_ci_summary_rejects_missing_selected_evidence(selected_area, tmp_path
     required = {
         'platform': [],
         'ai_gate': [],
-        'model_intake': [
-            'MI-6 caller cannot supply its own trust anchor',
-            'MI-6A expired and wrong durable anchors do not verify',
-            'MI-6B operator-created durable anchor verifies exact signature',
-            'MI-6C deactivated durable anchor stops verification',
-        ],
         'dast': [
             'D-2 retains request-based SQLi result',
             'D-3 retains request-based XSS result',

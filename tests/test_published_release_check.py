@@ -22,8 +22,6 @@ IMAGES = {
     "scanner": ("SCANNER_IMAGE", "shakerscan/shakerscan-scanner"),
     "api": ("API_IMAGE", "shakerscan/shakerscan-api"),
     "ui": ("UI_IMAGE", "shakerscan/shakerscan-ui"),
-    "signer": ("SIGNER_IMAGE", "shakerscan/shakerscan-model-intake-signer"),
-    "model_intake": ("MODEL_INTAKE_IMAGE", "shakerscan/shakerscan-model-intake"),
 }
 
 FAKE_DOCKER = '''
@@ -135,7 +133,7 @@ def test_a_pull_that_returns_other_bytes_fails(release):
 
 def test_a_lock_that_differs_from_the_certified_receipt_fails(release):
     lock = release["assets"] / "release-image-lock.env"
-    lock.write_text(lock.read_text().replace(release["digests"]["signer"], "sha256:" + "a" * 64))
+    lock.write_text(lock.read_text().replace(release["digests"]["ui"], "sha256:" + "a" * 64))
     result, receipt = _check(release)
     assert result.returncode != 0
     assert "differs from the lock derived from the certified receipt" in result.stderr and not receipt.exists()

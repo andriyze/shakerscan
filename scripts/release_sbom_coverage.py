@@ -213,8 +213,8 @@ def coverage_report(image: str, native: dict, root: Path) -> dict:
     types = {p.get("type") for p in packages}
     require(types & {"deb", "apk", "rpm"}, f"{image}: OS-package inventory missing")
     report["checks"].append("OS package catalog present")
-    if image in ("scanner", "api", "model_intake", "signer"):
-        lock = root / ("api/model_intake_signer.requirements.lock" if image == "signer" else "scanner/requirements.lock")
+    if image in ("scanner", "api"):
+        lock = root / "scanner/requirements.lock"
         excluded = {}
         expected = python_pins(lock, marker_environment(native), excluded)
         report.setdefault("conditional_inputs_not_required", {})[str(lock.relative_to(root))] = excluded
@@ -223,26 +223,13 @@ def coverage_report(image: str, native: dict, root: Path) -> dict:
         missing = sorted(f"{n}=={v}" for n, v in expected.items() if (n, v) not in actual)
         require(not missing, f"{image}: installed Python pins missing from inventory: {', '.join(missing[:12])}")
         report["checks"].append(f"{len(expected)} Python lock pins observed in installed package metadata")
-    if image == "model_intake":
-        for lock in sorted((root / "scanner/model_intake_tools").glob("*.lock")):
-            prefix = "/opt/model-intake-tools/" + lock.stem + "/"
-            actual = {(re.sub(r"[-_.]+", "-", p["name"]).lower(), p.get("version")) for p in packages
-                      if p.get("type") == "python" and any(path.startswith(prefix) and "site-packages/" in path for path in _paths(p))}
-            excluded = {}
-            expected = python_pins(lock, marker_environment(native, prefix), excluded)
-            report.setdefault("conditional_inputs_not_required", {})[str(lock.relative_to(root))] = excluded
-            missing = sorted(f"{n}=={v}" for n, v in expected.items() if (n, v) not in actual)
-            require(not missing, f"{lock.stem}: isolated tool environment coverage missing: {', '.join(missing[:12])}")
-            report["checks"].append(f"{lock.stem} isolated environment pins observed")
-    if image in ("scanner", "model_intake", "api"):
+    if image in ("scanner", "api"):
         if image == "api":
             expected_paths = {"/usr/local/bin/docker"}
         else:
             dockerfile = (root / "scanner/Dockerfile").read_text()
             expected_paths = set(re.findall(r"^COPY --from=go-builder \S+ (/opt/tools/\S+)$", dockerfile, re.M))
             require(expected_paths, "no Go binary destinations in scanner Dockerfile")
-            if image == "model_intake":
-                expected_paths |= {"/opt/tools/trivy", "/opt/tools/osv-scanner"}
         observed = {}
         for path in sorted(expected_paths):
             matches = [p for p in packages if p.get("type") == "go-module" and path in _paths(p)

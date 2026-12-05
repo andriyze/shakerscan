@@ -18,7 +18,6 @@ def main() -> int:
     for plane in ("scanner", "api", "ui"):
         parser.add_argument(f"--baseline-{plane}-image", required=True)
         parser.add_argument(f"--candidate-{plane}-image", required=True)
-    parser.add_argument("--candidate-model-intake-image", required=True)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     for value in (args.baseline_source_sha, args.candidate_source_sha):
@@ -29,7 +28,7 @@ def main() -> int:
     }
     candidate_images = {
         plane: getattr(args, f"candidate_{plane}_image")
-        for plane in ("scanner", "api", "ui", "model_intake")
+        for plane in ("scanner", "api", "ui")
     }
     for value in (*baseline_images.values(), *candidate_images.values()):
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
@@ -40,7 +39,6 @@ def main() -> int:
         "previous_stable_runtime_migrations_twice": "pass",
         "representative_scan_and_pending_work_preserved": "pass",
         "legacy_hunt_preserved": "pass",
-        "model_intake_submission_preserved": "pass",
         "legacy_credential_preserved": "pass",
         "ai_gate_target_preserved": "pass",
         "fleet_node_and_consumed_token_preserved": "pass",
@@ -49,7 +47,6 @@ def main() -> int:
         "database_restart_preserved_state": "pass",
         "backup_restore_rollback_boundary": "pass",
         "previous_stable_api_ui_worker_boot_after_restore": "pass",
-        "candidate_model_intake_worker_boot_after_upgrade": "pass",
         "redis_queue_and_lease_survive_upgrade_and_rollback": "pass",
     }
     receipt = {

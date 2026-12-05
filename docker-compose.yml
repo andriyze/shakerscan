@@ -26,7 +26,6 @@ services:
     restart: unless-stopped
     networks:
       - default
-      - signer-control
 
   # ============================================================
   # Redis Queue
@@ -170,25 +169,13 @@ services:
       - EVIDENCE_S3_FORCE_PATH_STYLE=${EVIDENCE_S3_FORCE_PATH_STYLE:-}
       - ARTIFACT_STORAGE_BACKEND=${ARTIFACT_STORAGE_BACKEND:-}
       - ARTIFACT_STORAGE_REQUIRED=${ARTIFACT_STORAGE_REQUIRED:-false}
-      - MODEL_INTAKE_ADMISSION_TRUSTED_PUBLIC_KEYS=${MODEL_INTAKE_ADMISSION_TRUSTED_PUBLIC_KEYS:-}
-      - MODEL_INTAKE_ADMISSION_V2_TRUSTED_PUBLIC_KEYS=${MODEL_INTAKE_ADMISSION_V2_TRUSTED_PUBLIC_KEYS:-}
-      - MODEL_INTAKE_ADMISSION_V2_TRUSTED_BUILDERS=${MODEL_INTAKE_ADMISSION_V2_TRUSTED_BUILDERS:-}
       # POST /public/check: resolver (doh or system) and optional IPinfo token for IP ownership facts.
       - SHAKERSCAN_POSTURE_RESOLVER=${SHAKERSCAN_POSTURE_RESOLVER:-}
       - SHAKERSCAN_POSTURE_IPINFO_TOKEN=${SHAKERSCAN_POSTURE_IPINFO_TOKEN:-}
-      - MODEL_INTAKE_SIGNER_URL=http://model-intake-signer:8091/internal/model-intake/admissions/issue
-      - SHAKERSCAN_MODEL_INTAKE_ENABLED=${SHAKERSCAN_MODEL_INTAKE_ENABLED:-true}
-      - MODEL_INTAKE_SIGNER_INTERNAL_TOKEN=${MODEL_INTAKE_SIGNER_INTERNAL_TOKEN:-}
       - MODEL_INTAKE_OPERATOR_TOKEN=${MODEL_INTAKE_OPERATOR_TOKEN:-}
       - MODEL_INTAKE_LOCAL_SESSION_SECRET=${MODEL_INTAKE_LOCAL_SESSION_SECRET:-}
       - MODEL_INTAKE_OPERATOR_ROLES=${MODEL_INTAKE_OPERATOR_ROLES:-}
       - MODEL_INTAKE_OPERATOR_CREDENTIALS_JSON=${MODEL_INTAKE_OPERATOR_CREDENTIALS_JSON:-}
-      - MODEL_INTAKE_RUNNER_URL=${MODEL_INTAKE_RUNNER_URL:-}
-      - MODEL_INTAKE_RUNNER_INTERNAL_TOKEN=${MODEL_INTAKE_RUNNER_INTERNAL_TOKEN:-}
-      - MODEL_INTAKE_RUNNER_HOST_RESULTS_ROOT=${MODEL_INTAKE_RUNNER_HOST_RESULTS_ROOT:-}
-      - MODEL_INTAKE_RUNNER_MAX_INPUT_BYTES=${MODEL_INTAKE_RUNNER_MAX_INPUT_BYTES:-137438953472}
-      - MODEL_INTAKE_RUNNER_MAX_OUTPUT_BYTES=${MODEL_INTAKE_RUNNER_MAX_OUTPUT_BYTES:-274877906944}
-      - MODEL_INTAKE_RUNNER_STAGE_DIR=/runner-stage
       - ARTIFACT_S3_PREFIX=${ARTIFACT_S3_PREFIX:-scan-artifacts}
       - ARTIFACT_RETENTION_DAYS=${ARTIFACT_RETENTION_DAYS:-}
       - ARTIFACT_RETENTION_RESULT_DAYS=${ARTIFACT_RETENTION_RESULT_DAYS:-365}
@@ -276,7 +263,6 @@ services:
       - ./api:/app/_src/api:ro
       - ./results:/results
       - ./:/workspace:ro
-      - ./.shakerscan-model-intake-runner-stage:/runner-stage
       - ./.shakerscan-fleet:/run/shakerscan-fleet:ro
       # Docker socket for worker scaling
       - /var/run/docker.sock:/var/run/docker.sock
@@ -290,62 +276,7 @@ services:
     restart: unless-stopped
     networks:
       - default
-      - signer-control
 
-  model-intake-signer-db-init:
-    profiles: ["model-intake"]
-    image: ${MODEL_INTAKE_SIGNER_POSTGRES_IMAGE:-postgres:18.6-alpine3.23@sha256:885cf05d376c7cf27afef02073e6bdac3841252537f16e244fd1c1e6a7c99fb1}
-    environment:
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-      - MODEL_INTAKE_SIGNER_DATABASE_PASSWORD=${MODEL_INTAKE_SIGNER_DATABASE_PASSWORD:?MODEL_INTAKE_SIGNER_DATABASE_PASSWORD is required; run ./scanner.sh start}
-    volumes:
-      - ./db/configure-model-intake-signer-role.sh:/configure-model-intake-signer-role.sh:ro
-    command: ["/bin/sh", "/configure-model-intake-signer-role.sh"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - signer-control
-    read_only: true
-    tmpfs:
-      - /tmp:size=8m,noexec,nosuid,nodev
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    restart: "no"
-
-  model-intake-signer:
-    profiles: ["model-intake"]
-    build:
-      context: .
-      dockerfile: api/model_intake_signer.Dockerfile
-      network: ${SHAKERSCAN_BUILD_NETWORK:-default}
-    environment:
-      - DATABASE_URL=postgresql://model_intake_signer:${MODEL_INTAKE_SIGNER_DATABASE_PASSWORD:?MODEL_INTAKE_SIGNER_DATABASE_PASSWORD is required}@postgres:5432/scanner
-      - MODEL_INTAKE_SIGNER_INTERNAL_TOKEN=${MODEL_INTAKE_SIGNER_INTERNAL_TOKEN:-}
-      - MODEL_INTAKE_SIGNER_BACKEND=${MODEL_INTAKE_SIGNER_BACKEND:-}
-      - MODEL_INTAKE_SIGNER_AWS_KMS_KEY_ID=${MODEL_INTAKE_SIGNER_AWS_KMS_KEY_ID:-}
-      - MODEL_INTAKE_SIGNER_AWS_REGION=${MODEL_INTAKE_SIGNER_AWS_REGION:-}
-      - MODEL_INTAKE_SIGNER_ALLOW_LOCAL_PEM=${MODEL_INTAKE_SIGNER_ALLOW_LOCAL_PEM:-false}
-      - MODEL_INTAKE_CONTROL_PLANE_SIGNING_KEY_PEM=${MODEL_INTAKE_CONTROL_PLANE_SIGNING_KEY_PEM:-}
-      - MODEL_INTAKE_ADMISSION_BUILDER_ID=${MODEL_INTAKE_ADMISSION_BUILDER_ID:-https://shakerscan.dev/builders/model-admission/v2}
-    depends_on:
-      model-intake-signer-db-init:
-        condition: service_completed_successfully
-    networks:
-      - signer-control
-    read_only: true
-    tmpfs:
-      - /tmp:size=32m,noexec,nosuid,nodev
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
-
-  # Fleet-only CA-verified HTTPS listener on the WireGuard data address.
-  # It shares the API code/database but disables all duplicate background controllers.
   fleet-edge:
     profiles: ["fleet"]
     network_mode: host
@@ -448,8 +379,6 @@ services:
       - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
       - DATABASE_URL=postgresql://scanner:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/scanner
       - RESULTS_DIR=/results
-      - MODEL_INTAKE_SANDBOX_UID=${MODEL_INTAKE_SANDBOX_UID:-10001}
-      - MODEL_INTAKE_SANDBOX_GID=${MODEL_INTAKE_SANDBOX_GID:-10001}
       - SCANNER_VERSION=${SCANNER_VERSION:-dev}
       - GIT_COMMIT=${GIT_COMMIT:-dev}
       - SHAKERSCAN_QUEUE_CONSUMER_GROUP=${SHAKERSCAN_QUEUE_CONSUMER_GROUP:-shakerscan-workers}
@@ -584,56 +513,6 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Model Intake artifact scanning runs its own toolchain in a dedicated worker, isolated from Web
-  # DAST slots. It uses the scanner image for now (which still carries the toolchain); the Model
-  # Intake image split points this at ${MODEL_INTAKE_IMAGE} and strips the toolchain from scanner.
-  model-intake-worker:
-    profiles: ["model-intake"]
-    init: true
-    hostname: shakerscan-model-intake-worker
-    image: ${MODEL_INTAKE_SANDBOX_IMAGE:-shakerscan-model-intake-sandbox:local}
-    pull_policy: never
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-      - "shakerscan-fixtures.internal:host-gateway"
-    environment:
-      - PYTHONUNBUFFERED=1
-      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
-      - DATABASE_URL=postgresql://scanner:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/scanner
-      - RESULTS_DIR=/results
-      - SCANNER_VERSION=${SCANNER_VERSION:-dev}
-      - GIT_COMMIT=${GIT_COMMIT:-dev}
-      - MODEL_INTAKE_ONLY_WORKER=true
-      - MODEL_INTAKE_SANDBOX_UID=${MODEL_INTAKE_SANDBOX_UID:-10001}
-      - MODEL_INTAKE_SANDBOX_GID=${MODEL_INTAKE_SANDBOX_GID:-10001}
-      - MODEL_INTAKE_QUEUE_NAME=${MODEL_INTAKE_QUEUE_NAME:-model_intake_jobs}
-      - SHAKERSCAN_QUEUE_CONSUMER_GROUP=${SHAKERSCAN_QUEUE_CONSUMER_GROUP:-shakerscan-workers}
-      - SHAKERSCAN_QUEUE_VISIBILITY_TIMEOUT_SECONDS=${SHAKERSCAN_QUEUE_VISIBILITY_TIMEOUT_SECONDS:-300}
-      - SHAKERSCAN_QUEUE_LEASE_HEARTBEAT_SECONDS=${SHAKERSCAN_QUEUE_LEASE_HEARTBEAT_SECONDS:-30}
-      - SHAKERSCAN_QUEUE_MAX_DELIVERY_ATTEMPTS=${SHAKERSCAN_QUEUE_MAX_DELIVERY_ATTEMPTS:-5}
-      - SHAKERSCAN_QUEUE_LEASE_HEARTBEAT_FAILURE_LIMIT=${SHAKERSCAN_QUEUE_LEASE_HEARTBEAT_FAILURE_LIMIT:-3}
-    volumes:
-      - ./scanner:/app/_src/scanner:ro
-      - ./api:/app/_src/api:ro
-      - ./results:/results
-    command: ["python3", "/app/worker.py"]
-    deploy:
-      resources:
-        limits:
-          cpus: '1'
-          memory: 2G
-        reservations:
-          cpus: '0.25'
-          memory: 512M
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
-
-  # Connected-device scans have dedicated capacity so full-port inventories and
-  # bounded web-origin children cannot consume ordinary Web DAST worker slots.
   device-worker:
     profiles: ["devices"]
     init: true
@@ -693,46 +572,6 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  model-intake-sandbox:
-    profiles: ["model-intake"]
-    init: true
-    image: ${MODEL_INTAKE_SANDBOX_IMAGE:-shakerscan-model-intake-sandbox:local}
-    # build_local_scanner_family tags the worker image with this sandbox-only
-    # identity. Never resolve this synthetic local tag from a registry.
-    pull_policy: never
-    user: "${MODEL_INTAKE_SANDBOX_UID:-10001}:${MODEL_INTAKE_SANDBOX_GID:-10001}"
-    network_mode: none
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      - PYTHONUNBUFFERED=1
-      - MODEL_INTAKE_SANDBOX_NETWORK_MODE=none
-      - MODEL_INTAKE_SANDBOX_READ_ONLY=1
-      - MODEL_INTAKE_SANDBOX_NO_NEW_PRIVILEGES=1
-      - MODEL_INTAKE_SANDBOX_RUNTIME_ADAPTERS_JSON=${MODEL_INTAKE_SANDBOX_RUNTIME_ADAPTERS_JSON:-}
-      - MODEL_INTAKE_SANDBOX_RUNTIME_TIMEOUT_SECONDS=${MODEL_INTAKE_SANDBOX_RUNTIME_TIMEOUT_SECONDS:-90}
-      - HOME=/tmp
-    volumes:
-      - ./scanner:/app/_src/scanner:ro
-      - ./results/model-intake-quarantine:/results/model-intake-quarantine:ro
-      - ./results/model-intake-sandbox:/results/model-intake-sandbox
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,noexec,size=256m
-    command: ["python3", "/app/scanner_tools/model_intake_sandbox.py", "--serve"]
-    deploy:
-      resources:
-        limits:
-          cpus: '1'
-          memory: 2G
-          pids: 64
-    restart: unless-stopped
-
-  # ============================================================
-  # Gungnir CT Monitor (start with --profile gungnir)
-  # ============================================================
   gungnir-worker:
     build:
       context: .
@@ -814,6 +653,3 @@ volumes:
   caddy-data:
   caddy-config:
 
-networks:
-  signer-control:
-    internal: true

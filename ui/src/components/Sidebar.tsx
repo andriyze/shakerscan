@@ -18,7 +18,6 @@ import {
   KeyRound,
   Menu,
   Network,
-  PackageCheck,
   Radar,
   Router,
   Server,
@@ -145,7 +144,6 @@ const navGroups: {
     heading: 'AI security',
     items: [
       { href: '/ai-gate', label: 'AI Gate', icon: <Bot className="w-5 h-5" /> },
-      { href: '/model-intake', label: 'Model Intake', icon: <PackageCheck className="w-5 h-5" />, advanced: true },
     ],
   },
   {

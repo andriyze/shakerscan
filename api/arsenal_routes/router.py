@@ -92,7 +92,6 @@ try:
     from exposure import router as _exposure
     from finding_exceptions import router as _finding_exceptions
     from finding_routes import router as _finding_routes
-    from model_intake import router as _model_intake
     from operations import router as _operations
     from targets import router as _targets
 except ModuleNotFoundError:  # package import in host-side tests
@@ -112,7 +111,6 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..exposure import router as _exposure
     from ..finding_exceptions import router as _finding_exceptions
     from ..finding_routes import router as _finding_routes
-    from ..model_intake import router as _model_intake
     from ..operations import router as _operations
     from ..targets import router as _targets
 
@@ -5808,8 +5806,6 @@ def _arsenal_readonly_adapters() -> dict[str, Any]:
         "campaign.link_action": _arsenal_dispatch_campaign_link_action,
         "ai_target.list": _arsenal_dispatch_ai_target_list,
         "ai_gate.target_history_export": _arsenal_dispatch_ai_gate_target_history_export,
-        "model_intake.trust_preview": _arsenal_dispatch_model_intake_trust_preview,
-        "model_intake.evidence_export": _arsenal_dispatch_model_intake_evidence_export,
         "evidence.get": _arsenal_dispatch_evidence_get,
         "evidence.export_manifest": _arsenal_dispatch_evidence_export_manifest,
         "evidence.export_bundle": _arsenal_dispatch_evidence_export_bundle,
@@ -5835,7 +5831,6 @@ def _arsenal_gated_adapters() -> dict[str, Any]:
         "scan.focused_family": _arsenal_dispatch_scan_focused_family,
         "ai_gate.scan": _arsenal_dispatch_ai_gate_scan,
         "ai_gate.replay_probe": _arsenal_dispatch_ai_gate_replay_probe,
-        "model_intake.scan": _arsenal_dispatch_model_intake_scan,
         "finding_exception.lifecycle_sweep": _arsenal_dispatch_finding_exception_lifecycle_sweep,
         "evidence.retention_sweep": _arsenal_dispatch_evidence_retention_sweep,
         "refuter_review.execute_plan": _arsenal_dispatch_refuter_review_execute_plan,
@@ -7024,26 +7019,6 @@ async def _arsenal_dispatch_ai_gate_target_history_export(p: dict[str, Any]) -> 
     return await _ai_targets.get_ai_target_campaign_history_export(target_id, limit=_int_or_none(p.get("limit")) or 12)
 
 
-async def _arsenal_dispatch_model_intake_trust_preview(p: dict[str, Any]) -> dict[str, Any]:
-    profile = str(p.get("policy_profile") or "production").strip() or "production"
-    trust_mode = str(p.get("trust_mode") or "saved_anchor").strip() or "saved_anchor"
-    return {
-        "trust_preview": {
-            "policy_profile": profile,
-            "trust_mode": trust_mode,
-            "ui_path": f"/model-intake?remediate=trust&policy_profile={urllib.parse.quote(profile)}&trust_mode={urllib.parse.quote(trust_mode)}",
-        },
-        "execution_enabled": False,
-    }
-
-
-async def _arsenal_dispatch_model_intake_evidence_export(p: dict[str, Any]) -> dict[str, Any]:
-    scan_id = str(p.get("scan_id") or "").strip()
-    if not scan_id:
-        raise HTTPException(status_code=400, detail="model_intake.evidence_export requires a scan_id parameter")
-    return await _model_intake.get_model_intake_evidence_export(scan_id)
-
-
 async def _arsenal_dispatch_evidence_get(p: dict[str, Any]) -> dict[str, Any]:
     if p.get("evidence_id"):
         return await get_evidence_object(str(p.get("evidence_id")))
@@ -7329,18 +7304,6 @@ async def _arsenal_dispatch_ai_gate_replay_probe(p: dict[str, Any], approval_rec
     }
     body = _ai_targets.AIScanReplayRequest(approval_receipt_id=approval_receipt_id or p.get("approval_receipt_id"), **fields)
     return await _ai_targets.replay_ai_scan(scan_id, body)
-
-
-async def _arsenal_dispatch_model_intake_scan(p: dict[str, Any], approval_receipt_id: str | None) -> dict[str, Any]:
-    artifact_url = str(p.get("artifact_url") or "").strip()
-    if not artifact_url:
-        raise HTTPException(status_code=400, detail="model_intake.scan requires an artifact_url parameter")
-    allowed = _arsenal_model_fields(_model_intake.ModelIntakeScanRequest)
-    fields = {k: v for k, v in p.items() if k in allowed and v is not None}
-    fields["artifact_url"] = artifact_url
-    fields["approval_receipt_id"] = approval_receipt_id or p.get("approval_receipt_id")
-    body = _model_intake.ModelIntakeScanRequest(**fields)
-    return await _model_intake.scan_model_intake(body)
 
 
 async def _arsenal_dispatch_evidence_retention_sweep(p: dict[str, Any], approval_receipt_id: str | None) -> dict[str, Any]:
@@ -8206,14 +8169,6 @@ async def _execute_refuter_review_plan(
             ),
         )
         status = str(delegated_result.get("status") or "queued")
-    elif source == "model_intake" or tool == "model_intake":
-        delegated_command = "model_intake.trust_preview"
-        execution_kind = "model_intake_trust_preview"
-        delegated_result = await _arsenal_dispatch_model_intake_trust_preview({
-            "policy_profile": metadata.get("policy_profile") or "production",
-            "trust_mode": metadata.get("trust_mode") or "saved_anchor",
-        })
-        status = "completed"
     else:
         delegated_command = "finding.retest"
         delegated_result = await _finding_routes.retest_finding(

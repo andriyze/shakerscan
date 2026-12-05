@@ -205,7 +205,7 @@ def build_receipt(
         SHA256.fullmatch(str(value)) for value in images.values()
     ):
         raise PreservationError(
-            "exact scanner, api, ui, signer, and model_intake sha256 image identities are required"
+            "exact scanner, api, and ui sha256 image identities are required"
         )
 
     cases = _testcases(junit_path)

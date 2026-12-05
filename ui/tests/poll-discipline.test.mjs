@@ -56,9 +56,6 @@ test('converted polls keep their pace and stop when nothing is live', () => {
   assert.match(timeline, /idleIntervalMs: IDLE_REFRESH_MS, live: timelineLive/)
   assert.match(timeline, /onRefresh=\{timelinePoll\.refresh\}/)
 
-  const intake = read('src/app/model-intake/page.tsx')
-  assert.match(intake, /usePoll\(loadAutomaticReviews, \{ intervalMs: 5_000, enabled: automaticReviewRunning/)
-
   const inventory = read('src/components/targets/TargetInventory.tsx')
   assert.match(inventory, /enabled: scanningNow/)
 })

@@ -75,7 +75,6 @@ from runtime.scanner_cancel import ThrottledCancelCheck, shared_client
 from runtime.worker_startup import reject_admission_signer_material
 from runtime.worker_projection import (
     AI_GATE_RUN_KINDS,
-    MODEL_INTAKE_RUN_KINDS,
     runtime_destination_records as _runtime_destination_records,
     subprocess_parser_error_reason as _subprocess_parser_error_reason,
     truthy_module_output as _truthy_module_output,
@@ -407,7 +406,6 @@ from runtime.reservation_store import (
 from pinned_socks_proxy import PinnedSocksProxy
 import investigation_candidates
 from worker_queue_policy import base_worker_queue_keys, worker_role, worker_tool_commands
-from model_intake_admissions import persist_from_result as persist_model_intake_admission
 from job_queue import (
     DEFAULT_WORKER_TOOL_COMMANDS,
     QueueLease,
@@ -498,14 +496,10 @@ QUEUE_NAME = 'scan_jobs'
 DEVICE_QUEUE_NAME = os.environ.get("DEVICE_QUEUE_NAME", "device_scan_jobs")
 DEVICE_ONLY_WORKER = str(os.environ.get("DEVICE_ONLY_WORKER", "false")).strip().lower() in {"1", "true", "yes", "on"}
 AGENT_TOOL_ONLY_WORKER = str(os.environ.get("AGENT_TOOL_ONLY_WORKER", "false")).strip().lower() in {"1", "true", "yes", "on"}
-# A Model Intake worker runs the artifact toolchain isolated from Web DAST, so that toolchain can
-# live in a separate image no Web DAST worker needs. Flags are read live so a test can patch one.
-MODEL_INTAKE_ONLY_WORKER = str(os.environ.get("MODEL_INTAKE_ONLY_WORKER", "false")).strip().lower() in {"1", "true", "yes", "on"}
-WORKER_BUILD_REGISTRY_KEY = worker_role(device_only=DEVICE_ONLY_WORKER, agent_tool_only=AGENT_TOOL_ONLY_WORKER, model_intake_only=MODEL_INTAKE_ONLY_WORKER)[1]
+WORKER_BUILD_REGISTRY_KEY = worker_role(device_only=DEVICE_ONLY_WORKER, agent_tool_only=AGENT_TOOL_ONLY_WORKER)[1]
 RETEST_QUEUE_NAME = os.environ.get("RETEST_QUEUE_NAME", "retest_jobs")
 BROKER_INGEST_QUEUE_NAME = os.environ.get("BROKER_INGEST_QUEUE_NAME", "broker_ingest_jobs")
 AGENT_TOOL_QUEUE_NAME = os.environ.get("AGENT_TOOL_QUEUE_NAME", "agent_tool_jobs")
-MODEL_INTAKE_QUEUE_NAME = os.environ.get("MODEL_INTAKE_QUEUE_NAME", "model_intake_jobs")
 ASM_RECON_RUN_KINDS = {"asm_recon"}
 ASM_BATCH_RUN_KINDS = {"asm_batch", "asm_dynamic_batch"}
 _RESEARCH_DISPATCH_CORRELATION_KEY = "research_dispatch_correlation"
@@ -773,13 +767,6 @@ def _internal_executor_receipt_spec(options: dict[str, Any]) -> dict[str, str] |
             "parser": "ai-gate-transcript-v1",
             "proof_contract": "deterministic-or-judge-evidence",
         }
-    if run_kind in MODEL_INTAKE_RUN_KINDS:
-        return {
-            "tool_name": "model_intake_signature_verifier",
-            "parser_status_key": "model_intake",
-            "parser": "model-intake-summary-v1",
-            "proof_contract": "cryptographic-signature-verification",
-        }
     if run_kind in ASM_RECON_RUN_KINDS:
         return {
             "tool_name": "asm_recon_executor",
@@ -911,7 +898,7 @@ async def _record_internal_executor_tool_receipt(
 
 def _external_dast_tool_specs(result: dict[str, Any], options: dict[str, Any]) -> list[dict[str, Any]]:
     run_kind = str((options or {}).get("run_kind") or "").strip()
-    if run_kind in AI_GATE_RUN_KINDS | MODEL_INTAKE_RUN_KINDS:
+    if run_kind in AI_GATE_RUN_KINDS:
         return []
     specs: list[dict[str, Any]] = []
 
@@ -1577,7 +1564,6 @@ def run_worker_preflight() -> None:
     if os.environ.get("WORKER_PREFLIGHT_ENABLED", "true").lower() not in {"1", "true", "yes", "on"}:
         print("[preflight] worker preflight disabled", flush=True)
         return
-    worker_queue_policy_module.refresh_model_intake_scanner_data(MODEL_INTAKE_ONLY_WORKER)
     # Pay nuclei's whole-bundle template indexing here, not in the first scan action's wall.
     ensure_nuclei_template_index()
 
@@ -4741,8 +4727,6 @@ def _product_signal_hypotheses(
     run_kind = str((options or {}).get("run_kind") or "")
     if run_kind in AI_GATE_RUN_KINDS or isinstance((result or {}).get("ai_gate"), dict):
         return _ai_gate_signal_hypotheses(scan_id, ai_target_id, result, options)
-    if run_kind in MODEL_INTAKE_RUN_KINDS or isinstance((result or {}).get("model_intake"), dict):
-        return _model_intake_signal_hypotheses(scan_id, target_id, target, result)
     return _scanner_signal_hypotheses(scan_id, target_id, target, result or {}, options or {})
 
 
@@ -10350,25 +10334,6 @@ async def process_scan_job(job_data: dict):
                             f"{type(candidate_error).__name__}: {candidate_error}",
                             flush=True,
                         )
-                if (options or {}).get("run_kind") in MODEL_INTAKE_RUN_KINDS:
-                    try:
-                        admission = await persist_model_intake_admission(
-                            conn,
-                            scan_id=scan_id,
-                            target_id=target_id,
-                            result=result,
-                            reassessment_days=int((options or {}).get("admission_reassessment_days") or 30),
-                        )
-                        if admission:
-                            print(
-                                f"[{job_id[:8]}] Model admission {admission.get('id')} registered as {admission.get('status')}",
-                                flush=True,
-                            )
-                    except Exception as admission_error:
-                        # Deployment verification requires a durable active row,
-                        # so registration failure is fail-closed even though the
-                        # historical scan itself remains available.
-                        print(f"[{job_id[:8]}] Model admission registration failed: {admission_error}", flush=True)
                 await asm_inventory.finish_campaign(conn, campaign_id, status='completed')
                 if ai_target_id:
                     await conn.execute("""
@@ -10431,7 +10396,7 @@ async def process_scan_job(job_data: dict):
             except Exception as e:
                 print(f"[{job_id[:8]}] persist_device_inventory error: {e}", flush=True)
 
-        if not error and (ai_target_id or target_id or (options or {}).get("run_kind") in MODEL_INTAKE_RUN_KINDS):
+        if not error and (ai_target_id or target_id):
             try:
                 n = await persist_product_signal_hypotheses(
                     scan_id,
@@ -19939,14 +19904,12 @@ async def async_main():
     base_queue_keys = base_worker_queue_keys(
         device_only=DEVICE_ONLY_WORKER,
         agent_tool_only=AGENT_TOOL_ONLY_WORKER,
-        model_intake_only=MODEL_INTAKE_ONLY_WORKER,
         device_queue_enabled=device_queue_enabled,
         scan_queue=QUEUE_NAME,
         retest_queue=RETEST_QUEUE_NAME,
         broker_queue=BROKER_INGEST_QUEUE_NAME,
         device_queue=DEVICE_QUEUE_NAME,
         agent_tool_queue=AGENT_TOOL_QUEUE_NAME,
-        model_intake_queue=MODEL_INTAKE_QUEUE_NAME,
     )
     from hunt.ssh_worker_lifecycle import start_ssh_sessions
     from hunt import agent_job_concurrency
@@ -20154,7 +20117,7 @@ def _worker_build_hostname() -> str:
 
 def _worker_build_report_payload() -> tuple[str, str]:
     hostname = _worker_build_hostname()
-    tool_commands = worker_tool_commands(DEFAULT_WORKER_TOOL_COMMANDS, model_intake_only=MODEL_INTAKE_ONLY_WORKER)
+    tool_commands = worker_tool_commands(DEFAULT_WORKER_TOOL_COMMANDS)
     if AGENT_TOOL_ONLY_WORKER:
         tool_commands.update({
             str(spec.process_tool_name): str(spec.binary or spec.process_tool_name)
@@ -20165,7 +20128,7 @@ def _worker_build_report_payload() -> tuple[str, str]:
         "build_fingerprint": _worker_build_fingerprint(),
         "scanner_version": published_scanner_version(_published_scanner_version()),
         "node_id": os.environ.get("SHAKERSCAN_NODE_ID") or os.environ.get("FLEET_NODE_ID") or None,
-        "worker_kind": worker_role(device_only=DEVICE_ONLY_WORKER, agent_tool_only=AGENT_TOOL_ONLY_WORKER, model_intake_only=MODEL_INTAKE_ONLY_WORKER)[0],
+        "worker_kind": worker_role(device_only=DEVICE_ONLY_WORKER, agent_tool_only=AGENT_TOOL_ONLY_WORKER)[0],
         "tools": sorted(
             tool for tool, command in tool_commands.items() if shutil.which(command)
         ),

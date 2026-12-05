@@ -17,7 +17,6 @@ WORKFLOW = ROOT / ".github" / "workflows" / "release-candidate.yml"
 
 CANDIDATE_VARS = (
     "SCANNER_IMAGE", "CANDIDATE_API_IMAGE", "CANDIDATE_UI_IMAGE",
-    "CANDIDATE_MODEL_INTAKE_IMAGE",
 )
 
 
@@ -55,7 +54,6 @@ def test_the_release_workflow_names_every_candidate_image():
     assert '${SCANNER_IMAGE}@${scanner_digest}' in step
     assert '${API_IMAGE}@${api_digest}' in step
     assert '${UI_IMAGE}@${ui_digest}' in step
-    assert '${MODEL_INTAKE_IMAGE}@${model_intake_digest}' in step
 
 
 def test_the_final_manifests_are_pulled_before_the_smoke_runs():

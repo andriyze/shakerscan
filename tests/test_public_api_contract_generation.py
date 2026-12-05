@@ -40,7 +40,7 @@ from scripts.generate_public_api_contract import (
 ROOT = Path(__file__).resolve().parents[1]
 WRITE_METHODS = {"post", "put", "patch", "delete"}
 EXPECTED_SURFACES = {
-    "scan", "hunt", "credentials", "collections", "evidence", "model_intake",
+    "scan", "hunt", "credentials", "collections", "evidence",
 }
 
 
@@ -429,14 +429,14 @@ def test_secret_named_public_fields_are_limited_to_encrypted_credential_writes()
     "path",
     [
         "/scans", "/hunts", "/credential-profiles", "/request-collections",
-        "/evidence/instances", "/model-intake/scan",
+        "/evidence/instances",
     ],
 )
 def test_public_validation_error_shape_never_echoes_rejected_input(path):
     secret_canary = "never-echo-public-contract-canary"
     try:
-        api_module.ModelIntakeAutomaticReviewRequest.model_validate({
-            "source": "acme/model",
+        api_module.ScanRequest.model_validate({
+            "target": "https://example.test",
             "unexpected": secret_canary,
         })
     except ValidationError as exc:
@@ -486,10 +486,6 @@ def test_real_asgi_boundaries_reject_unknown_fields_without_secret_echo():
             "unexpected": canary,
         },
         "/evidence/instances": {"unexpected": canary},
-        "/model-intake/automatic-reviews": {
-            "source": "acme/model",
-            "unexpected": canary,
-        },
     }
 
     async def exercise():
@@ -519,14 +515,10 @@ def test_retry_safe_public_actions_publish_bounded_idempotency_keys():
     hunt = _request_schema(
         openapi, "post", "/hunts/{hunt_id}/capabilities/{capability_name}",
     ) or {}
-    promotion = _request_schema(
-        openapi, "post", "/model-intake/submissions/{submission_id}/promote",
-    ) or {}
-    for schema, minimum in ((hunt, 8), (promotion, 16)):
-        assert "idempotency_key" in schema.get("required", [])
-        field = schema["properties"]["idempotency_key"]
-        assert field["minLength"] == minimum
-        assert field["maxLength"] == 200
+    assert "idempotency_key" in hunt.get("required", [])
+    field = hunt["properties"]["idempotency_key"]
+    assert field["minLength"] == 8
+    assert field["maxLength"] == 200
 
 
 def test_scan_and_hunt_invalid_json_errors_have_stable_machine_shapes():

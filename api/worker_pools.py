@@ -80,9 +80,8 @@ def worker_pool_summaries(
     *,
     agent_tool: Callable[[], Mapping[str, Any]],
     device: Callable[[], Mapping[str, Any]],
-    model_intake: Callable[[], Mapping[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """Return the four execution pools without changing legacy Web DAST summary semantics."""
+    """Return the three execution pools without changing legacy Web DAST summary semantics."""
     web_count = int(web_dast.get("count") or 0)
     web_current = int(web_dast.get("current_count") or 0)
     web_stale = int(web_dast.get("stale_count") or 0)
@@ -98,5 +97,4 @@ def worker_pool_summaries(
         },
         "agent_tool": _specialized_pool(_readiness(agent_tool)),
         "device": _specialized_pool(_readiness(device)),
-        "model_intake": _specialized_pool(_readiness(model_intake)),
     }

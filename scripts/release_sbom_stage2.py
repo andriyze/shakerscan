@@ -53,8 +53,7 @@ def build_input_documents(root: Path, index: dict) -> tuple[dict, dict, list]:
                  "sourceInfo": "Source lock resolutions only; not a runtime/installed-component assertion."}]
     components, relationships, dependencies, inputs = [], [], [], []
     relationships.append({"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": root_id})
-    paths = ["scanner/requirements.lock", "api/model_intake_signer.requirements.lock", "runner/guest/requirements.lock"]
-    paths += [p.relative_to(root).as_posix() for p in sorted((root / "scanner/model_intake_tools").glob("*.lock"))]
+    paths = ["scanner/requirements.lock"]
     resolutions = {}
     for relative in paths:
         pins = coverage.python_pins(root / relative)

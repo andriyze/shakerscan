@@ -18,7 +18,7 @@ from .worker_contract import WorkerScanAdmission, resolve_worker_scan_admission
 
 
 NON_DAST_RUN_KINDS = frozenset({
-    "ai_api", "ai_rag", "ai_trace", "ai_mcp", "ai_widget", "model_intake",
+    "ai_api", "ai_rag", "ai_trace", "ai_mcp", "ai_widget",
     "device_posture", "device_probe", "device_web_dast",
 })
 

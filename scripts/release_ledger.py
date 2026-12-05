@@ -34,7 +34,7 @@ class LedgerError(RuntimeError):
 def ledger_row(version: str, text: str) -> list[str]:
     for line in text.splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) >= 6 and cells[0] == version:
+        if len(cells) >= 5 and cells[0] == version:
             return cells
     raise LedgerError(f"RELEASES.md has no row for version {version}")
 

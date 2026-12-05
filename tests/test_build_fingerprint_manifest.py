@@ -34,7 +34,6 @@ def test_source_manifest_is_complete_and_hashable_from_checkout():
         "retest_contract.py",
         "workflow_experiment.py",
         "scanner_tools/access_control_checks.py",
-        "scanner_tools/model_intake_semgrep.yml",
         "ai_gate/corpora/arcanum_evasions.json",
         "wordlists/common.txt",
         "payloads/sqli/time-based.txt",
@@ -43,11 +42,6 @@ def test_source_manifest_is_complete_and_hashable_from_checkout():
         "runtime/entrypoint.sh",
         "runtime/scanner.Dockerfile",
         "runtime/apt_install.sh",
-        "model_intake_locks/firecracker-runtime.lock",
-        "model_intake_locks/firecracker-guest-worker.py",
-        "model_intake_locks/firecracker-guest-init",
-        "model_intake_locks/firecracker-guest.Dockerfile",
-        "model_intake_locks/semgrep.lock",
     } <= set(files)
     assert hash_source_files(files, require_all=True)
 
@@ -105,11 +99,9 @@ def test_worker_handler_package_is_copied_into_release_image():
     assert api_packages == copied_packages
 
 
-def test_security_rule_guest_lock_and_guest_code_changes_invalidate_fingerprint(tmp_path):
+def test_dockerfile_and_payload_pack_changes_invalidate_fingerprint(tmp_path):
     workspace = tmp_path / "workspace"
     (workspace / "scanner" / "scanner_tools").mkdir(parents=True)
-    (workspace / "scanner" / "model_intake_tools").mkdir(parents=True)
-    (workspace / "runner" / "guest").mkdir(parents=True)
     (workspace / "scanner" / "payloads" / "sqli").mkdir(parents=True)
     (workspace / "api").mkdir()
     (workspace / "scanner" / "findings.py").write_text("FINDINGS = 1\n", encoding="utf-8")
@@ -118,29 +110,14 @@ def test_security_rule_guest_lock_and_guest_code_changes_invalidate_fingerprint(
     payload_pack = workspace / "scanner" / "payloads" / "sqli" / "custom.txt"
     payload_pack.write_text("baseline\n", encoding="utf-8")
     (workspace / "api" / "worker.py").write_text("WORKER = 1\n", encoding="utf-8")
-    semgrep = workspace / "scanner" / "scanner_tools" / "model_intake_semgrep.yml"
-    semgrep.write_text("rules: []\n", encoding="utf-8")
-    guest_lock = workspace / "runner" / "guest" / "requirements.lock"
-    guest_lock.write_text("torch==2.13.0\n", encoding="utf-8")
-    guest_worker = workspace / "runner" / "guest" / "guest_worker.py"
-    guest_worker.write_text("RUNTIME = 1\n", encoding="utf-8")
-    (workspace / "runner" / "guest" / "guest-init").write_text("#!/bin/sh\n", encoding="utf-8")
-    (workspace / "runner" / "guest" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
 
     before = hash_source_files(source_file_map(str(workspace)), require_all=True)
-    semgrep.write_text("rules: [changed]\n", encoding="utf-8")
-    after_rule = hash_source_files(source_file_map(str(workspace)), require_all=True)
-    guest_lock.write_text("torch==2.14.0\n", encoding="utf-8")
-    after_lock = hash_source_files(source_file_map(str(workspace)), require_all=True)
-    guest_worker.write_text("RUNTIME = 2\n", encoding="utf-8")
-    after_guest_code = hash_source_files(source_file_map(str(workspace)), require_all=True)
     scanner_dockerfile.write_text("FROM python:3.13\n", encoding="utf-8")
     after_scanner_dockerfile = hash_source_files(source_file_map(str(workspace)), require_all=True)
     payload_pack.write_text("changed\n", encoding="utf-8")
     after_payload_pack = hash_source_files(source_file_map(str(workspace)), require_all=True)
 
-    assert before and before != after_rule != after_lock != after_guest_code
-    assert after_guest_code != after_scanner_dockerfile != after_payload_pack
+    assert before and before != after_scanner_dockerfile != after_payload_pack
 
 
 def test_installed_support_directory_is_not_mistaken_for_source_checkout(tmp_path):
@@ -171,7 +148,7 @@ def test_apt_build_helper_has_matching_source_and_runtime_identity(tmp_path):
     (workspace / "scanner/apt_install.sh").write_text("# first build helper\n")
     (inputs / "apt_install.sh").write_text("# first build helper\n")
     source = source_file_map(str(workspace))
-    image = runtime_file_map(str(runtime), str(tmp_path / "absent-locks"), str(inputs))
+    image = runtime_file_map(str(runtime), str(inputs))
     assert "runtime/apt_install.sh" in source.keys() & image.keys()
     before = hash_source_files(source, require_all=True)
     assert before == hash_source_files(image, require_all=True)

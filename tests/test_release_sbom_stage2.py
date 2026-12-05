@@ -42,9 +42,9 @@ class Services(unittest.TestCase):
     def test_real_compose_defaults_deduplicate_postgres_keep_profiles(self):
         services = coverage.supporting_images(ROOT / "docker-compose.release.yml", sbom.load_json(ROOT / "install/release-images.json"))
         self.assertEqual(len(services), 5)
-        self.assertEqual(sum(len(x["deployments"]) for x in services), 6)
+        self.assertEqual(sum(len(x["deployments"]) for x in services), 5)
         postgres = next(x for x in services if x["image"] == "service-postgres")
-        self.assertEqual(len(postgres["deployments"]), 2)
+        self.assertEqual(len(postgres["deployments"]), 1)
         minio = next(x for x in services if x["image"] == "service-minio")
         self.assertEqual(minio["deployments"][0]["profiles"], ["artifacts"])
 
@@ -91,13 +91,20 @@ class Coverage(unittest.TestCase):
         spdx, document, inputs = stage2.build_input_documents(ROOT, INDEX)
         sbom.validate_spdx(spdx); coverage.validate_cdx(document)
         self.assertGreater(len(spdx["packages"]), 100)
-        self.assertEqual(len(inputs), 9)
+        self.assertEqual(len(inputs), 2)
         self.assertIn("not-runtime", document["metadata"]["component"]["properties"][0]["value"])
         self.assertTrue(all("checksums" not in p for p in spdx["packages"]))
         self.assertEqual(coverage.spdx_purls(spdx), coverage.cdx_purls(document))
 
-    def test_direct_hashed_guest_wheel_has_exact_version(self):
-        self.assertEqual(coverage.python_pins(ROOT / "runner/guest/requirements.lock")["torch"], "2.13.0+cpu")
+    def test_direct_hashed_wheel_has_exact_version(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / "requirements.lock"
+            path.write_text(
+                "torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-linux_x86_64.whl"
+                "#sha256=" + "a" * 64 + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(coverage.python_pins(path)["torch"], "2.13.0+cpu")
 
     def test_unpinned_python_rejected(self):
         with tempfile.TemporaryDirectory() as t:
@@ -327,7 +334,7 @@ class EngineExpansion(unittest.TestCase):
             index = sbom.verify_bundle(expanded)
             self.assertEqual(index["extension"]["buildkit_catalogs"], sbom.REGISTRY_CATALOG)
             buildkit_files = {artifact["sbom"] for artifact in before["artifacts"]}
-            self.assertEqual(len(buildkit_files), 10)
+            self.assertEqual(len(buildkit_files), 6)
             self.assertFalse(buildkit_files & {path.name for path in expanded.iterdir()})
             self.assertFalse(buildkit_files & set(index["files"]))
             for old, new in zip(before["artifacts"], index["artifacts"]):

@@ -3,7 +3,7 @@ name: Image vulnerabilities
 # The high/critical image vulnerability gate for main. Pull requests no longer scan the images they
 # build; instead every image set main publishes is scanned, once when build-on-main finishes and
 # again every night, so an advisory published after the build still surfaces. The scan is the
-# release candidate's own `vulnerability-scan` job: the same five images on both platforms, the
+# release candidate's own `vulnerability-scan` job: the same three images on both platforms, the
 # same severities, the same unfixed-advisory rule and the same per-image waivers
 # (security/image-vulnerability-waivers.json, validated by scripts/validate_vulnerability_waivers.py
 # at the exact source that built the images). tests/test_v2_ci_contract.py pins the two in
@@ -48,8 +48,6 @@ jobs:
       scanner_digest: ${{ steps.receipt.outputs.scanner }}
       api_digest: ${{ steps.receipt.outputs.api }}
       ui_digest: ${{ steps.receipt.outputs.ui }}
-      signer_digest: ${{ steps.receipt.outputs.signer }}
-      model_intake_digest: ${{ steps.receipt.outputs.model_intake }}
     steps:
       - name: Read the image receipt of the build-on-main run
         id: receipt
@@ -82,7 +80,7 @@ jobs:
           jq -e '
             .schema_version == "shakerscan-release-candidate/v1" and
             (.candidate_sha | test("^[0-9a-f]{40}$")) and
-            ([.images.scanner, .images.api, .images.ui, .images.signer, .images.model_intake]
+            ([.images.scanner, .images.api, .images.ui]
               | all(test("^sha256:[0-9a-f]{64}$")))
           ' "$receipt" >/dev/null || {
             echo "::error::build-on-main run $run_id has no valid image receipt"
@@ -90,7 +88,7 @@ jobs:
           }
           {
             echo "candidate_sha=$(jq -r '.candidate_sha' "$receipt")"
-            for image in scanner api ui signer model_intake; do
+            for image in scanner api ui; do
               echo "$image=$(jq -r ".images.$image" "$receipt")"
             done
           } >> "$GITHUB_OUTPUT"
@@ -125,19 +123,9 @@ jobs:
             digest: ${{ needs.resolve.outputs.api_digest }}
             skip_dirs: ""
             skip_files: /usr/local/bin/docker
-          - name: model-intake
-            image: shakerscan/shakerscan-model-intake
-            digest: ${{ needs.resolve.outputs.model_intake_digest }}
-            skip_dirs: ""
-            skip_files: ""
           - name: ui
             image: shakerscan/shakerscan-ui
             digest: ${{ needs.resolve.outputs.ui_digest }}
-            skip_dirs: ""
-            skip_files: ""
-          - name: signer
-            image: shakerscan/shakerscan-model-intake-signer
-            digest: ${{ needs.resolve.outputs.signer_digest }}
             skip_dirs: ""
             skip_files: ""
     steps:

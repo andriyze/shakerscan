@@ -15,9 +15,6 @@ on:
       parity_run_id:
         description: "Optional real-fleet Scan parity workflow run ID for this exact SHA"
         required: false
-      model_intake_physical_run_id:
-        description: "Optional real Hugging Face/KVM acceptance run ID for this exact SHA"
-        required: false
       device_physical_run_id:
         description: "Optional physical-device acceptance run ID for this exact SHA"
         required: false
@@ -43,8 +40,6 @@ env:
   SCANNER_IMAGE: shakerscan/shakerscan-scanner
   API_IMAGE: shakerscan/shakerscan-api
   UI_IMAGE: shakerscan/shakerscan-ui
-  SIGNER_IMAGE: shakerscan/shakerscan-model-intake-signer
-  MODEL_INTAKE_IMAGE: shakerscan/shakerscan-model-intake
   SOURCE_URL: https://github.com/andriyze/shakerscan
 
 jobs:
@@ -154,15 +149,13 @@ jobs:
                 .runtime_manifest_sha256 == $runtime_manifest and
                 .provenance.verified == true and
                 (.workflow_run | endswith("/" + $run_id)) and
-                ([.images.scanner, .images.api, .images.ui, .images.signer, .images.model_intake]
+                ([.images.scanner, .images.api, .images.ui]
                   | all(test("^sha256:[0-9a-f]{64}$")))
               ' "$receipt" >/dev/null || return 1
             for binding in \
               "${SCANNER_IMAGE}:$(jq -r '.images.scanner' "$receipt")" \
               "${API_IMAGE}:$(jq -r '.images.api' "$receipt")" \
-              "${UI_IMAGE}:$(jq -r '.images.ui' "$receipt")" \
-              "${SIGNER_IMAGE}:$(jq -r '.images.signer' "$receipt")" \
-              "${MODEL_INTAKE_IMAGE}:$(jq -r '.images.model_intake' "$receipt")"; do
+              "${UI_IMAGE}:$(jq -r '.images.ui' "$receipt")"; do
               repository="${binding%%:*}"
               digest="${binding#*:}"
               gh attestation verify "oci://docker.io/${repository}@${digest}" \
@@ -251,7 +244,6 @@ jobs:
           CANDIDATE_SHA: ${{ needs.meta.outputs.candidate_sha }}
           CODEQL_RUN_ID: ${{ inputs.codeql_run_id }}
           PARITY_RUN_ID: ${{ inputs.parity_run_id }}
-          MODEL_INTAKE_PHYSICAL_RUN_ID: ${{ inputs.model_intake_physical_run_id }}
           DEVICE_PHYSICAL_RUN_ID: ${{ inputs.device_physical_run_id }}
         shell: bash
         run: |
@@ -270,9 +262,6 @@ jobs:
           verify_run "$CODEQL_RUN_ID" "CodeQL analysis" ".github/workflows/codeql.yml"
           if [[ -n "$PARITY_RUN_ID" ]]; then
             verify_run "$PARITY_RUN_ID" "V2 Scan parity (real fleet)"
-          fi
-          if [[ -n "$MODEL_INTAKE_PHYSICAL_RUN_ID" ]]; then
-            verify_run "$MODEL_INTAKE_PHYSICAL_RUN_ID" "Model Intake physical acceptance"
           fi
           if [[ -n "$DEVICE_PHYSICAL_RUN_ID" ]]; then
             verify_run "$DEVICE_PHYSICAL_RUN_ID" "Device physical acceptance"
@@ -674,7 +663,7 @@ jobs:
             SCANNER_SOURCE_REVISION=${{ needs.meta.outputs.candidate_sha }}
           labels: |
             org.opencontainers.image.title=ShakerScan API Control Plane
-            org.opencontainers.image.description=ShakerScan API with checksum-pinned Docker client for Model Intake guest staging
+            org.opencontainers.image.description=ShakerScan API control plane with checksum-pinned Docker client for bounded worker inventory
             org.opencontainers.image.created=${{ needs.meta.outputs.created }}
             org.opencontainers.image.version=${{ needs.meta.outputs.version }}
             org.opencontainers.image.revision=${{ needs.meta.outputs.candidate_sha }}
@@ -690,33 +679,6 @@ jobs:
           cache-to: type=gha,mode=max,scope=api-${{ env.PLATFORM_PAIR }},ignore-error=true
           outputs: type=image,name=${{ env.API_IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
-      - name: Build and push Model Intake by digest
-        id: model_intake
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          file: scanner/Dockerfile.model-intake
-          platforms: ${{ matrix.platform }}
-          build-args: |
-            SCANNER_RUNTIME_IMAGE=${{ env.SCANNER_IMAGE }}@${{ steps.scanner.outputs.digest }}
-          labels: |
-            org.opencontainers.image.title=ShakerScan Model Intake
-            org.opencontainers.image.description=ShakerScan Model Intake worker and sandbox: the scanner runtime plus the artifact-scanning toolchain
-            org.opencontainers.image.created=${{ needs.meta.outputs.created }}
-            org.opencontainers.image.version=${{ needs.meta.outputs.version }}
-            org.opencontainers.image.revision=${{ needs.meta.outputs.candidate_sha }}
-            com.shakerscan.release.workflow-revision=${{ needs.meta.outputs.workflow_sha }}
-            org.opencontainers.image.source=${{ env.SOURCE_URL }}
-            org.opencontainers.image.url=https://hub.docker.com/r/shakerscan/shakerscan-model-intake
-            org.opencontainers.image.documentation=${{ env.SOURCE_URL }}#readme
-            org.opencontainers.image.licenses=AGPL-3.0-only
-            org.opencontainers.image.vendor=ShakerScan
-          provenance: mode=max
-          sbom: true
-          cache-from: type=gha,scope=model-intake-${{ env.PLATFORM_PAIR }}
-          cache-to: type=gha,mode=max,scope=model-intake-${{ env.PLATFORM_PAIR }},ignore-error=true
-          outputs: type=image,name=${{ env.MODEL_INTAKE_IMAGE }},push-by-digest=true,name-canonical=true,push=true
-
       - name: Verify baked scanner release identity
         shell: bash
         env:
@@ -724,9 +686,8 @@ jobs:
           CANDIDATE_SHA: ${{ needs.meta.outputs.candidate_sha }}
           SCANNER_DIGEST: ${{ steps.scanner.outputs.digest }}
           API_DIGEST: ${{ steps.api.outputs.digest }}
-          MODEL_INTAKE_DIGEST: ${{ steps.model_intake.outputs.digest }}
         run: |
-          for image in "${SCANNER_IMAGE}@${SCANNER_DIGEST}" "${API_IMAGE}@${API_DIGEST}" "${MODEL_INTAKE_IMAGE}@${MODEL_INTAKE_DIGEST}"; do
+          for image in "${SCANNER_IMAGE}@${SCANNER_DIGEST}" "${API_IMAGE}@${API_DIGEST}"; do
             docker pull "$image"
             baked_version="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image" | awk -F= '$1 == "SCANNER_VERSION" {print $2}')"
             if [[ "$baked_version" != "$VERSION" ]]; then
@@ -748,13 +709,11 @@ jobs:
       - name: Export digests
         shell: bash
         run: |
-          mkdir -p /tmp/digests/scanner /tmp/digests/api /tmp/digests/model-intake
+          mkdir -p /tmp/digests/scanner /tmp/digests/api
           scanner_digest="${{ steps.scanner.outputs.digest }}"
           api_digest="${{ steps.api.outputs.digest }}"
-          model_intake_digest="${{ steps.model_intake.outputs.digest }}"
           touch "/tmp/digests/scanner/${scanner_digest#sha256:}"
           touch "/tmp/digests/api/${api_digest#sha256:}"
-          touch "/tmp/digests/model-intake/${model_intake_digest#sha256:}"
 
       - name: Upload digests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -847,90 +806,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The narrow signer image is independent of both the product UI and the
-  # scanner/API dependency chain, so it gets its own retry boundary as well.
-  build-signer:
-    name: Build signer ${{ matrix.platform }}
-    needs: [meta, validate]
-    if: needs.meta.outputs.prebuilt_run_id == ''
-    runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ needs.meta.outputs.candidate_sha }}
-
-      - name: Prepare platform pair
-        shell: bash
-        run: |
-          platform="${{ matrix.platform }}"
-          echo "PLATFORM_PAIR=${platform//\//-}" >> "$GITHUB_ENV"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build and push signer by digest
-        id: signer
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          file: api/model_intake_signer.Dockerfile
-          platforms: ${{ matrix.platform }}
-          labels: |
-            org.opencontainers.image.title=ShakerScan Model Intake Signer
-            org.opencontainers.image.description=Narrow Model Intake admission signer trust service
-            org.opencontainers.image.created=${{ needs.meta.outputs.created }}
-            org.opencontainers.image.version=${{ needs.meta.outputs.version }}
-            org.opencontainers.image.revision=${{ needs.meta.outputs.candidate_sha }}
-            com.shakerscan.release.workflow-revision=${{ needs.meta.outputs.workflow_sha }}
-            org.opencontainers.image.source=${{ env.SOURCE_URL }}
-            org.opencontainers.image.url=https://hub.docker.com/r/shakerscan/shakerscan-model-intake-signer
-            org.opencontainers.image.documentation=${{ env.SOURCE_URL }}#readme
-            org.opencontainers.image.licenses=AGPL-3.0-only
-            org.opencontainers.image.vendor=ShakerScan
-          provenance: mode=max
-          sbom: true
-          cache-from: type=gha,scope=signer-${{ env.PLATFORM_PAIR }}
-          cache-to: type=gha,mode=max,scope=signer-${{ env.PLATFORM_PAIR }},ignore-error=true
-          outputs: type=image,name=${{ env.SIGNER_IMAGE }},push-by-digest=true,name-canonical=true,push=true
-
-      - name: Export signer digest
-        shell: bash
-        run: |
-          mkdir -p /tmp/digests/signer
-          digest="${{ steps.signer.outputs.digest }}"
-          touch "/tmp/digests/signer/${digest#sha256:}"
-
-      - name: Upload signer digest
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: signer-digests-${{ env.PLATFORM_PAIR }}
-          path: /tmp/digests/*
-          if-no-files-found: error
-          retention-days: 14
-
   # Combine the per-arch digests into one multi-arch manifest list per image.
   merge:
     name: Create multi-arch manifests
-    needs: [meta, validate, build-runtime, build-ui, build-signer]
-    if: ${{ always() && needs.meta.result == 'success' && needs.validate.result == 'success' && (needs.meta.outputs.prebuilt_run_id != '' || (needs.build-runtime.result == 'success' && needs.build-ui.result == 'success' && needs.build-signer.result == 'success')) }}
+    needs: [meta, validate, build-runtime, build-ui]
+    if: ${{ always() && needs.meta.result == 'success' && needs.validate.result == 'success' && (needs.meta.outputs.prebuilt_run_id != '' || (needs.build-runtime.result == 'success' && needs.build-ui.result == 'success')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -943,13 +823,9 @@ jobs:
       scanner_image: shakerscan/shakerscan-scanner:${{ steps.receipt_values.outputs.candidate_tag }}
       api_image: shakerscan/shakerscan-api:${{ steps.receipt_values.outputs.candidate_tag }}
       ui_image: shakerscan/shakerscan-ui:${{ steps.receipt_values.outputs.candidate_tag }}
-      signer_image: shakerscan/shakerscan-model-intake-signer:${{ steps.receipt_values.outputs.candidate_tag }}
-      model_intake_image: shakerscan/shakerscan-model-intake:${{ steps.receipt_values.outputs.candidate_tag }}
       scanner_digest: ${{ steps.receipt_values.outputs.scanner_digest }}
       api_digest: ${{ steps.receipt_values.outputs.api_digest }}
       ui_digest: ${{ steps.receipt_values.outputs.ui_digest }}
-      signer_digest: ${{ steps.receipt_values.outputs.signer_digest }}
-      model_intake_digest: ${{ steps.receipt_values.outputs.model_intake_digest }}
     steps:
       - name: Checkout exact candidate
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -1019,28 +895,6 @@ jobs:
             $(printf "${UI_IMAGE}@sha256:%s " *)
           docker buildx imagetools inspect "${UI_IMAGE}:${CANDIDATE_TAG}"
 
-      - name: Create Model Intake signer manifest list
-        if: needs.meta.outputs.prebuilt_run_id == ''
-        working-directory: /tmp/digests/signer
-        env:
-          CANDIDATE_TAG: candidate-${{ needs.meta.outputs.candidate_sha }}-${{ github.run_id }}
-        shell: bash
-        run: |
-          docker buildx imagetools create -t "${SIGNER_IMAGE}:${CANDIDATE_TAG}" \
-            $(printf "${SIGNER_IMAGE}@sha256:%s " *)
-          docker buildx imagetools inspect "${SIGNER_IMAGE}:${CANDIDATE_TAG}"
-
-      - name: Create Model Intake manifest list
-        if: needs.meta.outputs.prebuilt_run_id == ''
-        working-directory: /tmp/digests/model-intake
-        env:
-          CANDIDATE_TAG: candidate-${{ needs.meta.outputs.candidate_sha }}-${{ github.run_id }}
-        shell: bash
-        run: |
-          docker buildx imagetools create -t "${MODEL_INTAKE_IMAGE}:${CANDIDATE_TAG}" \
-            $(printf "${MODEL_INTAKE_IMAGE}@sha256:%s " *)
-          docker buildx imagetools inspect "${MODEL_INTAKE_IMAGE}:${CANDIDATE_TAG}"
-
       - name: Write immutable candidate receipt
         if: needs.meta.outputs.prebuilt_run_id == ''
         id: receipt
@@ -1055,13 +909,9 @@ jobs:
           scanner_digest="$(digest "${SCANNER_IMAGE}:${CANDIDATE_TAG}")"
           api_digest="$(digest "${API_IMAGE}:${CANDIDATE_TAG}")"
           ui_digest="$(digest "${UI_IMAGE}:${CANDIDATE_TAG}")"
-          signer_digest="$(digest "${SIGNER_IMAGE}:${CANDIDATE_TAG}")"
-          model_intake_digest="$(digest "${MODEL_INTAKE_IMAGE}:${CANDIDATE_TAG}")"
           echo "scanner_digest=$scanner_digest" >> "$GITHUB_OUTPUT"
           echo "api_digest=$api_digest" >> "$GITHUB_OUTPUT"
           echo "ui_digest=$ui_digest" >> "$GITHUB_OUTPUT"
-          echo "signer_digest=$signer_digest" >> "$GITHUB_OUTPUT"
-          echo "model_intake_digest=$model_intake_digest" >> "$GITHUB_OUTPUT"
           # The host-side runtime is verified file by file against install/MANIFEST.sha256;
           # its digest is bound into the receipt so promotion can publish it in the image lock.
           python3 scripts/generate_install_manifest.py --check
@@ -1074,10 +924,8 @@ jobs:
             --arg scanner "$scanner_digest" \
             --arg api "$api_digest" \
             --arg ui "$ui_digest" \
-            --arg signer "$signer_digest" \
-            --arg model_intake "$model_intake_digest" \
             --arg runtime_manifest "$runtime_manifest" \
-            '{schema_version:"shakerscan-release-candidate/v1",version:$version,candidate_sha:$candidate_sha,candidate_tag:$candidate_tag,workflow_run:$workflow_run,images:{scanner:$scanner,api:$api,ui:$ui,signer:$signer,model_intake:$model_intake},runtime_manifest_sha256:$runtime_manifest}' \
+            '{schema_version:"shakerscan-release-candidate/v1",version:$version,candidate_sha:$candidate_sha,candidate_tag:$candidate_tag,workflow_run:$workflow_run,images:{scanner:$scanner,api:$api,ui:$ui},runtime_manifest_sha256:$runtime_manifest}' \
             > release-candidate-receipt.json
 
       - name: Bind merge outputs to the selected immutable receipt
@@ -1094,11 +942,11 @@ jobs:
               .schema_version == "shakerscan-release-candidate/v1" and
               .version == $version and .candidate_sha == $sha and
               .runtime_manifest_sha256 == $runtime_manifest and
-              ([.images.scanner, .images.api, .images.ui, .images.signer, .images.model_intake]
+              ([.images.scanner, .images.api, .images.ui]
                 | all(test("^sha256:[0-9a-f]{64}$")))
             ' "$receipt" >/dev/null
           echo "candidate_tag=$(jq -r '.candidate_tag' "$receipt")" >> "$GITHUB_OUTPUT"
-          for key in scanner api ui signer model_intake; do
+          for key in scanner api ui; do
             echo "${key}_digest=$(jq -r ".images.${key}" "$receipt")" >> "$GITHUB_OUTPUT"
           done
 
@@ -1129,39 +977,17 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
-      - name: Attest final signer manifest provenance
-        if: needs.meta.outputs.prebuilt_run_id == ''
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
-        with:
-          subject-name: docker.io/${{ env.SIGNER_IMAGE }}
-          subject-digest: ${{ steps.receipt.outputs.signer_digest }}
-          push-to-registry: true
-          create-storage-record: false
-
-      - name: Attest final Model Intake manifest provenance
-        if: needs.meta.outputs.prebuilt_run_id == ''
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
-        with:
-          subject-name: docker.io/${{ env.MODEL_INTAKE_IMAGE }}
-          subject-digest: ${{ steps.receipt.outputs.model_intake_digest }}
-          push-to-registry: true
-          create-storage-record: false
-
       - name: Verify signed candidate provenance
         env:
           GH_TOKEN: ${{ github.token }}
           SCANNER_DIGEST: ${{ steps.receipt_values.outputs.scanner_digest }}
           API_DIGEST: ${{ steps.receipt_values.outputs.api_digest }}
           UI_DIGEST: ${{ steps.receipt_values.outputs.ui_digest }}
-          SIGNER_DIGEST: ${{ steps.receipt_values.outputs.signer_digest }}
-          MODEL_INTAKE_DIGEST: ${{ steps.receipt_values.outputs.model_intake_digest }}
         shell: bash
         run: |
           gh attestation verify "oci://docker.io/${SCANNER_IMAGE}@${SCANNER_DIGEST}" --repo "$GITHUB_REPOSITORY"
           gh attestation verify "oci://docker.io/${API_IMAGE}@${API_DIGEST}" --repo "$GITHUB_REPOSITORY"
           gh attestation verify "oci://docker.io/${UI_IMAGE}@${UI_DIGEST}" --repo "$GITHUB_REPOSITORY"
-          gh attestation verify "oci://docker.io/${SIGNER_IMAGE}@${SIGNER_DIGEST}" --repo "$GITHUB_REPOSITORY"
-          gh attestation verify "oci://docker.io/${MODEL_INTAKE_IMAGE}@${MODEL_INTAKE_DIGEST}" --repo "$GITHUB_REPOSITORY"
           receipt_tmp="$(mktemp)"
           jq --arg repository "$GITHUB_REPOSITORY" \
             '.provenance={verified:true,issuer:"github-actions-sigstore",repository:$repository,subject:"final-multiarch-image-digests"}' \
@@ -1205,19 +1031,9 @@ jobs:
             digest: ${{ needs.merge.outputs.api_digest }}
             skip_dirs: ""
             skip_files: /usr/local/bin/docker
-          - name: model-intake
-            image: shakerscan/shakerscan-model-intake
-            digest: ${{ needs.merge.outputs.model_intake_digest }}
-            skip_dirs: ""
-            skip_files: ""
           - name: ui
             image: shakerscan/shakerscan-ui
             digest: ${{ needs.merge.outputs.ui_digest }}
-            skip_dirs: ""
-            skip_files: ""
-          - name: signer
-            image: shakerscan/shakerscan-model-intake-signer
-            digest: ${{ needs.merge.outputs.signer_digest }}
             skip_dirs: ""
             skip_files: ""
     steps:
@@ -1253,9 +1069,7 @@ jobs:
           ignore-unfixed: true
           exit-code: 1
           trivyignores: .trivyignore
-          # Model Intake is an explicit 2.0 scope exclusion. Its isolated tool
-          # environments and API-only Docker staging client do not qualify the
-          # stable Scan/Hunt runtime and cannot hold that runtime's release.
+          # The API image carries a checksum-pinned Docker client for bounded worker inventory.
           skip-dirs: ${{ matrix.target.skip_dirs }}
           skip-files: ${{ matrix.target.skip_files }}
 
@@ -1474,7 +1288,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ needs.meta.outputs.candidate_sha }}
           PARITY_RUN_ID: ${{ inputs.parity_run_id }}
-          MODEL_INTAKE_PHYSICAL_RUN_ID: ${{ inputs.model_intake_physical_run_id }}
           DEVICE_PHYSICAL_RUN_ID: ${{ inputs.device_physical_run_id }}
         shell: bash
         run: |
@@ -1483,11 +1296,6 @@ jobs:
             mkdir -p artifacts/certification/external/parity
             gh run download "$PARITY_RUN_ID" -n "v2-scan-parity-${CANDIDATE_SHA}" \
               -D artifacts/certification/external/parity
-          fi
-          if [[ -n "$MODEL_INTAKE_PHYSICAL_RUN_ID" ]]; then
-            mkdir -p artifacts/certification/external/model-intake
-            gh run download "$MODEL_INTAKE_PHYSICAL_RUN_ID" -n "model-intake-physical-${CANDIDATE_SHA}" \
-              -D artifacts/certification/external/model-intake
           fi
           if [[ -n "$DEVICE_PHYSICAL_RUN_ID" ]]; then
             mkdir -p artifacts/certification/external/device
@@ -1506,9 +1314,7 @@ jobs:
           for binding in \
             "scanner:${SCANNER_IMAGE}:shakerscan-scanner" \
             "api:${API_IMAGE}:shakerscan-api" \
-            "ui:${UI_IMAGE}:shakerscan-ui" \
-            "signer:${SIGNER_IMAGE}:shakerscan-model-intake-signer" \
-            "model_intake:${MODEL_INTAKE_IMAGE}:shakerscan-model-intake"; do
+            "ui:${UI_IMAGE}:shakerscan-ui"; do
             IFS=: read -r key repository local_repository <<<"$binding"
             digest="$(jq -r ".images.${key}" "$receipt")"
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -1545,18 +1351,15 @@ jobs:
           scanner_digest="$(jq -r '.images.scanner' "$receipt")"
           api_digest="$(jq -r '.images.api' "$receipt")"
           ui_digest="$(jq -r '.images.ui' "$receipt")"
-          model_intake_digest="$(jq -r '.images.model_intake' "$receipt")"
           for baseline in \
             "$(tr -d '[:space:]' < install/STABLE_VERSION)" \
             "$(tr -d '[:space:]' < install/OLDEST_SUPPORTED_UPGRADE_BASE)"; do
             SCANNER_IMAGE="${SCANNER_IMAGE}@${scanner_digest}" \
               CANDIDATE_API_IMAGE="${API_IMAGE}@${api_digest}" \
               CANDIDATE_UI_IMAGE="${UI_IMAGE}@${ui_digest}" \
-              CANDIDATE_MODEL_INTAKE_IMAGE="${MODEL_INTAKE_IMAGE}@${model_intake_digest}" \
               CANDIDATE_IMAGE_DIGEST="$scanner_digest" \
               CANDIDATE_API_IMAGE_DIGEST="$api_digest" \
               CANDIDATE_UI_IMAGE_DIGEST="$ui_digest" \
-              CANDIDATE_MODEL_INTAKE_IMAGE_DIGEST="$model_intake_digest" \
               BASELINE_VERSION="$baseline" \
               UPGRADE_RECEIPT_PATH="$PWD/artifacts/certification/upgrade-receipt-${baseline}.json" \
               scripts/upgrade_smoke.sh
@@ -1608,16 +1411,12 @@ jobs:
         run: |
           mkdir -p artifacts/certification
           python3 scripts/summarize_e2e_debt.py artifacts/certification/e2e-scorecard.json \
-            --require-area platform --require-area ai_gate --require-area model_intake --require-area dast --require-area hunt \
+            --require-area platform --require-area ai_gate --require-area dast --require-area hunt \
             --require-check 'dast:D-2 retains request-based SQLi result' \
             --require-check 'dast:D-3 retains request-based XSS result' \
             --require-check 'hunt:H-18 adaptive real-target methodology produces a verified finding' \
             --require-pass 'hunt:H-19 authorization proof materializes into a Hunt-attributed finding' \
             --require-pass 'hunt:H-20 protected and shared objects remain unverified' \
-            --require-pass 'model_intake:MI-6 caller cannot supply its own trust anchor' \
-            --require-pass 'model_intake:MI-6A expired and wrong durable anchors do not verify' \
-            --require-pass 'model_intake:MI-6B operator-created durable anchor verifies exact signature' \
-            --require-pass 'model_intake:MI-6C deactivated durable anchor stops verification' \
             > artifacts/certification/e2e-actual-assertions.json
 
       - name: Build exact-digest preservation receipt
@@ -1640,15 +1439,12 @@ jobs:
             --image "scanner=$(jq -r '.images.scanner' "$receipt")" \
             --image "api=$(jq -r '.images.api' "$receipt")" \
             --image "ui=$(jq -r '.images.ui' "$receipt")" \
-            --image "signer=$(jq -r '.images.signer' "$receipt")" \
-            --image "model_intake=$(jq -r '.images.model_intake' "$receipt")" \
             --output artifacts/certification/preservation-receipt.json
 
       - name: Seal promotion-ready candidate receipt
         env:
           CANDIDATE_SHA: ${{ needs.meta.outputs.candidate_sha }}
           PARITY_RUN_ID: ${{ inputs.parity_run_id }}
-          MODEL_INTAKE_PHYSICAL_RUN_ID: ${{ inputs.model_intake_physical_run_id }}
           DEVICE_PHYSICAL_RUN_ID: ${{ inputs.device_physical_run_id }}
           WAIVE_DAST_QUALITY: ${{ inputs.waive_dast_quality }}
           WAIVE_E2E_DEBT: ${{ inputs.waive_e2e_debt }}
@@ -1669,9 +1465,6 @@ jobs:
           )
           if [[ -n "$PARITY_RUN_ID" ]]; then
             certification_args+=(--real-fleet-parity artifacts/certification/external/parity/v2-scan-parity.json)
-          fi
-          if [[ -n "$MODEL_INTAKE_PHYSICAL_RUN_ID" ]]; then
-            certification_args+=(--model-intake-physical artifacts/certification/external/model-intake/model-intake-physical-acceptance.json)
           fi
           if [[ -n "$DEVICE_PHYSICAL_RUN_ID" ]]; then
             certification_args+=(--device-physical artifacts/certification/external/device/device-physical-acceptance.json)

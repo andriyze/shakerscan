@@ -2078,20 +2078,20 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 498 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 416 | `api/**/*.py` |
+| Public REST operations | 432 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 359 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
-| Command Arsenal commands | 85 | `api/command_arsenal.py` |
+| Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
 | Local-agent adapters | 4 | `api/command_arsenal.py` |
 | Internal compatibility scanner flags | 0 | `scanner/scanner.py` |
 | Canonical scanner wrapper commands | 42 | `scanner.sh` |
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
-| Make targets | 22 | `Makefile` |
+| Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 432 | Python sources + Compose manifests |
-| Internal compatibility scanner modules | 126 | `scanner/scanner_tools/` |
-| UI pages | 39 | `ui/src/app/` |
+| Runtime environment keys | 373 | Python sources + Compose manifests |
+| Internal compatibility scanner modules | 110 | `scanner/scanner_tools/` |
+| UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
 | Canonical slash commands | 14 | `.claude/commands/` |
 | Deprecated Scan-name slash shims | 0 | `.claude/commands/` |
@@ -2306,9 +2306,6 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/gungnir/status` | `gungnir_status` |
 | `POST` | `/gungnir/stop` | `gungnir_stop` |
 | `GET` | `/health` | `health` |
-| `GET` | `/health` | `health` |
-| `GET` | `/health` | `health` |
-| `GET` | `/health` | `health` |
 | `GET` | `/hunt/skills` | `list_hunt_skills` |
 | `GET` | `/hunt/skills/{skill_id}` | `get_hunt_skill` |
 | `GET` | `/hunts` | `list_hunts` |
@@ -2361,73 +2358,11 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/hunts/{hunt_id}/ssh/actions/{action_id}/output` | `ssh_action_output` |
 | `POST` | `/hunts/{hunt_id}/ssh/exec` | `stream_ssh_command` |
 | `GET` | `/instruction-proposals` | `get_all_instruction_proposals` |
-| `POST` | `/internal/model-intake/admissions/issue` | `issue` |
-| `POST` | `/internal/model-intake/runner/jobs` | `submit_job` |
-| `GET` | `/internal/model-intake/runner/jobs/{job_id}` | `get_job` |
-| `GET` | `/internal/model-intake/runner/storage` | `get_storage` |
-| `POST` | `/internal/model-intake/runner/storage/cleanup` | `cleanup_runner_storage` |
 | `GET` | `/investigation/candidates` | `list_investigation_candidates` |
 | `GET` | `/investigation/candidates/{candidate_id}` | `get_investigation_candidate` |
 | `GET` | `/knowledge/continue/usage` | `get_continue_usage` |
 | `GET` | `/knowledge/decisions` | `get_decisions` |
 | `GET` | `/metrics/v2` | `get_v2_operational_metrics` |
-| `POST` | `/model-intake/admission/verify` | `verify_model_intake_admission` |
-| `GET` | `/model-intake/admissions` | `list_model_intake_admissions` |
-| `POST` | `/model-intake/admissions/v2/observe` | `observe_model_intake_deployment_v2` |
-| `POST` | `/model-intake/admissions/v2/verify` | `verify_model_intake_admission_v2` |
-| `GET` | `/model-intake/admissions/{admission_id}` | `get_model_intake_admission` |
-| `POST` | `/model-intake/admissions/{admission_id}/revoke` | `revoke_model_intake_admission` |
-| `GET` | `/model-intake/agent/session/{session_id}` | `get_model_intake_agent_session` |
-| `POST` | `/model-intake/agent/session/{session_id}/cancel` | `cancel_model_intake_agent_session` |
-| `POST` | `/model-intake/agent/session/{session_id}/reply` | `reply_model_intake_agent_session` |
-| `GET` | `/model-intake/automatic-reviews` | `list_model_intake_automatic_reviews` |
-| `POST` | `/model-intake/automatic-reviews` | `create_model_intake_automatic_review` |
-| `GET` | `/model-intake/automatic-reviews/{review_id}` | `get_model_intake_automatic_review` |
-| `GET` | `/model-intake/automatic-reviews/{review_id}/report` | `get_model_intake_automatic_review_report` |
-| `GET` | `/model-intake/capabilities` | `model_intake_capabilities` |
-| `GET` | `/model-intake/checks` | `model_intake_check_catalog` |
-| `POST` | `/model-intake/conversion-profiles/resolve` | `resolve_model_intake_conversion_profile` |
-| `POST` | `/model-intake/loader-profiles/resolve` | `resolve_model_intake_loader_profile` |
-| `GET` | `/model-intake/operator-session` | `model_intake_operator_session` |
-| `GET` | `/model-intake/providers/readiness` | `model_intake_provider_readiness` |
-| `POST` | `/model-intake/reassessment/events` | `create_model_intake_reassessment_event` |
-| `POST` | `/model-intake/resolve` | `resolve_model_intake` |
-| `POST` | `/model-intake/retention/cleanup` | `cleanup_model_intake_quarantine` |
-| `GET` | `/model-intake/runners/install-plan` | `model_intake_runner_install_plan` |
-| `GET` | `/model-intake/runners/readiness` | `model_intake_runner_readiness` |
-| `GET` | `/model-intake/runners/stage` | `model_intake_runner_stage_status` |
-| `POST` | `/model-intake/runners/stage` | `model_intake_runner_stage` |
-| `GET` | `/model-intake/runners/storage` | `model_intake_runner_storage` |
-| `POST` | `/model-intake/runners/storage/cleanup` | `model_intake_runner_storage_cleanup` |
-| `POST` | `/model-intake/scan` | `scan_model_intake` |
-| `GET` | `/model-intake/scanners/readiness` | `model_intake_scanner_readiness` |
-| `GET` | `/model-intake/scans/{scan_id}/evidence-export` | `get_model_intake_evidence_export` |
-| `GET` | `/model-intake/scans/{scan_id}/license-bom` | `download_model_intake_license_bom` |
-| `GET` | `/model-intake/scans/{scan_id}/sbom` | `download_model_intake_sbom` |
-| `GET` | `/model-intake/scans/{scan_id}/sbom/summary` | `model_intake_sbom_summary` |
-| `GET` | `/model-intake/scans/{scan_id}/third-party-notices` | `download_model_intake_third_party_notices` |
-| `GET` | `/model-intake/submissions` | `list_model_intake_submissions` |
-| `POST` | `/model-intake/submissions` | `create_model_intake_submission` |
-| `GET` | `/model-intake/submissions/{submission_id}` | `get_model_intake_submission` |
-| `POST` | `/model-intake/submissions/{submission_id}/agent/session` | `create_model_intake_agent_session` |
-| `GET` | `/model-intake/submissions/{submission_id}/agent/sessions` | `list_model_intake_agent_sessions` |
-| `POST` | `/model-intake/submissions/{submission_id}/approvals` | `create_model_intake_approval` |
-| `GET` | `/model-intake/submissions/{submission_id}/embedding-configuration` | `model_intake_embedding_configuration` |
-| `POST` | `/model-intake/submissions/{submission_id}/evidence-receipts` | `attach_model_intake_runner_evidence` |
-| `POST` | `/model-intake/submissions/{submission_id}/freeze-evidence` | `freeze_model_intake_evidence` |
-| `POST` | `/model-intake/submissions/{submission_id}/policy-decisions` | `create_model_intake_policy_decision` |
-| `POST` | `/model-intake/submissions/{submission_id}/promote` | `promote_model_intake_submission` |
-| `GET` | `/model-intake/submissions/{submission_id}/report` | `get_model_intake_submission_report` |
-| `GET` | `/model-intake/submissions/{submission_id}/runner-bundle` | `model_intake_runner_bundle` |
-| `GET` | `/model-intake/submissions/{submission_id}/runner-jobs` | `list_model_intake_runner_jobs` |
-| `POST` | `/model-intake/submissions/{submission_id}/runner-jobs` | `create_model_intake_runner_job` |
-| `POST` | `/model-intake/submissions/{submission_id}/runner-jobs/{job_id}/refresh` | `refresh_model_intake_runner_job` |
-| `POST` | `/model-intake/submissions/{submission_id}/static-runs` | `attach_model_intake_static_run` |
-| `POST` | `/model-intake/targets/{target_id}/rescan` | `rescan_model_intake_target` |
-| `GET` | `/model-intake/trust-anchors` | `list_model_intake_trust_anchors` |
-| `POST` | `/model-intake/trust-anchors` | `create_model_intake_trust_anchor` |
-| `DELETE` | `/model-intake/trust-anchors/{anchor_id}` | `deactivate_model_intake_trust_anchor` |
-| `PATCH` | `/model-intake/trust-anchors/{anchor_id}` | `update_model_intake_trust_anchor` |
 | `GET` | `/policy-profiles` | `list_policy_profiles` |
 | `POST` | `/policy-profiles` | `create_policy_profile` |
 | `DELETE` | `/policy-profiles/{profile_id}` | `delete_policy_profile` |
@@ -2597,7 +2532,6 @@ for the profile contract, invocation, limits and acceptance gates.
 | `POST` | `/targets/{target_id}/skill/confirm` | `confirm_target_skill` |
 | `GET` | `/targets/{target_id}/traffic` | `get_target_traffic` |
 | `GET` | `/timeline` | `mission_timeline` |
-| `POST` | `/validate` | `validate` |
 | `GET` | `/workers` | `get_workers` |
 | `POST` | `/workers` | `scale_workers` |
 
@@ -2687,9 +2621,6 @@ for the profile contract, invocation, limits and acceptance gates.
 | `local_agent.plan_dry_run` | planner | dry_run | read_only | POST | `/agents/local/plan` | Persist a local-agent-labeled dry-run OperationPlan from a saved AgentContextPack without spawning a local agent. |
 | `local_agent.test` | planner | dry_run | read_only | POST | `/agents/local/test` | Run a bounded harmless local-agent capability ping without sending prompts or enabling planner execution. |
 | `mission.timeline` | governance | read_only | read_only | GET | `/timeline` | Read the cross-product mission timeline: command results, campaign actions, recent scans, evidence bindings, export events, refuter reviews, and upcoming schedules. |
-| `model_intake.evidence_export` | model_intake | read_only | read_only | GET | `/model-intake/scans/{scan_id}/evidence-export` | Read a content-free Model Intake evidence export with trust, AIBOM, policy, and replay hashes. |
-| `model_intake.scan` | model_intake | gated | passive | POST | `/model-intake/scan` | Queue a Model Intake artifact check through existing policy and artifact-fetch gates. |
-| `model_intake.trust_preview` | model_intake | read_only | read_only | CLIENT | `/model-intake` | Preview Model Intake trust mode and policy readiness in the UI before queueing a scan. |
 | `operation_plan.list` | governance | read_only | read_only | GET | `/arsenal/plans` | Read recent dry-run OperationPlan records. |
 | `operation_plan.preview` | governance | dry_run | read_only | POST | `/arsenal/plans` | Validate and persist a dry-run OperationPlan without executing any action. |
 | `refuter_review.derive_verdict` | governance | gated | read_only | POST | `/arsenal/refuter-reviews/{refuter_review_id}/derive-verdict` | Record a refuter signal or deterministic proof-backed verdict from a completed finding verification row without changing product truth. |
@@ -2744,7 +2675,7 @@ opaque profile, and collection-reference fields.
 | Surface | Names |
 |---|---|
 | Canonical `scanner.sh` commands | `agent`, `ai`, `api`, `approve`, `backup`, `build`, `catalog`, `collections`, `credentials`, `deny`, `devices`, `doctor`, `env`, `evidence`, `fleet`, `gungnir`, `help`, `hunt`, `images`, `install-deps`, `intel`, `join`, `knowledge`, `logs`, `mcp`, `model-intake`, `model-intake-runner`, `rebuild`, `record`, `redis`, `reload`, `report-rebuild`, `reset`, `restart`, `scale`, `scan`, `secrets`, `shell`, `start`, `status`, `stop`, `version` |
-| Make targets | `check`, `dependency-audit`, `dependency-lock`, `e2e`, `e2e-ai-gate`, `e2e-api-overlay`, `e2e-dast`, `e2e-hunt`, `e2e-hunt-ssh`, `e2e-model-intake`, `e2e-model-intake-fixture`, `e2e-platform`, `e2e-scan-parity`, `e2e-wire`, `fleet-acceptance`, `installed-stack-smoke`, `installer-smoke`, `installer-upgrade-smoke`, `regen`, `release-gates`, `test`, `upgrade-smoke` |
+| Make targets | `check`, `dependency-audit`, `dependency-lock`, `e2e`, `e2e-ai-gate`, `e2e-api-overlay`, `e2e-dast`, `e2e-hunt`, `e2e-hunt-ssh`, `e2e-platform`, `e2e-scan-parity`, `e2e-wire`, `fleet-acceptance`, `installed-stack-smoke`, `installer-smoke`, `installer-upgrade-smoke`, `regen`, `release-gates`, `test`, `upgrade-smoke` |
 | Release gates | `test:evidence-provenance`, `test:fleet-current`, `test:hypothesis-proof-promotion`, `test:mcp-read-only`, `test:no-ai-verified`, `test:no-benchmark-fitting`, `test:no-phantom-tools`, `test:planner-no-shell`, `test:planner-risk`, `test:planner-scope`, `test:scanner-auth-quality`, `test:scanner-bounds`, `test:scanner-proof-truth`, `test:scanner-registry-coverage`, `test:v2-detection-parity`, `test:v2-fault-injection`, `test:v2-security-invariants` |
 
 ### Runtime Environment-Key Inventory
@@ -2834,7 +2765,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `COMPOSE_PROJECT_NAME` | `api/api.py`, `scripts/fleet_cli.py` |
 | `COVERAGE_ALLOCATION_DEFAULT` | `api/parallel_scan.py` |
 | `DASHBOARD_CACHE_SECONDS` | `api/operations/dashboard_data.py` |
-| `DATABASE_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/model_intake_signer_service.py`, `api/operations/router.py`, `api/worker.py`, `scanner/gungnir_worker.py`, `scanner/scanner_tools/intel_bundle.py`, `scripts/model_intake_workflow_smoke.py`, `scripts/upgrade_schema_smoke.py` |
+| `DATABASE_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/operations/router.py`, `api/worker.py`, `scanner/gungnir_worker.py`, `scanner/scanner_tools/intel_bundle.py`, `scripts/upgrade_schema_smoke.py` |
 | `DB_STATEMENT_TIMEOUT_MS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `DEFAULT_ASM_ENABLED` | `api/api.py` |
 | `DEVICE_INTEL_DB_PATH` | `api/device_agent.py`, `api/devices/router.py`, `api/exposure/service_intel.py`, `api/finding_detail/other.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
@@ -2896,9 +2827,8 @@ Only key names and declaring sources are documented; secret values are never rea
 | `FLEET_WORKER_MEMORY_LIMIT` | `docker-compose.broker-worker.yml`, `docker-compose.worker.yml` |
 | `FULL_COVERAGE_ALLOCATION_DEFAULT` | `api/parallel_scan.py` |
 | `GITHUB_REPOSITORY` | `scripts/apply_main_ruleset.py` |
-| `GIT_COMMIT` | `api/api.py`, `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/release_identity.py` |
+| `GIT_COMMIT` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/release_identity.py` |
 | `HEARTBEAT_INTERVAL_SECONDS` | `api/worker.py` |
-| `HF_TOKEN` | `scanner/scanner_tools/model_intake.py` |
 | `HOSTNAME` | `api/api.py`, `api/broker_worker.py`, `api/hunt/interaction_router.py`, `api/worker.py` |
 | `HOST_RESULTS_PATH` | `api/api.py` |
 | `HTTP_ARCHIVE_MAX_BODY_BYTES` | `api/runtime/http_archive.py` |
@@ -2909,66 +2839,16 @@ Only key names and declaring sources are documented; secret values are never rea
 | `MINIO_PORT` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `MINIO_ROOT_PASSWORD` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `MINIO_ROOT_USER` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_ADMISSION_BUILDER_ID` | `api/model_intake_signer_service.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_ADMISSION_POLICY_PROFILE` | `api/model_intake/router.py` |
-| `MODEL_INTAKE_ADMISSION_SIGNING_KEY_PEM` | `scanner/scanner_tools/model_intake_admission.py` |
-| `MODEL_INTAKE_ADMISSION_TRUSTED_PUBLIC_KEYS` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/model_intake_admission.py` |
-| `MODEL_INTAKE_ADMISSION_V2_TRUSTED_BUILDERS` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_ADMISSION_V2_TRUSTED_PUBLIC_KEYS` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_ALLOWED_HOSTS` | `scanner/scanner_tools/model_intake_acquisition.py` |
-| `MODEL_INTAKE_ALLOWED_PORTS` | `scanner/scanner_tools/model_intake_acquisition.py` |
-| `MODEL_INTAKE_ALLOW_INSECURE_HTTP` | `scanner/scanner_tools/model_intake_acquisition.py` |
-| `MODEL_INTAKE_ALLOW_LEGACY_V1_VERIFICATION` | `api/model_intake/router.py` |
-| `MODEL_INTAKE_ALLOW_LOCAL_FILES` | `scanner/scanner_tools/model_intake.py` |
-| `MODEL_INTAKE_ALLOW_PRIVATE_NETWORKS` | `scanner/scanner_tools/model_intake_acquisition.py` |
-| `MODEL_INTAKE_AUTO_MAX_MEMORY_MIB` | `api/api.py` |
-| `MODEL_INTAKE_CONTROL_PLANE_SIGNING_KEY_PEM` | `api/model_intake_signer_service.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_DEPLOYMENT_VERIFIER_TOKEN` | `api/model_intake_admission_webhook.py` |
-| `MODEL_INTAKE_IMAGE` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_LOCAL_SESSION_SECRET` | `api/model_intake/router.py`, `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_OCI_REGISTRY_REPOSITORY` | `scripts/model_intake_push_oci.py` |
-| `MODEL_INTAKE_ONLY_WORKER` | `api/worker.py` |
+| `MODEL_INTAKE_LOCAL_SESSION_SECRET` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `MODEL_INTAKE_OPERATOR_CREDENTIALS_JSON` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `MODEL_INTAKE_OPERATOR_ROLES` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `MODEL_INTAKE_OPERATOR_TOKEN` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_POLICY_BUNDLE_SHA256` | `api/model_intake/router.py` |
-| `MODEL_INTAKE_QUARANTINE_DIR` | `api/model_intake/router.py`, `scanner/scanner_tools/model_intake.py` |
-| `MODEL_INTAKE_QUEUE_NAME` | `api/model_intake/router.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_RUNNER_AUTO_CLEANUP` | `api/model_intake_runner_service.py` |
-| `MODEL_INTAKE_RUNNER_HOST_RESULTS_ROOT` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_RUNNER_INTERNAL_TOKEN` | `api/model_intake/router.py`, `api/model_intake_runner_service.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_RUNNER_JOB_ROOT` | `api/model_intake_runner_service.py` |
-| `MODEL_INTAKE_RUNNER_MAX_INPUT_BYTES` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_RUNNER_MAX_OUTPUT_BYTES` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_RUNNER_QUEUE_LIMIT` | `api/model_intake_runner_service.py` |
-| `MODEL_INTAKE_RUNNER_STAGE_DIR` | `api/model_intake/router.py` |
-| `MODEL_INTAKE_RUNNER_URL` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SANDBOX_GID` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/model_intake_acquisition.py` |
-| `MODEL_INTAKE_SANDBOX_IMAGE` | `docker-compose.yml` |
-| `MODEL_INTAKE_SANDBOX_NETWORK_MODE` | `scanner/scanner_tools/model_intake_sandbox.py` |
-| `MODEL_INTAKE_SANDBOX_NO_NEW_PRIVILEGES` | `scanner/scanner_tools/model_intake_sandbox.py` |
-| `MODEL_INTAKE_SANDBOX_QUEUE_DIR` | `scanner/scanner_tools/model_intake.py`, `scanner/scanner_tools/model_intake_providers.py` |
-| `MODEL_INTAKE_SANDBOX_READ_ONLY` | `scanner/scanner_tools/model_intake_sandbox.py` |
-| `MODEL_INTAKE_SANDBOX_RUNTIME_ADAPTERS_JSON` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/model_intake_providers.py`, `scanner/scanner_tools/model_intake_sandbox.py` |
-| `MODEL_INTAKE_SANDBOX_RUNTIME_TIMEOUT_SECONDS` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SANDBOX_UID` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SIGNER_ALLOW_LOCAL_PEM` | `api/model_intake_signer_service.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SIGNER_AWS_KMS_KEY_ID` | `api/model_intake_signer_service.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SIGNER_AWS_REGION` | `api/model_intake_signer_service.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SIGNER_BACKEND` | `api/model_intake_signer_service.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SIGNER_DATABASE_PASSWORD` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SIGNER_INTERNAL_TOKEN` | `api/model_intake/router.py`, `api/model_intake_signer_service.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SIGNER_POSTGRES_IMAGE` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_SIGNER_URL` | `api/model_intake/router.py` |
-| `MODEL_INTAKE_TRUSTED_KEY_SHA256` | `scanner/scanner_tools/model_intake.py` |
-| `MODEL_INTAKE_TRUSTED_SIGNING_KEYS` | `scanner/scanner_tools/model_intake.py` |
 | `NUCLEI_TEMPLATES` | `api/scan/nuclei_template_index.py`, `scanner/scanner_tools/nuclei.py` |
 | `PARALLEL_SHARD_CONCURRENCY_HARD_MAX` | `api/worker.py` |
 | `PARALLEL_SHARD_MAX_PER_PARENT` | `api/worker.py` |
 | `PARALLEL_SHARD_REQUEUE_DELAY_SECONDS` | `api/worker.py` |
 | `PARALLEL_SHARD_SLOT_TTL_SECONDS` | `api/worker.py` |
 | `PARENT_STALE_TIMEOUT_MINUTES` | `api/api.py` |
-| `PATH` | `scanner/scanner_tools/model_intake_scanners.py` |
 | `PLAYWRIGHT_BROWSERS_PATH` | `api/ai_gate/targets/widget_playwright.py`, `scanner/scanner_tools/form_login.py`, `scanner/scanner_tools/http_scanner.py` |
 | `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD` | `scanner/scanner_tools/form_login.py`, `scanner/scanner_tools/http_scanner.py` |
 | `POSTGRES_IMAGE` | `docker-compose.release.yml`, `docker-compose.yml` |
@@ -3013,7 +2893,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SCANNER_RELEASE_VERSION` | `docker-compose.release.yml` |
 | `SCANNER_SUBPROCESS_ARTIFACT_MAX_BYTES` | `scanner/scanner_tools/common.py` |
 | `SCANNER_SUBPROCESS_RECEIPT_LIMIT` | `scanner/scanner_tools/common.py` |
-| `SCANNER_VERSION` | `api/api.py`, `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/release_identity.py` |
+| `SCANNER_VERSION` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/release_identity.py` |
 | `SCAN_CANCEL_POLL_SECONDS` | `api/worker.py` |
 | `SCAN_CHECKPOINT_FILE` | `scanner/manifests.py` |
 | `SCAN_COOPERATIVE_CANCEL_GRACE_SECONDS` | `api/worker.py` |
@@ -3021,7 +2901,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SCAN_LOG_TAIL` | `api/worker.py` |
 | `SCAN_LOG_TTL_SECONDS` | `api/worker.py` |
 | `SCAN_MAX_DURATION_DEFAULT_MINUTES` | `api/worker.py` |
-| `SCAN_QUEUE_NAME` | `api/ai_targets/router.py`, `api/fleet_routes/router.py`, `api/model_intake/router.py`, `api/operations/router.py`, `api/targets/router.py` |
+| `SCAN_QUEUE_NAME` | `api/ai_targets/router.py`, `api/fleet_routes/router.py`, `api/operations/router.py`, `api/targets/router.py` |
 | `SCAN_SETTINGS_KEY` | `api/settings_routes/router.py` |
 | `SHAKERSCAN_AGENT_NAME` | `scripts/hunt_approve.py` |
 | `SHAKERSCAN_AGENT_TOOL_OUTPUT_BYTES` | `api/worker.py` |
@@ -3045,7 +2925,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_API_TOKEN` | `scripts/scan_cli.py`, `scripts/v2_cli.py` |
 | `SHAKERSCAN_API_TOKEN_FILE` | `scripts/agent_catalog.py`, `scripts/scan_cli.py` |
 | `SHAKERSCAN_API_UID` | `docker-compose.release.yml` |
-| `SHAKERSCAN_API_URL` | `api/model_intake_admission_webhook.py`, `scripts/agent_catalog.py`, `scripts/shakerscan_mcp.py` |
+| `SHAKERSCAN_API_URL` | `scripts/agent_catalog.py`, `scripts/shakerscan_mcp.py` |
 | `SHAKERSCAN_ASM_DISPATCH_INTERVAL` | `api/api.py` |
 | `SHAKERSCAN_AUTHENTICATED_ASSURANCE` | `api/authenticated_assurance/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_AUTH_STATE_MAX_SHARDS` | `api/parallel_scan.py` |
@@ -3105,7 +2985,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_HUNT_INTERACTSH_SERVER` | `api/agent_tools.py` |
 | `SHAKERSCAN_HUNT_INTERACTSH_TOKEN` | `api/agent_tools.py` |
 | `SHAKERSCAN_HUNT_PLANNER_GRANT_FILE` | `api/hunt/planner_gateway.py` |
-| `SHAKERSCAN_INSTALL_KIND` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_INSTALL_KIND` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_INTEL_BUNDLE_DIR` | `scanner/scanner_tools/intel_bundle.py` |
 | `SHAKERSCAN_INTEL_TRUSTED_KEYS` | `scanner/scanner_tools/intel_bundle.py` |
 | `SHAKERSCAN_KATANA_MAX_RATE` | `api/agent_tools.py` |
@@ -3116,9 +2996,6 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_MCP_ALLOW_REMOTE_API` | `scripts/shakerscan_mcp.py` |
 | `SHAKERSCAN_MCP_CALL_SECONDS` | `scripts/shakerscan_mcp.py` |
 | `SHAKERSCAN_MCP_TIMEOUT_SECONDS` | `scripts/shakerscan_mcp.py` |
-| `SHAKERSCAN_MODEL_INTAKE_ADAPTER_SELF_TEST` | `scanner/scanner_tools/model_intake_scanners.py` |
-| `SHAKERSCAN_MODEL_INTAKE_ENABLED` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_MODEL_INTAKE_RUNTIME_LOCK` | `scanner/scanner_tools/model_intake_scanners.py` |
 | `SHAKERSCAN_NAT64_PREFIXES` | `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.worker.yml`, `docker-compose.yml`, `scanner/scanner_tools/address_classes.py` |
 | `SHAKERSCAN_NETWORK_WORKER_ENABLED` | `api/devices/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_NODE_ID` | `api/artifact_storage.py`, `api/broker_worker.py`, `api/fleet_worker_entrypoint.py`, `api/worker.py` |
@@ -3147,7 +3024,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_REDIS_MAX_CONNECTIONS` | `api/runtime/redis_pool.py` |
 | `SHAKERSCAN_RELEASE_MANIFEST` | `scanner/release_identity.py` |
 | `SHAKERSCAN_REQUEST_BUDGET_MODE` | `api/worker.py` |
-| `SHAKERSCAN_RUNTIME_DIR` | `api/model_intake/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_RUNTIME_DIR` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_SCAN_DAG_CONCURRENCY` | `api/scan/orchestrator.py` |
 | `SHAKERSCAN_SCAN_SLOT_MAX_WAIT_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_SCAN_SLOT_TTL_SECONDS` | `api/worker.py` |
@@ -3165,16 +3042,11 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_SWEEP_CALLS_IN_FLIGHT` | `api/hunt/server_sweep.py` |
 | `SHAKERSCAN_TRAFFIC_ATTRIBUTION` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `SHAKERSCAN_TRIVY_CACHE_DIR` | `scanner/scanner_tools/model_intake_scanners.py` |
-| `SHAKERSCAN_TRIVY_REFRESH_ON_START` | `scanner/scanner_tools/model_intake_scanners.py` |
-| `SHAKERSCAN_TRIVY_REFRESH_TIMEOUT_SECONDS` | `scanner/scanner_tools/model_intake_scanners.py` |
 | `SHAKERSCAN_TRUSTED_REMOTE_TRANSPORT` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_UI_PORT` | `api/api.py`, `api/public_api_contract.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_WORKER_BUILD_REPORT_INTERVAL_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_WORKER_FAIL_CLOSED` | `api/worker.py` |
-| `SHAKERSCAN_WORKER_IMAGE_DIGEST` | `scanner/scanner_tools/model_intake_scanners.py` |
 | `SHAKERSCAN_WORKER_MEM_LIMIT_GB` | `api/api.py` |
-| `SIGNER_IMAGE` | `docker-compose.release.yml` |
 | `SUMMARY_COMPACT_INTERVAL_SECONDS` | `api/targets/scale_summary.py` |
 | `TESTSSL_BIN` | `scanner/scanner_tools/tls_scanner.py` |
 | `UI_IMAGE` | `docker-compose.release.yml` |
@@ -3214,7 +3086,6 @@ Only key names and declaring sources are documented; secret values are never rea
 | `/fleet` | `ui/src/app/fleet/page.tsx` |
 | `/hunt` | `ui/src/app/hunt/page.tsx` |
 | `/hunts` | `ui/src/app/hunts/page.tsx` |
-| `/model-intake` | `ui/src/app/model-intake/page.tsx` |
 | `/` | `ui/src/app/page.tsx` |
 | `/request-collections` | `ui/src/app/request-collections/page.tsx` |
 | `/scan/new` | `ui/src/app/scan/new/page.tsx` |
@@ -3273,7 +3144,7 @@ Implementation modules below are inventory only. The immutable action graph and 
 capability registry define execution authority; module presence does not advertise a public
 Scan feature or a second orchestration engine.
 
-`access_control_checks.py`, `active_checks.py`, `active_enrichment_policy.py`, `active_prioritization.py`, `adaptive_throttle.py`, `address_classes.py`, `ai_classifier.py`, `api_auth.py`, `api_security.py`, `approval_checks.py`, `asn_discovery.py`, `attack_chains.py`, `attempt_telemetry.py`, `auth_session.py`, `authz_replay_routing.py`, `benchmark_summary.py`, `bola_comparison.py`, `bounded_exec.py`, `browser_profile.py`, `build_fingerprint.py`, `cancellation.py`, `cdn_edges.py`, `client_side.py`, `common.py`, `completion_status.py`, `copy_commands.py`, `corporate_identity.py`, `credential_check.py`, `credential_redirects.py`, `ct_monitor.py`, `data_exposure.py`, `deduplication_engine.py`, `destination_guard.py`, `device_advisories.py`, `device_application.py`, `device_control_plane.py`, `device_evidence.py`, `device_postman.py`, `device_posture.py`, `device_probe.py`, `device_protocols.py`, `device_reachability.py`, `device_request_formats.py`, `device_safety.py`, `device_scan_scope.py`, `device_service_identity.py`, `device_shell.py`, `device_web.py`, `discovered_names.py`, `discovery.py`, `discovery_policy.py`, `domain_intel.py`, `exposure_markers.py`, `finding_validator.py`, `form_login.py`, `frontend_http.py`, `graphql_schema_recovery.py`, `grpc_discovery.py`, `gungnir.py`, `har_discovery.py`, `hash_routes.py`, `health_check.py`, `host_names.py`, `http_archive_capture.py`, `http_pool.py`, `http_scanner.py`, `infrastructure_checks.py`, `intel_bundle.py`, `ip_reputation.py`, `log_text.py`, `model_intake.py`, `model_intake_acquisition.py`, `model_intake_adapter_self_test.py`, `model_intake_admission.py`, `model_intake_archives.py`, `model_intake_attestation.py`, `model_intake_evaluation.py`, `model_intake_licenses.py`, `model_intake_providers.py`, `model_intake_registry.py`, `model_intake_retention.py`, `model_intake_runtime.py`, `model_intake_safetensors_runtime.py`, `model_intake_safetensors_selftest.py`, `model_intake_sandbox.py`, `model_intake_scanners.py`, `network_services.py`, `nmap.py`, `nuclei.py`, `oauth_auth.py`, `process_memory.py`, `proof_of_exploit.py`, `registrable.py`, `remediation_kb.py`, `remediation_kb_devices.py`, `remediation_kb_findings.py`, `remediation_kb_tls.py`, `report_gating.py`, `request_collections.py`, `request_meter.py`, `request_replay.py`, `sarif_output.py`, `scan_delta.py`, `service_identity.py`, `service_protocols.py`, `shell_words.py`, `signal_types.py`, `smtp_scanner.py`, `ssh_scanner.py`, `subdomain_discovery.py`, `subfinder.py`, `subfinder_providers.py`, `surface_hints.py`, `tls_scanner.py`, `tool_wire_log.py`, `traffic_attribution.py`, `unsafe_actions.py`, `url_redaction.py`, `v2_fingerprint_hardening.py`, `v2_request_replay_hardening.py`, `vendor_risk.py`, `verification_engine.py`, `verification_phase.py`, `web_identity.py`, `webhook_checks.py`, `xss_evidence.py`
+`access_control_checks.py`, `active_checks.py`, `active_enrichment_policy.py`, `active_prioritization.py`, `adaptive_throttle.py`, `address_classes.py`, `ai_classifier.py`, `api_auth.py`, `api_security.py`, `approval_checks.py`, `asn_discovery.py`, `attack_chains.py`, `attempt_telemetry.py`, `auth_session.py`, `authz_replay_routing.py`, `benchmark_summary.py`, `bola_comparison.py`, `bounded_exec.py`, `browser_profile.py`, `build_fingerprint.py`, `cancellation.py`, `cdn_edges.py`, `client_side.py`, `common.py`, `completion_status.py`, `copy_commands.py`, `corporate_identity.py`, `credential_check.py`, `credential_redirects.py`, `ct_monitor.py`, `data_exposure.py`, `deduplication_engine.py`, `destination_guard.py`, `device_advisories.py`, `device_application.py`, `device_control_plane.py`, `device_evidence.py`, `device_postman.py`, `device_posture.py`, `device_probe.py`, `device_protocols.py`, `device_reachability.py`, `device_request_formats.py`, `device_safety.py`, `device_scan_scope.py`, `device_service_identity.py`, `device_shell.py`, `device_web.py`, `discovered_names.py`, `discovery.py`, `discovery_policy.py`, `domain_intel.py`, `exposure_markers.py`, `finding_validator.py`, `form_login.py`, `frontend_http.py`, `graphql_schema_recovery.py`, `grpc_discovery.py`, `gungnir.py`, `har_discovery.py`, `hash_routes.py`, `health_check.py`, `host_names.py`, `http_archive_capture.py`, `http_pool.py`, `http_scanner.py`, `infrastructure_checks.py`, `intel_bundle.py`, `ip_reputation.py`, `log_text.py`, `network_services.py`, `nmap.py`, `nuclei.py`, `oauth_auth.py`, `process_memory.py`, `proof_of_exploit.py`, `registrable.py`, `remediation_kb.py`, `remediation_kb_devices.py`, `remediation_kb_findings.py`, `remediation_kb_tls.py`, `report_gating.py`, `request_collections.py`, `request_meter.py`, `request_replay.py`, `sarif_output.py`, `scan_delta.py`, `service_identity.py`, `service_protocols.py`, `shell_words.py`, `signal_types.py`, `smtp_scanner.py`, `ssh_scanner.py`, `subdomain_discovery.py`, `subfinder.py`, `subfinder_providers.py`, `surface_hints.py`, `tls_scanner.py`, `tool_wire_log.py`, `traffic_attribution.py`, `unsafe_actions.py`, `url_redaction.py`, `v2_fingerprint_hardening.py`, `v2_request_replay_hardening.py`, `vendor_risk.py`, `verification_engine.py`, `verification_phase.py`, `web_identity.py`, `webhook_checks.py`, `xss_evidence.py`
 
 ### Durable Storage Inventory
 

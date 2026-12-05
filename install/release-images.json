@@ -24,22 +24,6 @@
       "role": "web_ui",
       "dockerfile": "ui/Dockerfile",
       "compose_services": ["ui"]
-    },
-    {
-      "key": "signer",
-      "lock_key": "SIGNER_IMAGE",
-      "repository": "shakerscan/shakerscan-model-intake-signer",
-      "role": "model_intake_admission_signer",
-      "dockerfile": "api/model_intake_signer.Dockerfile",
-      "compose_services": ["model-intake-signer"]
-    },
-    {
-      "key": "model_intake",
-      "lock_key": "MODEL_INTAKE_IMAGE",
-      "repository": "shakerscan/shakerscan-model-intake",
-      "role": "model_intake_artifact_scanning",
-      "dockerfile": "scanner/Dockerfile.model-intake",
-      "compose_services": ["model-intake-worker", "model-intake-sandbox"]
     }
   ]
 }

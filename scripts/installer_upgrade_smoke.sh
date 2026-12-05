@@ -13,8 +13,6 @@ printf '%s\n' \
   "SCANNER_IMAGE=shakerscan/shakerscan-scanner@sha256:$(printf '1%.0s' {1..64})" \
   "API_IMAGE=shakerscan/shakerscan-api@sha256:$(printf '2%.0s' {1..64})" \
   "UI_IMAGE=shakerscan/shakerscan-ui@sha256:$(printf '3%.0s' {1..64})" \
-  "SIGNER_IMAGE=shakerscan/shakerscan-model-intake-signer@sha256:$(printf '4%.0s' {1..64})" \
-  "MODEL_INTAKE_IMAGE=shakerscan/shakerscan-model-intake@sha256:$(printf '5%.0s' {1..64})" \
   "RUNTIME_MANIFEST_SHA256=$manifest_sha" > "$assets/release-image-lock.env"
 
 cat > "$SMOKE_ROOT/bin/docker" <<'SH'
@@ -84,7 +82,7 @@ SHAKERSCAN_START=0 \
 PATH="$SMOKE_ROOT/bin:$PATH" \
 sh "$REPO_ROOT/install/index.sh" >/dev/null
 test "$(tr -d '[:space:]' < "$source_runtime/.shakerscan-local-build")" = prebuilt
-grep -F 'MODEL_INTAKE_IMAGE)' "$source_bin/shakerscan" >/dev/null
+grep -F 'SCANNER_IMAGE|API_IMAGE|UI_IMAGE)' "$source_bin/shakerscan" >/dev/null
 grep -F 'release-image-lock.env' "$source_bin/shakerscan" >/dev/null
 
 echo "Installer upgrade smoke passed"

@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,13 +13,19 @@ from scripts.release_sbom_toolchain import Toolchain
 
 class TargetMarkers(unittest.TestCase):
     def test_windows_inputs_remain_in_source_bom_not_linux_expectations(self):
-        lock = ROOT / "scanner/model_intake_tools/semgrep.lock"
-        excluded = {}
-        pins = coverage.python_pins(lock, coverage.marker_environment({}), excluded)
-        self.assertIn("pywin32", coverage.python_pins(lock))
-        self.assertNotIn("pywin32", pins)
-        self.assertIn("pywin32==311", excluded)
-        self.assertIn("uvicorn", pins)
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "requirements.lock"
+            lock.write_text(
+                "pywin32==311 ; sys_platform == 'win32'\n"
+                "uvicorn==0.34.0\n",
+                encoding="utf-8",
+            )
+            excluded = {}
+            pins = coverage.python_pins(lock, coverage.marker_environment({}), excluded)
+            self.assertIn("pywin32", coverage.python_pins(lock))
+            self.assertNotIn("pywin32", pins)
+            self.assertIn("pywin32==311", excluded)
+            self.assertIn("uvicorn", pins)
 
     def test_python_marker_uses_observed_family_not_ci_interpreter(self):
         native = {"artifacts": [{"type": "python", "locations": [{"path": "/opt/model-intake-tools/pip-audit/lib/python3.12/site-packages/x.dist-info/METADATA"}]}]}

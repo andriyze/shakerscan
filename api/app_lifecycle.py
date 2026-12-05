@@ -30,7 +30,6 @@ LIFESPAN_TASK_NAMES = (
     "schedule_runner",
     "asm_dispatcher",
     "scan_artifact_retention_runner",
-    "model_intake_automatic_review_runner",
     "summary_compactor",
     "target_liveness_runner",
     "hunt_deferred_finish_runner",
