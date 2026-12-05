@@ -223,7 +223,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "ac6ddb1dfa51569293952536d88c56a058e646aa4354d9ec785bb25c7a971975",
+  "contract_sha256": "1741586634c3ce3299a90fb0bdff3f73c31b8f1b3495a2f827d234781efa9f57",
   "openapi": "3.1.0",
   "operation_count": 488,
   "operations": {
@@ -1677,7 +1677,7 @@
     "GET /findings": {
       "deprecated": false,
       "operation_id": "list_findings_findings_get",
-      "parameters_sha256": "14a6b3df1a3868da11f69f710297a6b442a5033cad054c51f3c98c899c90d48e",
+      "parameters_sha256": "d158b85d486adf69c63ba5befbc4731f20e62250c51fd5f2ef12e6586fa19514",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -1821,7 +1821,7 @@
     "GET /hunts": {
       "deprecated": false,
       "operation_id": "list_hunts_hunts_get",
-      "parameters_sha256": "7d3f6d52a96445dcd9289a0d886b79b89a0cf3b7bdc0991345881647e37310ee",
+      "parameters_sha256": "3712714df5812e3f821d487a4aab489cc30254210163c17eb92780d2dd4b7148",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -2697,7 +2697,7 @@
     "GET /scans": {
       "deprecated": false,
       "operation_id": "list_scans_scans_get",
-      "parameters_sha256": "81d20c769616cd6df4901da67a1c7ead806d71f41e67f93e0e5c7904f9ad555a",
+      "parameters_sha256": "1b6e6775507c34f2b72cd99e6b06ece1e651afdf86164aab513806160768cf06",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -3047,7 +3047,7 @@
     "GET /targets": {
       "deprecated": false,
       "operation_id": "list_targets_targets_get",
-      "parameters_sha256": "8886fe21cd6cddf309c93c64ad791de5991a25584cdb4a8fbd5f28bc211c4c73",
+      "parameters_sha256": "8ffc4690dff630aa1ed2c53060f75ae19e0ab6cdce2d5deaa3779733d3c4ed8a",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -5030,7 +5030,7 @@
       "deprecated": false,
       "operation_id": "start_hunt_hunts_post",
       "parameters_sha256": "ddaf7d03a5e33d1d0116950a13b7b4a7fd3db89282553bec193c97867ef72115",
-      "request_schema_sha256": "bdc9a0c07c7e9fa126f89675c05ba30d11f04e2101ad0c5c1bd1c6294e746689",
+      "request_schema_sha256": "c52ed8a73302fc5ccd4386287a073152e8d7bf488aa653b8548865689d6d53b9",
       "response_schema_sha256": {
         "200": "87f160d6eeb2c1bfa78deaf517c99df762cf0fc7ce99a07a44df48383dcf9421"
       },

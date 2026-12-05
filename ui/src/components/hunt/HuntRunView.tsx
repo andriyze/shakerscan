@@ -95,8 +95,11 @@ export function HuntRunView({ hunt, onChange, target }: {
   const canDelete = useCan('records.delete')
   const [stopping, setStopping] = useState(false)
   const [confirmingPlanId, setConfirmingPlanId] = useState<string | null>(null)
-  const actions = hunt.actions || []
-  const archive = useHuntTransactions(hunt.hunt_id, actions.length + (hunt.budget_used.http_requests || 0))
+  const actionCount = hunt.actions_total
+    ?? hunt.outcome_summary?.total_capability_calls
+    ?? hunt.budget_used.agent_actions
+    ?? (hunt.actions || []).length
+  const archive = useHuntTransactions(hunt.hunt_id, actionCount + (hunt.budget_used.http_requests || 0))
 
   // A live run is re-read every 5 s (external planner proposals, new actions); the loop pauses in a
   // hidden tab, backs off on errors and stops once the run is no longer live.
@@ -205,7 +208,7 @@ export function HuntRunView({ hunt, onChange, target }: {
       </div>
     </div>
 
-    {live && <AgentHandoff hunt={hunt} started={actions.length > 0} />}
+    {live && <AgentHandoff hunt={hunt} started={actionCount > 0} />}
 
     {(planDecisions.length > 0 || showBudget || permissionDecisions.length > 0) && <section aria-label={decisionHeading}
       className={`space-y-3 rounded-xl border p-4 ${decisions.length > 0 ? 'border-amber-500/40 bg-amber-500/5' : 'border-gray-800 bg-gray-900/60'}`}>
@@ -255,7 +258,7 @@ export function HuntRunView({ hunt, onChange, target }: {
     <Tabs ariaLabel="Hunt sections" active={tab} onChange={selectTab} items={[
       { key: 'results', label: 'Results', badge: findingCount || undefined },
       { key: 'requests', label: 'Requests', badge: archive.total || undefined },
-      { key: 'timeline', label: 'Timeline', badge: actions.length || undefined },
+      { key: 'timeline', label: 'Timeline', badge: actionCount || undefined },
       { key: 'details', label: 'Details' },
       ...(hunt.capabilities?.some(item=>item.name==='ssh.exec') ? [{key:'ssh',label:'SSH'}] : []),
     ]} />

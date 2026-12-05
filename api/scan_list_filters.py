@@ -6,6 +6,7 @@ target_id is the exact filter: a target's scans, whatever URL spelling each used
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import uuid
 from typing import Any
 
@@ -21,6 +22,7 @@ def scan_list_filters(
     target: str | None = None,
     root_domain: str | None = None,
     created_within_days: int | None = None,
+    updated_after: datetime | None = None,
 ) -> tuple[str, list[Any]]:
     """The SQL fragment (parameters numbered from $1) and its values, in order.
 
@@ -58,4 +60,7 @@ def scan_list_filters(
         add(" AND t.root_domain = $?", root_domain)
     if created_within_days:
         add(" AND s.created_at >= NOW() - INTERVAL '1 day' * $?", created_within_days)
+    if updated_after is not None:
+        ts = updated_after.replace(tzinfo=timezone.utc) if updated_after.tzinfo is None else updated_after
+        add(" AND COALESCE(s.updated_at, s.created_at) >= $?", ts)
     return "".join(clauses), values

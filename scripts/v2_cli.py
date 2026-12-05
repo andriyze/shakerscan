@@ -603,6 +603,8 @@ def _hunt_start_payload(args: argparse.Namespace, contract: Mapping[str, Any]) -
            if getattr(args, "saved_login", None) else {}),
         **({"seed_finding_ids": list(dict.fromkeys(args.seed_finding))}
            if getattr(args, "seed_finding", None) else {}),
+        **({"seed_advisory_ids": list(dict.fromkeys(args.seed_advisory))}
+           if getattr(args, "seed_advisory", None) else {}),
     }
 
 
@@ -1275,6 +1277,13 @@ def build_parser() -> argparse.ArgumentParser:
             "start from an existing finding of this target (repeatable, at most "
             "the server's limit, 20): the briefing opens with it so the agent confirms or "
             "deepens it first"
+        ),
+    )
+    hunt_start.add_argument(
+        "--seed-advisory", action="append", default=[], metavar="CVE_ID",
+        help=(
+            "start from a specific CVE advisory (repeatable, at most 10): the briefing "
+            "and lead board open with it so the agent checks whether the target is affected"
         ),
     )
     hunt_start.add_argument("--capability", action="append", default=[])

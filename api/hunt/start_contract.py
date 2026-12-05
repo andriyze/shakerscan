@@ -17,6 +17,7 @@ import uuid
 
 # Re-exported: the goal a seeded start gets when it names none (seed_findings owns it, so the
 # coverage guard can recognise a targeted Hunt without importing the start contract).
+from .seed_advisories import MAX_SEED_ADVISORIES, SEEDED_ADVISORY_DEFAULT_GOAL
 from .seed_findings import SEEDED_DEFAULT_GOAL
 
 
@@ -43,7 +44,7 @@ _ALLOWED_TOP_LEVEL_KEYS = frozenset({
     "budgets", "policy", "credential_refs", "capabilities", "request_collection_ids",
     "approval_receipt_id", "scope_receipt_id", "schema_version", "skill_ids",
     "direct_origin_addresses", "allow", "proposed_allow", "allow_asserted_by", "secret_visibility",
-    "handoff_id", "saved_logins", "seed_finding_ids",
+    "handoff_id", "saved_logins", "seed_finding_ids", "seed_advisory_ids",
 })
 # A start's handoff id: chosen by whoever sends the start (an agent, the CLI), kept with the Hunt,
 # and listed by (``GET /hunts?handoff_id=``). When a person's decision is needed for the start and
@@ -274,6 +275,7 @@ def hunt_start_public_contract() -> dict[str, Any]:
             "allow": MAX_BOUNDS,
             "saved_logins": MAX_SAVED_LOGINS,
             "seed_finding_ids": MAX_SEED_FINDINGS,
+            "seed_advisory_ids": MAX_SEED_ADVISORIES,
         },
         # Pre-authorization bounds (docs/hunt-permission-requests.md). ``allow`` is a person's
         # (Enterprise: set with allow_asserted_by after step-up); ``proposed_allow`` is the
@@ -313,6 +315,12 @@ def hunt_start_public_contract() -> dict[str, Any]:
             "field": "seed_finding_ids", "max_items": MAX_SEED_FINDINGS, "item": "finding id (UUID)",
             "must_be": "a finding of the Hunt's target that the Hunt can read (its kind=findings scope)",
             "refusal_code": SEED_REASON_CODE, "briefing_path": "seed_findings",
+            "grants_authority": False,
+        },
+        # Start from advisories (hunt/seed_advisories.py): briefing and lead board open with them.
+        "seed_advisories": {
+            "field": "seed_advisory_ids", "max_items": MAX_SEED_ADVISORIES, "item": "CVE id (CVE-YYYY-NNNN...)",
+            "briefing_path": "seed_advisories",
             "grants_authority": False,
         },
         "permission_reason_codes": sorted(REASON_CODES),
@@ -736,6 +744,8 @@ class HuntStartContract:
     saved_logins: Sequence[Mapping[str, Any]] = ()
     # Findings of the target the Hunt starts from (hunt/seed_findings.py), checked at start.
     seed_finding_ids: Sequence[str] = ()
+    # Advisories (CVE ids) the Hunt starts from (hunt/seed_advisories.py).
+    seed_advisory_ids: Sequence[str] = ()
 
     @property
     def secret_values_visible(self) -> bool:
@@ -847,6 +857,7 @@ class HuntStartContract:
             **({"handoff_id": self.handoff_id} if self.handoff_id else {}),
             **({"saved_logins": [dict(item) for item in self.saved_logins]} if self.saved_logins else {}),
             **({"seed_finding_ids": list(self.seed_finding_ids)} if self.seed_finding_ids else {}),
+            **({"seed_advisory_ids": list(self.seed_advisory_ids)} if self.seed_advisory_ids else {}),
         }
 
 
@@ -934,8 +945,13 @@ def normalize_hunt_start_payload(value: Mapping[str, Any]) -> HuntStartContract:
         if str(raw_goal).strip() != str(raw_objective).strip():
             raise HuntStartContractError("goal and objective conflict")
     seed_finding_ids = _seed_finding_ids(payload)
-    goal = str(raw_goal or raw_objective or (
-        SEEDED_DEFAULT_GOAL if seed_finding_ids else "Find exploitable vulnerabilities.")).strip()
+    seed_advisory_ids = _seed_advisory_ids(payload)
+    default_goal = (
+        SEEDED_DEFAULT_GOAL if seed_finding_ids
+        else SEEDED_ADVISORY_DEFAULT_GOAL if seed_advisory_ids
+        else "Find exploitable vulnerabilities."
+    )
+    goal = str(raw_goal or raw_objective or default_goal).strip()
     if not goal or len(goal) > MAX_GOAL_CHARS:
         raise HuntStartContractError(f"goal must contain 1 to {MAX_GOAL_CHARS} characters")
 
@@ -1055,6 +1071,7 @@ def normalize_hunt_start_payload(value: Mapping[str, Any]) -> HuntStartContract:
         handoff_id=_handoff_id(payload),
         saved_logins=_saved_logins(payload, policy),
         seed_finding_ids=seed_finding_ids,
+        seed_advisory_ids=seed_advisory_ids,
         **_allow_fields(payload),
     )
 
@@ -1065,6 +1082,15 @@ def _seed_finding_ids(payload: Mapping[str, Any]) -> tuple[str, ...]:
 
     try:
         return parse_seed_finding_ids(payload.get("seed_finding_ids"))
+    except ValueError as exc:
+        raise HuntStartContractError(str(exc)) from None
+
+
+def _seed_advisory_ids(payload: Mapping[str, Any]) -> tuple[str, ...]:
+    from .seed_advisories import parse_seed_advisory_ids
+
+    try:
+        return parse_seed_advisory_ids(payload.get("seed_advisory_ids"))
     except ValueError as exc:
         raise HuntStartContractError(str(exc)) from None
 

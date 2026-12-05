@@ -90,6 +90,13 @@ export interface HuntV2 {
     budget_cost: Record<string, number>
   }>
   actions?: HuntActionV2[]
+  actions_omitted?: boolean
+  actions_total?: number
+  actions_offset?: number
+  actions_limit?: number
+  actions_has_more?: boolean
+  recent_actions?: HuntActionV2[]
+  in_flight_actions?: HuntActionV2[]
   outcome_summary?: {
     schema_version: 'hunt-outcome-summary/v2' | 'hunt-outcome-summary/v3'
     capability_calls: number
@@ -198,6 +205,8 @@ export interface HuntStartV2Request {
   requestCollectionIds?: string[]
   /** Findings of this target the Hunt starts from: its briefing opens with them. */
   seedFindingIds?: string[]
+  /** Advisories (CVE ids) the Hunt starts from: its briefing and lead board open with them. */
+  seedAdvisoryIds?: string[]
 }
 
 export async function startHuntV2Native(request: HuntStartV2Request): Promise<HuntV2> {
@@ -221,6 +230,7 @@ export async function startHuntV2Native(request: HuntStartV2Request): Promise<Hu
     capabilities: request.capabilities || [],
     request_collection_ids: request.requestCollectionIds || [],
     ...(request.seedFindingIds?.length ? { seed_finding_ids: request.seedFindingIds } : {}),
+    ...(request.seedAdvisoryIds?.length ? { seed_advisory_ids: request.seedAdvisoryIds } : {}),
   }
   const response = await fetch(`${API_URL}/hunts`, {
     method: 'POST',
@@ -235,8 +245,24 @@ export async function startHuntV2Native(request: HuntStartV2Request): Promise<Hu
   return response.json()
 }
 
-export async function getHuntV2(huntId: string): Promise<HuntV2> {
-  const response = await fetch(`${API_URL}/hunts/${pathSegment(huntId)}`)
+export interface GetHuntV2Options {
+  /** Include full action history; defaults to false so initial Hunt detail loads stay lightweight. */
+  includeActions?: boolean
+  actionsLimit?: number
+  actionsOffset?: number
+}
+
+export async function getHuntV2(huntId: string, options: GetHuntV2Options = {}): Promise<HuntV2> {
+  const params = new URLSearchParams()
+  if (typeof options.actionsLimit === 'number') {
+    params.set('actions_limit', String(options.actionsLimit))
+    if (typeof options.actionsOffset === 'number' && options.actionsOffset > 0) {
+      params.set('actions_offset', String(options.actionsOffset))
+    }
+  } else if (!options.includeActions) {
+    params.set('include_actions', 'false')
+  }
+  const response = await fetch(`${API_URL}/hunts/${pathSegment(huntId)}${queryString(params)}`)
   if (!response.ok) throw new Error(await getApiErrorMessage(response, `Failed to load Hunt (${response.status})`))
   return response.json()
 }

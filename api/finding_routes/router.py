@@ -426,6 +426,9 @@ async def list_findings(
     not_seen_within_days: Optional[int] = Query(None, ge=1),
     first_seen_within_days: Optional[int] = Query(None, ge=1),
     resolved_within_days: Optional[int] = Query(None, ge=1),
+    updated_after: Optional[datetime] = Query(
+        None, description="Findings created or updated at or after this ISO-8601 timestamp.",
+    ),
     sort_by: Optional[str] = Query(None, pattern="^(severity|first_seen|last_seen|cvss)$"),
     sort_order: Optional[str] = Query("desc", pattern="^(asc|desc)$"),
     include_candidates: bool = False,
@@ -463,7 +466,7 @@ async def list_findings(
         "scan_id", "hunt_id", "root_domain", "verification_verdict", "verification_mode",
         "verified_only", "proof_state", "driven_by", "research_campaign_id", "search",
         "seen_within_days", "not_seen_within_days", "first_seen_within_days",
-        "resolved_within_days", "sort_by", "sort_order",
+        "resolved_within_days", "updated_after", "sort_by", "sort_order",
         "include_candidates", "include_details", "include_retest", "limit", "offset", "group_by",
         *LIST_V1_PARAMETERS,
     }
@@ -496,6 +499,7 @@ async def list_findings(
         research_campaign_id=research_campaign_id, search=search,
         seen_within_days=seen_within_days, not_seen_within_days=not_seen_within_days,
         first_seen_within_days=first_seen_within_days, resolved_within_days=resolved_within_days,
+        updated_after=_direct_query_value(updated_after),
     )
 
     grouping = parse_group_by(group_by)

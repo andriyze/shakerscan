@@ -43,6 +43,7 @@ try:
     from targets.skill_trust import UNCONFIRMED_HEADING, reproject_snapshot
 except ModuleNotFoundError:  # pragma: no cover - package import layout
     from ..targets.skill_trust import UNCONFIRMED_HEADING, reproject_snapshot
+from .seed_advisories import briefing_section as seed_advisory_briefing_section
 from .seed_findings import WITHHELD as SEED_WITHHELD, briefing_section as seed_briefing_section
 from .seed_findings import withheld as seed_withheld
 
@@ -229,6 +230,7 @@ def static_briefing(item: Mapping[str, Any], policy: Mapping[str, Any], context:
         "objective": {"text": objective[:OBJECTIVE_CHARACTERS],
                       "truncated": len(objective) > OBJECTIVE_CHARACTERS},
         **({"seed_findings": seeds} if (seeds := seed_briefing_section(context)) else {}),
+        **({"seed_advisories": adv_seeds} if (adv_seeds := seed_advisory_briefing_section(context)) else {}),
         "authority": authority_section(item, policy, context),
         "live": {"included": False,
                  "where": "The start response, GET /hunts/{id} and the summary query include current "
