@@ -56,10 +56,35 @@ _held_until: dict[str, float] = {}
 # pacing slowdown is not one: a time-based payload keeps an endpoint busy without the target
 # asking for less traffic, and pacing already acts between attempts.
 HOLD_KINDS = frozenset({"throttled", "banned"})
+SHARED_HOLD_KEY = "target_friction:hold:{host}"
+_EXTEND_HOLD_LUA = (
+    "local cur = redis.call('PTTL', KEYS[1]); "
+    "local req = tonumber(ARGV[1]); "
+    "if cur < req then redis.call('PSETEX', KEYS[1], req, ARGV[2]); return req end; "
+    "return cur"
+)
 _clock: Callable[[], float] = time.monotonic
 # Callables host -> seconds a live hold still has that no record carries (a ban's probation:
 # ``TargetBackoff.held_for_host``).
 _hold_sources: list[Callable[[str], float]] = []
+_shared_redis: Any | None = None
+
+
+def share_redis(client: Any | None) -> None:
+    """Share live friction holds across sibling worker processes via Redis."""
+    global _shared_redis
+    if client is None:
+        return
+    with _lock:
+        if _shared_redis is None:
+            _shared_redis = client
+
+
+def clear_shared_redis() -> None:
+    """Detach any shared Redis client (tests)."""
+    global _shared_redis
+    with _lock:
+        _shared_redis = None
 
 
 def _address(text: str) -> str | None:
@@ -123,6 +148,18 @@ def note(origin: str, kind: str, *, hold_seconds: float | None = None) -> None:
             until = _clock() + float(hold_seconds)
             if until > _held_until.get(host, 0.0):
                 _held_until[host] = until
+            shared = _shared_redis
+        else:
+            shared = None
+    if shared is not None and hold_seconds is not None and hold_seconds > 0:
+        ms = max(1, int(float(hold_seconds) * 1000))
+        try:
+            if hasattr(shared, "eval"):
+                shared.eval(_EXTEND_HOLD_LUA, 1, SHARED_HOLD_KEY.format(host=host), str(ms), kind)
+            elif hasattr(shared, "psetex"):
+                shared.psetex(SHARED_HOLD_KEY.format(host=host), ms, kind)
+        except Exception:  # noqa: BLE001 - shared friction sync is best-effort
+            pass
 
 
 def held_seconds(hosts: Iterable[str]) -> float:
@@ -135,7 +172,15 @@ def held_seconds(hosts: Iterable[str]) -> float:
     with _lock:
         left = max((_held_until.get(host, 0.0) - now for host in normalized), default=0.0)
         sources = tuple(_hold_sources)
+        shared = _shared_redis
     for host in normalized:
+        if shared is not None:
+            try:
+                pttl = shared.pttl(SHARED_HOLD_KEY.format(host=host))
+                if isinstance(pttl, (int, float)) and pttl > 0:
+                    left = max(left, float(pttl) / 1000.0)
+            except Exception:  # noqa: BLE001 - shared friction read is advisory
+                pass
         for source in sources:
             try:
                 left = max(left, float(source(host) or 0.0))
@@ -219,6 +264,7 @@ def clear() -> None:
 
 
 __all__ = [
-    "HOLD_KINDS", "KINDS", "binding_hosts", "clear", "current_sequence", "held_seconds", "host_of",
-    "note", "register_hold_source", "scan_hold", "scan_probe", "seen_since",
+    "HOLD_KINDS", "KINDS", "SHARED_HOLD_KEY", "binding_hosts", "clear", "clear_shared_redis",
+    "current_sequence", "held_seconds", "host_of", "note", "register_hold_source", "scan_hold",
+    "scan_probe", "seen_since", "share_redis",
 ]

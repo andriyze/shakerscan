@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 import statistics
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -45,6 +46,17 @@ SLOW_LATENCY_RATIO = 4.0
 PAUSE_POLL_SECONDS = 15.0
 MAX_PAUSE_SECONDS = 300.0
 DEGRADED_STATUSES = frozenset({429})
+MAX_BASELINE_CACHE = 2_048
+
+_baseline_lock = threading.Lock()
+# (scan_id, origin_prefix) -> immutable median latency (ms) once BASELINE_ROWS clean answers exist.
+_baseline_cache: dict[tuple[str, str], float] = {}
+
+
+def clear_baseline_cache() -> None:
+    """Clear cached per-(scan, origin) latency baselines (tests)."""
+    with _baseline_lock:
+        _baseline_cache.clear()
 
 
 @dataclass(frozen=True)
@@ -158,8 +170,28 @@ async def origin_pacing(conn: Any, scan_id: Any, url: str) -> PacingDecision:
     if not prefixes or not scan_id:
         return NORMAL
     rows = await conn.fetch(_RECENT_SQL, scan_id, prefixes, float(WINDOW_SECONDS), WINDOW_ROWS)
-    baseline = await conn.fetchval(_BASELINE_SQL, scan_id, prefixes, BASELINE_ROWS)
-    return assess([dict(row) for row in rows], baseline_ms=float(baseline) if baseline else None)
+    row_dicts = [dict(row) for row in rows]
+    cache_key = (str(scan_id), prefixes[0])
+    with _baseline_lock:
+        cached_baseline = _baseline_cache.get(cache_key)
+    if cached_baseline is not None:
+        baseline_ms: float | None = cached_baseline
+    else:
+        baseline = await conn.fetchval(_BASELINE_SQL, scan_id, prefixes, BASELINE_ROWS)
+        baseline_ms = float(baseline) if baseline else None
+        clean_count = sum(
+            1
+            for r in row_dicts
+            if r.get("elapsed_ms") is not None
+            and not r.get("error")
+            and not _degraded(r.get("status_code"), None)[0]
+        )
+        if baseline_ms is not None and baseline_ms > 0 and clean_count >= BASELINE_ROWS:
+            with _baseline_lock:
+                if len(_baseline_cache) >= MAX_BASELINE_CACHE:
+                    _baseline_cache.pop(next(iter(_baseline_cache)))
+                _baseline_cache[cache_key] = baseline_ms
+    return assess(row_dicts, baseline_ms=baseline_ms)
 
 
 _RECORD_SQL = """
