@@ -801,7 +801,7 @@ services:
   juice-shop:
     # Multi-platform digest resolved 2026-07-21. Pinning prevents an upstream
     # latest-image change from silently changing release-gate ground truth.
-    image: bkimminich/juice-shop@sha256:877fc77b12d72b42e486eb09b6b1711cc56514306d92006b284e7e7cf076a809
+    image: bkimminich/juice-shop@sha256:bf5cb00387fe6dee800d8171cd99ede78a9096d59aa88875d39ad48e9558148f
     profiles:
       - e2e
     ports:
