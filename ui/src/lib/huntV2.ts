@@ -253,17 +253,16 @@ export interface GetHuntV2Options {
 }
 
 export async function getHuntV2(huntId: string, options: GetHuntV2Options = {}): Promise<HuntV2> {
-  const params: Record<string, string | number | boolean | undefined> = {}
+  const params = new URLSearchParams()
   if (typeof options.actionsLimit === 'number') {
-    params.actions_limit = options.actionsLimit
+    params.set('actions_limit', String(options.actionsLimit))
     if (typeof options.actionsOffset === 'number' && options.actionsOffset > 0) {
-      params.actions_offset = options.actionsOffset
+      params.set('actions_offset', String(options.actionsOffset))
     }
   } else if (!options.includeActions) {
-    params.include_actions = false
+    params.set('include_actions', 'false')
   }
-  const qs = queryString(params)
-  const response = await fetch(`${API_URL}/hunts/${pathSegment(huntId)}${qs ? `?${qs}` : ''}`)
+  const response = await fetch(`${API_URL}/hunts/${pathSegment(huntId)}${queryString(params)}`)
   if (!response.ok) throw new Error(await getApiErrorMessage(response, `Failed to load Hunt (${response.status})`))
   return response.json()
 }
