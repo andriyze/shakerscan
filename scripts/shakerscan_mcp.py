@@ -1476,30 +1476,93 @@ def _rows_page(
     return answer
 
 
-def _bounded_answer(result: Any, *, tool: str) -> Any:
-    """``result`` if it fits one answer; otherwise the keys that fit, whole, and what was left out.
+def _slice_list_to_budget(key: str, items: list[Any], limit_bytes: int) -> list[Any]:
+    """Return the longest leading slice of ``items`` whose JSON entry fits in ``limit_bytes``."""
+    lo, hi = 0, len(items)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _size({key: items[:mid]}) <= limit_bytes:
+            lo = mid
+        else:
+            hi = mid - 1
+    return items[:lo]
 
-    Lists and Hunt reads have their own paging; this is the floor under every other answer."""
+
+def _slice_str_to_budget(key: str, text: str, limit_bytes: int) -> tuple[str, int]:
+    """Return ``(sliced_text, kept_chars)`` fitting in ``limit_bytes``, or ``("", 0)``."""
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _size({key: text[:mid] + "..."}) <= limit_bytes:
+            lo = mid
+        else:
+            hi = mid - 1
+    if lo <= 0:
+        return "", 0
+    return text[:lo] + "...", lo
+
+
+def _bounded_answer(result: Any, *, tool: str) -> Any:
+    """``result`` if it fits one answer; otherwise fit small keys whole and slice oversized lists/strings.
+
+    Lists and Hunt reads have their own paging; this is the floor under every other answer.
+    Instead of discarding primary list/string payload keys completely whenever they exceed the
+    answer budget, keep the largest prefix that fits and record exact counts in ``mcp_view.sliced``."""
     if not isinstance(result, dict) or _size(result) <= MCP_ANSWER_BYTES:
         return result
     budget = MCP_ANSWER_BYTES - 4_000
     kept: dict[str, Any] = {}
     omitted: dict[str, int] = {}
+    sliced: dict[str, dict[str, int]] = {}
     used = 0
     for key in sorted(result, key=lambda name: _size(result[name])):
-        cost = _size({key: result[key]})
-        if used + cost > budget:
-            omitted[str(key)] = cost
+        value = result[key]
+        cost = _size({key: value})
+        if used + cost <= budget:
+            kept[key] = value
+            used += cost
             continue
-        kept[key] = result[key]
-        used += cost
-    kept["mcp_view"] = {
+        remaining = budget - used - 128
+        if remaining >= 1_024 and isinstance(value, list) and value:
+            prefix = _slice_list_to_budget(str(key), value, remaining)
+            if prefix:
+                kept[key] = prefix
+                used += _size({key: prefix})
+                sliced[str(key)] = {
+                    "kept": len(prefix),
+                    "total": len(value),
+                    "original_bytes": cost,
+                }
+                continue
+        elif remaining >= 1_024 and isinstance(value, str) and value:
+            prefix_str, kept_chars = _slice_str_to_budget(str(key), value, remaining)
+            if kept_chars > 0:
+                kept[key] = prefix_str
+                used += _size({key: prefix_str})
+                sliced[str(key)] = {
+                    "kept_chars": kept_chars,
+                    "total_chars": len(value),
+                    "original_bytes": cost,
+                }
+                continue
+        omitted[str(key)] = cost
+    view: dict[str, Any] = {
         "truncated": True,
         "omitted": dict(sorted(omitted.items())),
-        "note": (f"This answer was larger than one tool answer ({MCP_ANSWER_BYTES} bytes); the fields in "
-                 "omitted (with their sizes) were left out whole and nothing else was changed. Ask "
-                 f"{tool} for less (a narrower filter or a smaller limit) to read them."),
     }
+    if sliced:
+        view["sliced"] = dict(sorted(sliced.items()))
+    parts: list[str] = []
+    if sliced:
+        parts.append("the fields in sliced were trimmed to a leading prefix to fit")
+    if omitted:
+        parts.append("the fields in omitted (with their sizes) were left out whole")
+    summary_clause = "; ".join(parts) if parts else "some fields were reduced"
+    view["note"] = (
+        f"This answer was larger than one tool answer ({MCP_ANSWER_BYTES} bytes); "
+        f"{summary_clause}. Ask {tool} for less (a narrower filter or a smaller limit) to read them."
+    )
+    kept["mcp_view"] = view
     return kept
 
 

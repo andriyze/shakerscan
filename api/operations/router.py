@@ -534,7 +534,7 @@ async def get_system_resources():
     Docker engine (/info), never from os/psutil inside the API container (that
     reports the cgroup/VM view and is misleading)."""
     try:
-        status_code, info = docker_socket_request("GET", "/info")
+        status_code, info = await asyncio.to_thread(docker_socket_request, "GET", "/info")
         if status_code != 200 or not isinstance(info, dict):
             return {"available": False, "error": f"docker /info status {status_code}"}
         os_name = str(info.get("OperatingSystem") or "")
@@ -615,7 +615,7 @@ async def gungnir_start():
     r = get_redis()
 
     try:
-        own_project = _require_own_project("start")
+        own_project = await asyncio.to_thread(_require_own_project, "start")
 
         def ensure_gungnir_container() -> dict:
             """Find or create a gungnir container from current compose context."""
@@ -688,9 +688,10 @@ async def gungnir_start():
 
         # Find gungnir container via socket API
         filters = urllib.parse.quote('{"name":["gungnir"]}')
-        status_code, containers = docker_socket_request(
+        status_code, containers = await asyncio.to_thread(
+            docker_socket_request,
             "GET",
-            f"/containers/json?all=true&filters={filters}"
+            f"/containers/json?all=true&filters={filters}",
         )
 
         if status_code != 200:
@@ -700,7 +701,7 @@ async def gungnir_start():
         gungnir = _own_gungnir_container(containers, own_project)
 
         if not gungnir:
-            gungnir = ensure_gungnir_container()
+            gungnir = await asyncio.to_thread(ensure_gungnir_container)
 
         if gungnir.get('State') == 'running':
             return {
@@ -710,7 +711,9 @@ async def gungnir_start():
 
         # Start the container
         container_id = gungnir.get('Id')
-        start_status, start_data = docker_socket_request("POST", f"/containers/{container_id}/start")
+        start_status, start_data = await asyncio.to_thread(
+            docker_socket_request, "POST", f"/containers/{container_id}/start",
+        )
 
         if start_status in [204, 304]:  # 204 = started, 304 = already started
             # Update Redis status
@@ -722,10 +725,12 @@ async def gungnir_start():
 
         # Self-heal stale containers (e.g., old network ID no longer exists).
         if start_status == 404 and container_id:
-            docker_socket_request("DELETE", f"/containers/{container_id}?force=true")
-            gungnir = ensure_gungnir_container()
+            await asyncio.to_thread(docker_socket_request, "DELETE", f"/containers/{container_id}?force=true")
+            gungnir = await asyncio.to_thread(ensure_gungnir_container)
             container_id = gungnir.get('Id')
-            start_status, start_data = docker_socket_request("POST", f"/containers/{container_id}/start")
+            start_status, start_data = await asyncio.to_thread(
+                docker_socket_request, "POST", f"/containers/{container_id}/start",
+            )
             if start_status in [204, 304]:
                 r.hset("gungnir:status", "running", "true")
                 return {
@@ -757,13 +762,14 @@ async def gungnir_stop():
     r = get_redis()
 
     try:
-        own_project = _require_own_project("stop")
+        own_project = await asyncio.to_thread(_require_own_project, "stop")
 
         # Find gungnir container via socket API
         filters = urllib.parse.quote('{"name":["gungnir"]}')
-        status_code, containers = docker_socket_request(
+        status_code, containers = await asyncio.to_thread(
+            docker_socket_request,
             "GET",
-            f"/containers/json?all=true&filters={filters}"
+            f"/containers/json?all=true&filters={filters}",
         )
 
         if status_code != 200:
@@ -790,7 +796,9 @@ async def gungnir_stop():
 
         # Stop the container
         container_id = gungnir.get('Id')
-        stop_status, _ = docker_socket_request("POST", f"/containers/{container_id}/stop")
+        stop_status, _ = await asyncio.to_thread(
+            docker_socket_request, "POST", f"/containers/{container_id}/stop",
+        )
 
         # Update Redis status
         r.hset("gungnir:status", "running", "false")
@@ -1817,7 +1825,11 @@ async def _build_dashboard_product_status(
             href="/settings/policy-profiles",
         ))
 
-    snapshot = worker_snapshot if worker_snapshot is not None else _worker_freshness_snapshot()
+    snapshot = (
+        worker_snapshot
+        if worker_snapshot is not None
+        else await asyncio.to_thread(_worker_freshness_snapshot)
+    )
     try:
         if snapshot.get("available"):
             stale = int(snapshot.get("stale_count") or 0)
@@ -1893,7 +1905,11 @@ async def _build_dashboard_action_center(
     """
     items: list[dict[str, Any]] = []
 
-    snapshot = worker_snapshot if worker_snapshot is not None else _worker_freshness_snapshot()
+    snapshot = (
+        worker_snapshot
+        if worker_snapshot is not None
+        else await asyncio.to_thread(_worker_freshness_snapshot)
+    )
     if snapshot.get("available"):
         stale = int(snapshot.get("stale_count") or 0)
         pending = int(snapshot.get("pending_count") or 0)
