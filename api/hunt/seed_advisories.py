@@ -214,10 +214,10 @@ async def build_and_seed_advisories(
     if not advisory_ids:
         return None
     try:
-        from exposure.intel_sources import read_intel_sources
+        from exposure.intel_sources import load_intel_sources
     except ModuleNotFoundError:  # pragma: no cover - package import layout
-        from ..exposure.intel_sources import read_intel_sources
-    sources = await read_intel_sources(conn)
+        from ..exposure.intel_sources import load_intel_sources
+    sources = await load_intel_sources(conn)
     section = seed_advisories_section(advisory_ids, sources=sources)
     try:
         transaction = getattr(conn, "transaction", None)

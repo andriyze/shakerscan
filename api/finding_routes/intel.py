@@ -106,11 +106,11 @@ def annotate_finding_rows(
 async def read_intel_sources_safe(conn: Any) -> dict[str, bool]:
     """Read operator intel source toggles without failing a findings read if settings are unavailable."""
     try:
-        from exposure.intel_sources import read_intel_sources
+        from exposure.intel_sources import load_intel_sources
     except ModuleNotFoundError:  # pragma: no cover - package import layout
-        from ..exposure.intel_sources import read_intel_sources
+        from ..exposure.intel_sources import load_intel_sources
     try:
-        return await read_intel_sources(conn)
+        return await load_intel_sources(conn)
     except Exception:
         return {"curated_briefings": False, "vendor_declared_ranges": False}
 
