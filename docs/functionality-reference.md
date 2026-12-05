@@ -2839,7 +2839,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `MINIO_PORT` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `MINIO_ROOT_PASSWORD` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `MINIO_ROOT_USER` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_LOCAL_SESSION_SECRET` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `MODEL_INTAKE_LOCAL_SESSION_SECRET` | `api/operator_auth.py` |
 | `MODEL_INTAKE_OPERATOR_CREDENTIALS_JSON` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `MODEL_INTAKE_OPERATOR_ROLES` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `MODEL_INTAKE_OPERATOR_TOKEN` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |

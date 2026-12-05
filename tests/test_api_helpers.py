@@ -9962,7 +9962,9 @@ def test_arsenal_execute_gated_without_adapter_is_pending(monkeypatch):
 
 
 def test_arsenal_execute_dispatches_target_list(monkeypatch):
-    async def fake_list_targets(**kwargs):
+    async def fake_list_targets(
+        limit=100, offset=0, include_inactive=False, target_id=None, updated_after=None,
+    ):
         return {"targets": []}
 
     # dual-use: api.py callers and the router both resolve this name.

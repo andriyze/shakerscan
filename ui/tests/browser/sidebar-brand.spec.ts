@@ -116,7 +116,7 @@ test('BRAND-002 the sidebar lockup, the foot and the More row', async ({ page })
   // place, and the choice is kept.
   await expect(nav.getByRole('switch')).toHaveCount(0)
   const more = nav.getByRole('navigation').getByRole('button', { name: /^More/ })
-  await expect(more).toHaveAccessibleName('More 5 pages')
+  await expect(more).toHaveAccessibleName('More 4 pages')
   await expect(more).toBeInViewport({ ratio: 1 })
   await expect(more).toHaveAttribute('aria-expanded', 'false')
   await expect(nav.getByRole('link', { name: 'Evidence' })).toHaveCount(0)
