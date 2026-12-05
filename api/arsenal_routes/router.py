@@ -6683,7 +6683,8 @@ async def _arsenal_dispatch_local_agent_list(p: dict[str, Any]) -> dict[str, Any
 
 
 async def _arsenal_dispatch_target_list(p: dict[str, Any]) -> dict[str, Any]:
-    return await _targets.list_targets(
+    return await _call_route(
+        _targets.list_targets,
         limit=_int_or_none(p.get("limit")) or 100,
         offset=_int_or_none(p.get("offset")) or 0,
         include_inactive=bool(p.get("include_inactive")),
