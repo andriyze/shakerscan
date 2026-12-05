@@ -109,8 +109,8 @@ services:
         case "$$api_uid:$$api_gid" in
           *[!0-9:]*|:*|*:) echo "invalid API storage identity" >&2; exit 2 ;;
         esac
-        chown "$$api_uid:$$api_gid" /results /runner-stage
-        chmod 2770 /results /runner-stage
+        chown "$$api_uid:$$api_gid" /results
+        chmod 2770 /results
         find /results \
           -path /results/model-intake-sandbox -prune -o \
           -type d -exec chgrp "$$api_gid" {} + -exec chmod g+rws {} +
@@ -208,7 +208,6 @@ services:
       - SHAKERSCAN_POSTURE_RESOLVER=${SHAKERSCAN_POSTURE_RESOLVER:-}
       - SHAKERSCAN_POSTURE_IPINFO_TOKEN=${SHAKERSCAN_POSTURE_IPINFO_TOKEN:-}
       - MODEL_INTAKE_OPERATOR_TOKEN=${MODEL_INTAKE_OPERATOR_TOKEN:-}
-      - MODEL_INTAKE_LOCAL_SESSION_SECRET=${MODEL_INTAKE_LOCAL_SESSION_SECRET:-}
       - MODEL_INTAKE_OPERATOR_ROLES=${MODEL_INTAKE_OPERATOR_ROLES:-}
       - MODEL_INTAKE_OPERATOR_CREDENTIALS_JSON=${MODEL_INTAKE_OPERATOR_CREDENTIALS_JSON:-}
       - ARTIFACT_S3_PREFIX=${ARTIFACT_S3_PREFIX:-scan-artifacts}
@@ -594,7 +593,6 @@ services:
     environment:
       - NEXT_PUBLIC_API_URL=${SHAKERSCAN_PUBLIC_API_URL:-}
       - NEXT_PUBLIC_APP_VERSION=${SCANNER_VERSION:-latest}
-      - MODEL_INTAKE_LOCAL_SESSION_SECRET=${MODEL_INTAKE_LOCAL_SESSION_SECRET:-}
       - SHAKERSCAN_README_PATH=/docs/README.md
     volumes:
       - ./README.md:/docs/README.md:ro
