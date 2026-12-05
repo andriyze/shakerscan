@@ -2967,7 +2967,7 @@ async def scan_model_intake(request: ModelIntakeScanRequest):
     # Validate the raw public DTO before registry enrichment or policy
     # expansion can blur which authority came from the requester.
     _validate_model_intake_admission_request_authority(request)
-    freshness = _worker_freshness_snapshot()
+    freshness = await asyncio.to_thread(_worker_freshness_snapshot)
     unsafe_worker_count = int(freshness.get("stale_count") or 0) + int(freshness.get("pending_count") or 0)
     if request.require_current_workers and (
         not freshness.get("available")

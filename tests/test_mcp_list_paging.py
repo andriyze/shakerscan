@@ -235,10 +235,22 @@ def test_the_evidence_manifest_stops_at_its_newest_200_and_says_so():
 
 
 def test_any_other_answer_larger_than_one_answer_says_what_was_left_out():
-    engine = Engine(rows={"asm.gaps": {"target_id": "t", "gaps": ["g" * 1_000] * 100, "summary": "small"}})
+    engine = Engine(rows={"asm.gaps": {
+        "target_id": "t",
+        "gaps": ["g" * 1_000] * 100,
+        "blob": {"huge": "x" * 70_000},
+        "summary": "small",
+    }})
     answer = _answer(engine.call_tool("shakerscan_asm_gaps", {"target_id": "11111111-1111-4111-8111-111111111111"}))
-    assert answer["summary"] == "small" and "gaps" not in answer
-    assert answer["mcp_view"]["truncated"] is True and answer["mcp_view"]["omitted"]["gaps"] > 64_000
+    assert answer["summary"] == "small"
+    # List payload is sliced to a leading prefix rather than discarded completely.
+    assert isinstance(answer["gaps"], list) and 0 < len(answer["gaps"]) < 100
+    assert answer["mcp_view"]["truncated"] is True
+    assert answer["mcp_view"]["sliced"]["gaps"]["kept"] == len(answer["gaps"])
+    assert answer["mcp_view"]["sliced"]["gaps"]["total"] == 100
+    assert answer["mcp_view"]["sliced"]["gaps"]["original_bytes"] > 64_000
+    # Non-sliceable oversized dict field is omitted whole and reported by size.
+    assert "blob" not in answer and answer["mcp_view"]["omitted"]["blob"] > 64_000
 
 
 class CapabilityEngine(ManifestHuntClient):

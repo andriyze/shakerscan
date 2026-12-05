@@ -8512,12 +8512,18 @@ async def health():
         "model_intake_worker": _model_intake_worker_readiness(),
         "fleet": fleet_feature_state(),
         # Deployment-level facts an operator or a gateway needs without the Docker socket.
-        "capacity": {
-            "max_active_scans": _compute_max_active_scans(),
-            "max_workers": _compute_max_allowed_workers(),
-            **fleet_capacity_source(),
-        },
+        # Offload Docker /info lookup off the event loop and compute max_workers once.
+        "capacity": await _health_capacity_snapshot(),
         "deployment_policy": deployment_policy.health_report(),
+    }
+
+
+async def _health_capacity_snapshot() -> dict[str, Any]:
+    max_workers = await asyncio.to_thread(_compute_max_allowed_workers)
+    return {
+        "max_active_scans": _compute_max_active_scans(max_allowed=max_workers),
+        "max_workers": max_workers,
+        **fleet_capacity_source(),
     }
 
 
@@ -19203,7 +19209,7 @@ async def get_workers():
 
         # Filter and format workers owned by this exact Compose stack. A host can
         # simultaneously run standalone and Fleet stacks.
-        compose_project = _local_compose_project_best_effort()
+        compose_project = await asyncio.to_thread(_local_compose_project_best_effort)
         worker_list = []
         running_worker_ids: list[str] = []
         for c in containers:
@@ -19258,8 +19264,10 @@ async def get_workers():
         # what the deployment configured: publishing the displayed figure let a GET of this
         # endpoint raise real concurrency, and the worker list includes exited containers, so
         # stopped workers inflated it past an explicit SHAKERSCAN_MAX_WORKERS.
-        configured_max_workers = _compute_max_allowed_workers()
-        max_allowed_workers = _reported_max_allowed_workers(len(worker_list))
+        configured_max_workers = await asyncio.to_thread(_compute_max_allowed_workers)
+        max_allowed_workers = deployment_policy.reported_max_allowed_workers(
+            configured_max_workers, len(worker_list),
+        )
         # Refresh the per-scan active-scan concurrency cap for workers.
         max_active_scans = _publish_max_active_scans(max_allowed=configured_max_workers)
         # Refresh the real build label so workers stamp/report the deployed commit.
@@ -19295,15 +19303,16 @@ async def scale_workers(request: WorkerScaleRequest):
 
     try:
         count = request.count
-        _max_allowed = _compute_max_allowed_workers()
+        _max_allowed = await asyncio.to_thread(_compute_max_allowed_workers)
         if count < 1:
             raise HTTPException(400, f"Workers must be between 1 and {_max_allowed}")
 
         # Get current workers via socket API
         filters = urllib.parse.quote('{"name":["worker"]}')
-        status_code, containers = docker_socket_request(
+        status_code, containers = await asyncio.to_thread(
+            docker_socket_request,
             "GET",
-            f"/containers/json?all=true&filters={filters}"
+            f"/containers/json?all=true&filters={filters}",
         )
 
         if status_code != 200:
@@ -19311,7 +19320,7 @@ async def scale_workers(request: WorkerScaleRequest):
 
         # Filter to workers owned by this exact Compose stack. Never scale a
         # co-located Fleet node from the standalone worker control.
-        compose_project = _local_compose_project_best_effort()
+        compose_project = await asyncio.to_thread(_local_compose_project_best_effort)
         workers = []
         for c in containers if isinstance(containers, list) else []:
             if _is_local_scan_worker_container(c, compose_project=compose_project):
@@ -19346,7 +19355,7 @@ async def scale_workers(request: WorkerScaleRequest):
             for container in stopped:
                 cid = container.get('Id')
                 if cid:
-                    docker_socket_request("DELETE", f"/containers/{cid}?force=true")
+                    await asyncio.to_thread(docker_socket_request, "DELETE", f"/containers/{cid}?force=true")
 
             started = 0  # stale stopped containers are recreated, never restarted
             new_count = current_count
@@ -19396,7 +19405,9 @@ async def scale_workers(request: WorkerScaleRequest):
                         ref_worker = ref_pool[0]
                         ref_id = ref_worker.get("Id", "")
                         if ref_id:
-                            inspect_status, inspect_data = docker_socket_request("GET", f"/containers/{ref_id}/json")
+                            inspect_status, inspect_data = await asyncio.to_thread(
+                                docker_socket_request, "GET", f"/containers/{ref_id}/json",
+                            )
                             if inspect_status == 200 and isinstance(inspect_data, dict):
                                 # Copy env vars from existing worker
                                 config_env = inspect_data.get("Config", {}).get("Env", [])
@@ -19436,12 +19447,16 @@ async def scale_workers(request: WorkerScaleRequest):
                         }
 
                         create_path = f"/containers/create?name={urllib.parse.quote(name)}"
-                        create_status, create_data = docker_socket_request("POST", create_path, create_body)
+                        create_status, create_data = await asyncio.to_thread(
+                            docker_socket_request, "POST", create_path, create_body,
+                        )
 
                         if create_status == 201:
                             container_id = create_data.get("Id")
                             # Start the new container
-                            start_status, _ = docker_socket_request("POST", f"/containers/{container_id}/start")
+                            start_status, _ = await asyncio.to_thread(
+                                docker_socket_request, "POST", f"/containers/{container_id}/start",
+                            )
                             if start_status in [204, 304]:
                                 created += 1
                                 new_count += 1
@@ -19477,7 +19492,9 @@ async def scale_workers(request: WorkerScaleRequest):
             removed_count = 0
             for container in to_remove:
                 container_id = container.get('Id')
-                rm_status, _ = docker_socket_request("DELETE", f"/containers/{container_id}?force=true")
+                rm_status, _ = await asyncio.to_thread(
+                    docker_socket_request, "DELETE", f"/containers/{container_id}?force=true",
+                )
                 if rm_status in [204, 200]:
                     removed_count += 1
 
