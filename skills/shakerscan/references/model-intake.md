@@ -1,5 +1,9 @@
 # Model Intake controlled workflow
 
+> **Separation notice:** Model Intake is being extracted into its own standalone repository at
+> `https://github.com/andriyze/shakerscan-model-intake`. Standalone Kubernetes admission webhook,
+> physical Firecracker acceptance harnesses, and future Model Intake development now live there.
+
 Use this reference when the user asks whether a model is ready for a controlled software or ML supply chain. It applies to any
 supported model source; named public models are conformance fixtures, not a hard-coded allowlist.
 
