@@ -77,7 +77,7 @@ def seed_advisories_section(
             from exposure.service_intel import load_service_intelligence
         except ModuleNotFoundError:  # pragma: no cover - package import layout
             from ..exposure.service_intel import load_service_intelligence
-        snapshot = load_service_intelligence()
+        snapshot, _ = load_service_intelligence()
     try:
         from exposure.advisory_lookup import lookup_advisory
     except ModuleNotFoundError:  # pragma: no cover - package import layout

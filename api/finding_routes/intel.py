@@ -88,7 +88,7 @@ def annotate_finding_rows(
             from exposure.service_intel import load_service_intelligence
         except ModuleNotFoundError:  # pragma: no cover - package import layout
             from ..exposure.service_intel import load_service_intelligence
-        snapshot = load_service_intelligence()
+        snapshot, _ = load_service_intelligence()
     for index, item in enumerate(items):
         want_kev = (not only_present_fields) or ("known_exploited" in item)
         want_briefing = (not only_present_fields) or ("briefing_id" in item)

@@ -221,3 +221,19 @@ def test_updated_after_filter_on_findings_and_scans():
     sql, values = scan_list_filters(updated_after=ts)
     assert "COALESCE(s.updated_at, s.created_at) >= $1" in sql
     assert values == [datetime(2025, 5, 1, 12, 0, 0, tzinfo=timezone.utc)]
+
+
+def test_default_snapshot_loader_unpacks_service_intelligence_tuple():
+    # Regression: load_service_intelligence() returns (snapshot, matcher); callers with
+    # snapshot=None must unpack the tuple rather than passing it to lookup_advisory.
+    section = seed_advisories.seed_advisories_section(
+        ["CVE-2025-55182"], sources={"curated_briefings": True},
+    )
+    assert section is not None
+    assert section["present"] is True
+    assert section["items"][0]["cve_id"] == "CVE-2025-55182"
+
+    rows = [{"id": "f1", "title": "React2Shell CVE-2025-55182"}]
+    annotate_finding_rows(rows, sources={"curated_briefings": True})
+    assert "known_exploited" in rows[0]
+    assert "briefing_id" in rows[0]
