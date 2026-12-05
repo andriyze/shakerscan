@@ -72,7 +72,10 @@ export function HuntResults({ hunt }: { hunt: HuntV2 }) {
   const debrief = hunt.final_debrief
   const reviewUrl = safeReviewUrl(debrief?.saved_action?.review_url)
   const live = huntIsLive(hunt)
-  const version = (hunt.actions || []).length
+  const version = hunt.actions_total
+    ?? hunt.outcome_summary?.total_capability_calls
+    ?? hunt.budget_used.agent_actions
+    ?? (hunt.actions || []).length
   return <div className="space-y-5">
     <Card className="p-5">
       <h2 className="font-medium text-white">Debrief</h2>

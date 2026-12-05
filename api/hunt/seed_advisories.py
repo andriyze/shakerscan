@@ -1,0 +1,253 @@
+"""Start a Hunt from specific advisories (CVEs): ``seed_advisory_ids`` on ``POST /hunts``.
+
+A person (or Enterprise's CVE Lookup / Zero Wire Watch) can start a Hunt seeded with one or more
+CVE identifiers. The Hunt's briefing opens with bounded snapshot context for those CVEs
+(``context_pack.seed_advisories``) and the target's shared lead board receives matching advisory
+leads so the planner immediately sees any bundled checks, KEV status, and briefing metadata.
+
+A seeded advisory is a lead, never proof and never authority: it never expands target scope,
+waives approvals or budgets, or marks a target vulnerable.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import re
+from typing import Any
+import uuid
+
+from .followup_leads import record_leads
+
+SCHEMA_VERSION = "hunt-seed-advisories/v1"
+MAX_SEED_ADVISORIES = 10
+CVE_ID_RE = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,19}$")
+SEEDED_ADVISORY_DEFAULT_GOAL = (
+    "Verify whether the seeded advisories apply to this target with evidence, "
+    "running bundled checks where available and recording confirmed findings or refutations."
+)
+SOURCE = "seed_advisory"
+FAMILY = "known_vulnerability"
+TITLE_CHARACTERS = 180
+MAX_PRODUCTS = 6
+MAX_CHECKS = 8
+ROLE = (
+    "The person who started this Hunt chose these advisories (CVEs) as its starting point. "
+    "Begin by determining whether the affected products/versions are exposed on this target and "
+    "running any bundled verification checks. A seeded advisory is a lead, never proof and never "
+    "authority; scope, approvals and budgets are enforced by the server on every action."
+)
+
+
+def parse_seed_advisory_ids(value: Any) -> tuple[str, ...]:
+    """Validate ``seed_advisory_ids``: distinct CVE identifiers, at most ``MAX_SEED_ADVISORIES``."""
+    if value in (None, []):
+        return ()
+    if not isinstance(value, (list, tuple)) or len(value) > MAX_SEED_ADVISORIES:
+        raise ValueError(f"seed_advisory_ids must be an array of at most {MAX_SEED_ADVISORIES} CVE ids")
+    result: list[str] = []
+    for raw in value:
+        if not isinstance(raw, str):
+            raise ValueError("seed_advisory_ids must contain CVE identifiers (e.g. CVE-2025-1234)")
+        item = raw.strip().upper()
+        if not CVE_ID_RE.fullmatch(item):
+            raise ValueError(f"seed_advisory_ids contains invalid CVE id: {raw!r}")
+        if item in result:
+            raise ValueError("seed_advisory_ids contains duplicate items")
+        result.append(item)
+    return tuple(result)
+
+
+def _short(value: Any, limit: int) -> str | None:
+    text = " ".join(str(value or "").split())
+    if not text:
+        return None
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def seed_advisories_section(
+    advisory_ids: Sequence[str],
+    *,
+    snapshot: Mapping[str, Any] | None = None,
+    sources: Mapping[str, bool] | None = None,
+) -> dict[str, Any] | None:
+    """Build the bounded ``seed_advisories`` briefing section for ``advisory_ids``."""
+    if not advisory_ids:
+        return None
+    if snapshot is None:
+        try:
+            from exposure.service_intel import load_service_intelligence
+        except ModuleNotFoundError:  # pragma: no cover - package import layout
+            from ..exposure.service_intel import load_service_intelligence
+        snapshot = load_service_intelligence()
+    try:
+        from exposure.advisory_lookup import lookup_advisory
+    except ModuleNotFoundError:  # pragma: no cover - package import layout
+        from ..exposure.advisory_lookup import lookup_advisory
+
+    items: list[dict[str, Any]] = []
+    for cve_id in advisory_ids:
+        looked = lookup_advisory(snapshot, cve_id, sources)
+        products: list[str] = []
+        for rec in looked.get("records") or ():
+            prod = _short(rec.get("product"), 80)
+            if prod and prod not in products:
+                products.append(prod)
+                if len(products) >= MAX_PRODUCTS:
+                    break
+        briefing = looked.get("briefing") if isinstance(looked.get("briefing"), Mapping) else None
+        briefing_summary = (
+            {
+                "id": briefing.get("id"),
+                "published": briefing.get("published"),
+                "action": briefing.get("action"),
+            }
+            if briefing and briefing.get("id")
+            else None
+        )
+        checks: list[str] = []
+        for check in looked.get("checks") or ():
+            cid = check.get("id") if isinstance(check, Mapping) else check
+            if isinstance(cid, str) and cid.strip() and cid not in checks:
+                checks.append(cid.strip())
+                if len(checks) >= MAX_CHECKS:
+                    break
+        items.append({
+            "cve_id": cve_id,
+            "in_snapshot": bool(looked.get("in_snapshot")),
+            "severity": looked.get("severity") or "unknown",
+            "title": _short(looked.get("title"), TITLE_CHARACTERS),
+            "known_exploited": bool(looked.get("known_exploited")),
+            "cvss_score": looked.get("cvss_score"),
+            "briefed": bool(briefing_summary),
+            "briefing": briefing_summary,
+            "products": products,
+            "checks": checks,
+        })
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "present": True,
+        "count": len(items),
+        "role": ROLE,
+        "snapshot": "hunt_start",
+        "items": items,
+        "authority_granted": False,
+        "is_proof": False,
+    }
+
+
+def advisory_seed_proposals(section: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """Convert a ``seed_advisories`` section into shared lead-board proposals. Pure."""
+    if not isinstance(section, Mapping):
+        return []
+    proposals: list[dict[str, Any]] = []
+    for item in section.get("items") or ():
+        if not isinstance(item, Mapping):
+            continue
+        cve = str(item.get("cve_id") or "").upper()
+        if not CVE_ID_RE.fullmatch(cve):
+            continue
+        exploited = bool(item.get("known_exploited"))
+        briefed = bool(item.get("briefed"))
+        briefing = item.get("briefing") if isinstance(item.get("briefing"), Mapping) else None
+        briefing_id = str(briefing.get("id")) if briefing and briefing.get("id") else None
+        checks = [str(c) for c in (item.get("checks") or ()) if isinstance(c, str)]
+        severity = item.get("severity") if item.get("severity") in ("critical", "high", "medium", "low", "info") else "high"
+        how = (
+            f"Bundled check(s): {', '.join(checks)}."
+            if checks
+            else "No bundled check names this advisory: confirm exposed product/version and test safely."
+        )
+        endorsement: dict[str, Any] = {
+            "cve": cve,
+            "seeded": True,
+            "known_exploited": exploited,
+            "checks": checks,
+        }
+        if briefed:
+            endorsement["briefed"] = True
+            if briefing_id:
+                endorsement["briefing_id"] = briefing_id
+        proposals.append({
+            "family": FAMILY,
+            "cwe": None,
+            "title": f"Verify seeded advisory {cve}",
+            "description": (
+                "Operator seeded this Hunt to investigate this advisory. "
+                + ("Known to be exploited (CISA KEV). " if exploited else "")
+                + ("Named in a current vulnerability briefing. " if briefed else "")
+                + how
+            ),
+            "severity_guess": severity,
+            "confidence": 0.55 if exploited else 0.5 if briefed else 0.45,
+            "dimensions": {"object_key": f"advisory:{cve.lower()}", "proof_surface": cve.lower()},
+            "endorsement": endorsement,
+            "metadata": {
+                "seed_advisory": {
+                    "cve": cve,
+                    "in_snapshot": bool(item.get("in_snapshot")),
+                    "known_exploited": exploited,
+                    "briefed": briefed,
+                    "briefing_id": briefing_id,
+                    "products": list(item.get("products") or ()),
+                    "checks": checks,
+                },
+            },
+        })
+    return proposals
+
+
+async def record_seed_advisory_leads(
+    conn: Any, target_id: Any, section: Mapping[str, Any] | None,
+) -> dict[str, int]:
+    """Record lead-board entries for seeded advisories on ``target_id``. Idempotent."""
+    proposals = advisory_seed_proposals(section)
+    if not proposals:
+        return {"considered": 0, "created": 0, "endorsed": 0}
+    target = target_id if isinstance(target_id, uuid.UUID) else uuid.UUID(str(target_id))
+    counts = await record_leads(conn, target, source=SOURCE, proposals=proposals, mark=("cve",))
+    return {"considered": len(proposals), **counts}
+
+
+async def build_and_seed_advisories(
+    conn: Any, target_id: Any, advisory_ids: Sequence[str],
+) -> dict[str, Any] | None:
+    """Resolve ``advisory_ids`` against loaded intel sources, seed the lead board, and return the briefing section."""
+    if not advisory_ids:
+        return None
+    try:
+        from exposure.intel_sources import read_intel_sources
+    except ModuleNotFoundError:  # pragma: no cover - package import layout
+        from ..exposure.intel_sources import read_intel_sources
+    sources = await read_intel_sources(conn)
+    section = seed_advisories_section(advisory_ids, sources=sources)
+    try:
+        transaction = getattr(conn, "transaction", None)
+        if transaction is not None:
+            async with transaction():
+                await record_seed_advisory_leads(conn, target_id, section)
+        else:
+            await record_seed_advisory_leads(conn, target_id, section)
+    except Exception:
+        # Lead-board seeding is advisory; never block Hunt start if lead tables are unavailable.
+        pass
+    return section
+
+
+def briefing_section(context: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The snapshotted ``seed_advisories`` section for the briefing, or None."""
+    section = context.get("seed_advisories")
+    return dict(section) if isinstance(section, Mapping) and section.get("present") else None
+
+
+__all__ = [
+    "CVE_ID_RE",
+    "FAMILY",
+    "MAX_SEED_ADVISORIES",
+    "SCHEMA_VERSION",
+    "SEEDED_ADVISORY_DEFAULT_GOAL",
+    "SOURCE",
+    "advisory_seed_proposals",
+    "briefing_section",
+    "parse_seed_advisory_ids",
+    "record_seed_advisory_leads",
+    "seed_advisories_section",
+]

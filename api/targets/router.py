@@ -317,6 +317,12 @@ _PENDING_PROPOSALS_SQL = """(SELECT count(*) FROM target_instruction_proposals p
 @router.get("/targets")
 async def list_targets(
     include_inactive: bool = False,
+    target_id: Optional[list[str]] = Query(
+        None, description="Filter by target id; repeat (or comma-separate) up to 500 ids.",
+    ),
+    updated_after: Optional[datetime] = Query(
+        None, description="Targets created or updated at or after this ISO-8601 timestamp.",
+    ),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0)
 ):
@@ -327,6 +333,22 @@ async def list_targets(
     web targets as services. Each row's ``inventory_kind`` and ``asset_id`` say where it sits
     there: ``service`` of asset ``asset_id``, or an ``asset`` of its own. ``pending_proposals_count``
     is the number of instruction and saved-action proposals waiting for review on the row's target."""
+    if target_id and not isinstance(target_id, (str, list, tuple)):
+        target_id = None
+    if updated_after is not None and not isinstance(updated_after, datetime):
+        updated_after = None
+    parsed_ids: list[uuid.UUID] = []
+    if target_id:
+        raw_items = [target_id] if isinstance(target_id, str) else list(target_id)
+        try:
+            parsed_ids = list(dict.fromkeys(
+                uuid.UUID(part.strip())
+                for item in raw_items for part in str(item).split(",") if part.strip()
+            ))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="target_id must be a UUID") from exc
+        if len(parsed_ids) > 500:
+            raise HTTPException(status_code=400, detail="target_id: at most 500 values")
     async with _pool().acquire() as conn:
         query = f"""
             SELECT t.id, t.asset_owner_id,
@@ -355,19 +377,26 @@ async def list_targets(
             ) origins ON true
             WHERE COALESCE(t.discovery_source, 'manual') NOT IN ('model-intake','host')
         """
-        params = []
-        param_idx = 1
-
+        filter_clauses = ""
+        filter_params: list[Any] = []
         if not include_inactive:
-            query += f" AND t.is_active = true"
+            filter_clauses += " AND t.is_active = true"
+        if parsed_ids:
+            filter_params.append(parsed_ids)
+            filter_clauses += f" AND t.id = ANY(${len(filter_params)}::uuid[])"
+        if updated_after is not None:
+            ts = updated_after.replace(tzinfo=timezone.utc) if updated_after.tzinfo is None else updated_after
+            filter_params.append(ts)
+            filter_clauses += f" AND COALESCE(t.updated_at, t.created_at) >= ${len(filter_params)}"
 
-        query += f" ORDER BY t.updated_at DESC LIMIT ${param_idx} OFFSET ${param_idx + 1}"
-        params.extend([limit, offset])
+        params = [*filter_params, limit, offset]
+        query += f"{filter_clauses} ORDER BY t.updated_at DESC LIMIT ${len(filter_params) + 1} OFFSET ${len(filter_params) + 2}"
 
         rows = await conn.fetch(query, *params)
         total = await conn.fetchval(
-            "SELECT COUNT(*) FROM targets WHERE COALESCE(discovery_source, 'manual') NOT IN ('model-intake','host')"
-            + ("" if include_inactive else " AND is_active = true")
+            "SELECT COUNT(*) FROM targets t WHERE COALESCE(t.discovery_source, 'manual') NOT IN ('model-intake','host')"
+            + filter_clauses,
+            *filter_params,
         )
 
     targets = []

@@ -1729,6 +1729,7 @@ class HuntRunService:
         sort_by: str = "created_at",
         sort_order: str = "desc",
         handoff_id: str | None = None,
+        updated_after: Any = None,
     ) -> dict[str, Any]:
         """List hunts across targets, with the target's identity resolved.
 
@@ -1784,6 +1785,11 @@ class HuntRunService:
                 raise HTTPException(status_code=400, detail="invalid handoff id")
             params.append(text)
             clauses.append(f"h.context_pack->'hunt_start_contract'->>'handoff_id'=${len(params)}")
+        if updated_after is not None:
+            if isinstance(updated_after, datetime) and updated_after.tzinfo is None:
+                updated_after = updated_after.replace(tzinfo=timezone.utc)
+            params.append(updated_after)
+            clauses.append(f"COALESCE(h.updated_at, h.created_at) >= ${len(params)}")
         if search:
             # Objective and target identity together: an operator looking for a past hunt
             # remembers one or the other, rarely both.

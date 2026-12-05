@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 import json
 from typing import Any, Literal, Mapping
 
@@ -29,6 +30,7 @@ from .coverage_ledger import COVERAGE_LOCUS_KEYS, CoverageLedgerError
 from .skills import HuntSkillError, skill_library
 from .start_guidance import with_start_guidance
 from .permission_bounds import MAX_BOUNDS
+from .seed_advisories import MAX_SEED_ADVISORIES
 from .seed_findings import MAX_SEED_FINDINGS
 from .start_contract import (
     HUNT_START_SCHEMA,
@@ -121,6 +123,8 @@ class HuntStartV2Request(BaseModel):
     saved_logins: list[HuntSavedLoginRequest] | None = Field(default=None, max_length=4)
     # Findings of the target this Hunt starts from: the briefing opens with them (seed_findings.py).
     seed_finding_ids: list[str] | None = Field(default=None, max_length=MAX_SEED_FINDINGS)
+    # Advisories (CVE ids) this Hunt starts from: briefing and lead board open with them (seed_advisories.py).
+    seed_advisory_ids: list[str] | None = Field(default=None, max_length=MAX_SEED_ADVISORIES)
 
 
 class HuntStartV2Response(BaseModel):
@@ -641,6 +645,9 @@ async def list_hunts(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     handoff_id: str | None = Query(None, max_length=36),
+    updated_after: datetime | None = Query(
+        None, description="Return hunts created or updated at or after this ISO-8601 timestamp.",
+    ),
 ):
     """List hunts across every target, filtered, sorted and paged. ``handoff_id``: the Hunt a
     start with that handoff id created (``hunt_start_public_contract`` ``handoff``)."""
@@ -649,6 +656,7 @@ async def list_hunts(
         budget_profile=budget_profile, root_domain=root_domain, search=search,
         sort_by=sort_by, sort_order=sort_order, limit=limit, offset=offset,
         **({"handoff_id": handoff_id} if handoff_id else {}),
+        **({"updated_after": updated_after} if updated_after is not None else {}),
     )
 
 

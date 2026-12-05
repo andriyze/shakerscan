@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Callable, Iterable, Mapping, Optional
 import uuid
 
@@ -39,6 +40,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..scan.finding_observations import observed_by_scan_sql
 
 from .hunt_scope import finding_hunt_predicate
+from .intel import annotate_finding_rows, read_intel_sources_safe
 from .retirement import not_retired_sql, resolution_reason_sql, retirement_record, retirement_sql
 from .list_filters import host_in_domain_sql
 from .list_schema import (
@@ -204,10 +206,15 @@ class FindingFilters:
     not_seen_within_days: Optional[int] = None
     first_seen_within_days: Optional[int] = None
     resolved_within_days: Optional[int] = None
+    updated_after: Optional[datetime] = None
 
     def fingerprint(self) -> dict[str, Any]:
         """The values a list/v1 cursor is bound to."""
-        return {name: value for name, value in self.__dict__.items() if value not in (None, False)}
+        return {
+            name: (value.isoformat() if isinstance(value, datetime) else value)
+            for name, value in self.__dict__.items()
+            if value not in (None, False)
+        }
 
     def clauses(self, params: SqlParams) -> list[str]:
         """WHERE predicates over ``findings f`` only."""
@@ -294,6 +301,11 @@ class FindingFilters:
             where.append(
                 f"f.resolved_at >= NOW() - INTERVAL '1 day' * {params.add(self.resolved_within_days)}"
                 f" AND {not_retired_sql('f')}")
+        if self.updated_after is not None:
+            ts = self.updated_after
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            where.append(f"COALESCE(f.updated_at, f.last_seen_at, f.created_at) >= {params.add(ts)}")
         return where
 
 
@@ -386,6 +398,7 @@ def apply_proof(row: Mapping[str, Any], project: Callable[[dict[str, Any]], dict
     state = item.pop("_proof_state", None)
     undetermined = item.pop("_proof_undetermined", False)
     evidence = item.pop("_proof_evidence", None)
+    item.pop("_intel_cve_hint", None)
     if undetermined:
         fields = project({
             "evidence": evidence, "severity": item.get("severity"),
@@ -435,6 +448,12 @@ def order_sql(order: list[tuple[str, str]]) -> str:
     return ", ".join(f"{expr} {direction}" for expr, direction in order)
 
 
+_INTEL_CVE_HINT_SQL = (
+    "LEFT(COALESCE(f.evidence->>'cve', f.evidence->>'cve_id', "
+    "f.evidence->>'advisory_id', f.evidence->>'template_id', ''), 64) AS _intel_cve_hint"
+)
+
+
 async def legacy_page(
     conn: Any, *, where: list[str], values: list[Any], order: list[tuple[str, str]],
     limit: int, offset: int, details: bool, project: Callable[[dict[str, Any]], dict[str, Any]],
@@ -457,14 +476,19 @@ async def legacy_page(
         return [], total
     rows = await conn.fetch(
         f"""SELECT {row_select_sql(details=details)},
-                   {PROOF_STATE_ROW_SQL} AS _proof_state, {_PROOF_INPUT_COLUMNS}
+                   {PROOF_STATE_ROW_SQL} AS _proof_state, {_PROOF_INPUT_COLUMNS},
+                   {_INTEL_CVE_HINT_SQL}
             FROM unnest($1::uuid[]) WITH ORDINALITY AS page(id, ord)
             JOIN findings f ON f.id = page.id
             {ROW_JOINS_SQL}
             ORDER BY page.ord""",
         ids,
     )
-    return [apply_proof(row, project) for row in rows], total
+    hints = [row.get("_intel_cve_hint") for row in rows]
+    items = [apply_proof(row, project) for row in rows]
+    sources = await read_intel_sources_safe(conn)
+    annotate_finding_rows(items, hints=hints, sources=sources)
+    return items, total
 
 
 # --- list/v1 ----------------------------------------------------------------------------------
@@ -479,6 +503,8 @@ _V1_FIELDS: dict[str, str] = {
     "proof_state": PROOF_STATE_ROW_SQL,
     "is_verified": f"({PROOF_STATE_ROW_SQL}) = 'verified'",
     "is_suspected": f"({PROOF_STATE_ROW_SQL}) = 'suspected'",
+    "known_exploited": "FALSE::boolean",
+    "briefing_id": "NULL::text",
 }
 
 FINDINGS_LIST = ListSpec(
@@ -522,6 +548,7 @@ def finish_v1_row(row: Mapping[str, Any], project: Callable[[dict[str, Any]], di
     verdict = item.pop("_proof_verdict")
     mode = item.pop("_proof_mode")
     evidence = item.pop("_proof_evidence")
+    item.pop("_intel_cve_hint", None)
     if item.pop("_proof_undetermined"):
         # The SQL projection cannot read this row's triage; Python's does (as the detail view).
         fields = project({"evidence": evidence, "severity": severity,
@@ -550,7 +577,7 @@ async def v1_page(
     page_params = SqlParams(count_values)
     page_where = where + plan.keyset_clauses(page_params)
     rows = await conn.fetch(
-        f"""SELECT {plan.select_list}, {V1_PROOF_INPUT_COLUMNS}
+        f"""SELECT {plan.select_list}, {V1_PROOF_INPUT_COLUMNS}, {_INTEL_CVE_HINT_SQL}
             FROM (SELECT f.id FROM findings f WHERE {where_sql(page_where)}
                   ORDER BY {plan.order_by} LIMIT {plan.fetch_limit}) page
             JOIN findings f ON f.id = page.id
@@ -558,7 +585,10 @@ async def v1_page(
             ORDER BY {plan.order_by}""",
         *page_params.values,
     )
+    hints = [row.get("_intel_cve_hint") for row in rows]
     items = [finish_v1_row(row, project) for row in rows]
+    sources = await read_intel_sources_safe(conn)
+    annotate_finding_rows(items, hints=hints, sources=sources, only_present_fields=True)
     total, kind = await count_total(conn, page.count, from_sql="findings f", where=where,
                                     values=count_values, table="findings")
     return plan.envelope(items, total=total, total_kind=kind, generated_at=generated_at)

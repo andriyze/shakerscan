@@ -893,6 +893,7 @@ try:
         HuntStartContractError,
         bind_validated_receipts,
     )
+    from hunt.seed_advisories import build_and_seed_advisories
     from hunt.seed_findings import SeedFindingsRefused, seed_findings_section
     from hunt.credential_uses import HuntCredentialRefusal
     from hunt.start_permissions import (
@@ -968,6 +969,7 @@ except ModuleNotFoundError:
         HuntStartContractError,
         bind_validated_receipts,
     )
+    from api.hunt.seed_advisories import build_and_seed_advisories
     from api.hunt.seed_findings import SeedFindingsRefused, seed_findings_section
     from api.hunt.credential_uses import HuntCredentialRefusal
     from api.hunt.start_permissions import (
@@ -11437,6 +11439,9 @@ async def list_scans(
     count: Optional[Literal["none", "estimate", "exact"]] = None,
     fields: Optional[str] = Query(None, max_length=2048),
     since: Optional[datetime] = Query(None, description="list/v1: scans created or changed at or after this time"),
+    updated_after: Optional[datetime] = Query(
+        None, description="Scans created or changed at or after this ISO-8601 timestamp",
+    ),
 ):
     """List scans with optional filtering.
 
@@ -11449,8 +11454,8 @@ async def list_scans(
     ``since=`` deltas (scan/list_v1.py); rows keep the list shape. Otherwise the deprecated
     limit/offset response.
     """
-    limit, offset, cursor, count, fields, since = (direct(value) for value in (
-        limit, offset, cursor, count, fields, since))
+    limit, offset, cursor, count, fields, since, updated_after = (direct(value) for value in (
+        limit, offset, cursor, count, fields, since, updated_after))
     v1 = wants_list_v1(cursor=cursor, count=count, fields=fields, since=since)
     if v1 and include_details:
         raise HTTPException(status_code=400, detail={
@@ -11486,6 +11491,7 @@ async def list_scans(
         filter_sql, params = scan_list_filters(
             status=status, target_id=target_id, target=target,
             root_domain=root_domain, created_within_days=created_within_days,
+            updated_after=updated_after,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -13076,6 +13082,10 @@ async def _start_hunt_v2(contract: HuntStartContract) -> dict[str, Any]:
                 )
             except SeedFindingsRefused as exc:
                 raise HuntStartContractError(str(exc), code=exc.code) from None
+        if contract.seed_advisory_ids:
+            seed_adv = await build_and_seed_advisories(conn, target_uuid, contract.seed_advisory_ids)
+            if seed_adv:
+                context_pack["seed_advisories"] = seed_adv
 
         # Saved logins attached at start are checked (and their login URLs read) before the Hunt exists.
         await validate_start_saved_logins(conn, contract, {"id": uuid.uuid4(), "target_kind": contract.target_kind, "target_id": db_target_id, "device_target_id": device_target_id, "context_pack": context_pack, "policy_json": policy})

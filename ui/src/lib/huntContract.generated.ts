@@ -350,6 +350,7 @@ export const HUNT_START_CONTRACT = {
     "goal_chars": 20000,
     "request_collections": 32,
     "saved_logins": 4,
+    "seed_advisory_ids": 10,
     "seed_finding_ids": 20,
     "skill_ids": 12
   },
@@ -502,6 +503,13 @@ export const HUNT_START_CONTRACT = {
       "withheld",
       "agent_may_see"
     ]
+  },
+  "seed_advisories": {
+    "briefing_path": "seed_advisories",
+    "field": "seed_advisory_ids",
+    "grants_authority": false,
+    "item": "CVE id (CVE-YYYY-NNNN...)",
+    "max_items": 10
   },
   "seed_findings": {
     "briefing_path": "seed_findings",

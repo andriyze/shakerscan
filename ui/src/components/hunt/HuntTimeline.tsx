@@ -4,10 +4,10 @@ import { pathSegment } from '@/lib/apiPath.mjs'
 import { useEffect, useMemo, useState } from 'react'
 import Link from '@/components/WorkspaceLink'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { Card } from '@/components/ui'
+import { Button, Card } from '@/components/ui'
 import { API_URL } from '@/lib/api'
 import { fetchRetryingBusy } from '@/lib/busyRetry.mjs'
-import type { HuntV2 } from '@/lib/huntV2'
+import { getHuntV2, type HuntV2 } from '@/lib/huntV2'
 import { actionOutcomes, callArguments, requestsByAction, type ActionOutcome } from '@/lib/huntRunModel.mjs'
 import { RequestRow, useExpandedSet, type HuntArchive, type HuntTransaction } from './HuntRequestsPanel'
 import { formatHuntDuration, huntActionStatusClass } from './huntFormat'
@@ -117,9 +117,69 @@ function ActionEntry({ action, outcome, requests, expanded, onToggle }: {
   )
 }
 
+const ACTIONS_PAGE_SIZE = 100
+
 /** Every capability call in order, each with the requests it sent nested under it. */
 export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArchive }) {
-  const actions = hunt.actions || []
+  const lazy = Boolean(hunt.actions_omitted)
+  const expectedTotal = hunt.actions_total ?? (hunt.actions || []).length
+  const [loadedActions, setLoadedActions] = useState<HuntAction[]>(() => (lazy ? [] : (hunt.actions || [])))
+  const [actionsTotal, setActionsTotal] = useState<number>(expectedTotal)
+  const [hasMore, setHasMore] = useState<boolean>(Boolean(hunt.actions_has_more || (lazy && expectedTotal > 0)))
+  const [loadingActions, setLoadingActions] = useState<boolean>(lazy && expectedTotal > 0)
+  const [actionsError, setActionsError] = useState<string | null>(null)
+
+  // Lazily fetch paged actions only when the Timeline tab is open on a slim Hunt read.
+  useEffect(() => {
+    if (!lazy) {
+      setLoadedActions(hunt.actions || [])
+      setActionsTotal((hunt.actions || []).length)
+      setHasMore(false)
+      setLoadingActions(false)
+      setActionsError(null)
+      return
+    }
+    let cancelled = false
+    setLoadingActions(true)
+    setActionsError(null)
+    getHuntV2(hunt.hunt_id, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: 0 })
+      .then((page) => {
+        if (cancelled) return
+        const rows = page.actions || []
+        const total = page.actions_total ?? rows.length
+        setLoadedActions(rows)
+        setActionsTotal(total)
+        setHasMore(Boolean(page.actions_has_more ?? rows.length < total))
+      })
+      .catch((cause) => {
+        if (!cancelled) setActionsError(cause instanceof Error ? cause.message : 'Failed to load actions')
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingActions(false)
+      })
+    return () => { cancelled = true }
+  }, [hunt.hunt_id, lazy, expectedTotal, hunt.actions])
+
+  async function loadMoreActions() {
+    if (loadingActions || !hasMore) return
+    setLoadingActions(true)
+    setActionsError(null)
+    try {
+      const page = await getHuntV2(hunt.hunt_id, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: loadedActions.length })
+      const rows = page.actions || []
+      const next = [...loadedActions, ...rows]
+      const total = page.actions_total ?? next.length
+      setLoadedActions(next)
+      setActionsTotal(total)
+      setHasMore(Boolean(page.actions_has_more ?? next.length < total))
+    } catch (cause) {
+      setActionsError(cause instanceof Error ? cause.message : 'Failed to load more actions')
+    } finally {
+      setLoadingActions(false)
+    }
+  }
+
+  const actions = loadedActions
   const { byAction, unlinked } = useMemo(() => requestsByAction(archive.rows), [archive.rows])
   const expanded = useExpandedSet()
   const unlinkedRows = useExpandedSet()
@@ -154,11 +214,14 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
             <button type="button" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)} className={`rounded-md px-2 py-1 ${!failedOnly ? 'bg-blue-500/15 text-blue-200' : 'text-gray-400 hover:bg-gray-800'}`}>All {actions.length}</button>
             <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)} className={`rounded-md px-2 py-1 ${failedOnly ? 'bg-red-500/15 text-red-200' : 'text-gray-400 hover:bg-gray-800'}`}>Failed {failedCount}</button>
           </div>}
-          {failedCount === 0 && <span className="text-xs text-gray-500">{actions.length} action{actions.length === 1 ? '' : 's'}</span>}
+          {failedCount === 0 && <span className="text-xs text-gray-500">{actionsTotal} action{actionsTotal === 1 ? '' : 's'}</span>}
         </div>
       </div>
+      {actionsError && <p role="alert" className="border-b border-gray-800 px-4 py-2 text-xs text-red-300">{actionsError}</p>}
       {recordError && <p role="status" className="border-b border-gray-800 px-4 py-2 text-xs text-amber-300">{recordError}; showing outcomes without call arguments.</p>}
-      {actions.length === 0 ? (
+      {loadingActions && actions.length === 0 ? (
+        <p className="p-6 text-center text-sm text-gray-500">Loading capability actions…</p>
+      ) : actions.length === 0 ? (
         <p className="p-6 text-center text-sm text-gray-500">No capability actions were recorded.</p>
       ) : (
         <ol className="divide-y divide-gray-800" aria-label="Capability actions">
@@ -167,6 +230,14 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
               expanded={expanded.open.has(action.action_id)} onToggle={() => expanded.toggle(action.action_id)} />
           ))}
         </ol>
+      )}
+      {hasMore && (
+        <div className="flex items-center justify-between border-t border-gray-800 px-4 py-3 text-xs text-gray-400">
+          <span>Showing {actions.length} of {actionsTotal} actions</span>
+          <Button size="sm" variant="secondary" disabled={loadingActions} onClick={() => void loadMoreActions()}>
+            {loadingActions ? 'Loading…' : 'Load more actions'}
+          </Button>
+        </div>
       )}
       {unlinked.length > 0 && (
         <details className="border-t border-gray-800 px-4 py-3">
