@@ -223,9 +223,9 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "24998e79b94a1103e62e5f9b0d83dd4a2146c2a9ec1068dae9ce74b7e344f442",
+  "contract_sha256": "ac6ddb1dfa51569293952536d88c56a058e646aa4354d9ec785bb25c7a971975",
   "openapi": "3.1.0",
-  "operation_count": 487,
+  "operation_count": 488,
   "operations": {
     "DELETE /ai/scans/{scan_id}/transcript": {
       "deprecated": false,
@@ -1596,6 +1596,19 @@
       "surface": null,
       "tags": []
     },
+    "GET /exposure/briefings": {
+      "deprecated": false,
+      "operation_id": "exposure_briefings_exposure_briefings_get",
+      "parameters_sha256": "4ab0b33a10a79c419c9ab0291349e5ac3caf527f360663be440ae3d40924b1e2",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": null,
+      "tags": []
+    },
     "GET /exposure/changes": {
       "deprecated": false,
       "operation_id": "exposure_changes_exposure_changes_get",
@@ -1625,7 +1638,7 @@
     "GET /exposure/services": {
       "deprecated": false,
       "operation_id": "exposure_services_exposure_services_get",
-      "parameters_sha256": "14f8d18de26fbd669459f1b6f112d87d0db0aa41403465aa88b7882761575e0b",
+      "parameters_sha256": "22785f0e6267da76d40eeface51379258dacd46cd33aebd3cad467e3a8f7ba46",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",

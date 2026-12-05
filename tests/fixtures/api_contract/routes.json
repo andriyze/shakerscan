@@ -1073,6 +1073,13 @@
     "name": "exposure_assets"
   },
   {
+    "path": "/exposure/briefings",
+    "methods": [
+      "GET"
+    ],
+    "name": "exposure_briefings"
+  },
+  {
     "path": "/exposure/changes",
     "methods": [
       "GET"

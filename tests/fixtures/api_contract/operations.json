@@ -755,6 +755,11 @@
     "operation_id": "exposure_assets_exposure_assets_get"
   },
   {
+    "path": "/exposure/briefings",
+    "method": "get",
+    "operation_id": "exposure_briefings_exposure_briefings_get"
+  },
+  {
     "path": "/exposure/changes",
     "method": "get",
     "operation_id": "exposure_changes_exposure_changes_get"

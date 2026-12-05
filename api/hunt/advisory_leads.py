@@ -23,7 +23,7 @@ FAMILY = "known_vulnerability"
 #: Leads recorded per pass. Candidates arrive known-exploited first, then briefed, then by EPSS and CVSS.
 MAX_LEADS = 25
 MAX_CANDIDATES = 500
-CVE_PATTERN = re.compile(r"CVE-\d{4}-\d{4,7}")
+CVE_PATTERN = re.compile(r"CVE-\d{4}-\d{4,19}")
 CHECK_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,119}")
 LISTENER_PATTERN = re.compile(r"(tcp|udp)/\d{1,5}")
 BRIEFING_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,119}")
@@ -66,6 +66,13 @@ def advisory_proposals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
             continue
         how = (f"A bundled check exists ({', '.join(checks)}): run it against this listener."
                if checks else "No bundled check names this advisory: confirm the version another way first.")
+        endorsement: dict[str, Any] = {
+            "cve": cve, "service_id": service, "known_exploited": exploited, "checks": checks,
+        }
+        if briefed:
+            endorsement["briefed"] = True
+            if briefing_id:
+                endorsement["briefing_id"] = briefing_id
         proposals.append({
             "family": FAMILY, "cwe": None,
             "title": f"{cve} advisory matches the service on {listener}",
@@ -73,9 +80,9 @@ def advisory_proposals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
                             + ("Named in a current vulnerability briefing. " if briefed else "")
                             + "The observed product and version fall in this advisory's affected range. "
                             + "A banner match is a candidate, not a finding. " + how),
-            "severity_guess": severity or "high", "confidence": 0.5 if exploited else 0.4,
+            "severity_guess": severity or "high", "confidence": 0.5 if exploited else 0.45 if briefed else 0.4,
             "dimensions": {"object_key": f"service:{service}", "proof_surface": cve.lower()},
-            "endorsement": {"cve": cve, "service_id": service, "known_exploited": exploited, "checks": checks},
+            "endorsement": endorsement,
             "metadata": {"advisory": {"cve": cve, "service_id": service, "listener": listener,
                                       "known_exploited": exploited, "briefed": briefed,
                                       "briefing_id": briefing_id, "briefing_date": briefing_date, "checks": checks,

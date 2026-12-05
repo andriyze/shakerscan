@@ -113,6 +113,108 @@ def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
     return body
 
 
+def list_briefings(
+    snapshot: Mapping[str, Any],
+    sources: Mapping[str, bool] | None,
+    *,
+    include_catalog: bool = False,
+) -> dict[str, Any]:
+    """``GET /exposure/briefings``: all active curated briefings in the loaded snapshot.
+
+    Groups snapshot CVEs carrying a validated ``briefing`` block by ``briefing.id`` so callers
+    (such as Enterprise's CVE Watch) discover every active briefing in one request without
+    maintaining hardcoded seed lists. When ``curated_briefings`` is disabled in operator settings,
+    ``briefings`` is withheld unless ``include_catalog=True`` is requested; ``briefings_available``
+    and ``sources`` always report snapshot availability and opt-in state honestly.
+    """
+    summary = snapshot_summary(snapshot)
+    enabled_sources = {
+        "curated_briefings": bool(sources and sources.get("curated_briefings")),
+        "vendor_declared_ranges": bool(sources and sources.get("vendor_declared_ranges")),
+    }
+    body: dict[str, Any] = {
+        "snapshot": {
+            key: summary[key]
+            for key in ("status", "generated_at", "snapshot_sha256", "source", "bundle", "record_count")
+        },
+        "sources": enabled_sources,
+        "briefings_available": 0,
+        "withheld_reason": None,
+        "briefings": [],
+    }
+    if snapshot.get("status") != "available":
+        return body
+
+    by_id = snapshot.get("_advisories_by_id")
+    if isinstance(by_id, Mapping):
+        grouped_records: dict[str, list[Mapping[str, Any]]] = {
+            str(cid).upper(): list(rows) for cid, rows in by_id.items() if rows
+        }
+    else:
+        grouped_records = {}
+        for row in snapshot.get("advisories") or ():
+            if not isinstance(row, Mapping):
+                continue
+            aid = str(row.get("advisory_id") or row.get("cve") or "").upper()
+            if aid:
+                grouped_records.setdefault(aid, []).append(row)
+
+    use_vendor = enabled_sources["vendor_declared_ranges"]
+    briefings_map: dict[str, dict[str, Any]] = {}
+    for cve_id, records in grouped_records.items():
+        if not CVE_ID.fullmatch(cve_id):
+            continue
+        visible = [row for row in records if use_vendor or row.get("range_source") != "cna"]
+        if not visible:
+            visible = records
+        ctx = _exploitation_context(visible)
+        briefing = ctx.get("briefing")
+        if not isinstance(briefing, Mapping):
+            continue
+        bid = str(briefing["id"])
+        entry = briefings_map.setdefault(
+            bid,
+            {
+                "id": bid,
+                "source": briefing.get("source"),
+                "published": briefing.get("published"),
+                "action": briefing.get("action"),
+                "url": briefing.get("url"),
+                "cves": [],
+            },
+        )
+        products = sorted({
+            str(text(row.get("product"), 120))
+            for row in visible
+            if text(row.get("product"), 120)
+        })[:20]
+        fields = _summary_fields(visible, {"curated_briefings": True, "vendor_declared_ranges": use_vendor})
+        entry["cves"].append({
+            "id": cve_id,
+            "severity": fields.get("severity"),
+            "title": fields.get("title"),
+            "published": fields.get("published"),
+            "cvss_score": fields.get("cvss_score"),
+            "known_exploited": fields.get("known_exploited"),
+            "epss": fields.get("epss"),
+            "products": products,
+            "checks": fields.get("checks") or [],
+        })
+
+    ordered: list[dict[str, Any]] = []
+    for entry in briefings_map.values():
+        entry["cves"].sort(key=candidate_priority)
+        ordered.append(entry)
+    ordered.sort(key=lambda item: (str(item.get("published") or ""), str(item.get("id") or "")), reverse=True)
+
+    body["briefings_available"] = len(ordered)
+    if enabled_sources["curated_briefings"] or include_catalog:
+        body["briefings"] = ordered
+    else:
+        body["withheld_reason"] = "curated_briefings_disabled"
+    return body
+
+
 def _matches(records: list[Mapping[str, Any]], *, cpe: Any, product: Any, version: Any) -> list[dict[str, Any]]:
     return device_advisories.match_advisories(
         records, cpe=cpe, product=product, version=version, identity_evidence_tier=TIER,

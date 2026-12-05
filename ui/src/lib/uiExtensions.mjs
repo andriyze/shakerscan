@@ -104,6 +104,17 @@ function section(entry) {
   return after ? { id: entry.id, label, after } : { id: entry.id, label }
 }
 
+export const BADGE_TONES = Object.freeze(['neutral', 'info', 'warning', 'danger'])
+
+function safeBadge(value) {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 9999) {
+    return value === 0 ? null : String(value)
+  }
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  return text && text.length <= 12 && !CONTROL.test(text) ? text : null
+}
+
 function navEntry(entry, pageIds) {
   if (!isObject(entry)) return null
   const label = safeText(entry.label)
@@ -124,6 +135,11 @@ function navEntry(entry, pageIds) {
   if (sectionName) out.section = sectionName
   const after = safePath(entry.after)
   if (after) out.after = after
+  const badge = safeBadge(entry.badge)
+  if (badge !== null) {
+    out.badge = badge
+    out.badge_tone = BADGE_TONES.includes(entry.badge_tone) ? entry.badge_tone : 'neutral'
+  }
   return out
 }
 
@@ -217,7 +233,10 @@ export function placeNavigation(groups, extensions) {
         out.push(group)
       }
     }
-    const item = { href: entry.href, label: entry.label, icon: entry.icon, extension: true, hosted: Boolean(entry.page) }
+    const item = {
+      href: entry.href, label: entry.label, icon: entry.icon, extension: true, hosted: Boolean(entry.page),
+      ...(entry.badge !== undefined ? { badge: entry.badge, badge_tone: entry.badge_tone || 'neutral' } : {}),
+    }
     let index = entry.after ? group.items.findIndex((candidate) => candidate.href === entry.after && !candidate.extension) : -1
     if (index === -1) {
       group.items.push(item)

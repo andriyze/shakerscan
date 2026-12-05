@@ -53,7 +53,7 @@ def test_only_actionable_matches_become_leads_and_no_banner_text_travels():
     # Named in a curated briefing: worth a lead without a check, and still only a candidate.
     [briefed] = advisory_proposals([_row(checks=[], severity='medium', briefed=True)])
     assert briefed['description'].startswith('Named in a current vulnerability briefing.')
-    assert 'candidate, not a finding' in briefed['description'] and briefed['confidence'] == 0.4
+    assert 'candidate, not a finding' in briefed['description'] and briefed['confidence'] == 0.45
     assert briefed['metadata']['advisory']['briefed'] is True and briefed['endorsement']['known_exploited'] is False
     assert advisory_proposals([_row(checks=[], severity='medium', briefed='yes')]) == []
 
