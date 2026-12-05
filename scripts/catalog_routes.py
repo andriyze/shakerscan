@@ -154,6 +154,7 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/experiments/workflows/{workflow_id}/cancel", "Cancel Workflow Experiment"),
     ("GET", "/exposure/advisories/{cve_id}", "Exposure Advisory"),
     ("GET", "/exposure/assets", "Exposure Assets"),
+    ("GET", "/exposure/briefings", "Exposure Briefings"),
     ("GET", "/exposure/changes", "Exposure Changes"),
     ("GET", "/exposure/graph", "Exposure Graph"),
     ("GET", "/exposure/services", "Exposure Services"),

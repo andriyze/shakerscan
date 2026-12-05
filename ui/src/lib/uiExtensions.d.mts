@@ -6,11 +6,13 @@ export const LIMITS: Readonly<{
 export const SLOTS: Readonly<Record<SlotName, readonly string[]>>
 export const DEFAULT_ICON: 'puzzle'
 export const ICON_NAMES: readonly ExtensionIcon[]
+export const BADGE_TONES: readonly ExtensionBadgeTone[]
 export const FALLBACK_SECTION: string
 export const HOSTED_PAGE_TITLE: string
 export const NO_EXTENSIONS: UiExtensions
 
 export type SlotName = 'finding.detail'
+export type ExtensionBadgeTone = 'neutral' | 'info' | 'warning' | 'danger'
 export type ExtensionIcon =
   | 'bell' | 'bug' | 'calendar' | 'calendar-clock' | 'chart' | 'clipboard-check' | 'clock'
   | 'file-text' | 'flag' | 'gauge' | 'globe' | 'inbox' | 'key' | 'layers' | 'link' | 'list-checks'
@@ -27,6 +29,8 @@ export type ExtensionNavEntry = {
   page?: string
   section?: string
   after?: string
+  badge?: string
+  badge_tone?: ExtensionBadgeTone
 }
 export type ExtensionAccount = {
   name: string
@@ -52,6 +56,7 @@ export function slotPanelSrc(src: string, values?: Record<string, string | undef
 /** A declared sidebar entry as placed: `hosted` entries are routes of this UI (`/ext/<id>`). */
 export type PlacedExtensionItem = {
   href: string; label: string; icon: ExtensionIcon; extension: true; hosted: boolean; anchor?: string
+  badge?: string; badge_tone?: ExtensionBadgeTone
 }
 export function placeNavigation<Group extends { heading: string | null; items: { href: string }[] }>(
   groups: readonly Group[], extensions: UiExtensions | null | undefined,

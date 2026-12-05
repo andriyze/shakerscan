@@ -9,18 +9,41 @@ import uuid
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 try:
-    from list_compat import mark_deprecated, v1_page, wants_list_v1
+    from list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from list_contract import CURSOR_MAX_LENGTH
 except ModuleNotFoundError:  # package import layout
-    from ..list_compat import mark_deprecated, v1_page, wants_list_v1
+    from ..list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from ..list_contract import CURSOR_MAX_LENGTH
-from .advisory_lookup import CVE_ID_PATTERN, lookup_advisory
+from .advisory_lookup import CVE_ID_PATTERN, list_briefings, lookup_advisory
 from .intel_sources import load_intel_sources
 from .service_actions import canonical_registry
-from .service_intel import load_service_intelligence
+from .service_intel import load_service_intelligence, snapshot_summary
 from .service_store import service_page, service_page_v1, target_exposure
 
 router = APIRouter()
+
+
+async def health_service_intelligence(pool) -> dict:
+    """Compact snapshot freshness & optional intelligence source flags for ``GET /health``."""
+    try:
+        snapshot, _ = await asyncio.to_thread(load_service_intelligence)
+        summary = snapshot_summary(snapshot)
+    except Exception:
+        summary = {"status": "unavailable", "generated_at": None, "source": None, "record_count": 0}
+    sources = {"curated_briefings": False, "vendor_declared_ranges": False}
+    if pool is not None:
+        try:
+            async with pool.acquire() as conn:
+                sources = await load_intel_sources(conn)
+        except Exception:
+            pass
+    return {
+        "status": summary.get("status"),
+        "generated_at": summary.get("generated_at"),
+        "source": summary.get("source"),
+        "record_count": summary.get("record_count", 0),
+        "sources": sources,
+    }
 
 
 @router.get("/exposure/services")
@@ -32,13 +55,25 @@ async def exposure_services(
     ),
     root_domain: str | None = Query(None, max_length=253, pattern=r"^[A-Za-z0-9.-]+$"),
     search: str = Query("", max_length=200),
-    limit: int = Query(10, ge=1, le=25),
+    limit: int = Query(10, ge=1, le=200),
     offset: int = Query(0, ge=0, le=1_000_000),
     cursor: str | None = Query(None, max_length=CURSOR_MAX_LENGTH),
     count: Literal["none", "estimate", "exact"] | None = None,
     advisory_id: str | None = Query(
         None, pattern=CVE_ID_PATTERN, max_length=24,
         description="One CVE: each target adds advisory_evaluation, that CVE evaluated for every listener (no candidate cap).",
+    ),
+    advisory_status: list[Literal["affected", "unresolved", "not_affected", "not_observed"]] | None = Query(
+        None, description="With advisory_id: keep targets matching any of these rollup statuses.",
+    ),
+    intel: list[Literal["briefed", "kev"]] | None = Query(
+        None, description="Keep targets with at least one CISA KEV or curated briefing candidate.",
+    ),
+    sort: Literal["default", "risk"] = Query(
+        "default", description="Page target order: default (kind, id) or risk (KEV -> briefed -> critical/high -> services).",
+    ),
+    include_candidates: bool = Query(
+        True, description="Include per-service advisory candidates; set false for lightweight host/service inventory.",
     ),
     scan_id: uuid.UUID | None = Query(
         None, description="Only the listeners this Scan observed, on the Scan's own target.",
@@ -49,21 +84,31 @@ async def exposure_services(
 
     Pagination is over targets. Search matches target name/locator, not a capped
     global service list. No request parameter can grant scan/credential authority.
-    list/v1 (``cursor``/``count``): keyset pages of targets (kind, then id), at most 25 per page.
+    list/v1 (``cursor``/``count``): keyset pages of targets (kind, then id), at most 200 per page.
     ``advisory_id`` keeps the same pagination; every target on the page, observed or not, carries
     ``observed`` and that CVE's ``advisory_evaluation``.
     """
     # A direct call (not through FastAPI) receives the ``Query(...)`` default: no filter.
-    target_ids = (list(dict.fromkeys(target_id)) if isinstance(target_id, list) and target_id
-                  else [target_id] if isinstance(target_id, uuid.UUID) else None)
+    raw_target_id = direct(target_id)
+    target_ids = (list(dict.fromkeys(raw_target_id)) if isinstance(raw_target_id, list) and raw_target_id
+                  else [raw_target_id] if isinstance(raw_target_id, uuid.UUID) else None)
     if target_ids and len(target_ids) > 500:
         raise HTTPException(status_code=422, detail="target_id: at most 500 values")
     pool = getattr(request.app.state, "db_pool", None)
     if pool is None:
         raise HTTPException(status_code=503, detail="Database is not ready")
     # A direct call (not through FastAPI) receives the ``Query(...)`` defaults: no filter.
-    advisory = advisory_id if isinstance(advisory_id, str) else None
-    scan = scan_id if isinstance(scan_id, uuid.UUID) else None
+    raw_advisory = direct(advisory_id)
+    advisory = raw_advisory if isinstance(raw_advisory, str) else None
+    raw_scan = direct(scan_id)
+    scan = raw_scan if isinstance(raw_scan, uuid.UUID) else None
+    raw_adv_status = direct(advisory_status)
+    adv_status = list(dict.fromkeys(raw_adv_status)) if isinstance(raw_adv_status, list) and raw_adv_status else None
+    raw_intel = direct(intel)
+    intel_filter = list(dict.fromkeys(raw_intel)) if isinstance(raw_intel, list) and raw_intel else None
+    raw_sort = direct(sort)
+    sort_mode = raw_sort if raw_sort in ("default", "risk") else "default"
+    inc_candidates = bool(direct(include_candidates))
     snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
     registry = canonical_registry()
     v1 = wants_list_v1(cursor=cursor, count=count, fields=None, since=None)
@@ -71,7 +116,15 @@ async def exposure_services(
         async with conn.transaction(isolation="repeatable_read", readonly=True):
             if scan is not None:
                 target_kind, target_ids = await _scan_scope(conn, scan, target_kind, target_ids)
-            scoped = {"advisory_id": advisory, "scan_id": str(scan) if scan else None}
+            scoped: dict = {"advisory_id": advisory, "scan_id": str(scan) if scan else None}
+            if not inc_candidates:
+                scoped["include_candidates"] = False
+            if adv_status is not None:
+                scoped["advisory_status"] = adv_status
+            if intel_filter is not None:
+                scoped["intel"] = intel_filter
+            if sort_mode != "default":
+                scoped["sort"] = sort_mode
             if v1:
                 page = v1_page(limit=limit, cursor=cursor, sort=None, fields=None, count=count, since=None,
                                default_limit=10)
@@ -100,6 +153,30 @@ async def _scan_scope(conn, scan_id: uuid.UUID, target_kind: str,
     if target_kind not in ("all", kind) or (target_ids and owner not in target_ids):
         raise HTTPException(status_code=422, detail="scan_id belongs to another target")
     return kind, [owner]
+
+
+@router.get("/exposure/briefings")
+async def exposure_briefings(
+    request: Request,
+    include_catalog: bool = Query(
+        False,
+        description="Return snapshot briefing catalog metadata even while per-target curated_briefings matching is disabled.",
+    ),
+):
+    """Active curated vulnerability briefings (e.g. Cloudflare Zero Wire) in the loaded snapshot.
+
+    Returns snapshot freshness metadata, operator intelligence-source flags, and every active
+    briefing grouped by ``briefing.id`` with its CVEs, severities, affected products, and
+    bundled checks so dashboards and Enterprise integrations never need hardcoded CVE lists.
+    """
+    pool = getattr(request.app.state, "db_pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail="Database is not ready")
+    snapshot, _ = await asyncio.to_thread(load_service_intelligence)
+    async with pool.acquire() as conn:
+        async with conn.transaction(isolation="repeatable_read", readonly=True):
+            sources = await load_intel_sources(conn)
+    return list_briefings(snapshot, sources, include_catalog=bool(direct(include_catalog)))
 
 
 @router.get("/exposure/advisories/{cve_id}")

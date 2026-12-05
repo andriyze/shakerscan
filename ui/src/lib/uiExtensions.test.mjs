@@ -260,3 +260,30 @@ test('an entry whose section this menu does not have goes under More; an empty s
     [FALLBACK_SECTION, ['/deployment/a', '/deployment/b']],
   ])
 })
+
+test('nav entries preserve validated optional badge and badge_tone', () => {
+  const parsed = parseUiExtensions({
+    schema: SCHEMA,
+    nav: [
+      { label: 'Alerts', href: '/deployment/alerts', badge: 12, badge_tone: 'danger' },
+      { label: 'Zero', href: '/deployment/zero', badge: 0, badge_tone: 'danger' },
+      { label: 'Briefings', href: '/deployment/cve', badge: ' 3 NEW ', badge_tone: 'warning' },
+      { label: 'UnknownTone', href: '/deployment/info', badge: '99+', badge_tone: 'rainbow' },
+      { label: 'TooLong', href: '/deployment/long', badge: '1234567890123' },
+      { label: 'ControlChar', href: '/deployment/ctrl', badge: '1\n2' },
+    ],
+  })
+  assert.deepEqual(parsed.nav.map((entry) => [entry.label, entry.badge, entry.badge_tone]), [
+    ['Alerts', '12', 'danger'],
+    ['Zero', undefined, undefined],
+    ['Briefings', '3 NEW', 'warning'],
+    ['UnknownTone', '99+', 'neutral'],
+    ['TooLong', undefined, undefined],
+    ['ControlChar', undefined, undefined],
+  ])
+  const placed = placeNavigation(groups(), parsed)
+  const more = placed.find((group) => group.heading === FALLBACK_SECTION)
+  assert.equal(more.items[0].badge, '12')
+  assert.equal(more.items[0].badge_tone, 'danger')
+  assert.equal('badge' in more.items[1], false)
+})

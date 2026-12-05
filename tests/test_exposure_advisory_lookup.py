@@ -378,7 +378,7 @@ async def test_services_route_passes_advisory_and_scan_scope(monkeypatch):
         other = await http.get(f"/exposure/services?scan_id={SCAN_ID}&target_id={uuid.uuid4()}")
         assert other.status_code == 422
         assert (await http.get(f"/exposure/services?scan_id={SCAN_ID}&target_kind=web")).status_code == 422
-        for bad in ("advisory_id=CVE-1", "advisory_id=cve-2026-1000", "scan_id=x", "limit=26"):
+        for bad in ("advisory_id=CVE-1", "advisory_id=cve-2026-1000", "scan_id=x", "limit=201"):
             assert (await http.get("/exposure/services?" + bad)).status_code == 422, bad
         conn.scan_target = None
         assert (await http.get(f"/exposure/services?scan_id={SCAN_ID}")).status_code == 404

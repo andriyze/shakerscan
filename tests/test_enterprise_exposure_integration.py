@@ -1,0 +1,215 @@
+"""Tests for Enterprise integration improvements:
+- GET /exposure/briefings (grouped Zero Wire discovery + opt-in + include_catalog)
+- GET /exposure/services estate-scale limit (<=200), include_candidates=false, advisory_status + status_counts, intel filter, sort=risk
+- advisory_leads.py long-CVE regex {4,19}, briefed confidence boost (0.45), and briefing_id in endorsement
+- health_service_intelligence() snapshot & sources metadata
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import sys
+import uuid
+
+from fastapi import FastAPI
+import httpx
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from api.exposure import services_router  # noqa: E402
+from api.exposure.advisory_lookup import list_briefings  # noqa: E402
+from api.exposure.service_store import _post_process_targets  # noqa: E402
+from api.hunt.advisory_leads import CVE_PATTERN, advisory_proposals  # noqa: E402
+
+
+def _snapshot(*records):
+    by_id = {}
+    for row in records:
+        by_id.setdefault(row["advisory_id"].upper(), []).append(row)
+    return {
+        "status": "available",
+        "generated_at": "2026-12-01T00:00:00Z",
+        "snapshot_sha256": "a" * 64,
+        "source": "builtin",
+        "advisories": list(records),
+        "_advisories_by_id": by_id,
+    }
+
+
+def _briefing_record(cve, slug, published, *, product="acme", severity="critical", kev=False, checks=None):
+    row = {
+        "advisory_id": cve,
+        "product": product,
+        "severity": severity,
+        "title": f"{cve} in {product}",
+        "published": published,
+        "cvss_score": 9.8 if severity == "critical" else 7.5,
+        "range_source": "nvd",
+        "briefing": {
+            "source": "cloudflare_zero_wire",
+            "id": slug,
+            "published": published,
+            "action": "Patch immediately",
+        },
+        "checks": [{"id": c} for c in (checks or [])],
+    }
+    if kev:
+        row["known_exploited"] = {"date_added": published, "ransomware": False}
+    return row
+
+
+class _FakeTx:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return False
+
+
+class _FakeConn:
+    def __init__(self, settings=None):
+        self.settings = settings or {}
+
+    def transaction(self, **_kwargs):
+        return _FakeTx()
+
+    def is_in_transaction(self):
+        return False
+
+    async def fetchval(self, _sql, key):
+        return self.settings.get(key)
+
+
+class _FakePool:
+    def __init__(self, conn):
+        self._conn = conn
+
+    def acquire(self):
+        conn = self._conn
+
+        class _Ctx:
+            async def __aenter__(self):
+                return conn
+
+            async def __aexit__(self, *_args):
+                return False
+
+        return _Ctx()
+
+
+def test_list_briefings_groups_cves_newest_first_and_respects_opt_in():
+    snap = _snapshot(
+        _briefing_record("CVE-2026-1001", "older-briefing", "2026-11-01", product="nginx", severity="high"),
+        _briefing_record("CVE-2026-2002", "newer-briefing", "2026-12-01", product="openssl", severity="critical", kev=True, checks=["cve-2026-2002"]),
+        _briefing_record("CVE-2026-2003", "newer-briefing", "2026-12-01", product="openssl", severity="high"),
+        {"advisory_id": "CVE-2026-9999", "product": "other", "severity": "medium", "range_source": "nvd"},
+    )
+    off = list_briefings(snap, {"curated_briefings": False, "vendor_declared_ranges": False})
+    assert off["briefings_available"] == 2
+    assert off["briefings"] == []
+    assert off["withheld_reason"] == "curated_briefings_disabled"
+
+    catalog = list_briefings(snap, {"curated_briefings": False, "vendor_declared_ranges": False}, include_catalog=True)
+    assert catalog["briefings_available"] == 2
+    assert len(catalog["briefings"]) == 2
+    assert catalog["briefings"][0]["id"] == "newer-briefing"
+    assert catalog["briefings"][0]["url"] == "https://radar.cloudflare.com/zero-wire/newer-briefing"
+    assert [c["id"] for c in catalog["briefings"][0]["cves"]] == ["CVE-2026-2002", "CVE-2026-2003"]
+    assert catalog["briefings"][0]["cves"][0]["checks"] == [{"kind": "nuclei_template", "id": "cve-2026-2002"}]
+    assert catalog["briefings"][1]["id"] == "older-briefing"
+
+    on = list_briefings(snap, {"curated_briefings": True, "vendor_declared_ranges": False})
+    assert on["withheld_reason"] is None
+    assert len(on["briefings"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_exposure_briefings_route_and_health_summary(monkeypatch):
+    snap = _snapshot(_briefing_record("CVE-2026-2002", "zero-wire-demo", "2026-12-01"))
+    monkeypatch.setattr(services_router, "load_service_intelligence", lambda: (snap, None))
+
+    app = FastAPI()
+    app.state.db_pool = _FakePool(_FakeConn({"intel_curated_briefings_enabled": "true"}))
+    app.include_router(services_router.router)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/exposure/briefings")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["sources"]["curated_briefings"] is True
+        assert body["briefings_available"] == 1
+        assert body["briefings"][0]["id"] == "zero-wire-demo"
+
+    health_si = await services_router.health_service_intelligence(app.state.db_pool)
+    assert health_si["status"] == "available"
+    assert health_si["generated_at"].startswith("2026-12-01T00:00:00")
+    assert health_si["sources"]["curated_briefings"] is True
+
+
+def test_exposure_services_post_filters_advisory_status_intel_and_risk_sort():
+    t_clean = {
+        "id": "t-clean", "observed": True, "severity_counts": {"critical": 0, "high": 0, "medium": 0},
+        "services": [{"advisory_candidates": []}],
+        "advisory_evaluation": {"status_counts": {"affected": 0, "unresolved": 0, "not_affected": 1}},
+    }
+    t_unobs = {
+        "id": "t-unobs", "observed": False, "severity_counts": {},
+        "services": [],
+        "advisory_evaluation": {"status_counts": {"affected": 0, "unresolved": 0, "not_affected": 0}},
+    }
+    t_briefed = {
+        "id": "t-briefed", "observed": True, "severity_counts": {"critical": 0, "high": 1, "medium": 0},
+        "services": [{"advisory_candidates": [{"id": "CVE-2026-2002", "briefing": {"id": "zw-1"}}]}],
+        "advisory_evaluation": {"status_counts": {"affected": 0, "unresolved": 1, "not_affected": 0}},
+    }
+    t_kev = {
+        "id": "t-kev", "observed": True, "severity_counts": {"critical": 1, "high": 0, "medium": 0},
+        "services": [{"advisory_candidates": [{"id": "CVE-2026-1000", "known_exploited": {"date_added": "2026-01-01"}}]}],
+        "advisory_evaluation": {"status_counts": {"affected": 1, "unresolved": 0, "not_affected": 0}},
+    }
+
+    items, counts = _post_process_targets(
+        [t_clean, t_unobs, t_briefed, t_kev],
+        advisory_id="CVE-2026-2002",
+        advisory_status=["affected", "unresolved"],
+        intel=None,
+        sort="risk",
+    )
+    assert counts == {"affected": 1, "unresolved": 1, "not_affected": 1, "not_observed": 1}
+    assert [i["id"] for i in items] == ["t-kev", "t-briefed"]
+
+    only_briefed, _ = _post_process_targets(
+        [t_clean, t_briefed, t_kev],
+        advisory_id=None,
+        advisory_status=None,
+        intel=["briefed"],
+        sort="default",
+    )
+    assert [i["id"] for i in only_briefed] == ["t-briefed"]
+
+
+def test_advisory_leads_supports_long_cves_and_boosts_briefed_leads():
+    assert CVE_PATTERN.fullmatch("CVE-2026-123456789")
+    sid = str(uuid.uuid4())
+    proposals = advisory_proposals([
+        {
+            "cve": "CVE-2026-12345678",
+            "listener": "tcp/443",
+            "service_id": sid,
+            "severity": "high",
+            "known_exploited": False,
+            "briefed": True,
+            "briefing_id": "zero-wire-2026-12",
+            "briefing_date": "2026-12-01",
+            "checks": ["cve-2026-12345678"],
+        },
+    ])
+    assert len(proposals) == 1
+    p = proposals[0]
+    assert p["confidence"] == 0.45
+    assert p["endorsement"]["briefed"] is True
+    assert p["endorsement"]["briefing_id"] == "zero-wire-2026-12"

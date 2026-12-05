@@ -5740,6 +5740,7 @@ try:
         exposure_graph,
         router as exposure_router,
     )
+    from exposure.services_router import health_service_intelligence
 except ModuleNotFoundError:  # package import in host-side tests
     from api.exposure.router import (
         _build_exposure_graph,
@@ -5750,6 +5751,7 @@ except ModuleNotFoundError:  # package import in host-side tests
         exposure_graph,
         router as exposure_router,
     )
+    from api.exposure.services_router import health_service_intelligence
 configure_exposure_router(lambda: db_pool)
 app.include_router(exposure_router)
 try:
@@ -8514,6 +8516,7 @@ async def health():
         # Deployment-level facts an operator or a gateway needs without the Docker socket.
         # Offload Docker /info lookup off the event loop and compute max_workers once.
         "capacity": await _health_capacity_snapshot(),
+        "service_intelligence": await health_service_intelligence(db_pool),
         "deployment_policy": deployment_policy.health_report(),
     }
 

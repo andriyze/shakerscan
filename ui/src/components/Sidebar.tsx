@@ -446,6 +446,24 @@ function NavContent({
     return pathname.startsWith(href)
   }
 
+  const badgeToneClass = (tone?: string) => {
+    if (tone === 'danger') return 'bg-red-500/20 text-red-200 border-red-400/30'
+    if (tone === 'warning') return 'bg-amber-500/20 text-amber-200 border-amber-400/30'
+    if (tone === 'info') return 'bg-sky-500/20 text-sky-200 border-sky-400/30'
+    return 'bg-gray-700/70 text-gray-200 border-gray-600/60'
+  }
+
+  const renderBadge = (item: NavItem) => {
+    if (!('extension' in item) || !item.badge) return null
+    return (
+      <span
+        className={`ml-auto shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums ${badgeToneClass(item.badge_tone)}`}
+      >
+        {item.badge}
+      </span>
+    )
+  }
+
   const renderItem = (item: NavItem) => {
     const declared = 'extension' in item
     const active = declared ? pathname === item.href : isActive(item.href)
@@ -455,7 +473,8 @@ function NavContent({
       return (
         <a key={`${item.label} ${item.href}`} href={sameOriginPath(item.href, origin) ?? undefined} className={className}>
           <ExtensionIcon name={item.icon} />
-          {item.label}
+          <span className="truncate">{item.label}</span>
+          {renderBadge(item)}
         </a>
       )
     }
@@ -471,7 +490,8 @@ function NavContent({
         className={className}
       >
         {declared ? <ExtensionIcon name={item.icon} /> : item.icon}
-        {item.label}
+        <span className="truncate">{item.label}</span>
+        {renderBadge(item)}
       </Link>
     )
   }
