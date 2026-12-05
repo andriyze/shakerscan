@@ -56,7 +56,6 @@ def test_runtime_fingerprint_uses_same_logical_v2_package_keys(tmp_path):
 
     files = runtime_file_map(
         str(root),
-        model_intake_lock_root=str(tmp_path / "locks"),
         build_input_root=str(tmp_path / "build-inputs"),
     )
     for package in V2_API_RUNTIME_PACKAGES:

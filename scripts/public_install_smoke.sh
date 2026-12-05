@@ -51,7 +51,7 @@ jq -e --arg version "$VERSION" '
     and (.candidate_sha | test("^[0-9a-f]{40}$"))
     and .certification.status == "pass"
     and .certification.images == .images
-    and ([.images.scanner, .images.api, .images.ui, .images.signer, .images.model_intake]
+    and ([.images.scanner, .images.api, .images.ui]
          | all(test("^sha256:[0-9a-f]{64}$")))
     and (.runtime_manifest_sha256 | test("^[0-9a-f]{64}$"))
 ' "$WORK/receipt.json" >/dev/null || fail "the release receipt is not a certified receipt for $VERSION"
@@ -60,8 +60,6 @@ jq -r '
     "SCANNER_IMAGE=shakerscan/shakerscan-scanner@" + .images.scanner,
     "API_IMAGE=shakerscan/shakerscan-api@" + .images.api,
     "UI_IMAGE=shakerscan/shakerscan-ui@" + .images.ui,
-    "SIGNER_IMAGE=shakerscan/shakerscan-model-intake-signer@" + .images.signer,
-    "MODEL_INTAKE_IMAGE=shakerscan/shakerscan-model-intake@" + .images.model_intake,
     "RUNTIME_MANIFEST_SHA256=" + .runtime_manifest_sha256
 ' "$WORK/receipt.json" > "$WORK/expected-lock.env"
 cmp -s "$WORK/expected-lock.env" "$WORK/release-image-lock.env" || \
@@ -109,13 +107,11 @@ jq -n --arg version "$VERSION" --arg source_sha "$source_sha" \
   --arg scanner "$(sed -n 's/^SCANNER_IMAGE=//p' "$WORK/release-image-lock.env")" \
   --arg api "$(sed -n 's/^API_IMAGE=//p' "$WORK/release-image-lock.env")" \
   --arg ui "$(sed -n 's/^UI_IMAGE=//p' "$WORK/release-image-lock.env")" \
-  --arg signer "$(sed -n 's/^SIGNER_IMAGE=//p' "$WORK/release-image-lock.env")" \
-  --arg model_intake "$(sed -n 's/^MODEL_INTAKE_IMAGE=//p' "$WORK/release-image-lock.env")" \
   --arg tested_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{
   schema_version: "shakerscan-public-smoke/v3",
   version: $version,
   source_sha: $source_sha,
-  images: {scanner:$scanner, api:$api, ui:$ui, signer:$signer, model_intake:$model_intake},
+  images: {scanner:$scanner, api:$api, ui:$ui},
   tested_at: $tested_at,
   method: "published-release-check",
   scope_exclusions: [],

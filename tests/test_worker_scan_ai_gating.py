@@ -635,30 +635,6 @@ def test_runtime_scope_guard_degrades_ai_gate_when_only_final_hop_dns_is_observe
     assert checked["scan_metadata"]["runtime_scope_check"]["warnings"] == ["runtime_dns_unverified"]
 
 
-def test_runtime_scope_guard_blocks_model_intake_runtime_redirect_out_of_scope():
-    result = {
-        "model_intake": {
-            "runtime_destinations": [
-                {
-                    "label": "artifact",
-                    "url": "https://app.example.com/models/safe.safetensors",
-                    "final_url": "https://evil.example.net/models/safe.safetensors",
-                }
-            ],
-        },
-        "findings": [{"title": "must not persist"}],
-        "result": {"score": 75, "grade": "C"},
-    }
-
-    checked = worker._apply_runtime_scope_guard_to_result(
-        result,
-        {"runtime_scope_guard": _runtime_scope_guard(), "run_kind": "model_intake"},
-    )
-
-    assert checked["findings"] == []
-    assert checked["result"]["score"] is None
-    assert checked["scan_metadata"]["runtime_scope_blocked"] is True
-    assert "redirect_out_of_scope" in checked["error"]
 
 
 def test_runtime_scope_guard_blocks_product_executor_without_runtime_destination():
@@ -897,40 +873,6 @@ def test_ai_gate_weak_signal_becomes_replay_hypothesis():
     assert "ai_target_id=22222222-2222-4222-8222-222222222222" in hypothesis["dedupe_key"]
 
 
-def test_model_intake_trust_signal_becomes_trust_preview_hypothesis():
-    target_id = "33333333-3333-4333-8333-333333333333"
-    hypotheses = worker._product_signal_hypotheses(
-        "11111111-1111-4111-8111-111111111111",
-        target_id,
-        None,
-        "https://models.example.com/model.safetensors",
-        {
-            "model_intake": {
-                "summary": {
-                    "artifact_ref": "https://models.example.com/model.safetensors",
-                    "signature_verification_status": "claimed_verified",
-                    "checksum_status": "missing",
-                },
-            },
-            "findings": [
-                {
-                    "id": "model_intake:signature_not_verified",
-                    "title": "Model artifact signature is present but not cryptographically verified",
-                    "severity": "high",
-                    "tool": "model_intake",
-                }
-            ],
-        },
-        {"run_kind": "model_intake"},
-    )
-
-    assert len(hypotheses) == 1
-    hypothesis = hypotheses[0]
-    assert hypothesis["source"] == "model_intake"
-    assert hypothesis["target_id"] == target_id
-    assert hypothesis["family"] == "model_intake_trust"
-    assert hypothesis["next_test_action"]["command"] == "model_intake.trust_preview"
-    assert "finding_id=model_intake:signature_not_verified" in hypothesis["dedupe_key"]
 
 
 def test_scanner_weak_signal_becomes_retest_hypothesis():
@@ -1624,37 +1566,6 @@ def test_worker_receipts_use_the_canonical_nested_secret_redactor():
     assert value["headers"]["Accept"] == "application/json"
 
 
-def test_internal_model_intake_executor_receipt_records_failure():
-    receipt_id = uuid.uuid4()
-    conn = _FakeReceiptConnection(receipt_id)
-    result = {"error": "signature secret-token mismatch", "findings": []}
-
-    recorded = asyncio.run(worker._record_internal_executor_tool_receipt(
-        conn,
-        scan_id="11111111-1111-1111-1111-111111111111",
-        job_id="job-model",
-        target="https://models.example.test/model.safetensors",
-        target_id="33333333-3333-3333-3333-333333333333",
-        ai_target_id=None,
-        options={"run_kind": "model_intake", "scan_type": "model_intake"},
-        result=result,
-        started_at=datetime(2026, 7, 6, tzinfo=timezone.utc),
-        completed_at=datetime(2026, 7, 6, 0, 0, 2, tzinfo=timezone.utc),
-        duration_seconds=2,
-        error=result["error"],
-    ))
-
-    assert recorded == str(receipt_id)
-    query, args = conn.fetchrow_calls[0]
-    assert "INSERT INTO tool_receipts" in query
-    assert args[0] == "model_intake_signature_verifier"
-    assert args[11] == "failed"
-    assert args[12] == "failed"
-    assert args[13] == 1
-    metadata = json.loads(args[21])
-    assert metadata["parser"] == "model-intake-summary-v1"
-    assert metadata["error"] == "signature *** mismatch"
-    assert "secret-token" not in json.dumps(args, default=str)
 
 
 def test_external_dast_tool_specs_from_parsed_result():

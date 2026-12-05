@@ -17,8 +17,6 @@ IMAGES = {
     "SCANNER_IMAGE": "shakerscan/shakerscan-scanner",
     "API_IMAGE": "shakerscan/shakerscan-api",
     "UI_IMAGE": "shakerscan/shakerscan-ui",
-    "SIGNER_IMAGE": "shakerscan/shakerscan-model-intake-signer",
-    "MODEL_INTAKE_IMAGE": "shakerscan/shakerscan-model-intake",
 }
 VERSION = "2.7.0"
 

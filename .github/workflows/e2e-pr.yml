@@ -119,9 +119,6 @@ jobs:
       POSTGRES_PASSWORD: ci-postgres-credential-0000000000000001
       REDIS_PASSWORD: ci-redis-credential-000000000000000001
       SHAKERSCAN_E2E_REQUIRE_NETWORK_WORKER: "true"
-      # The signer role init runs in the base stack even when no Model Intake area is exercised.
-      MODEL_INTAKE_SIGNER_DATABASE_PASSWORD: ci-model-intake-signer-db-password-00000001
-      MODEL_INTAKE_SIGNER_INTERNAL_TOKEN: ci-model-intake-signer-token-000000000000001
       MODEL_INTAKE_OPERATOR_TOKEN: ci-model-intake-operator-token-00000000000001
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -170,7 +167,7 @@ jobs:
           e2e_args=""
           if [[ "$FULL_CI" == true && "$EVENT" != merge_group && "$BACKEND" == true ]]; then
             case "$E2E_AREA" in
-              all|platform|model_intake|ai_gate|dast|hunt) ;;
+              all|platform|ai_gate|dast|hunt) ;;
               *) echo "::error::unknown E2E area selection: $E2E_AREA"; exit 1 ;;
             esac
             case "$SHARD" in
@@ -284,8 +281,8 @@ jobs:
           # The API image builds FROM shakerscan-worker:local, which compose will not
           # build for it -- see tests/test_ci_builds_before_composing.py. This is the
           # same complete build as before. It starts as soon as the bake below has restored
-          # the scanner runtime, while the bake still restores the Model Intake toolchain and
-          # UI layers; BuildKit shares identical in-flight steps between the two builds.
+          # the scanner runtime, while the bake still restores the API and UI layers;
+          # BuildKit shares identical in-flight steps between the two builds.
           # "Build ShakerScan images" waits for it and fails the shard if it failed. The
           # supervisor inherits the step's -e, so the build's status is captured with || rather
           # than read from $? after it: a failed build must still publish its status.
@@ -495,7 +492,7 @@ jobs:
 
       - name: Dump stack logs on failure
         if: failure() && steps.shard.outputs.stack == 'true'
-        run: docker compose --profile e2e logs --tail=300 api worker model-intake-worker ui juice-shop || true
+        run: docker compose --profile e2e logs --tail=300 api worker ui juice-shop || true
 
       - name: Stop E2E stack
         if: always() && steps.shard.outputs.stack == 'true'
@@ -609,7 +606,7 @@ jobs:
           # A pull request that cannot affect DAST (DAST=false) runs no DAST area, so it requires
           # none; every other selected area, and DAST on main, is still required.
           if [[ "$E2E_AREA" == all ]]; then
-            requirements+=(--require-area platform --require-area ai_gate --require-area model_intake --require-area hunt)
+            requirements+=(--require-area platform --require-area ai_gate --require-area hunt)
             if [[ "$DAST" == true ]]; then requirements+=(--require-area dast); fi
           else
             requirements+=(--require-area "$E2E_AREA")
@@ -622,12 +619,6 @@ jobs:
             requirements+=(--require-check 'hunt:H-18 adaptive real-target methodology produces a verified finding')
             requirements+=(--require-pass 'hunt:H-19 authorization proof materializes into a Hunt-attributed finding')
             requirements+=(--require-pass 'hunt:H-20 protected and shared objects remain unverified')
-          fi
-          if [[ "$E2E_AREA" == all || "$E2E_AREA" == model_intake ]]; then
-            requirements+=(--require-pass 'model_intake:MI-6 caller cannot supply its own trust anchor')
-            requirements+=(--require-pass 'model_intake:MI-6A expired and wrong durable anchors do not verify')
-            requirements+=(--require-pass 'model_intake:MI-6B operator-created durable anchor verifies exact signature')
-            requirements+=(--require-pass 'model_intake:MI-6C deactivated durable anchor stops verification')
           fi
           python3 scripts/summarize_e2e_debt.py artifacts/e2e-scorecard.json "${requirements[@]}" \
             > artifacts/e2e-actual-assertions.json

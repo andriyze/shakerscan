@@ -122,7 +122,6 @@ def test_fleet_ui_is_capability_driven_and_keeps_remote_capacity_last():
 def test_hosted_installer_packages_advertised_host_side_adapters():
     expected_downloads = (
         ".dockerignore",
-        "db/configure-model-intake-signer-role.sh",
         "docker-compose.worker.yml",
         "docker-compose.broker-worker.yml",
         "scripts/shakerscan_mcp.py",
@@ -133,26 +132,7 @@ def test_hosted_installer_packages_advertised_host_side_adapters():
         "scripts/fleet_acceptance.py",
         "scripts/scan_cli.py",
         "scripts/rebuild_scan_report.py",
-        "scripts/model_intake_runner_cli.py",
-        "scripts/build-model-intake-guest-rootfs.sh",
-        "scripts/provision-model-intake-firecracker.sh",
         "api/command_arsenal.py",
-        "api/model_intake_control_plane.py",
-        "api/model_intake_components.py",
-        "api/model_intake_loader_profiles.py",
-        "api/model_intake_runner_inputs.py",
-        "api/model_intake_runner_controller.py",
-        "api/model_intake_runner_receipts.py",
-        "api/model_intake_firecracker_runner.py",
-        "api/model_intake_runner_service.py",
-        "runner/guest/Dockerfile",
-        "runner/guest/guest-init",
-        "runner/guest/guest_worker.py",
-        "runner/guest/requirements.in",
-        "runner/guest/requirements.lock",
-        "runner/host/requirements.in",
-        "runner/host/requirements.lock",
-        "runner/host/system-requirements.ubuntu.txt",
     )
     installer = (ROOT / "install" / "index.sh").read_text()
     hosted = (ROOT / "install" / "index.html").read_text()
@@ -164,13 +144,8 @@ def test_hosted_installer_packages_advertised_host_side_adapters():
         '"$INSTALL_STAGE/api/runtime"'
     ) in installer
     assert 'mkdir -p "$INSTALL_STAGE/scanner/scanner_tools"' in installer
-    assert 'mkdir -p "$INSTALL_STAGE/runner/guest" "$INSTALL_STAGE/runner/host"' in installer
     for relative_path in expected_downloads:
         assert f'download "$REPO_RAW_BASE/{relative_path}" "$INSTALL_DIR/{relative_path}"' in installer
-    # Executability is established in the staged tree before the atomic directory
-    # activation; post-activation chmod would expose a partially configured install.
-    assert 'chmod +x "$INSTALL_STAGE/scripts/build-model-intake-guest-rootfs.sh"' in installer
-    assert 'chmod +x "$INSTALL_STAGE/scripts/provision-model-intake-firecracker.sh"' in installer
 
 
 def test_prebuilt_runtime_defaults_to_the_downloaded_release_version():
@@ -504,15 +479,14 @@ def test_scanner_sh_records_local_build_mode_after_builds():
     assert "restart --prebuilt" in script
 
 
-def test_scanner_sh_builds_shared_worker_and_intake_sandbox_image_once():
+def test_scanner_sh_builds_shared_worker_and_api_overlay_once():
     script = (ROOT / "scanner.sh").read_text()
     helper = script.split("build_local_scanner_family() {", 1)[1].split("\n}", 1)[0]
     build_body = script.split("build_images() {", 1)[1].split("\n}", 1)[0]
     rebuild_body = script.split("rebuild_images() {", 1)[1].split("\n}", 1)[0]
 
-    # The common runtime is exported exactly once. The Model Intake image (which the sandbox and
-    # Model Intake worker run) is a thin overlay that adds the toolchain to that exact runtime, and
-    # the API is a thin Docker-client derivative. None of them rebuilds the scanner base.
+    # The common runtime is exported exactly once. The API is a thin Docker-client derivative
+    # that consumes that runtime as a source stage without rebuilding the scanner base.
     assert "compose build $no_cache worker" in helper
     assert 'worker_image="${SCANNER_LOCAL_WORKER_IMAGE:-shakerscan-worker:local}"' in helper
     # The fresh tag is resolved with a bounded retry: on Docker 29 with the containerd image
@@ -524,20 +498,16 @@ def test_scanner_sh_builds_shared_worker_and_intake_sandbox_image_once():
     assert "docker_cli image inspect --format '{{.Id}}' \"$image\"" in resolver
     assert "SHAKERSCAN_IMAGE_RESOLVE_ATTEMPTS" in resolver
     assert "compose images -q worker" not in helper
-    assert "-f scanner/Dockerfile.model-intake -t \"$sandbox_image\"" in helper
-    assert 'SCANNER_RUNTIME_IMAGE=${worker_image}' in helper
     assert "compose build $no_cache api" in helper
-    assert "never rebuild the scanner base" in helper
-    assert "compose build $no_cache model-intake-sandbox" not in helper
 
     assert "build_local_images" in build_body
     assert "compose build\n" not in build_body
     assert 'elif [ "$SERVICES" = "api worker" ]' in rebuild_body
     assert 'build_local_scanner_family "$NO_CACHE"' in rebuild_body
-    assert "compose build $NO_CACHE ui model-intake-signer" in rebuild_body
+    assert "run_build_step ui compose build $NO_CACHE ui" in rebuild_body
 
 
-def test_scanner_sh_retags_the_fresh_build_not_a_running_workers_retired_image():
+def test_scanner_sh_resolves_the_fresh_build_not_a_running_workers_retired_image():
     script = (ROOT / "scanner.sh").read_text()
     helper = script.split("build_local_scanner_family() {", 1)[1].split("\n}", 1)[0]
     resolver = script.split("resolve_built_image_id() {", 1)[1].split("\n}", 1)[0]
@@ -560,8 +530,6 @@ docker() {{
   if [ "$1 $2" = 'image inspect' ]; then
     [ "${{@: -1}}" = 'release-candidate-worker:latest' ] || return 91
     printf '{image_id}\\n'
-  elif [ "$1" = 'build' ]; then
-    printf 'build:%s\\n' "$*"
   else
     return 92
   fi
@@ -571,7 +539,6 @@ build_local_scanner_family() {{
 }}
 COMPOSE_PROJECT_NAME=release-candidate
 SCANNER_LOCAL_WORKER_IMAGE=release-candidate-worker:latest
-MODEL_INTAKE_SANDBOX_IMAGE=release-sandbox:test
 build_local_scanner_family
 """
     result = subprocess.run(
@@ -585,11 +552,6 @@ build_local_scanner_family
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "compose:build worker" in result.stdout
-    # The Model Intake overlay is built on the freshly-built worker runtime and tagged as the
-    # sandbox image (which the sandbox and Model Intake worker run), never a retired running image.
-    assert "build:build" in result.stdout
-    assert "scanner/Dockerfile.model-intake" in result.stdout
-    assert "SCANNER_RUNTIME_IMAGE=release-candidate-worker:latest" in result.stdout
     assert "compose:build api" in result.stdout
 
 
@@ -976,7 +938,7 @@ if local_application_images_ready; then printf 'ready\n'; else printf 'rebuild\n
     assert probe() == "ready"
     assert probe(scope="ui") == "rebuild"
     assert probe(revision="old") == "rebuild"
-    assert probe(missing="acceptance-model-intake-signer:latest") == "rebuild"
+    assert probe(missing="acceptance-ui:latest") == "rebuild"
 
 
 def test_source_compose_has_one_scanner_build_owner_and_never_pulls_local_tags():
@@ -990,7 +952,7 @@ def test_source_compose_has_one_scanner_build_owner_and_never_pulls_local_tags()
     assert "dockerfile: scanner/Dockerfile.api" in api
     assert "SCANNER_RUNTIME_IMAGE: ${SCANNER_LOCAL_WORKER_IMAGE:-shakerscan-worker:local}" in api
 
-    for service in ("agent-tool-worker", "device-worker", "model-intake-sandbox"):
+    for service in ("agent-tool-worker", "device-worker"):
         block = _compose_service_block(compose, service)
         assert "pull_policy: never" in block
         assert "\n    build:" not in block
@@ -1041,26 +1003,6 @@ def test_runtime_records_host_platform_for_fleet_ui_capabilities():
     for compose_name in ("docker-compose.yml", "docker-compose.release.yml"):
         compose = (ROOT / compose_name).read_text()
         assert "SHAKERSCAN_HOST_PLATFORM=${SHAKERSCAN_HOST_PLATFORM:-unknown}" in compose
-
-
-def test_model_intake_sandbox_queue_is_private_and_runs_as_its_owner():
-    script = (ROOT / "scanner.sh").read_text()
-    prepare_body = script.split("prepare_runtime_files() {", 1)[1].split("\n}", 1)[0]
-    assert "MODEL_INTAKE_SANDBOX_UID" in prepare_body
-    assert "MODEL_INTAKE_SANDBOX_GID" in prepare_body
-    assert "ensure_directory_mode results/model-intake-sandbox 700" in prepare_body
-    assert "ensure_directory_mode results/model-intake-sandbox 777" not in prepare_body
-    # The sandbox exists only on the control plane: fleet overlays carry no Model Intake
-    # service (its toolchain lives in the dedicated image, and fleet workers never consume
-    # the Model Intake queue), so only the two main Compose files pin the sandbox user.
-    for compose_name in ("docker-compose.yml", "docker-compose.release.yml"):
-        compose = (ROOT / compose_name).read_text()
-        assert 'user: "${MODEL_INTAKE_SANDBOX_UID:-10001}:${MODEL_INTAKE_SANDBOX_GID:-10001}"' in compose
-    for compose_name in ("docker-compose.worker.yml", "docker-compose.broker-worker.yml"):
-        assert "model-intake-sandbox" not in (ROOT / compose_name).read_text()
-
-    dockerfile = (ROOT / "scanner" / "Dockerfile").read_text()
-    assert "useradd --uid 10001 --user-group --create-home scanner" in dockerfile
 
 
 def test_scanner_sh_worker_logs_aggregate_api_scaled_containers():
@@ -1132,7 +1074,7 @@ def test_scanner_sh_restart_and_rebuild_recreate_api_scaled_workers():
     assert 'remove_scan_worker_containers "Removing API-scaled worker containers left outside Compose..."' in script
     assert "refresh_workers_after_rebuild" in script
     assert 'existing_workers="$(running_scan_worker_count)"' in script
-    assert 'refresh_workers_after_rebuild "$existing_workers" "$existing_model_intake_sandbox"' in script
+    assert 'refresh_workers_after_rebuild "$existing_workers"' in script
     assert 'existing_agent_tool_worker="$(running_compose_service_count agent-tool-worker)"' in script
     assert 'refresh_running_service_after_rebuild agent-tool-worker "$existing_agent_tool_worker"' in script
     assert 'existing_device_workers="$(running_device_worker_count)"' in script
@@ -1140,11 +1082,9 @@ def test_scanner_sh_restart_and_rebuild_recreate_api_scaled_workers():
     assert 'if [ "$(running_device_worker_count)" -gt 0 ]; then' in script
     assert "compose --profile devices restart device-worker" in script
     assert "Docker is running, but this user cannot access the Docker daemon" in script
-    assert 'compose up --no-build -d --no-deps --force-recreate model-intake-sandbox' in script
     assert 'compose up --no-build -d --force-recreate --scale worker="$desired_count" worker' in script
     assert 'refresh_running_service_after_rebuild api "$existing_api"' in script
     assert 'refresh_running_service_after_rebuild ui "$existing_ui"' in script
-    assert 'refresh_running_service_after_rebuild model-intake-signer "$existing_model_intake_signer"' in script
     assert 'compose up --no-build -d --no-deps --force-recreate "$service"' in script
     assert "Run './scanner.sh restart' if you also need to recreate API/UI containers." not in script
 
@@ -1281,20 +1221,12 @@ def test_standalone_datastore_credentials_are_generated_and_compose_has_no_known
     script = (ROOT / "scanner.sh").read_text()
     assert "ensure_runtime_datastore_credentials" in script
     assert "generate_datastore_secret" in script
-    assert "ensure_model_intake_operator_credential" in script
-    assert "ensure_model_intake_local_session_secret" in script
-    assert "ensure_model_intake_signer_credentials" in script
-    assert "write_dotenv_value MODEL_INTAKE_OPERATOR_TOKEN" in script
-    assert "write_dotenv_value MODEL_INTAKE_LOCAL_SESSION_SECRET" in script
-    assert "write_dotenv_value MODEL_INTAKE_SIGNER_INTERNAL_TOKEN" in script
-    assert "write_dotenv_value MODEL_INTAKE_SIGNER_DATABASE_PASSWORD" in script
     for compose_name in ("docker-compose.yml", "docker-compose.release.yml"):
         compose = (ROOT / compose_name).read_text()
         assert "${POSTGRES_PASSWORD:-scanner}" not in compose
         assert "${REDIS_PASSWORD:-scanner}" not in compose
         assert "POSTGRES_PASSWORD is required" in compose
         assert "REDIS_PASSWORD is required" in compose
-        assert "MODEL_INTAKE_OPERATOR_TOKEN=${MODEL_INTAKE_OPERATOR_TOKEN:-}" in compose
 
 
 def test_go_tool_builder_retries_transient_network_failures_with_buildkit_caches():
@@ -1305,15 +1237,6 @@ def test_go_tool_builder_retries_transient_network_failures_with_buildkit_caches
     assert "mkdir -p /go/pkg/mod/cache /root/.cache/go-build" in dockerfile
     assert "until install_tools" in dockerfile
     assert "Go module download failed" in dockerfile
-
-
-def test_trivy_bundle_build_retries_transient_registry_failures():
-    # The Trivy/OSV toolchain lives in the Model Intake image now, not the scanner image.
-    dockerfile = (ROOT / "scanner" / "Dockerfile.model-intake").read_text()
-    assert "ARG TRIVY_DOWNLOAD_ATTEMPTS=4" in dockerfile
-    assert "curl --retry 4 --retry-all-errors" in dockerfile
-    assert "until download_trivy_data" in dockerfile
-    assert "Trivy data download failed" in dockerfile
 
 
 def test_api_overlay_retries_partial_docker_cli_download_and_verifies_checksum():
@@ -1462,41 +1385,6 @@ def test_artifact_store_password_is_generated_once_instead_of_the_static_default
     assert again["MINIO_ROOT_PASSWORD"] == values["MINIO_ROOT_PASSWORD"]
 
 
-def test_api_owns_loopback_session_signing_and_ui_never_receives_the_operator_secret():
-    # The durable operator bearer never enters the UI. The UI server presents a
-    # separate bootstrap secret to the API, which alone owns session signing.
-    for compose_name in ("docker-compose.yml", "docker-compose.release.yml"):
-        compose = (ROOT / compose_name).read_text()
-        ui_block = re.split(r"\n  [a-z]", compose.split("\n  ui:\n", 1)[1], maxsplit=1)[0]
-        assert "MODEL_INTAKE_OPERATOR_TOKEN=" not in ui_block
-        assert "MODEL_INTAKE_LOCAL_SESSION_SECRET=${MODEL_INTAKE_LOCAL_SESSION_SECRET:-}" in ui_block
-
-    route = (ROOT / "ui" / "src" / "app" / "api" / "model-intake" / "operator-credential" / "route.ts").read_text()
-    assert "process.env.MODEL_INTAKE_OPERATOR_TOKEN" not in route
-    assert "MODEL_INTAKE_LOCAL_SESSION_SECRET" in route
-    assert "createHmac" not in route
-    assert "http://api:8080/model-intake/operator-session" in route
-    # The guarantee is that the API layer — never the UI — mints and signs the
-    # loopback session. Assert it against the api/ tree rather than one file, so
-    # module decomposition cannot silently move signing out of the API or make
-    # this gate vacuous.
-    # Key by the relative path: every extracted domain has a router.py, so
-    # keying by bare filename would silently keep only one of them.
-    api_sources = {
-        str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
-        for path in (ROOT / "api").rglob("*.py")
-    }
-    assert any(
-        "def _mint_model_intake_local_session" in text
-        for text in api_sources.values()
-    )
-    assert any(
-        '@app.get("/model-intake/operator-session")' in text
-        or '@router.get("/model-intake/operator-session")' in text
-        for text in api_sources.values()
-    )
-
-
 def test_startup_fails_closed_on_mixed_release_images_and_ui_reports_baked_identity():
     script = (ROOT / "scanner.sh").read_text()
     dockerfile = (ROOT / "ui" / "Dockerfile").read_text()
@@ -1601,9 +1489,9 @@ def test_macos_build_network_can_follow_host_vpn_without_changing_runtime_networ
 
     assert 'export SHAKERSCAN_BUILD_NETWORK="host"' in script
     assert 'export SHAKERSCAN_BUILD_NETWORK="default"' in script
-    for service in ("api", "model-intake-signer", "fleet-edge", "worker", "gungnir-worker", "ui"):
+    for service in ("api", "fleet-edge", "worker", "gungnir-worker", "ui"):
         assert "network: ${SHAKERSCAN_BUILD_NETWORK:-default}" in _compose_service_block(compose, service)
-    for service in ("agent-tool-worker", "device-worker", "model-intake-sandbox"):
+    for service in ("agent-tool-worker", "device-worker"):
         assert "network: ${SHAKERSCAN_BUILD_NETWORK:-default}" not in _compose_service_block(compose, service)
     assert "network_mode: ${SHAKERSCAN_BUILD_NETWORK" not in compose
 

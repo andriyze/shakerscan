@@ -80,7 +80,6 @@ AREA_PREFIXES: tuple[tuple[str, str], ...] = (
     ("/arsenal", "arsenal"), ("/agent", "arsenal"), ("/agents", "arsenal"), ("/experiments", "arsenal"),
     ("/timeline", "arsenal"),
     ("/ai", "ai"),
-    ("/model-intake", "model_intake"),
     ("/session", "session"), ("/sessions", "session"),
     ("/settings", "settings"),
     ("/fleet", "fleet"), ("/workers", "fleet"), ("/system", "fleet"), ("/health", "fleet"),

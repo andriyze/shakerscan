@@ -16,13 +16,6 @@ def test_worker_pool_summaries_keep_web_dast_and_specialized_counts_separate():
         {"count": 5, "current_count": 4, "stale_count": 1, "pending_count": 0},
         agent_tool=lambda: _readiness(),
         device=lambda: _readiness(status="disabled", count=0, current=0, reason="feature_disabled"),
-        model_intake=lambda: _readiness(
-            status="not_ready",
-            count=2,
-            current=1,
-            workers=[{"build_current": True}, {"build_current": False}],
-            reason="model_intake_worker_build_stale",
-        ),
     )
 
     assert pools["web_dast"] == {
@@ -35,7 +28,7 @@ def test_worker_pool_summaries_keep_web_dast_and_specialized_counts_separate():
     }
     assert pools["agent_tool"]["current"] == 1
     assert pools["device"]["status"] == "disabled"
-    assert pools["model_intake"]["stale"] == 1
+    assert "model_intake" not in pools
 
 
 def test_worker_pool_summaries_classify_unidentified_workers_as_pending():
@@ -43,7 +36,6 @@ def test_worker_pool_summaries_classify_unidentified_workers_as_pending():
         {"count": 2, "current_count": 1, "stale_count": 0},
         agent_tool=lambda: _readiness(status="not_ready", count=2, current=1),
         device=lambda: _readiness(status="disabled", count=0, current=0),
-        model_intake=lambda: _readiness(),
     )
 
     assert pools["web_dast"]["pending"] == 1
@@ -58,7 +50,6 @@ def test_worker_pool_summaries_fail_closed_when_specialized_readiness_raises():
         {"count": 1, "current_count": 1},
         agent_tool=unavailable,
         device=lambda: _readiness(status="disabled", count=0, current=0),
-        model_intake=lambda: _readiness(),
     )
 
     assert pools["agent_tool"] == {
@@ -79,7 +70,6 @@ def test_worker_pool_summaries_carry_the_operator_remedy():
         {"count": 1, "current_count": 1},
         agent_tool=lambda: _readiness(),
         device=lambda: readiness,
-        model_intake=lambda: _readiness(),
     )
 
     assert pools["device"]["remedy"] == "Start it with: shakerscan devices start"

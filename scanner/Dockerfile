@@ -237,16 +237,6 @@ RUN pip install --no-cache-dir --break-system-packages --ignore-installed --requ
     test -z "$(python -c 'pass' 2>&1)" && \
     python3 -c 'import collections, importlib.metadata as md, re; names = collections.Counter(re.sub(r"[-_.]+", "-", d.name).lower() for d in md.distributions(path=["/usr/local/lib/python3.12/dist-packages"])); twice = sorted(n for n, k in names.items() if k > 1); assert not twice, twice'
 
-# The Model Intake dependency locks and Firecracker guest inputs stay in the scanner image even
-# though the toolchain that consumes them lives in the Model Intake image. They are tiny, and the
-# runtime build fingerprint hashes /opt/model-intake-locks -- keeping them here keeps the scanner,
-# API, and Model Intake images on one fingerprint so the web-DAST fleet reads as uniform.
-COPY scanner/model_intake_tools /opt/model-intake-locks
-COPY runner/guest/requirements.lock /opt/model-intake-locks/firecracker-runtime.lock
-COPY runner/guest/guest_worker.py /opt/model-intake-locks/firecracker-guest-worker.py
-COPY runner/guest/guest-init /opt/model-intake-locks/firecracker-guest-init
-COPY runner/guest/Dockerfile /opt/model-intake-locks/firecracker-guest.Dockerfile
-
 # Compiler headers are build-only. Keeping them in the scanner runtime both
 # enlarges the release image and exposes kernel-header packages that no scan
 # path executes.
@@ -308,7 +298,6 @@ COPY api/finding_routes /app/finding_routes
 COPY api/finding_detail /app/finding_detail
 COPY api/fleet_routes /app/fleet_routes
 COPY api/hunt /app/hunt
-COPY api/model_intake /app/model_intake
 COPY api/operations /app/operations
 COPY api/interactive /app/interactive
 COPY api/policy_profiles /app/policy_profiles

@@ -52,8 +52,6 @@ def test_backend_and_mixed_changes_keep_every_gate():
 
 def test_isolated_backend_changes_select_one_e2e_area():
     cases = {
-        "api/model_intake/runner.py": "model_intake",
-        "scanner/scanner_tools/model_intake_archives.py": "model_intake",
         "api/ai_gate/boundary/runner.py": "ai_gate",
         "api/hunt/authorization_evidence.py": "hunt",
     }
@@ -392,13 +390,13 @@ def test_dast_and_browser_shards_run_unless_every_change_is_provably_outside_the
         assert scope.smoke_shards([path])["dast"], path
         assert scope.smoke_shards([path, "api/hunt/run_router.py", "ui/src/a.ts"])["dast"], path
     for path in ("ui/src/lib/labels.ts", "ui/package-lock.json", "api/api.py", "api/hunt/x.py",
-                 "api/model_intake/runner.py", "db/init.sql", "scanner/Dockerfile.api",
+                 "db/init.sql", "scanner/Dockerfile.api",
                  "scanner/Dockerfile", "scanner/requirements.lock", "api/scan/contracts.py",
                  "tests/e2e/run_e2e.py", ".github/workflows/e2e-pr.yml"):
         assert scope.smoke_shards([path])["browser"], path
         assert scope.smoke_shards([path, "scanner/scanner_tools/nuclei.py"])["browser"], path
     # Only these provably cannot reach the shard.
-    for paths in (["api/hunt/run_router.py"], ["api/model_intake/runner.py", "api/ai_gate/x.py"],
+    for paths in (["api/hunt/run_router.py"], ["api/ai_gate/x.py"],
                   ["ui/src/lib/labels.ts"], ["tests/e2e/run_hunt_ssh_acceptance.py"],
                   ["docs/overview.md"], ["tests/test_x.py"]):
         assert not scope.smoke_shards(paths)["dast"], paths

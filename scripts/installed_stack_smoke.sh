@@ -30,17 +30,15 @@ cleanup() {
         HOME="$SMOKE_HOME" COMPOSE_PROJECT_NAME="$PROJECT" \
             SHAKERSCAN_DISABLE_IMAGE_LOCK=1 \
             SCANNER_IMAGE="shakerscan-scanner:$VERSION" API_IMAGE="shakerscan-api:$VERSION" \
-            UI_IMAGE="shakerscan-ui:$VERSION" SIGNER_IMAGE="shakerscan-model-intake-signer:$VERSION" \
-            MODEL_INTAKE_IMAGE="shakerscan-model-intake:$VERSION" \
+            UI_IMAGE="shakerscan-ui:$VERSION" \
             SCANNER_IMAGE_TAG="$VERSION" SCANNER_IMAGE_REPO=shakerscan-scanner \
             API_IMAGE_REPO=shakerscan-api UI_IMAGE_REPO=shakerscan-ui \
-            MODEL_INTAKE_SIGNER_IMAGE_REPO=shakerscan-model-intake-signer \
             SHAKERSCAN_API_PORT="$API_PORT" SHAKERSCAN_UI_PORT="$UI_PORT" \
             POSTGRES_PORT="$POSTGRES_PORT" REDIS_PORT="$REDIS_PORT" \
             "$BIN_DIR/shakerscan" stop >/dev/null 2>&1 || true
         docker compose --project-name "$PROJECT" --project-directory "$RUNTIME" \
             --env-file "$RUNTIME/.env" -f "$RUNTIME/docker-compose.release.yml" \
-            --profile model-intake down --volumes --remove-orphans >/dev/null 2>&1 || true
+            down --volumes --remove-orphans >/dev/null 2>&1 || true
     fi
     # Containers write scan artifacts into the bind-mounted results tree as root. A cleanup that
     # cannot remove them must not turn a passed smoke into a failure: the runner is ephemeral, so
@@ -60,8 +58,6 @@ printf '%s\n' \
   "SCANNER_IMAGE=shakerscan/shakerscan-scanner@sha256:$(printf '1%.0s' {1..64})" \
   "API_IMAGE=shakerscan/shakerscan-api@sha256:$(printf '2%.0s' {1..64})" \
   "UI_IMAGE=shakerscan/shakerscan-ui@sha256:$(printf '3%.0s' {1..64})" \
-  "SIGNER_IMAGE=shakerscan/shakerscan-model-intake-signer@sha256:$(printf '4%.0s' {1..64})" \
-  "MODEL_INTAKE_IMAGE=shakerscan/shakerscan-model-intake@sha256:$(printf '5%.0s' {1..64})" \
   "RUNTIME_MANIFEST_SHA256=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$ROOT_DIR/install/MANIFEST.sha256")" \
   > "$SMOKE_ROOT/assets/v$VERSION/release-image-lock.env"
 HOME="$SMOKE_HOME" SHAKERSCAN_HOME="$RUNTIME" SHAKERSCAN_BIN_DIR="$BIN_DIR" \
@@ -75,41 +71,15 @@ launcher() {
     HOME="$SMOKE_HOME" COMPOSE_PROJECT_NAME="$PROJECT" WORKERS=1 \
         SHAKERSCAN_DISABLE_IMAGE_LOCK=1 \
         SCANNER_IMAGE="shakerscan-scanner:$VERSION" API_IMAGE="shakerscan-api:$VERSION" \
-        UI_IMAGE="shakerscan-ui:$VERSION" SIGNER_IMAGE="shakerscan-model-intake-signer:$VERSION" \
-                MODEL_INTAKE_IMAGE="shakerscan-model-intake:$VERSION" \
+        UI_IMAGE="shakerscan-ui:$VERSION" \
         SCANNER_IMAGE_TAG="$VERSION" SCANNER_IMAGE_REPO=shakerscan-scanner \
         API_IMAGE_REPO=shakerscan-api UI_IMAGE_REPO=shakerscan-ui \
-        MODEL_INTAKE_SIGNER_IMAGE_REPO=shakerscan-model-intake-signer \
         SHAKERSCAN_PULL_IMAGES=0 SHAKERSCAN_API_PORT="$API_PORT" SHAKERSCAN_UI_PORT="$UI_PORT" \
         POSTGRES_PORT="$POSTGRES_PORT" REDIS_PORT="$REDIS_PORT" \
         "$BIN_DIR/shakerscan" "$@"
 }
 
 launcher start -y
-
-# Model Intake is an optional module (2.10): a new install starts without it. Certify that mode,
-# then turn it on with the real command for every Model Intake check that follows.
-check_equal "new install Model Intake setting" \
-    "$(sed -n 's/^SHAKERSCAN_MODEL_INTAKE_ENABLED=//p' "$RUNTIME/.env" | tail -n 1)" "false"
-check_equal "Model Intake reported off" \
-    "$(curl -fsS "http://127.0.0.1:$API_PORT/health" | jq -r '.model_intake_worker.status')" "disabled"
-check_equal "no Model Intake container while off" \
-    "$(docker ps --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Label "com.docker.compose.service"}}' \
-        | grep -c '^model-intake-' || true)" "0"
-module_off_status="$(curl -sS -o "$SMOKE_ROOT/module-off.json" -w '%{http_code}' -X POST \
-    -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$API_PORT/model-intake/submissions")"
-check_equal "Model Intake change refused while off" "$module_off_status" "409"
-check_equal "Model Intake refusal reason" "$(jq -r '.detail.reason_code' "$SMOKE_ROOT/module-off.json")" \
-    "module_not_installed"
-launcher model-intake enable
-check_equal "Model Intake setting after enable" \
-    "$(sed -n 's/^SHAKERSCAN_MODEL_INTAKE_ENABLED=//p' "$RUNTIME/.env" | tail -n 1)" "true"
-for _ in $(seq 1 60); do
-    [ "$(curl -fsS "http://127.0.0.1:$API_PORT/health" | jq -r '.model_intake_worker.status')" = ready ] && break
-    sleep 2
-done
-check_equal "Model Intake worker after enable" \
-    "$(curl -fsS "http://127.0.0.1:$API_PORT/health" | jq -r '.model_intake_worker.status')" "ready"
 
 api_health="$(curl -fsS "http://127.0.0.1:$API_PORT/health")"
 ui_identity="$(curl -fsS "http://127.0.0.1:$UI_PORT/api/build-identity")"
@@ -133,21 +103,6 @@ bind_release_receipt() {
             "${release_binding_args[@]}" --bind-receipt "$1"
     fi
 }
-
-session="$(curl -fsS "http://127.0.0.1:$UI_PORT/api/model-intake/operator-credential")"
-check_equal "local session reason" "$(jq -r '.reason' <<<"$session")" "local_session"
-check_equal "local session availability" "$(jq -r '.available' <<<"$session")" "true"
-token="$(jq -r '.token' <<<"$session")"
-curl -fsS -H "Authorization: Bearer $token" \
-    -H "Origin: http://127.0.0.1:$UI_PORT" \
-    "http://127.0.0.1:$API_PORT/model-intake/submissions?limit=1" >/dev/null
-
-plan="$(curl -fsS "http://127.0.0.1:$API_PORT/model-intake/runners/install-plan")"
-check_equal "install kind" "$(jq -r '.install_kind' <<<"$plan")" "curl_install"
-case "$(jq -r '.command' <<<"$plan")" in
-    "cd $RUNTIME && sudo ./scanner.sh model-intake-runner install"*) ;;
-    *) echo "installed-stack smoke: Firecracker command does not enter $RUNTIME" >&2; exit 1 ;;
-esac
 
 if [ "${INSTALLED_STACK_SMOKE_E2E:-0}" = "1" ]; then
     scorecard_path="${INSTALLED_STACK_SMOKE_E2E_SCORECARD:?INSTALLED_STACK_SMOKE_E2E_SCORECARD is required}"

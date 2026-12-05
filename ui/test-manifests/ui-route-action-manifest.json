@@ -178,7 +178,7 @@
       "source": "src/app/workers/page.tsx",
       "owner": "platform",
       "caseId": "NAV-002",
-      "stateAssertion": "Worker Pools renders the four execution pools (Web DAST, agent tools, devices, Model Intake) with count, current, stale, pending and a readiness reason, or an error state with retry.",
+      "stateAssertion": "Worker Pools renders the three execution pools (Web DAST, agent tools, devices) with count, current, stale, pending and a readiness reason, or an error state with retry.",
       "smokePath": "/workers"
     },
     {
@@ -204,14 +204,6 @@
       "caseId": "HUNT-010",
       "stateAssertion": "Old history links redirect to /hunt, which lists every Hunt with filters, sort and paging.",
       "smokePath": "/hunts"
-    },
-    {
-      "route": "/model-intake",
-      "source": "src/app/model-intake/page.tsx",
-      "owner": "model-intake",
-      "caseId": "MDL-001",
-      "stateAssertion": "Model Intake automatic and advanced readiness surfaces render.",
-      "smokePath": "/model-intake"
     },
     {
       "route": "/request-collections",
@@ -512,13 +504,6 @@
       "assertion": "AI Gate queues the displayed probe pack and profile."
     },
     {
-      "caseId": "START-035",
-      "route": "/model-intake",
-      "source": "src/app/model-intake/page.tsx",
-      "marker": "createModelIntakeAutomaticReview({",
-      "assertion": "Model Intake queues specialized artifact work only."
-    },
-    {
       "caseId": "START-036",
       "route": "/deep-hunt",
       "source": "src/app/deep-hunt/page.tsx",
@@ -546,6 +531,11 @@
     {
       "caseId": "START-027",
       "reason": "Exposure triage removed in 2.10; Hunt starts from the target page and Hunts"
+    },
+    {
+      "caseId": "START-035",
+      "route": "/model-intake",
+      "reason": "Model Intake was extracted to standalone andriyze/shakerscan-model-intake in Stage 2."
     }
   ]
 }

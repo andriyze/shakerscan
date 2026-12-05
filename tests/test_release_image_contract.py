@@ -64,16 +64,16 @@ def test_release_images_publish_sboms_and_verified_final_digest_provenance():
     workflow = (ROOT / ".github" / "workflows" / "release-candidate.yml").read_text()
     promotion = (ROOT / ".github" / "workflows" / "release.yml").read_text()
 
-    assert workflow.count("provenance: mode=max") == 5
-    assert workflow.count("sbom: true") == 5
+    assert workflow.count("provenance: mode=max") == 3
+    assert workflow.count("sbom: true") == 3
     attest_uses = re.findall(r"uses: actions/attest@([0-9a-f]{40})", workflow)
-    assert len(attest_uses) == 5
+    assert len(attest_uses) == 3
     assert len(set(attest_uses)) == 1
-    assert workflow.count("push-to-registry: true") == 5
-    assert workflow.count("create-storage-record: false") == 5
-    # merge verifies the five final manifests; meta additionally verifies a reusable
+    assert workflow.count("push-to-registry: true") == 3
+    assert workflow.count("create-storage-record: false") == 3
+    # merge verifies the three final manifests; meta additionally verifies a reusable
     # build-on-main set inside one loop before certifying by digest.
-    assert workflow.count("gh attestation verify") == 6
+    assert workflow.count("gh attestation verify") == 4
     assert "github-actions-sigstore" in workflow
     assert "final-multiarch-image-digests" in workflow
     assert "attestations: write" in workflow
@@ -92,15 +92,12 @@ def test_release_scans_every_final_manifest_and_requires_explicit_waivers():
     assert "vulnerability-scan" not in yaml.safe_load(workflow)["jobs"]["certify"]["needs"]
     assert "  vulnerability-scan:\n" in workflow
     assert '== "success $CANDIDATE_SHA"' in promotion
-    for image in ("scanner", "api", "ui", "signer", "model-intake"):
+    for image in ("scanner", "api", "ui"):
         assert f"- name: {image}" in workflow
     assert "severity: HIGH,CRITICAL" in workflow
     assert "ignore-unfixed: true" in workflow
     assert "skip-dirs: ${{ matrix.target.skip_dirs }}" in workflow
     assert "skip-files: ${{ matrix.target.skip_files }}" in workflow
-    model_intake = workflow.split("- name: model-intake", 1)[1].split("- name: ui", 1)[0]
-    assert 'skip_dirs: ""' in model_intake
-    assert 'skip_files: ""' in model_intake
     assert "/opt/model-intake-tools" not in workflow
     assert "/opt/tools/trivy,/opt/tools/osv-scanner" not in workflow
     assert '--skip-dirs "${{ matrix.target.skip_dirs }}"' in workflow
@@ -169,27 +166,23 @@ def test_release_component_builds_have_independent_retry_domains():
     )
     jobs = workflow["jobs"]
 
-    assert {"build-runtime", "build-ui", "build-signer"} <= set(jobs)
+    assert {"build-runtime", "build-ui"} <= set(jobs)
+    assert "build-signer" not in jobs
     assert jobs["merge"]["needs"] == [
-        "meta", "validate", "build-runtime", "build-ui", "build-signer",
+        "meta", "validate", "build-runtime", "build-ui",
     ]
     runtime_steps = "\n".join(step.get("name", "") for step in jobs["build-runtime"]["steps"])
     ui_steps = "\n".join(step.get("name", "") for step in jobs["build-ui"]["steps"])
-    signer_steps = "\n".join(step.get("name", "") for step in jobs["build-signer"]["steps"])
     assert "Build and push scanner by digest" in runtime_steps
     assert "Build and push API control plane by digest" in runtime_steps
-    assert "Build and push Model Intake by digest" in runtime_steps
     assert "Build and push UI by digest" not in runtime_steps
-    assert "Build and push signer by digest" not in runtime_steps
     assert "Build and push UI by digest" in ui_steps
-    assert "Build and push signer by digest" in signer_steps
 
-    # The API and Model Intake images both derive from the scanner digest built in the same job, so
-    # they share the runtime retry domain; UI and signer stay independent.
+    # The API image derives from the scanner digest built in the same job, so they share the
+    # runtime retry domain; UI stays independent.
     expected_cache_scopes = {
-        "build-runtime": ("scanner", "api", "model-intake"),
+        "build-runtime": ("scanner", "api"),
         "build-ui": ("ui",),
-        "build-signer": ("signer",),
     }
     for job_name, scopes in expected_cache_scopes.items():
         build_steps = [
@@ -230,7 +223,7 @@ def test_scanner_image_bakes_release_identity_for_broker_workers():
         assert "SCANNER_VERSION: ${SCANNER_VERSION:-dev}" in _service_block(compose, service)
         assert "SCANNER_SOURCE_REVISION: ${GIT_COMMIT:-unknown}" in _service_block(compose, service)
     assert "SCANNER_RUNTIME_IMAGE: ${SCANNER_LOCAL_WORKER_IMAGE:-shakerscan-worker:local}" in _service_block(compose, "api")
-    for service in ("agent-tool-worker", "device-worker", "model-intake-sandbox", "model-intake-worker"):
+    for service in ("agent-tool-worker", "device-worker"):
         assert "SCANNER_VERSION: ${SCANNER_VERSION:-dev}" not in _service_block(compose, service)
     # validate: scanner + API docker builds; build-runtime: scanner + API build-push steps.
     assert workflow.count("SCANNER_VERSION=${{ needs.meta.outputs.version }}") == 4

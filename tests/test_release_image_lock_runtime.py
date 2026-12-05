@@ -1,11 +1,9 @@
-"""scanner.sh honors the installer's release image lock and names all five images.
+"""scanner.sh honors the installer's release image lock and names all three core images.
 
-The hosted installer records the five certified image digests in release-image-lock.env. Only the
+The hosted installer records the three certified image digests in release-image-lock.env. Only the
 generated launcher used to read it; `./scanner.sh start` run directly in an install directory
 that also held a source tree (the installer run over a checkout) resolved local-build mode and
-rebuilt the 5.7 GB scanner image from source. The Model Intake image was also never derived from
-the selected tag, so a 2.1.0 selection could run four 2.1.0 images beside
-shakerscan-model-intake:latest. These tests run the real configure_runtime_mode.
+rebuilt the scanner image from source. These tests run the real configure_runtime_mode.
 """
 
 from __future__ import annotations
@@ -58,7 +56,7 @@ configure_runtime_mode() {{
 }}
 configure_runtime_mode {command}
 printf 'MODE=%s|%s\\n' "$USE_PREBUILT" "$COMPOSE_FILE_ARGS"
-for key in SCANNER_IMAGE API_IMAGE UI_IMAGE SIGNER_IMAGE MODEL_INTAKE_IMAGE; do
+for key in SCANNER_IMAGE API_IMAGE UI_IMAGE; do
   printf '%s=%s\\n' "$key" "${{!key:-}}"
 done
 """
@@ -82,24 +80,21 @@ LOCK = "".join(
         ("SCANNER_IMAGE", "shakerscan/shakerscan-scanner"),
         ("API_IMAGE", "shakerscan/shakerscan-api"),
         ("UI_IMAGE", "shakerscan/shakerscan-ui"),
-        ("SIGNER_IMAGE", "shakerscan/shakerscan-model-intake-signer"),
-        ("MODEL_INTAKE_IMAGE", "shakerscan/shakerscan-model-intake"),
     )
 ) + "RUNTIME_MANIFEST_SHA256=" + "0" * 64 + "\n"
 
 
-def test_the_fifth_image_is_derived_from_the_selected_tag(tmp_path):
+def test_all_core_images_are_derived_from_the_selected_tag(tmp_path):
     rc, out, err = _resolve(tmp_path / "curl")
     assert rc == 0, err
     values = _values(out)
     assert values["MODE"] == "1|docker-compose.release.yml"
     assert values["SCANNER_IMAGE"] == "shakerscan/shakerscan-scanner:2.2.0"
-    assert values["SIGNER_IMAGE"] == "shakerscan/shakerscan-model-intake-signer:2.2.0"
-    # The Model Intake image follows the same tag as the other four; it is never left on :latest.
-    assert values["MODEL_INTAKE_IMAGE"] == "shakerscan/shakerscan-model-intake:2.2.0"
+    assert values["API_IMAGE"] == "shakerscan/shakerscan-api:2.2.0"
+    assert values["UI_IMAGE"] == "shakerscan/shakerscan-ui:2.2.0"
 
 
-def test_a_release_image_lock_wins_over_a_source_tree_and_exports_five_digests(tmp_path):
+def test_a_release_image_lock_wins_over_a_source_tree_and_exports_three_digests(tmp_path):
     # An installer run over a checkout: source tree present, no marker, lock present.
     rc, out, err = _resolve(tmp_path / "checkout", lock=LOCK, source_tree=True)
     assert rc == 0, err
@@ -107,9 +102,9 @@ def test_a_release_image_lock_wins_over_a_source_tree_and_exports_five_digests(t
     assert values["MODE"] == "1|docker-compose.release.yml"
     assert "release image lock is present" in err
     for key, repo in (
-        ("SCANNER_IMAGE", "shakerscan-scanner"), ("API_IMAGE", "shakerscan-api"),
-        ("UI_IMAGE", "shakerscan-ui"), ("SIGNER_IMAGE", "shakerscan-model-intake-signer"),
-        ("MODEL_INTAKE_IMAGE", "shakerscan-model-intake"),
+        ("SCANNER_IMAGE", "shakerscan-scanner"),
+        ("API_IMAGE", "shakerscan-api"),
+        ("UI_IMAGE", "shakerscan-ui"),
     ):
         assert values[key] == f"shakerscan/{repo}@{DIGEST}", key
 
@@ -137,15 +132,13 @@ def test_the_lock_can_be_disabled_and_an_image_tag_override_skips_its_digests(tm
     assert rc == 0, err
     values = _values(out)
     assert values["MODE"] == "1|docker-compose.release.yml"
-    assert values["MODEL_INTAKE_IMAGE"] == "shakerscan/shakerscan-model-intake:latest"
+    assert values["UI_IMAGE"] == "shakerscan/shakerscan-ui:latest"
     locked_env = {
         key: f"shakerscan/{repo}@{DIGEST}"
         for key, repo in (
             ("SCANNER_IMAGE", "shakerscan-scanner"),
             ("API_IMAGE", "shakerscan-api"),
             ("UI_IMAGE", "shakerscan-ui"),
-            ("SIGNER_IMAGE", "shakerscan-model-intake-signer"),
-            ("MODEL_INTAKE_IMAGE", "shakerscan-model-intake"),
         )
     }
     rc, out, err = _resolve(
@@ -153,7 +146,7 @@ def test_the_lock_can_be_disabled_and_an_image_tag_override_skips_its_digests(tm
     )
     assert rc == 0, err
     assert all("@sha256:" not in value for key, value in _values(out).items() if key != "MODE")
-    assert _values(out)["MODEL_INTAKE_IMAGE"] == "shakerscan/shakerscan-model-intake:candidate"
+    assert _values(out)["UI_IMAGE"] == "shakerscan/shakerscan-ui:candidate"
 
 
 def test_an_installed_launcher_does_not_preload_digests_for_an_image_tag_override():
@@ -179,30 +172,24 @@ def test_a_malformed_lock_fails_closed(tmp_path):
     assert "unsupported release image lock key: EXTRA_KEY" in err
 
 
-def test_pull_and_cache_fallback_cover_the_core_images_and_model_intake_only_when_on():
-    # 2.10: Model Intake is an optional module; its two images are pulled only when it is on.
+def test_pull_and_cache_fallback_cover_the_three_core_images():
     pull = _fn("pull_prebuilt_images")
-    assert ("compose --profile model-intake pull api worker ui model-intake-signer model-intake-worker "
-            "model-intake-sandbox") in pull
     assert "compose pull api worker ui && pull_ok=1" in pull
-    assert "if model_intake_enabled; then" in pull and "$(release_image_refs)" in pull
+    assert "$(release_image_refs)" in pull
     refs = _fn("release_image_refs")
-    core, _, optional = refs.partition("if model_intake_enabled; then")
     for key in ("API_IMAGE", "SCANNER_IMAGE", "UI_IMAGE"):
-        assert f'"${{{key}:-' in core, key
-    assert "model_intake_image_refs" in optional
-    module = _fn("model_intake_image_refs")
-    for key in ("SIGNER_IMAGE", "MODEL_INTAKE_IMAGE"):
-        assert f'"${{{key}:-' in module, key
+        assert f'"${{{key}:-' in refs, key
+    assert "SIGNER_IMAGE" not in refs
+    assert "MODEL_INTAKE_IMAGE" not in refs
 
 
-def test_lifecycle_paths_include_the_model_intake_worker():
+def test_lifecycle_paths_verify_specialized_workers_without_model_intake():
     start = _fn("start_services")
     assert 'verify_specialized_worker_identity' in start
-    assert '"$(running_compose_service_count model-intake-worker)"' in start
+    assert "model-intake-worker" not in start
     rebuild = _fn("rebuild_images")
-    assert 'refresh_running_service_after_rebuild model-intake-worker "$existing_model_intake_worker"' in rebuild
+    assert "model-intake-worker" not in rebuild
     reload = _fn("reload_services")
-    assert "compose restart model-intake-worker" in reload
+    assert "model-intake-worker" not in reload
     verify = _fn("verify_specialized_worker_identity")
-    assert ".model_intake_worker.status" in verify
+    assert "model_intake_worker" not in verify

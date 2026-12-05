@@ -75,17 +75,12 @@ NON_TARGET_EGRESS_ALLOWLIST = (
     ("api/ai_gate_scan.py", "_semantic_judge_probe_transcripts", "ai_provider"),
     ("api/ai_verifier.py", "_call_llm", "ai_provider"),
     ("api/ai_targets", "_fetch_json_url", "control_plane"),
-    ("api/model_intake", "_model_intake_runner_http", "control_plane"),
-    ("api/model_intake", "_call_model_intake_signer", "control_plane"),
-    ("api/model_intake", "_model_intake_stage_run", "package_update"),
     ("api/api.py", "get_workers", "local_ipc"),
     ("api/broker_worker.py", "api_request", "control_plane"),
     ("api/broker_worker.py", "upload_artifact", "object_storage"),
     ("api/evidence_storage.py", "_s3_request", "object_storage"),
     ("api/fleet_agent.py", "connect", "control_plane"),
     ("api/fleet_agent.py", "api_request", "control_plane"),
-    ("api/model_intake_admission_webhook.py", "_verify", "control_plane"),
-    ("api/model_intake_firecracker_runner.py", "_unix_http", "local_ipc"),
     ("api/capabilities/dns.py", "_doh_query", "resolver"),
 )
 NON_TARGET_EGRESS_CLASSES = frozenset({

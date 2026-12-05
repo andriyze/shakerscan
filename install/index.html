@@ -365,13 +365,13 @@ done
 if [ "\$use_release_image_lock" = "1" ] && [ "\${SHAKERSCAN_DISABLE_IMAGE_LOCK:-0}" != "1" ] && [ -f "$INSTALL_DIR/release-image-lock.env" ]; then
     while IFS='=' read -r key value; do
         case "\$key" in
-            SCANNER_IMAGE|API_IMAGE|UI_IMAGE|SIGNER_IMAGE|MODEL_INTAKE_IMAGE)
+            SCANNER_IMAGE|API_IMAGE|UI_IMAGE)
                 case "\$value" in
                     *@sha256:????????????????????????????????????????????????????????????????) export "\$key=\$value" ;;
                     *) printf 'Invalid release image lock for %s\n' "\$key" >&2; exit 1 ;;
                 esac
                 ;;
-            RUNTIME_MANIFEST_SHA256|''|'#'*) ;;
+            SIGNER_IMAGE|MODEL_INTAKE_IMAGE|RUNTIME_MANIFEST_SHA256|''|'#'*) ;;
             *) printf 'Unsupported release image lock key: %s\n' "\$key" >&2; exit 1 ;;
         esac
     done < "$INSTALL_DIR/release-image-lock.env"
@@ -437,7 +437,6 @@ print_next_steps() {
     fi
     say ""
     say "Optional: for AI semantic judging, add AI_API_KEY to $INSTALL_DIR/.env"
-    say "Optional: Model Intake (scan AI models before deployment, about 4.8 GB): shakerscan model-intake enable"
     say "Docs & more commands:  $(sk) env   |   $INSTALL_DIR/README.md"
     say ""
 }
@@ -552,7 +551,6 @@ if [ -d "$INSTALL_DIR" ]; then
 fi
 mkdir -p "$INSTALL_STAGE/db" "$INSTALL_STAGE/results" "$INSTALL_STAGE/scripts" "$INSTALL_STAGE/api/scan" "$INSTALL_STAGE/api/runtime"
 mkdir -p "$INSTALL_STAGE/scanner/scanner_tools"
-mkdir -p "$INSTALL_STAGE/runner/guest" "$INSTALL_STAGE/runner/host"
 mkdir -p "$INSTALL_STAGE/skills/ai-security-session/agents" "$INSTALL_STAGE/skills/ai-security-session/references"
 mkdir -p "$INSTALL_STAGE/skills/content-discovery/agents" "$INSTALL_STAGE/skills/content-discovery/references"
 mkdir -p "$INSTALL_STAGE/skills/device-hunt/agents" "$INSTALL_STAGE/skills/device-hunt/references"
@@ -563,12 +561,6 @@ mkdir -p "$INSTALL_STAGE/skills/shakerscan/agents" "$INSTALL_STAGE/skills/shaker
 mkdir -p "$INSTALL_STAGE/skills/web/core"
 mkdir -p "$INSTALL_STAGE/.claude/agents" "$INSTALL_STAGE/.claude/commands" "$INSTALL_STAGE/.claude/hooks"
 touch "$INSTALL_STAGE/.env"
-# A new install leaves the optional Model Intake module off (2.10; about 4.8 GB of images it never
-# pulls); `shakerscan model-intake enable` installs it. An existing install keeps its setting, and
-# one that predates the setting keeps Model Intake on: nothing is removed by an upgrade.
-if [ ! -f "$INSTALL_DIR/.env" ] && ! grep -q '^SHAKERSCAN_MODEL_INTAKE_ENABLED=' "$INSTALL_STAGE/.env"; then
-    printf 'SHAKERSCAN_MODEL_INTAKE_ENABLED=false\n' >> "$INSTALL_STAGE/.env"
-fi
 : > "$INSTALL_STAGE/$OWNED_MANIFEST_NAME"
 
 # Docker created this path as a directory on affected 0.8.x installs when the
@@ -593,7 +585,6 @@ download "$REPO_RAW_BASE/docker-compose.release.yml" "$INSTALL_DIR/docker-compos
 download "$REPO_RAW_BASE/docker-compose.worker.yml" "$INSTALL_DIR/docker-compose.worker.yml"
 download "$REPO_RAW_BASE/docker-compose.broker-worker.yml" "$INSTALL_DIR/docker-compose.broker-worker.yml"
 download "$REPO_RAW_BASE/db/init.sql" "$INSTALL_DIR/db/init.sql"
-download "$REPO_RAW_BASE/db/configure-model-intake-signer-role.sh" "$INSTALL_DIR/db/configure-model-intake-signer-role.sh"
 download "$REPO_RAW_BASE/VERSION" "$INSTALL_DIR/VERSION"
 release_version="$(tr -d '[:space:]' < "$INSTALL_STAGE/VERSION")"
 download "$RELEASE_ASSET_ROOT/v${release_version}/release-image-lock.env" \
@@ -601,9 +592,7 @@ download "$RELEASE_ASSET_ROOT/v${release_version}/release-image-lock.env" \
 for binding in \
     "SCANNER_IMAGE=shakerscan/shakerscan-scanner" \
     "API_IMAGE=shakerscan/shakerscan-api" \
-    "UI_IMAGE=shakerscan/shakerscan-ui" \
-    "SIGNER_IMAGE=shakerscan/shakerscan-model-intake-signer" \
-    "MODEL_INTAKE_IMAGE=shakerscan/shakerscan-model-intake"; do
+    "UI_IMAGE=shakerscan/shakerscan-ui"; do
     key="${binding%%=*}"
     repository="${binding#*=}"
     value="$(sed -n "s/^${key}=//p" "$INSTALL_STAGE/release-image-lock.env")"
@@ -613,7 +602,7 @@ for binding in \
 done
 while IFS='=' read -r lock_key lock_value; do
     case "$lock_key" in
-        SCANNER_IMAGE|API_IMAGE|UI_IMAGE|SIGNER_IMAGE|MODEL_INTAKE_IMAGE|RUNTIME_MANIFEST_SHA256|''|'#'*) ;;
+        SCANNER_IMAGE|API_IMAGE|UI_IMAGE|RUNTIME_MANIFEST_SHA256|''|'#'*) ;;
         *) fail "release image lock contains an unsupported key: $lock_key" ;;
     esac
 done < "$INSTALL_STAGE/release-image-lock.env"
@@ -648,19 +637,7 @@ download "$REPO_RAW_BASE/scripts/person_decision.py" "$INSTALL_DIR/scripts/perso
 download "$REPO_RAW_BASE/scripts/person_decision_routes.py" "$INSTALL_DIR/scripts/person_decision_routes.py"
 download "$REPO_RAW_BASE/scripts/redirect_hint.py" "$INSTALL_DIR/scripts/redirect_hint.py"
 download "$REPO_RAW_BASE/scripts/rebuild_scan_report.py" "$INSTALL_DIR/scripts/rebuild_scan_report.py"
-download "$REPO_RAW_BASE/scripts/model_intake_runner_cli.py" "$INSTALL_DIR/scripts/model_intake_runner_cli.py"
-download "$REPO_RAW_BASE/scripts/build-model-intake-guest-rootfs.sh" "$INSTALL_DIR/scripts/build-model-intake-guest-rootfs.sh"
-download "$REPO_RAW_BASE/scripts/provision-model-intake-firecracker.sh" "$INSTALL_DIR/scripts/provision-model-intake-firecracker.sh"
 download "$REPO_RAW_BASE/api/command_arsenal.py" "$INSTALL_DIR/api/command_arsenal.py"
-download "$REPO_RAW_BASE/api/model_intake_control_plane.py" "$INSTALL_DIR/api/model_intake_control_plane.py"
-download "$REPO_RAW_BASE/api/model_intake_components.py" "$INSTALL_DIR/api/model_intake_components.py"
-download "$REPO_RAW_BASE/api/model_intake_loader_profiles.py" "$INSTALL_DIR/api/model_intake_loader_profiles.py"
-download "$REPO_RAW_BASE/api/model_intake_runner_inputs.py" "$INSTALL_DIR/api/model_intake_runner_inputs.py"
-download "$REPO_RAW_BASE/api/model_intake_runner_controller.py" "$INSTALL_DIR/api/model_intake_runner_controller.py"
-download "$REPO_RAW_BASE/api/model_intake_runner_receipts.py" "$INSTALL_DIR/api/model_intake_runner_receipts.py"
-download "$REPO_RAW_BASE/api/model_intake_firecracker_runner.py" "$INSTALL_DIR/api/model_intake_firecracker_runner.py"
-download "$REPO_RAW_BASE/api/model_intake_runner_storage.py" "$INSTALL_DIR/api/model_intake_runner_storage.py"
-download "$REPO_RAW_BASE/api/model_intake_runner_service.py" "$INSTALL_DIR/api/model_intake_runner_service.py"
 download "$REPO_RAW_BASE/api/scan/__init__.py" "$INSTALL_DIR/api/scan/__init__.py"
 download "$REPO_RAW_BASE/api/scan/action_plan.py" "$INSTALL_DIR/api/scan/action_plan.py"
 download "$REPO_RAW_BASE/api/scan/capability_execution.py" "$INSTALL_DIR/api/scan/capability_execution.py"
@@ -785,14 +762,6 @@ download "$REPO_RAW_BASE/scanner/scanner_tools/registrable.py" "$INSTALL_DIR/sca
 download "$REPO_RAW_BASE/scanner/scanner_tools/v2_fingerprint_hardening.py" "$INSTALL_DIR/scanner/scanner_tools/v2_fingerprint_hardening.py"
 download "$REPO_RAW_BASE/scanner/scanner_tools/v2_request_replay_hardening.py" "$INSTALL_DIR/scanner/scanner_tools/v2_request_replay_hardening.py"
 download "$REPO_RAW_BASE/scanner/manifests.py" "$INSTALL_DIR/scanner/manifests.py"
-download "$REPO_RAW_BASE/runner/guest/Dockerfile" "$INSTALL_DIR/runner/guest/Dockerfile"
-download "$REPO_RAW_BASE/runner/guest/guest-init" "$INSTALL_DIR/runner/guest/guest-init"
-download "$REPO_RAW_BASE/runner/guest/guest_worker.py" "$INSTALL_DIR/runner/guest/guest_worker.py"
-download "$REPO_RAW_BASE/runner/guest/requirements.in" "$INSTALL_DIR/runner/guest/requirements.in"
-download "$REPO_RAW_BASE/runner/guest/requirements.lock" "$INSTALL_DIR/runner/guest/requirements.lock"
-download "$REPO_RAW_BASE/runner/host/requirements.in" "$INSTALL_DIR/runner/host/requirements.in"
-download "$REPO_RAW_BASE/runner/host/requirements.lock" "$INSTALL_DIR/runner/host/requirements.lock"
-download "$REPO_RAW_BASE/runner/host/system-requirements.ubuntu.txt" "$INSTALL_DIR/runner/host/system-requirements.ubuntu.txt"
 download "$REPO_RAW_BASE/skills/README.md" "$INSTALL_DIR/skills/README.md"
 download "$REPO_RAW_BASE/skills/scanner-skill.md" "$INSTALL_DIR/skills/scanner-skill.md"
 for skill_file in \
@@ -870,7 +839,6 @@ download "$REPO_RAW_BASE/skills/research-agent/SKILL.md" "$INSTALL_DIR/skills/re
 download "$REPO_RAW_BASE/skills/research-agent/agents/openai.yaml" "$INSTALL_DIR/skills/research-agent/agents/openai.yaml"
 download "$REPO_RAW_BASE/skills/shakerscan/SKILL.md" "$INSTALL_DIR/skills/shakerscan/SKILL.md"
 download "$REPO_RAW_BASE/skills/shakerscan/agents/openai.yaml" "$INSTALL_DIR/skills/shakerscan/agents/openai.yaml"
-download "$REPO_RAW_BASE/skills/shakerscan/references/model-intake.md" "$INSTALL_DIR/skills/shakerscan/references/model-intake.md"
 download "$REPO_RAW_BASE/skills/shakerscan/references/follow-a-scan.md" "$INSTALL_DIR/skills/shakerscan/references/follow-a-scan.md"
 download "$REPO_RAW_BASE/skills/shakerscan/references/retest.md" "$INSTALL_DIR/skills/shakerscan/references/retest.md"
 download "$REPO_RAW_BASE/skills/shakerscan/references/triage.md" "$INSTALL_DIR/skills/shakerscan/references/triage.md"
@@ -899,9 +867,6 @@ download "$REPO_RAW_BASE/.claude/settings.json" "$INSTALL_DIR/.claude/settings.j
 # Permissions are part of the candidate tree. Set them before activation so the
 # one directory rename never exposes a release whose launcher is not executable.
 chmod +x "$INSTALL_STAGE/scanner.sh"
-chmod +x "$INSTALL_STAGE/db/configure-model-intake-signer-role.sh"
-chmod +x "$INSTALL_STAGE/scripts/build-model-intake-guest-rootfs.sh"
-chmod +x "$INSTALL_STAGE/scripts/provision-model-intake-firecracker.sh"
 chmod +x "$INSTALL_STAGE/.claude/hooks/session-start.sh"
 
 # This runtime is the certified release image set. Record that beside the launcher so a later

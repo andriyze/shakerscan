@@ -143,19 +143,15 @@ jobs:
           SCANNER_IMAGE: shakerscan/shakerscan-scanner
           API_IMAGE: shakerscan/shakerscan-api
           UI_IMAGE: shakerscan/shakerscan-ui
-          SIGNER_IMAGE: shakerscan/shakerscan-model-intake-signer
-          MODEL_INTAKE_IMAGE: shakerscan/shakerscan-model-intake
         run: |
           receipt=artifacts/candidate/release-candidate-receipt.json
           {
             echo "SCANNER_IMAGE=${SCANNER_IMAGE}@$(jq -r '.images.scanner' "$receipt")"
             echo "API_IMAGE=${API_IMAGE}@$(jq -r '.images.api' "$receipt")"
             echo "UI_IMAGE=${UI_IMAGE}@$(jq -r '.images.ui' "$receipt")"
-            echo "SIGNER_IMAGE=${SIGNER_IMAGE}@$(jq -r '.images.signer' "$receipt")"
-            echo "MODEL_INTAKE_IMAGE=${MODEL_INTAKE_IMAGE}@$(jq -r '.images.model_intake' "$receipt")"
             echo "RUNTIME_MANIFEST_SHA256=$(sha256sum install/MANIFEST.sha256 | cut -d' ' -f1)"
           } > artifacts/candidate/release-image-lock.env
-          grep -Ec '^[A-Z_]+_IMAGE=shakerscan/[a-z-]+@sha256:[0-9a-f]{64}$' artifacts/candidate/release-image-lock.env | grep -qx 5
+          grep -Ec '^[A-Z_]+_IMAGE=shakerscan/[a-z-]+@sha256:[0-9a-f]{64}$' artifacts/candidate/release-image-lock.env | grep -qx 3
           cat artifacts/candidate/release-image-lock.env
 
       # No mirror.gcr.io, as in installed-upgrade.yml: this job pulls shakerscan/* release images,

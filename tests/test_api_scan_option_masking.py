@@ -83,7 +83,6 @@ install_fastapi_exception_stubs()
 import api as api_module  # noqa: E402
 from operations import router as ops_router_module  # noqa: E402
 from settings_routes import router as settings_router_module  # noqa: E402
-from model_intake import router as mi_router_module  # noqa: E402
 from fleet_routes import router as fleet_router_module  # noqa: E402
 from ai_targets import router as ai_router_module  # noqa: E402
 from targets import router as targets_router_module  # noqa: E402
@@ -3123,7 +3122,6 @@ def test_ai_gate_credential_queue_requires_bound_expiring_credential_approval(mo
     monkeypatch.setattr(api_module, "_record_command_result", record)
     # resolved in both the api module and the fleet router.
     monkeypatch.setattr(api_module, "enqueue_job", enqueue)
-    monkeypatch.setattr(mi_router_module, "enqueue_job", enqueue)
     monkeypatch.setattr(fleet_router_module, "enqueue_job", enqueue)
 
     result = asyncio.run(ai_router_module._queue_ai_target_scan(
@@ -3592,344 +3590,30 @@ def test_sanitize_ai_settings_leaves_demo_urls_empty_by_default():
     assert ai_router_module._normalize_demo_base_url("") == ""
 
 
-def test_huggingface_model_info_requests_lfs_blob_metadata(monkeypatch):
-    captured = {}
-
-    def fake_download(url, max_bytes, timeout, headers=None, policy=None):
-        captured.update({"url": url, "timeout": timeout, "max_bytes": max_bytes, "policy": policy})
-        return b'{"siblings":[]}', {"status": 200}
-
-    monkeypatch.setattr(mi_router_module, "_model_download_http", fake_download)
-    monkeypatch.setattr(mi_router_module, "_model_download_http", fake_download)
-
-    result = mi_router_module._hf_api_model_info("acme/ranker", "abc123", 7)
-
-    assert result == {"siblings": []}
-    assert captured["timeout"] == 7
-    assert captured["max_bytes"] == mi_router_module.HF_MODEL_INFO_MAX_BYTES + 1
-    assert captured["policy"]["allowed_hosts"] == ["huggingface.co"]
-    assert captured["url"] == "https://huggingface.co/api/models/acme/ranker/revision/abc123?blobs=true"
 
 
-def test_huggingface_model_info_rejects_oversized_payload(monkeypatch):
-    monkeypatch.setattr(mi_router_module, "HF_MODEL_INFO_MAX_BYTES", 10)
-    monkeypatch.setattr(
-        mi_router_module,
-        "_model_download_http",
-        lambda url, max_bytes, timeout, headers=None, policy=None: (b"x" * max_bytes, {"status": 200}),
-    )
-
-    try:
-        mi_router_module._hf_api_model_info("acme/ranker", "main", 7)
-    except RuntimeError as exc:
-        assert "exceeded 10 byte cap" in str(exc)
-    else:
-        raise AssertionError("expected oversized Hugging Face payload to be rejected")
 
 
-def test_model_intake_capabilities_endpoint_is_provider_neutral():
-    result = asyncio.run(mi_router_module.model_intake_capabilities())
-    adapters = {item["id"]: item for item in result["adapters"]}
-
-    assert result["schema_version"] == "model-intake-source-adapters/v1"
-    assert adapters["huggingface"]["repository_snapshot"] == "implemented"
-    assert adapters["http"]["artifact_acquisition"] == "implemented"
-    assert adapters["oci"]["artifact_acquisition"] == "implemented"
-    assert adapters["mlflow"]["artifact_acquisition"] == "implemented"
 
 
-def test_model_intake_provider_readiness_separates_non_scanner_capabilities(monkeypatch):
-    monkeypatch.setattr(
-        mi_router_module,
-        "_model_provider_readiness",
-        lambda: {
-            "schema_version": "model-intake-provider-readiness/v1",
-            "status": "READY",
-            "providers": [{"id": "embedding-security-evaluator", "kind": "evaluation_provider"}],
-        },
-    )
-
-    result = asyncio.run(mi_router_module.model_intake_provider_readiness())
-
-    assert result["providers"][0]["kind"] == "evaluation_provider"
 
 
-def test_huggingface_resolver_prefills_hash_license_and_dependency_inventory(monkeypatch):
-    model_info = {
-        "sha": "abc123",
-        "pipeline_tag": "text-generation",
-        "library_name": "transformers",
-        "tags": ["license:apache-2.0"],
-        "cardData": {"base_model": "base/model"},
-        "siblings": [
-            {
-                "rfilename": "vision/vit.safetensors",
-                "size": 1024,
-                "blobId": "blob-vit",
-                "lfs": {"sha256": "e" * 64, "size": 1024},
-            },
-            {
-                "rfilename": "model.safetensors",
-                "size": 2048,
-                "blobId": "blob-model",
-                "lfs": {"sha256": "f" * 64, "size": 2048},
-            },
-            {"rfilename": "tokenizer.json", "size": 100, "blobId": "blob-tokenizer"},
-            {"rfilename": "requirements.txt", "size": 42, "blobId": "blob-reqs"},
-            {"rfilename": "modeling_ranker.py", "size": 512, "blobId": "blob-code"},
-            {"rfilename": "README.md", "size": 256, "blobId": "blob-readme"},
-        ],
-    }
-    monkeypatch.setattr(mi_router_module, "_hf_api_model_info", lambda repo_id, revision, timeout_seconds: model_info)
-
-    resolved = mi_router_module._resolve_huggingface_model_intake(
-        mi_router_module.ModelIntakeResolveRequest(
-            platform="huggingface",
-            ref="https://huggingface.co/acme/ranker",
-            timeout_seconds=5,
-        )
-    )
-
-    metadata = resolved["metadata_json"]
-    assert resolved["selected_file"]["path"] == "model.safetensors"
-    assert resolved["scan_payload"]["expected_sha256"] == "f" * 64
-    assert metadata["sha256_source"] == "huggingface_lfs"
-    assert metadata["license"] == "apache-2.0"
-    assert metadata["tokenizer"][0]["path"] == "tokenizer.json"
-    assert metadata["package_dependencies"]["files"][0]["path"] == "requirements.txt"
-    assert metadata["model_card_url"] == "https://huggingface.co/acme/ranker/resolve/abc123/README.md"
-    assert resolved["scan_payload"]["model_card_url"] == metadata["model_card_url"]
-    manifest = metadata["repository_manifest"]
-    assert manifest["complete"] is True
-    assert manifest["revision"] == "abc123"
-    assert len(manifest["manifest_sha256"]) == 64
-    assert manifest["custom_code_required"] is True
-    assert manifest["python_files"] == ["modeling_ranker.py"]
-    assert {item["path"] for item in manifest["files"]} == {
-        "model.safetensors",
-        "modeling_ranker.py",
-        "requirements.txt",
-        "README.md",
-        "tokenizer.json",
-        "vision/vit.safetensors",
-    }
-    assert any("custom executable model code" in warning for warning in resolved["warnings"])
-
-    resolved_file_url = mi_router_module._resolve_huggingface_model_intake(
-        mi_router_module.ModelIntakeResolveRequest(
-            platform="huggingface",
-            ref="https://huggingface.co/acme/ranker/resolve/abc123/vision/vit.safetensors",
-            timeout_seconds=5,
-        )
-    )
-    assert resolved_file_url["selected_file"]["path"] == "vision/vit.safetensors"
-    assert resolved_file_url["scan_payload"]["expected_sha256"] == "e" * 64
 
 
-def test_huggingface_repository_manifest_rejects_unsafe_and_colliding_paths():
-    model_info = {
-        "sha": "commit-sha",
-        "siblings": [
-            {"rfilename": "model.py", "size": 1, "blobId": "one"},
-            {"rfilename": "Model.py", "size": 1, "blobId": "two"},
-            {"rfilename": "../escape.py", "size": 1, "blobId": "three"},
-            {"rfilename": "model.py", "size": 1, "blobId": "four"},
-        ],
-    }
-
-    manifest = mi_router_module._hf_repository_manifest(model_info, "acme/model", "commit-sha")
-
-    assert manifest["complete"] is False
-    assert manifest["files_discovered"] == 4
-    assert manifest["files_recorded"] == 2
-    assert manifest["invalid_paths"] == [{"path": "../escape.py", "reason": "non_normalized_path"}]
-    assert manifest["duplicate_paths"] == ["model.py"]
-    assert manifest["case_collisions"] == [["model.py", "Model.py"]]
 
 
-def test_huggingface_repository_manifest_digest_is_order_independent():
-    siblings = [
-        {"rfilename": "z.py", "size": 3, "blobId": "z"},
-        {"rfilename": "a.safetensors", "size": 2, "lfs": {"sha256": "a" * 64, "size": 2}},
-    ]
-
-    first = mi_router_module._hf_repository_manifest({"sha": "abc", "siblings": siblings}, "acme/model", "abc")
-    second = mi_router_module._hf_repository_manifest({"sha": "abc", "siblings": list(reversed(siblings))}, "acme/model", "abc")
-
-    assert first["manifest_sha256"] == second["manifest_sha256"]
 
 
-def test_huggingface_resolver_does_not_emit_scan_payload_without_metadata_or_file(monkeypatch):
-    def unavailable_model_info(repo_id, revision, timeout_seconds):
-        raise RuntimeError("hub unavailable")
-
-    monkeypatch.setattr(mi_router_module, "_hf_api_model_info", unavailable_model_info)
-
-    resolved = mi_router_module._resolve_huggingface_model_intake(
-        mi_router_module.ModelIntakeResolveRequest(
-            platform="huggingface",
-            ref="https://huggingface.co/acme/ranker",
-            timeout_seconds=5,
-        )
-    )
-
-    assert resolved["scan_payload"] is None
-    assert resolved["candidate_files"] == []
-    assert any("metadata is required" in warning for warning in resolved["warnings"])
 
 
-def test_direct_huggingface_scan_request_is_auto_enriched(monkeypatch):
-    monkeypatch.setattr(mi_router_module, "_resolve_huggingface_model_intake", lambda request: {
-        "scan_payload": {
-            "artifact_url": "https://huggingface.co/acme/ranker/resolve/abc123/model.safetensors",
-            "name": "Hugging Face: acme/ranker",
-            "expected_sha256": "a" * 64,
-            "model_card_url": "https://huggingface.co/acme/ranker",
-            "metadata_json": {
-                "huggingface_repo": "acme/ranker",
-                "huggingface_file": "model.safetensors",
-                "license": "apache-2.0",
-                "sha256": "a" * 64,
-            },
-        },
-    })
-
-    request = mi_router_module.ModelIntakeScanRequest(artifact_url="acme/ranker")
-    enriched = asyncio.run(mi_router_module._enrich_model_intake_scan_request(request))
-
-    assert enriched.artifact_url.endswith("/resolve/abc123/model.safetensors")
-    assert enriched.expected_sha256 == "a" * 64
-    assert enriched.model_card_url == "https://huggingface.co/acme/ranker"
-    assert enriched.metadata_json["license"] == "apache-2.0"
 
 
-def test_direct_huggingface_scan_cannot_override_resolved_manifest_or_subject(monkeypatch):
-    authoritative_manifest = {
-        "complete": True,
-        "repository": "acme/ranker",
-        "revision": "a" * 40,
-        "files": [
-            {"path": "model.safetensors"},
-            {"path": "modeling.py"},
-        ],
-    }
-    monkeypatch.setattr(mi_router_module, "_resolve_huggingface_model_intake", lambda request: {
-        "scan_payload": {
-            "artifact_url": f"https://huggingface.co/acme/ranker/resolve/{'a' * 40}/model.safetensors",
-            "metadata_json": {
-                "huggingface_repo": "acme/ranker",
-                "huggingface_file": "model.safetensors",
-                "revision": "a" * 40,
-                "repository_manifest": authoritative_manifest,
-            },
-        },
-    })
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="acme/ranker",
-        metadata_json={
-            "huggingface_repo": "attacker/other",
-            "huggingface_file": "/etc/passwd",
-            "revision": "b" * 40,
-            "repository_manifest": {"complete": True, "files": [{"path": "model.safetensors"}]},
-        },
-    )
-
-    enriched = asyncio.run(mi_router_module._enrich_model_intake_scan_request(request))
-
-    assert enriched.metadata_json["huggingface_repo"] == "acme/ranker"
-    assert enriched.metadata_json["huggingface_file"] == "model.safetensors"
-    assert enriched.metadata_json["revision"] == "a" * 40
-    assert enriched.metadata_json["repository_manifest"] == authoritative_manifest
 
 
-def test_real_huggingface_enrichment_does_not_relabel_caller_manifest_as_provider_resolved(monkeypatch):
-    revision = "a" * 40
-    monkeypatch.setattr(mi_router_module, "_hf_api_model_info", lambda *_args, **_kwargs: {
-        "sha": revision,
-        "siblings": [
-            {"rfilename": "model.safetensors", "size": 8, "lfs": {"sha256": "1" * 64, "size": 8}},
-            {"rfilename": "modeling_evil.py", "size": 12, "blobId": "git-blob"},
-        ],
-    })
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="acme/ranker",
-        metadata_json={
-            "custom_code_required": False,
-            "python_files": [],
-            "repository_manifest": {
-                "complete": True,
-                "files": [{"path": "model.safetensors"}],
-            },
-        },
-    )
-
-    enriched = asyncio.run(mi_router_module._enrich_model_intake_scan_request(request))
-
-    manifest = enriched.metadata_json["repository_manifest"]
-    assert manifest["custom_code_required"] is True
-    assert manifest["python_files"] == ["modeling_evil.py"]
-    assert {item["path"] for item in manifest["files"]} == {"model.safetensors", "modeling_evil.py"}
 
 
-def test_huggingface_enrichment_failure_discards_caller_inventory_authority(monkeypatch):
-    def fail_resolution(_request):
-        raise TimeoutError("provider unavailable")
-
-    monkeypatch.setattr(mi_router_module, "_resolve_huggingface_model_intake", fail_resolution)
-    request = mi_router_module.ModelIntakeScanRequest(
-        artifact_url="acme/ranker",
-        metadata_json={
-            "license": "apache-2.0",
-            "huggingface_repo": "attacker/other",
-            "revision": "b" * 40,
-            "python_files": [],
-            "custom_code_required": False,
-            "repository_manifest": {
-                "complete": True,
-                "files": [{"path": "model.safetensors"}],
-            },
-        },
-    )
-
-    enriched = asyncio.run(mi_router_module._enrich_model_intake_scan_request(request))
-
-    assert enriched.metadata_json["license"] == "apache-2.0"
-    assert "huggingface_repo" not in enriched.metadata_json
-    assert "revision" not in enriched.metadata_json
-    assert enriched.metadata_json["provider_resolution"]["status"] == "INCOMPLETE"
-    assert enriched.metadata_json["provider_resolution"]["caller_authority_discarded"] is True
-    assert len(enriched.metadata_json["provider_resolution"]["discarded_declarations_sha256"]) == 64
-    manifest = enriched.metadata_json["repository_manifest"]
-    assert manifest["complete"] is False
-    assert manifest["inventory_status"] == "INCOMPLETE"
-    assert manifest["custom_code_required"] is None
-    assert enriched.metadata_json["custom_code_required"] is None
 
 
-def test_public_huggingface_resolver_failure_cannot_return_forged_complete_manifest(monkeypatch):
-    def fail_model_info(*_args, **_kwargs):
-        raise TimeoutError("provider unavailable")
-
-    monkeypatch.setattr(mi_router_module, "_hf_api_model_info", fail_model_info)
-    resolved = mi_router_module._resolve_huggingface_model_intake(mi_router_module.ModelIntakeResolveRequest(
-        platform="huggingface",
-        ref="https://huggingface.co/acme/ranker",
-        revision="main",
-        filename="model.safetensors",
-        metadata_json={
-            "repository_manifest": {"complete": True, "files": [{"path": "model.safetensors"}]},
-            "python_files": [],
-            "custom_code_required": False,
-        },
-    ))
-
-    metadata = resolved["scan_payload"]["metadata_json"]
-    assert metadata["provider_resolution"]["status"] == "INCOMPLETE"
-    assert metadata["provider_resolution"]["requested_repository"] == "acme/ranker"
-    assert metadata["repository_manifest"]["complete"] is False
-    assert metadata["repository_manifest"]["custom_code_required"] is None
-    assert "huggingface_repo" not in metadata
-    assert "revision" not in metadata
 
 
 # --- Focused check_family auto-sharding policy (locked: this path has regressed) ---

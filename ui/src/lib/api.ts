@@ -9,9 +9,6 @@ import type {
   ScanPublicContract,
   ScanStartRequest,
 } from './scanContract.generated'
-import type {
-  ModelIntakeScanRequest as GeneratedModelIntakeScanRequest,
-} from './publicApi.generated'
 import { API_URL, getApiErrorMessage } from './apiConfig'
 import { apiFailure } from './apiFailure'
 import { pathSegment, queryString } from './apiPath.mjs'
@@ -1343,7 +1340,7 @@ export interface DeviceCapabilitiesResponse {
   summary: Record<string, number>
 }
 
-export type ModelIntakeScanRequest = GeneratedModelIntakeScanRequest
+export type ModelIntakeScanRequest = Record<string, unknown>
 
 export interface ModelIntakeScannerAdapterReadiness {
   name: string

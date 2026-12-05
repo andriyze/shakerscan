@@ -28,9 +28,6 @@ FUNCTIONS = (
     "generate_datastore_secret",
     "postgres_data_volume_exists",
     "ensure_runtime_datastore_credentials",
-    "ensure_model_intake_operator_credential",
-    "ensure_model_intake_local_session_secret",
-    "ensure_model_intake_signer_credentials",
 )
 ENSURES = tuple(name for name in FUNCTIONS if name.startswith("ensure_"))
 
@@ -54,7 +51,7 @@ def _ensure_order_in_prepare_runtime_files() -> list[str]:
 # required secret, so any call without all of them is the bug.
 COMPOSE_STUB = r'''
 compose() {
-  for required in POSTGRES_PASSWORD REDIS_PASSWORD MODEL_INTAKE_SIGNER_DATABASE_PASSWORD; do
+  for required in POSTGRES_PASSWORD REDIS_PASSWORD; do
     if [ -z "${!required:-}" ]; then
       echo "error while interpolating: required variable $required is missing a value" >&2
       return 1
@@ -87,8 +84,6 @@ def _run(tmp_path, *, existing_env: str, command: str, volume_exists: bool, adop
     env = {
         **os.environ,
         "POSTGRES_PASSWORD": "", "REDIS_PASSWORD": "",
-        "MODEL_INTAKE_SIGNER_DATABASE_PASSWORD": "", "MODEL_INTAKE_SIGNER_INTERNAL_TOKEN": "",
-        "MODEL_INTAKE_OPERATOR_TOKEN": "", "MODEL_INTAKE_LOCAL_SESSION_SECRET": "",
         "SHAKERSCAN_ADOPT_EXISTING_DATA": "1" if adopt else "0",
     }
     result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, env=env)
@@ -106,31 +101,16 @@ def test_prepare_runtime_files_ensures_the_datastore_last():
 
 
 def test_rotation_on_an_existing_volume_finds_every_secret_already_present(tmp_path):
-    # The exact incident shape: empty .env, existing data volume, `start`. The datastore step
-    # rotates the Postgres credential through Compose, and that call must not fail closed on a
-    # signer secret that startup has not generated yet.
+    # Empty .env, existing data volume, `start` with adoption enabled: Postgres and Redis
+    # credentials are generated before Compose rotates the database password.
     result, values = _run(
         tmp_path, existing_env="", command="start", volume_exists=True, adopt=True,
         order=_ensure_order_in_prepare_runtime_files(),
     )
     assert result.returncode == 0, result.stderr
     assert "ORDER_COMPLETED" in result.stdout
-    for key in ("POSTGRES_PASSWORD", "REDIS_PASSWORD",
-                "MODEL_INTAKE_SIGNER_DATABASE_PASSWORD", "MODEL_INTAKE_SIGNER_INTERNAL_TOKEN"):
+    for key in ("POSTGRES_PASSWORD", "REDIS_PASSWORD"):
         assert len(values.get(key, "")) >= 32, key
-
-
-def test_the_pre_fix_order_reproduces_the_incident(tmp_path):
-    # Datastore first (the old order) hits the interpolation failure on the signer secret and,
-    # under set -e, nothing after it runs: the misleading error and half-written .env from the VPS.
-    old_order = ["ensure_runtime_datastore_credentials", *[n for n in ENSURES if n != "ensure_runtime_datastore_credentials"]]
-    result, values = _run(
-        tmp_path, existing_env="", command="start", volume_exists=True, adopt=True, order=old_order,
-    )
-    assert result.returncode != 0
-    assert "MODEL_INTAKE_SIGNER_DATABASE_PASSWORD is missing" in result.stderr
-    assert "ORDER_COMPLETED" not in result.stdout
-    assert "MODEL_INTAKE_SIGNER_DATABASE_PASSWORD" not in values
 
 
 def test_a_foreign_data_volume_fails_closed_unless_adopted(tmp_path):

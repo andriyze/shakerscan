@@ -67,7 +67,7 @@ def _areas_for(args: str, areas: list[str]) -> list[str]:
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])
-@pytest.mark.parametrize("area", ["all", "platform", "model_intake", "ai_gate", "dast", "hunt"])
+@pytest.mark.parametrize("area", ["all", "platform", "ai_gate", "dast", "hunt"])
 def test_pr_smoke_shards_run_each_selected_area_once(area, event, tmp_path):
     areas = _run_e2e_areas()
     expected = areas if area == "all" else [area]
@@ -102,7 +102,7 @@ def test_pr_smoke_scopes_out_only_the_dast_and_browser_shards_a_change_cannot_af
     Every other selected area still runs exactly once, and `core` keeps its stack.
     """
     areas = _run_e2e_areas()
-    for area in ("all", "platform", "model_intake", "ai_gate", "hunt"):
+    for area in ("all", "platform", "ai_gate", "hunt"):
         expected = [name for name in (areas if area == "all" else [area]) if name != "dast"]
         ran: list[str] = []
         for shard in SHARDS:
@@ -127,7 +127,7 @@ def test_smoke_completeness_gate_requires_dast_whenever_the_dast_shard_ran():
     smoke = _workflow("e2e-pr.yml")["jobs"]["smoke"]
     gate = _step(smoke, "Report actual assertions and validate E2E completeness")
     assert gate["env"]["DAST"] == "${{ steps.changes.outputs.dast }}"
-    for area in ("platform", "ai_gate", "model_intake", "hunt"):
+    for area in ("platform", "ai_gate", "hunt"):
         assert f"--require-area {area}" in gate["run"]
     assert 'if [[ "$DAST" == true ]]; then requirements+=(--require-area dast); fi' in gate["run"]
     shard = _step(_workflow("e2e-pr.yml")["jobs"]["smoke-shard"], "Select this shard's work")

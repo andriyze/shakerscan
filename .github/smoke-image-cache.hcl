@@ -30,7 +30,7 @@ function "cache_to" {
 }
 
 group "smoke-cache" {
-  targets = ["worker", "ui", "model-intake-signer", "model-intake-toolchain", "api-posture-engine"]
+  targets = ["worker", "ui", "api-posture-engine"]
 }
 
 target "worker" {
@@ -41,20 +41,6 @@ target "worker" {
 target "ui" {
   cache-from = cache_from("ui")
   cache-to   = cache_to("ui")
-}
-
-target "model-intake-signer" {
-  cache-from = cache_from("signer")
-  cache-to   = cache_to("signer")
-}
-
-target "model-intake-toolchain" {
-  context    = "."
-  dockerfile = "scanner/Dockerfile.model-intake"
-  target     = "model-intake-go-tools-out"
-  tags       = ["shakerscan-smoke-cache/model-intake-go-tools:local"]
-  cache-from = cache_from("model-intake")
-  cache-to   = cache_to("model-intake")
 }
 
 target "api-posture-engine" {

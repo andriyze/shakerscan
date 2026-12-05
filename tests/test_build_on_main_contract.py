@@ -91,7 +91,7 @@ def test_the_shared_build_writes_the_uncertified_receipt_the_release_path_reuses
     assert "shakerscan-release-candidate/v1" in text
     assert "release-candidate-uncertified-${{ inputs.version }}-${{ inputs.candidate_sha }}" in text
     assert "runtime_manifest_sha256" in text
-    for image in ("scanner", "api", "ui", "signer", "model_intake"):
+    for image in ("scanner", "api", "ui"):
         assert f"{image}_digest:" in text
 
 
@@ -104,17 +104,15 @@ def test_the_shared_build_matches_the_candidates_build_construction():
         "file: scanner/Dockerfile",
         "file: scanner/Dockerfile.api",
         "file: ui/Dockerfile",
-        "file: api/model_intake_signer.Dockerfile",
-        "file: scanner/Dockerfile.model-intake",
         "SCANNER_RUNTIME_IMAGE=${{ env.SCANNER_IMAGE }}@${{ steps.scanner.outputs.digest }}",
         "push-by-digest=true,name-canonical=true,push=true",
     ):
         assert token in reusable, token
         assert token in candidate, token
-    # Both build native per platform, attest five subjects, and verify the signatures.
-    assert reusable.count("provenance: mode=max") == 5
-    assert reusable.count("sbom: true") == 5
-    assert reusable.count("gh attestation verify") == 5
+    # Both build native per platform, attest three subjects, and verify the signatures.
+    assert reusable.count("provenance: mode=max") == 3
+    assert reusable.count("sbom: true") == 3
+    assert reusable.count("gh attestation verify") == 3
     assert "ubuntu-24.04-arm" in reusable
 
 
@@ -128,9 +126,9 @@ def test_release_candidate_reuses_only_an_attested_exact_sha_image_set():
     assert 'python3 scripts/wait_for_running_prebuild.py "$active_run_id"' in candidate
     assert ".runtime_manifest_sha256 == $runtime_manifest" in candidate
     # One verify per final manifest in merge, plus the reusable-set loop in meta.
-    assert candidate.count("gh attestation verify") == 6
+    assert candidate.count("gh attestation verify") == 4
     assert "for binding in" in candidate
-    for job_name in ("build-runtime", "build-ui", "build-signer"):
+    for job_name in ("build-runtime", "build-ui"):
         assert document["jobs"][job_name]["if"] == "needs.meta.outputs.prebuilt_run_id == ''"
     validate = document["jobs"]["validate"]
     pull_step = next(
@@ -160,7 +158,7 @@ def test_reusing_a_prebuilt_set_still_scans_and_certifies():
     document = _doc(CANDIDATE)
     jobs = document["jobs"]
     skippable = {name for name, job in jobs.items() if "prebuilt_run_id == ''" in str(job.get("if", ""))}
-    assert skippable == {"build-runtime", "build-ui", "build-signer"}
+    assert skippable == {"build-runtime", "build-ui"}
 
     def transitive_needs(name, seen=None):
         seen = set() if seen is None else seen

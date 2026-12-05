@@ -95,7 +95,6 @@ def test_summary_feeds_the_web_dast_pool_as_ready_when_uniform():
         summary,
         agent_tool=lambda: {"status": "not_ready"},
         device=lambda: {"status": "not_ready"},
-        model_intake=lambda: {"status": "not_ready"},
     )
     assert pools["web_dast"]["status"] == "ready"
     assert pools["web_dast"]["reason"] is None
@@ -108,7 +107,6 @@ def test_stale_heartbeat_fleet_reads_not_ready_in_the_pool():
         summary,
         agent_tool=lambda: {"status": "not_ready"},
         device=lambda: {"status": "not_ready"},
-        model_intake=lambda: {"status": "not_ready"},
     )
     assert pools["web_dast"]["status"] == "not_ready"
     assert pools["web_dast"]["reason"] == "web_dast_pool_not_uniform"

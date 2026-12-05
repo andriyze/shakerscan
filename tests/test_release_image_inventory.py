@@ -1,4 +1,4 @@
-"""Every release-image consumer is bound to the canonical five-image inventory."""
+"""Every release-image consumer is bound to the canonical three-image inventory."""
 
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ def _load(relative: str, name: str):
 inventory = _load("scripts/release_image_inventory.py", "release_image_inventory")
 
 
-def test_inventory_is_exactly_the_five_published_images():
-    assert inventory.IMAGE_KEYS == ("scanner", "api", "ui", "signer", "model_intake")
+def test_inventory_is_exactly_the_three_published_images():
+    assert inventory.IMAGE_KEYS == ("scanner", "api", "ui")
     assert set(inventory.LOCK_KEYS.values()) == {
-        "SCANNER_IMAGE", "API_IMAGE", "UI_IMAGE", "SIGNER_IMAGE", "MODEL_INTAKE_IMAGE",
+        "SCANNER_IMAGE", "API_IMAGE", "UI_IMAGE",
     }
     for image in inventory.RELEASE_IMAGES:
         assert (ROOT / image["dockerfile"]).is_file()
@@ -68,4 +68,4 @@ def test_python_release_tools_import_the_inventory_instead_of_copying_sets():
         source = (ROOT / relative).read_text()
         assert "release_image_inventory" in source, relative
     raw = json.loads((ROOT / "install" / "release-images.json").read_text())
-    assert len(raw["images"]) == 5
+    assert len(raw["images"]) == 3

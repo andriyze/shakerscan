@@ -72,7 +72,7 @@ def _write_evidence(tmp_path: Path, *, fail_row: str | None = None):
 
 def _images():
     return {name: f"sha256:{index:064x}" for index, name in enumerate(
-        ("scanner", "api", "ui", "signer", "model_intake"), start=1,
+        ("scanner", "api", "ui"), start=1,
     )}
 
 
@@ -157,8 +157,14 @@ def test_receipt_fails_closed_on_missing_test_or_failed_e2e(tmp_path):
     assert receipt["status"] == "fail"
     assert receipt["failed_controls"]
 
+    any_e2e_row = next(
+        control["e2e"]["row"]
+        for program in MATRIX["programs"].values()
+        for control in program["controls"]
+        if control.get("e2e")
+    )
     _, failed_scorecard, failed_playwright = _write_evidence(
-        tmp_path, fail_row="MI-2 correct digest verifies",
+        tmp_path, fail_row=any_e2e_row,
     )
     with pytest.raises(PreservationError, match="did not pass"):
         build_receipt(
@@ -227,7 +233,6 @@ def test_release_workflows_require_and_publish_preservation_evidence():
         '--image "scanner=$(jq -r \'.images.scanner\' "$receipt")"',
         '--image "api=$(jq -r \'.images.api\' "$receipt")"',
         '--image "ui=$(jq -r \'.images.ui\' "$receipt")"',
-        '--image "signer=$(jq -r \'.images.signer\' "$receipt")"',
         "preservation-receipt.json",
     ):
         assert required in candidate

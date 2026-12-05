@@ -68,7 +68,7 @@ def as_agent(monkeypatch, name="pi"):
     monkeypatch.setenv("SHAKERSCAN_AGENT_NAME", name)
 
 
-# The engine's 38 person-only decision routes, by method and route. A change that drops one from
+# The engine's 32 person-only decision routes, by method and route. A change that drops one from
 # the list fails here.
 PERSON_ONLY = {
     ("POST", "/arsenal/approvals"), ("POST", "/arsenal/approvals/{approval_receipt_id}/revoke"),
@@ -84,16 +84,12 @@ PERSON_ONLY = {
     ("POST", "/hunts/{hunt_id}/shell-plans/{plan_id}/confirm"), ("POST", "/hunts/{hunt_id}/budget-amendments"),
     ("POST", "/hunts/{hunt_id}/permission-grants/{grant_id}/revoke"),
     ("POST", "/hunts/{hunt_id}/permission-requests/{request_id}/decision"),
-    ("POST", "/model-intake/submissions/{submission_id}/approvals"),
-    ("POST", "/model-intake/submissions/{submission_id}/promote"), ("POST", "/model-intake/trust-anchors"),
     ("POST", "/targets/{target_id}/invariants/{contract_id}/approve"), ("PUT", "/settings/ai"),
     ("PUT", "/settings/automation"), ("PUT", "/settings/scan-execution"),
     ("POST", "/targets/{target_id}/instruction-proposals/{proposal_id}/accept"),
     ("POST", "/targets/{target_id}/instruction-proposals/{proposal_id}/reject"),
     ("POST", "/targets/{target_id}/findings/{finding_id}/dismiss"),
     # Changing or withdrawing what a person decided is the person's too.
-    ("PATCH", "/model-intake/trust-anchors/{anchor_id}"), ("DELETE", "/model-intake/trust-anchors/{anchor_id}"),
-    ("POST", "/model-intake/admissions/{admission_id}/revoke"),
     ("DELETE", "/finding-exceptions/{exception_id}"),
     ("DELETE", "/credential-profiles/{profile_id}/grants/{target_id}"),
     ("DELETE", "/targets/{target_id}/discovered-secrets/{secret_id}/grants/{grant_target_id}"),
@@ -117,8 +113,6 @@ NOT_A_DECISION = {
         "not classified by this guard: the engine's own rule decides which findings a caller may delete "
         "(a Hunt's own unverified ones); dismissal by status or verdict is the listed decision",
     # Reviewed and left to the agent, though they sit beside a decision:
-    ("POST", "/model-intake/submissions/{submission_id}/policy-decisions"):
-        "the engine evaluates its embedded policy over the reviewers' recorded approvals; the caller decides nothing",
     ("POST", "/hunts/{hunt_id}/authorization-investigations/{proposal_id}/skip"):
         "records a deferral that sends nothing, grants nothing and can be reconsidered",
 }
@@ -131,7 +125,7 @@ def _served() -> set[tuple[str, str]]:
 
 def test_every_person_only_decision_is_listed():
     listed = {(entry.method, entry.template) for entry in routes.ROUTES}
-    assert len(PERSON_ONLY) == 38
+    assert len(PERSON_ONLY) == 32
     assert PERSON_ONLY <= listed
     assert BODY_DEPENDENT <= listed
     assert listed == PERSON_ONLY | BODY_DEPENDENT, "a new entry is named here as well"
@@ -142,7 +136,7 @@ def test_every_person_only_decision_is_listed():
 def test_every_verb_on_a_decision_resource_is_classified():
     """Every write the engine serves on a listed route's path, or beneath the path of a route that
     is always a decision (``…/grants`` and ``…/grants/{target_id}``), is listed or named above with
-    its reason. PATCH and DELETE of a trust anchor were served beside the listed POST and missed."""
+    its reason."""
     listed = {(entry.method, entry.template) for entry in routes.ROUTES}
     paths = {entry.template for entry in routes.ROUTES}
     resources = {entry.template for entry in routes.ROUTES if entry.when is routes._always}
@@ -157,9 +151,9 @@ def test_every_verb_on_a_decision_resource_is_classified():
 def test_the_classification_reads_every_method_the_engine_serves(monkeypatch):
     # The check has teeth: with one listed verb taken away, the route it leaves is reported.
     kept = tuple(entry for entry in routes.ROUTES
-                 if (entry.method, entry.template) != ("PATCH", "/model-intake/trust-anchors/{anchor_id}"))
+                 if (entry.method, entry.template) != ("PATCH", "/finding-exceptions/{exception_id}"))
     monkeypatch.setattr(routes, "ROUTES", kept)
-    with pytest.raises(AssertionError, match="PATCH.*trust-anchors"):
+    with pytest.raises(AssertionError, match="PATCH.*finding-exceptions"):
         test_every_verb_on_a_decision_resource_is_classified()
 
 

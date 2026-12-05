@@ -237,7 +237,6 @@ def test_product_services_are_concrete_and_independent_of_api_monolith():
     modules = (
         "api/scan/worker_action_executor.py",
         "api/hunt/action_dispatcher.py",
-        "api/model_intake_control_plane.py",
         "api/fleet.py",
     )
     for relative in modules:
@@ -251,11 +250,6 @@ def test_product_services_are_concrete_and_independent_of_api_monolith():
         _class_method("api/hunt/action_dispatcher.py", "HuntActionDispatcher", "execute"),
         ast.AsyncFunctionDef,
     )
-    for function in ("freeze_evidence_manifest", "issue_admission_v2"):
-        assert isinstance(
-            _top_level_definition("api/model_intake_control_plane.py", function),
-            ast.FunctionDef,
-        )
     for function in ("enroll_node", "record_heartbeat"):
         assert isinstance(_top_level_definition("api/fleet.py", function), ast.AsyncFunctionDef)
 
@@ -264,7 +258,6 @@ def test_worker_product_handlers_own_behavior_without_worker_wrappers():
     for relative in (
         "api/worker_handlers/non_dast.py",
         "api/worker_handlers/device.py",
-        "api/worker_handlers/model_intake.py",
         "api/worker_handlers/ai_gate.py",
         "api/worker_handlers/services.py",
     ):
@@ -276,12 +269,11 @@ def test_worker_product_handlers_own_behavior_without_worker_wrappers():
     handler_attributes = {
         node.attr for node in ast.walk(handler_run) if isinstance(node, ast.Attribute)
     }
-    assert {"device", "model_intake", "ai_gate"}.issubset(
+    assert {"device", "ai_gate"}.issubset(
         handler_attributes
     )
     for relative, class_name, method, executor in (
         ("api/worker_handlers/device.py", "DeviceWorkerHandler", "run_posture", "run_device_posture_scan"),
-        ("api/worker_handlers/model_intake.py", "ModelIntakeWorkerHandler", "run", "run_model_intake_scan"),
         ("api/worker_handlers/ai_gate.py", "AIGateWorkerHandler", "run", "run_ai_target_scan"),
     ):
         method_node = _class_method(

@@ -11,7 +11,6 @@ except ModuleNotFoundError:
 
 from .ai_gate import AI_GATE_RUN_KINDS, AIGateWorkerHandler
 from .device import DeviceWorkerHandler
-from .model_intake import MODEL_INTAKE_RUN_KINDS, ModelIntakeWorkerHandler
 from .services import NonDastWorkerServices
 
 
@@ -20,7 +19,6 @@ class NonDastWorkerHandler:
 
     def __init__(self, services: NonDastWorkerServices):
         self.device = DeviceWorkerHandler(services)
-        self.model_intake = ModelIntakeWorkerHandler(services)
         self.ai_gate = AIGateWorkerHandler(services)
 
     async def run(
@@ -44,23 +42,17 @@ class NonDastWorkerHandler:
             return await self.device.run_posture(
                 target, options, scan_id=scan_id, job_id=job_id,
             )
-        if run_kind in MODEL_INTAKE_RUN_KINDS:
-            return await self.model_intake.run(
-                target, options, scan_id=scan_id, job_id=job_id,
-            )
         if run_kind in AI_GATE_RUN_KINDS:
             return await self.ai_gate.run(
                 target, options, scan_id=scan_id, job_id=job_id,
             )
         raise ValueError(
-            "unsupported non-DAST worker run kind; expected Device, Model Intake, "
-            "or AI Gate dispatch"
+            "unsupported non-DAST worker run kind; expected Device or AI Gate dispatch"
         )
 
 
 __all__ = [
     "AI_GATE_RUN_KINDS",
-    "MODEL_INTAKE_RUN_KINDS",
     "NonDastWorkerHandler",
     "NonDastWorkerServices",
 ]

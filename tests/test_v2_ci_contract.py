@@ -69,7 +69,7 @@ def test_v2_contracts_workflow_is_manual_stack_acceptance_only():
     assert "scripts/docker_api_overlay_smoke.sh" in text
     assert "python tests/e2e/run_external_wire_acceptance.py --json" in text
     assert "tests/e2e/run_scan_action_resume.py" in text
-    assert "--area model_intake" in text
+    assert "--area model_intake" not in text
     image_checkout = next(
         step for step in workflow["jobs"]["images-api-ui"]["steps"]
         if str(step.get("uses", "")).startswith("actions/checkout@")
@@ -154,7 +154,7 @@ def test_main_image_gate_applies_the_candidate_vulnerability_gate_in_lockstep():
                 for target in job["strategy"]["matrix"]["target"]}
 
     assert targets(scan) == targets(candidate)
-    assert set(targets(scan)) == {"scanner", "api", "model-intake", "ui", "signer"}
+    assert set(targets(scan)) == {"scanner", "api", "ui"}
     for target in scan["strategy"]["matrix"]["target"]:
         output = target["name"].replace("-", "_") + "_digest"
         assert target["digest"] == f"${{{{ needs.resolve.outputs.{output} }}}}"
@@ -192,16 +192,14 @@ def test_installed_stack_smoke_forwards_its_random_api_port_to_the_cli():
     assert 'SHAKERSCAN_E2E_CLI="$BIN_DIR/shakerscan"' in invocation[:500]
 
 
-def test_model_intake_trust_anchor_lifecycle_is_a_hard_release_gate():
-    e2e = (ROOT / "tests" / "e2e" / "run_e2e.py").read_text(encoding="utf-8")
-    lifecycle = e2e[e2e.index("# MI-6A/B/C:"):e2e.index("# MI-7:")]
-    assert "sc.xfail" not in lifecycle
-    assert 'sc.error("MI-6 durable trust-anchor lifecycle", e)' in lifecycle
+def test_hunt_proof_checks_are_a_hard_release_gate():
+    e2e = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "tests" / "e2e").glob("*.py"))
+    )
     expected = (
-        "MI-6 caller cannot supply its own trust anchor",
-        "MI-6A expired and wrong durable anchors do not verify",
-        "MI-6B operator-created durable anchor verifies exact signature",
-        "MI-6C deactivated durable anchor stops verification",
+        "H-19 authorization proof materializes into a Hunt-attributed finding",
+        "H-20 protected and shared objects remain unverified",
     )
     # The PR smoke produces its scorecards in parallel shard jobs; the required `smoke` job waits
     # for them, merges them, and gates the union. The other two produce and gate in one job.
@@ -222,7 +220,7 @@ def test_model_intake_trust_anchor_lifecycle_is_a_hard_release_gate():
         )
         assert "|| true" not in gate["run"] and "set +e" not in gate["run"]
         for check in expected:
-            assert f"--require-pass 'model_intake:{check}'" in gate["run"]
+            assert f"--require-pass 'hunt:{check}'" in gate["run"]
             assert check in e2e  # These are real assertions, not imaginary scorecard labels.
         if producer_job == job:
             candidates = steps[:steps.index(gate)]
@@ -267,7 +265,7 @@ def test_platform_pool_gate_requires_default_network_capacity_in_ci():
     e2e = (ROOT / "tests" / "e2e" / "run_e2e.py").read_text(encoding="utf-8")
     gate = e2e[e2e.index("readiness_deadline = _time.monotonic()"):]
     gate = gate[:gate.index("P-4 Fleet and workers surfaces")]
-    assert "['web_dast', 'agent_tool', 'model_intake']" in gate
+    assert "['web_dast', 'agent_tool']" in gate
     assert "SHAKERSCAN_E2E_REQUIRE_NETWORK_WORKER" in gate
     assert "pool_names.append('device')" in gate
     assert 'all(pool.get("current", 0) > 0 and pool.get("status") == "ready" for pool in required_pools)' in gate

@@ -183,14 +183,6 @@ surfaces:
     routes: ["/arsenal", "/arsenal/*"]
     files: ["api/arsenal_routes/router.py"]
 
-  - id: model-intake
-    owner: model-intake
-    disposition: KEEP_AND_SPLIT
-    canonical_replacement: null
-    new_writes_allowed: true
-    routes: ["/model-intake", "/model-intake/*"]
-    files: ["api/model_intake/router.py"]
-
   - id: ai-gate
     owner: ai-gate
     disposition: KEEP_AND_SPLIT
@@ -331,31 +323,3 @@ surfaces:
       route is removed; the workflow runs and its cancel route live with Arsenal.
     routes: ["/experiments/*"]
     files: ["api/arsenal_routes/router.py"]
-
-  # ------------------------------------------------- separate host services
-  - id: model-intake-runner-service
-    owner: model-intake
-    disposition: KEEP_AND_SPLIT
-    canonical_replacement: null
-    new_writes_allowed: true
-    standalone_service: true
-    routes: ["/internal/model-intake/runner/*"]
-    files: ["api/model_intake_runner_service.py"]
-
-  - id: model-intake-signer-service
-    owner: model-intake
-    disposition: KEEP_AND_SPLIT
-    canonical_replacement: null
-    new_writes_allowed: true
-    standalone_service: true
-    routes: ["/internal/model-intake/admissions/*"]
-    files: ["api/model_intake_signer_service.py"]
-
-  - id: model-intake-admission-webhook
-    owner: model-intake
-    disposition: KEEP_AND_SPLIT
-    canonical_replacement: null
-    new_writes_allowed: true
-    standalone_service: true
-    routes: ["/validate"]
-    files: ["api/model_intake_admission_webhook.py"]

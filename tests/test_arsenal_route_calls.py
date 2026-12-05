@@ -93,7 +93,6 @@ def _route_signatures():
         "_exposure": "api/exposure/router.py",
         "_finding_exceptions": "api/finding_exceptions/router.py",
         "_finding_routes": "api/finding_routes/router.py",
-        "_model_intake": "api/model_intake/router.py",
         "_operations": "api/operations/router.py",
         "_targets": "api/targets/router.py",
     }

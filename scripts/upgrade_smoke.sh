@@ -25,7 +25,6 @@ SCANNER_IMAGE="${SCANNER_IMAGE:-shakerscan-scanner:upgrade-smoke}"
 # fail on a clean runner where no such image exists. Callers name the exact candidate.
 CANDIDATE_API_IMAGE="${CANDIDATE_API_IMAGE:-shakerscan-api:upgrade-smoke}"
 CANDIDATE_UI_IMAGE="${CANDIDATE_UI_IMAGE:-shakerscan-ui:upgrade-smoke}"
-CANDIDATE_MODEL_INTAKE_IMAGE="${CANDIDATE_MODEL_INTAKE_IMAGE:-shakerscan-model-intake:upgrade-smoke}"
 POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:18.6-alpine3.23@sha256:885cf05d376c7cf27afef02073e6bdac3841252537f16e244fd1c1e6a7c99fb1}"
 REDIS_IMAGE="${REDIS_IMAGE:-redis:8.10.3-alpine3.23@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3}"
 UPGRADE_FERNET_KEY="${UPGRADE_FERNET_KEY:-MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=}"
@@ -38,7 +37,6 @@ CANDIDATE_REDIS_CONTAINER="shakerscan-candidate-redis-$$"
 CANDIDATE_API_CONTAINER="shakerscan-candidate-api-$$"
 CANDIDATE_UI_CONTAINER="shakerscan-candidate-ui-$$"
 CANDIDATE_WORKER_CONTAINER="shakerscan-candidate-worker-$$"
-CANDIDATE_MODEL_INTAKE_WORKER_CONTAINER="shakerscan-candidate-model-intake-worker-$$"
 REDIS_VOLUME="shakerscan-upgrade-redis-$$"
 UPGRADE_QUEUED_ID="upgrade-smoke-queued-$$"
 UPGRADE_LEASED_ID="upgrade-smoke-leased-$$"
@@ -47,7 +45,7 @@ SMOKE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/shakerscan-upgrade-smoke.XXXXXX")"
 
 # A candidate image that is not present locally must stop the run, not be pulled from a
 # registry: the point of this smoke is to qualify the images this build just produced.
-for candidate_image in "$SCANNER_IMAGE" "$CANDIDATE_API_IMAGE" "$CANDIDATE_UI_IMAGE" "$CANDIDATE_MODEL_INTAKE_IMAGE"; do
+for candidate_image in "$SCANNER_IMAGE" "$CANDIDATE_API_IMAGE" "$CANDIDATE_UI_IMAGE"; do
     if ! docker image inspect "$candidate_image" >/dev/null 2>&1; then
         echo "upgrade smoke: candidate image is not built locally: $candidate_image" >&2
         echo "build it first, or name the exact candidate image variables documented by this script" >&2
@@ -56,7 +54,7 @@ for candidate_image in "$SCANNER_IMAGE" "$CANDIDATE_API_IMAGE" "$CANDIDATE_UI_IM
 done
 
 cleanup() {
-    docker rm -f "$CANDIDATE_MODEL_INTAKE_WORKER_CONTAINER" "$CANDIDATE_WORKER_CONTAINER" "$CANDIDATE_UI_CONTAINER" \
+    docker rm -f "$CANDIDATE_WORKER_CONTAINER" "$CANDIDATE_UI_CONTAINER" \
         "$CANDIDATE_API_CONTAINER" "$CANDIDATE_REDIS_CONTAINER" >/dev/null 2>&1 || true
     docker rm -f "$ROLLBACK_WORKER_CONTAINER" "$ROLLBACK_UI_CONTAINER" \
         "$ROLLBACK_API_CONTAINER" "$ROLLBACK_REDIS_CONTAINER" >/dev/null 2>&1 || true
@@ -376,26 +374,13 @@ run_operational_candidate() {
         -e DATABASE_URL=postgresql://scanner:scanner@127.0.0.1:5432/scanner_dirty \
         -e AI_CREDENTIAL_ENC_KEY="$UPGRADE_FERNET_KEY" \
         "$SCANNER_IMAGE" python3 /app/worker.py >/dev/null
-    docker run --detach --name "$CANDIDATE_MODEL_INTAKE_WORKER_CONTAINER" \
-        --network "container:$SMOKE_CONTAINER" \
-        -e REDIS_URL=redis://:scanner@127.0.0.1:6379 \
-        -e DATABASE_URL=postgresql://scanner:scanner@127.0.0.1:5432/scanner_dirty \
-        -e AI_CREDENTIAL_ENC_KEY="$UPGRADE_FERNET_KEY" \
-        -e MODEL_INTAKE_ONLY_WORKER=true \
-        -e SHAKERSCAN_TRIVY_REFRESH_ON_START=false \
-        "$CANDIDATE_MODEL_INTAKE_IMAGE" python3 /app/worker.py >/dev/null
     sleep 2
     if [ "$(docker inspect --format '{{.State.Running}}' "$CANDIDATE_WORKER_CONTAINER")" != "true" ]; then
         echo "candidate worker did not remain running on the upgraded database" >&2
         docker logs "$CANDIDATE_WORKER_CONTAINER" >&2 || true
         exit 1
     fi
-    if [ "$(docker inspect --format '{{.State.Running}}' "$CANDIDATE_MODEL_INTAKE_WORKER_CONTAINER")" != "true" ]; then
-        echo "candidate Model Intake worker did not remain running on the upgraded database" >&2
-        docker logs "$CANDIDATE_MODEL_INTAKE_WORKER_CONTAINER" >&2 || true
-        exit 1
-    fi
-    docker rm -f "$CANDIDATE_MODEL_INTAKE_WORKER_CONTAINER" "$CANDIDATE_WORKER_CONTAINER" >/dev/null 2>&1 || true
+    docker rm -f "$CANDIDATE_WORKER_CONTAINER" >/dev/null 2>&1 || true
     # Re-establish the sentinels after the worker boot so rollback proves the same durable Redis
     # volume, not a fresh empty service, survives the reverse transition as well.
     seed_redis_upgrade_work "$CANDIDATE_REDIS_CONTAINER"
@@ -503,7 +488,6 @@ baseline_ui_image_id="${BASELINE_UI_IMAGE_DIGEST:-$(image_digest "$BASELINE_UI_I
 candidate_scanner_image_id="${CANDIDATE_IMAGE_DIGEST:-$(image_digest "$SCANNER_IMAGE")}"
 candidate_api_image_id="${CANDIDATE_API_IMAGE_DIGEST:-$(image_digest "$CANDIDATE_API_IMAGE")}"
 candidate_ui_image_id="${CANDIDATE_UI_IMAGE_DIGEST:-$(image_digest "$CANDIDATE_UI_IMAGE")}"
-candidate_model_intake_image_id="${CANDIDATE_MODEL_INTAKE_IMAGE_DIGEST:-$(image_digest "$CANDIDATE_MODEL_INTAKE_IMAGE")}"
 receipt_path="${UPGRADE_RECEIPT_PATH:-$SMOKE_TMP/upgrade-receipt.json}"
 python3 "$REPO_ROOT/scripts/upgrade_acceptance_receipt.py" \
     --baseline-version "$BASELINE_VERSION" \
@@ -515,7 +499,6 @@ python3 "$REPO_ROOT/scripts/upgrade_acceptance_receipt.py" \
     --candidate-scanner-image "$candidate_scanner_image_id" \
     --candidate-api-image "$candidate_api_image_id" \
     --candidate-ui-image "$candidate_ui_image_id" \
-    --candidate-model-intake-image "$candidate_model_intake_image_id" \
     --output "$receipt_path"
 
 echo "Upgrade and operational rollback smoke passed from $BASELINE_REF using $SCANNER_IMAGE"

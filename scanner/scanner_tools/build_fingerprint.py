@@ -25,7 +25,6 @@ FINGERPRINT_SOURCE_FILES: tuple[tuple[str, str, str], ...] = (
     ("auth_session.py", "scanner/scanner_tools/auth_session.py", "scanner_tools/auth_session.py"),
     ("oauth_auth.py", "scanner/scanner_tools/oauth_auth.py", "scanner_tools/oauth_auth.py"),
     ("infrastructure_checks.py", "scanner/scanner_tools/infrastructure_checks.py", "scanner_tools/infrastructure_checks.py"),
-    ("model_intake.py", "scanner/scanner_tools/model_intake.py", "scanner_tools/model_intake.py"),
     ("redaction.py", "scanner/redaction.py", "redaction.py"),
     ("ai_gate_scan.py", "api/ai_gate_scan.py", "ai_gate_scan.py"),
     ("build_fingerprint.py", "scanner/scanner_tools/build_fingerprint.py", "scanner_tools/build_fingerprint.py"),
@@ -53,7 +52,6 @@ V2_API_RUNTIME_PACKAGES: tuple[str, ...] = (
     "hunt",
     "interactive",
     "investigation_routes",
-    "model_intake",
     "operations",
     "policy_profiles",
     "runtime",
@@ -130,16 +128,11 @@ def source_file_map(workspace_root: str = "/workspace") -> dict[str, str]:
     # planner preconditions, and promotion guidance. It is therefore part of
     # the executable API contract and must invalidate fleet freshness.
     _add_tree(files, root / "skills" / "web", "hunt_skills")
-    _add_tree(files, scanner_root / "model_intake_tools", "model_intake_locks")
     auxiliary = (
         ("runtime/requirements.lock", scanner_root / "requirements.lock"),
         ("runtime/entrypoint.sh", scanner_root / "entrypoint.sh"),
         ("runtime/scanner.Dockerfile", scanner_root / "Dockerfile"),
         ("runtime/apt_install.sh", scanner_root / "apt_install.sh"),
-        ("model_intake_locks/firecracker-runtime.lock", root / "runner" / "guest" / "requirements.lock"),
-        ("model_intake_locks/firecracker-guest-worker.py", root / "runner" / "guest" / "guest_worker.py"),
-        ("model_intake_locks/firecracker-guest-init", root / "runner" / "guest" / "guest-init"),
-        ("model_intake_locks/firecracker-guest.Dockerfile", root / "runner" / "guest" / "Dockerfile"),
     )
     for logical_name, path in auxiliary:
         if path.is_file():
@@ -149,7 +142,6 @@ def source_file_map(workspace_root: str = "/workspace") -> dict[str, str]:
 
 def runtime_file_map(
     runtime_root: str = "/app",
-    model_intake_lock_root: str = "/opt/model-intake-locks",
     build_input_root: str = "/opt/build-inputs",
 ) -> dict[str, str]:
     """Map the image runtime layout using the same logical keys as source_file_map."""
@@ -163,17 +155,11 @@ def runtime_file_map(
             _add_tree(files, package_root, logical_root)
         _add_v2_api_packages(files, root)
         _add_tree(files, root / "skills" / "web", "hunt_skills")
-        lock_root = Path(model_intake_lock_root)
-        _add_tree(files, lock_root, "model_intake_locks")
         auxiliary = (
             ("runtime/requirements.lock", root / "requirements.lock"),
             ("runtime/entrypoint.sh", root / "entrypoint.sh"),
             ("runtime/scanner.Dockerfile", Path(build_input_root) / "scanner.Dockerfile"),
             ("runtime/apt_install.sh", Path(build_input_root) / "apt_install.sh"),
-            ("model_intake_locks/firecracker-runtime.lock", lock_root / "firecracker-runtime.lock"),
-            ("model_intake_locks/firecracker-guest-worker.py", lock_root / "firecracker-guest-worker.py"),
-            ("model_intake_locks/firecracker-guest-init", lock_root / "firecracker-guest-init"),
-            ("model_intake_locks/firecracker-guest.Dockerfile", lock_root / "firecracker-guest.Dockerfile"),
         )
         for logical_name, path in auxiliary:
             if path.is_file():

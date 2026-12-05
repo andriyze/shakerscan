@@ -24,7 +24,6 @@ PUBLIC_V2_SURFACE_PREFIXES: dict[str, tuple[str, ...]] = {
     "credentials": ("/credential-profiles", "/authenticated-scan-profiles"),
     "collections": ("/request-collections",),
     "evidence": ("/evidence",),
-    "model_intake": ("/model-intake",),
 }
 
 # JSON limits include structural overhead around the bounded fields declared by
@@ -36,7 +35,6 @@ PUBLIC_V2_WRITE_BODY_LIMITS: dict[str, int] = {
     "credentials": 1024 * 1024,
     "collections": 64 * 1024 * 1024,
     "evidence": 2 * 1024 * 1024,
-    "model_intake": 16 * 1024 * 1024,
 }
 
 SAFE_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})

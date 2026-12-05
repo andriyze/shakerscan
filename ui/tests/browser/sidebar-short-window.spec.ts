@@ -88,7 +88,7 @@ for (const allSections of [false, true]) {
     if (!allSections) {
       await more.click()
       const opened = nav.locator(`[id="${await more.getAttribute('aria-controls')}"]`).getByRole('link')
-      await expect(opened).toHaveCount(5)
+      await expect(opened).toHaveCount(4)
       for (const link of await opened.all()) {
         await expect(link).toBeInViewport({ ratio: 1 })
         expect(await uncovered(link)).toBe(true)

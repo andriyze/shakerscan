@@ -11,7 +11,6 @@ const POOLS: { key: keyof NonNullable<WorkerStats['pools']>; label: string; deta
   { key: 'web_dast', label: 'Web DAST', detail: 'Deterministic Scan execution and verification' },
   { key: 'agent_tool', label: 'Agent tools', detail: 'Isolated process capabilities used by Hunt' },
   { key: 'device', label: 'Network scanning', detail: 'Dedicated capacity for network and device examination' },
-  { key: 'model_intake', label: 'Model Intake', detail: 'Dedicated artifact inspection toolchain' },
 ]
 
 export default function WorkersPage() {

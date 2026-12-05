@@ -194,10 +194,6 @@ def test_source_symlink_target_is_not_modified(tmp_path):
 @pytest.mark.parametrize("image, expected", [
     ("Dockerfile.api", ["ca-certificates", "curl", "jq", "openssl", "libssl3t64", "libbrotli1",
                         "apt", "libapt-pkg6.0t64"]),
-    ("Dockerfile.model-intake", [
-        "make", "gcc", "libcurl4-openssl-dev", "libssl-dev", "python3-dev",
-        "python3-venv", "python3-pip-whl", "python3-setuptools-whl",
-    ]),
 ])
 @pytest.mark.parametrize("updates, status", [((100, 0), 0), ((100,), 100)])
 def test_overlay_installs_recover_from_index_mismatch_without_omitting_packages(

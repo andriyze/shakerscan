@@ -24,10 +24,10 @@ def test_dast_profile_rejects_model_intake_only_controls():
         _validate_policy_profile_request(request)
 
     assert exc.value.status_code == 422
-    assert "only valid for model_intake" in exc.value.detail
+    assert "no longer part of ShakerScan" in exc.value.detail
 
 
-def test_non_strict_profile_rejects_model_intake_trust_anchors():
+def test_removed_model_intake_product_area_is_rejected():
     request = PolicyProfileRequest(
         name="Advisory intake",
         product_area="model_intake",
@@ -38,7 +38,8 @@ def test_non_strict_profile_rejects_model_intake_trust_anchors():
     with pytest.raises(HTTPException) as exc:
         _validate_policy_profile_request(request)
 
-    assert "require a strict model_intake" in exc.value.detail
+    assert exc.value.status_code == 422
+    assert "ai_gate or dast" in exc.value.detail
 
 
 def test_product_applicable_policy_profile_is_accepted():
