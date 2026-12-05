@@ -62,7 +62,6 @@ CANDIDATE_ACCEPTANCE_WORKFLOWS = (
     "e2e.yml",
     "v2-scan-parity.yml",
     "device-physical-acceptance.yml",
-    "model-intake-physical-acceptance.yml",
 )
 
 

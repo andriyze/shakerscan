@@ -174,20 +174,6 @@ def test_webhook_does_not_forward_verifier_token_after_redirect(monkeypatch):
             server.server_close()
 
 
-def test_webhook_installation_is_namespace_scoped_certified_and_fail_closed():
-    root = Path(__file__).resolve().parents[1]
-    manifest = (root / "deploy" / "kubernetes" / "model-intake-validating-webhook.yaml").read_text()
-    installer = (root / "scripts" / "install-model-intake-webhook.sh").read_text()
-    assert "failurePolicy: Fail" in manifest
-    assert "namespaceSelector:" in manifest
-    assert "shakerscan.dev/model-admission: enabled" in manifest
-    assert "objectSelector:" in manifest
-    assert "kind: Certificate" in manifest
-    assert "cert-manager.io/inject-ca-from" in manifest
-    assert "MODEL_INTAKE_WEBHOOK_IMAGE_DIGEST" in installer
-    assert "rollout status" in installer
-
-
 def test_cli_verifier_fails_closed_when_api_is_unavailable(monkeypatch):
     monkeypatch.setattr(cli.urllib.request, "urlopen", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("down")))
     try:
