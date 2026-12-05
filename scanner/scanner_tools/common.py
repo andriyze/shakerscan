@@ -42,6 +42,12 @@ try:
     from . import http_archive_capture as _http_capture
 except ImportError:  # pragma: no cover - flat-module fallback
     import http_archive_capture as _http_capture
+try:
+    from . import http_pool as _http_pool
+except ImportError:  # pragma: no cover - flat-module fallback
+    import http_pool as _http_pool
+
+_ORIGINAL_CREATE_SUBPROCESS_EXEC = asyncio.create_subprocess_exec
 
 try:
     from ..redaction import redact_text as _shared_redact_text
@@ -416,6 +422,120 @@ async def run(
             if _throttle is not None:
                 await _throttle.before()
             _req_started = time.monotonic()
+            pooled_spec = (
+                _http_pool.parse_simple_curl_cmd(cmd)
+                if (
+                    is_http_request
+                    and input_text is None
+                    and asyncio.create_subprocess_exec is _ORIGINAL_CREATE_SUBPROCESS_EXEC
+                )
+                else None
+            )
+            if pooled_spec is not None:
+                try:
+                    pooled_task = asyncio.create_task(
+                        _http_pool.execute_pooled_curl(pooled_spec, timeout=timeout)
+                    )
+                    cancel_watchers: list[asyncio.Task] = []
+                    cancelled_by_callback = False
+
+                    if os.environ.get("SHAKERSCAN_CANCEL_FILE"):
+                        async def _cancel_pooled_file() -> None:
+                            from .cancellation import wait_for_scanner_cancel
+
+                            await wait_for_scanner_cancel()
+                            pooled_task.cancel()
+
+                        cancel_watchers.append(asyncio.create_task(_cancel_pooled_file()))
+
+                    if callable(cancel_check):
+                        async def _cancel_pooled_cb() -> None:
+                            nonlocal cancelled_by_callback
+                            while not pooled_task.done():
+                                try:
+                                    if cancel_check():
+                                        cancelled_by_callback = True
+                                        pooled_task.cancel()
+                                        return
+                                except Exception:
+                                    pass
+                                await asyncio.sleep(0.5)
+
+                        cancel_watchers.append(asyncio.create_task(_cancel_pooled_cb()))
+
+                    try:
+                        out, err, rc = await asyncio.wait_for(pooled_task, timeout=timeout)
+                    except asyncio.CancelledError:
+                        if cancelled_by_callback or os.environ.get("SHAKERSCAN_CANCEL_FILE"):
+                            _record_subprocess_receipt(
+                                cmd,
+                                timeout_seconds=timeout,
+                                exit_code=130,
+                                timed_out=False,
+                                started_at=_req_started,
+                                stderr="cancelled",
+                            )
+                            return "", "cancelled", 130
+                        raise
+                    except asyncio.TimeoutError:
+                        pooled_task.cancel()
+                        if _throttle is not None:
+                            _throttle.record(rc=124, elapsed=timeout)
+                        if attempt < retry:
+                            await asyncio.sleep(2 ** attempt)
+                            continue
+                        _record_subprocess_receipt(
+                            cmd,
+                            timeout_seconds=timeout,
+                            exit_code=124,
+                            timed_out=True,
+                            started_at=_req_started,
+                            stderr=f"timeout after {timeout}s",
+                        )
+                        return "", f"timeout after {timeout}s", 124
+                    finally:
+                        for cw in cancel_watchers:
+                            cw.cancel()
+                        for cw in cancel_watchers:
+                            try:
+                                await cw
+                            except BaseException:
+                                pass
+                    if _throttle is not None:
+                        _throttle.record(rc=rc, elapsed=time.monotonic() - _req_started)
+                    _record_subprocess_receipt(
+                        cmd,
+                        timeout_seconds=timeout,
+                        exit_code=int(rc),
+                        timed_out=False,
+                        started_at=_req_started,
+                        stdout=out,
+                        stderr=err,
+                    )
+                    try:
+                        _http_capture.record_curl_invocation(
+                            cmd, stdout=out, stderr=err,
+                            returncode=int(rc),
+                            started=_req_started,
+                        )
+                    except Exception:  # pragma: no cover
+                        pass
+                    return out.strip(), err.strip(), int(rc)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if attempt < retry:
+                        await asyncio.sleep(2 ** attempt)
+                        continue
+                    _record_subprocess_receipt(
+                        cmd,
+                        timeout_seconds=timeout,
+                        exit_code=1,
+                        timed_out=False,
+                        started_at=_req_started,
+                        error=f"pooled HTTP probe failed ({type(exc).__name__})",
+                    )
+                    return "", f"pooled HTTP probe failed ({type(exc).__name__})", 1
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
