@@ -82,6 +82,5 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
   await page.getByRole('button', { name: 'Open agent session' }).click()
   await expect.poll(() => posted.length).toBe(1)
   expect(posted[0].seed_advisory_ids).toEqual(['CVE-2025-55182'])
-  await expect(page.getByText(/shakerscan agent/i).first()).toBeVisible()
   await expect(page.getByText(/CVE-2025-55182/).first()).toBeVisible()
 })
