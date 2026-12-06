@@ -3046,7 +3046,7 @@ def test_dashboard_action_center_prioritizes_server_derived_items(monkeypatch):
     assert by_id["next-asm-schedule"]["priority"] == "info"
     assert by_id["recent-failed-scans"]["actions"][1]["label"] == "Latest failed scan"
     assert by_id["model-intake-untrusted-signatures"]["samples"][0]["detail"] == "signature status: untrusted_root"
-    assert by_id["model-intake-untrusted-signatures"]["actions"][0]["href"] == "/model-intake?remediate=trust"
+    assert by_id["model-intake-untrusted-signatures"]["actions"][0]["href"] == "/findings?source_type=model_intake&status=active"
     assert by_id["model-intake-untrusted-signatures"]["actions"][1]["label"] == "Latest scan"
     # No refuter data in the base fake -> the best-effort refuter block adds nothing.
     assert "refuter-review-backlog" not in by_id
@@ -3411,9 +3411,10 @@ def test_dashboard_product_status_summarizes_cross_product_state():
     assert by_id["ai_gate"]["actions"][0]["href"] == "/ai-gate?remediate=controls"
     assert by_id["ai_gate"]["actions"][1]["href"] == "/findings?source_type=ai&status=active"
     assert by_id["model_intake"]["status"] == "critical"
-    assert by_id["model_intake"]["href"] == "/model-intake?remediate=trust"
-    assert by_id["model_intake"]["actions"][0]["label"] == "Fix trust"
-    assert by_id["model_intake"]["actions"][1]["href"] == "/findings?source_type=model_intake&status=active"
+    assert by_id["model_intake"]["href"] == "/findings?source_type=model_intake&status=active"
+    assert by_id["model_intake"]["actions"][0]["label"] == "Model findings"
+    assert by_id["model_intake"]["actions"][0]["href"] == "/findings?source_type=model_intake&status=active"
+    assert by_id["model_intake"]["actions"][1]["href"] == "/scans?source_type=model_intake"
     # V2 removed the exceptions UI, so the dashboard no longer offers a card whose
     # every affordance was a link into it.
     assert "exceptions" not in by_id

@@ -80,7 +80,7 @@ def test_every_backend_href_resolves_to_a_ui_page():
 
 
 def test_the_deleted_v2_surfaces_are_not_linked_anywhere():
-    removed = ("/interactive", "/exceptions", "/settings/ai-ops-router")
+    removed = ("/interactive", "/exceptions", "/settings/ai-ops-router", "/model-intake")
     emitted = _emitted_paths()
     assert not [route for route in emitted if route in removed]
     assert not [route for route in _ui_routes() if route in removed]
