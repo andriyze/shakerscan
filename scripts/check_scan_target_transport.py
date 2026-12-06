@@ -84,7 +84,7 @@ NON_TARGET_EGRESS_ALLOWLIST = (
     ("api/capabilities/dns.py", "_doh_query", "resolver"),
 )
 NON_TARGET_EGRESS_CLASSES = frozenset({
-    "ai_provider", "control_plane", "object_storage", "package_update", "local_ipc",
+    "ai_provider", "control_plane", "object_storage", "local_ipc",
     "resolver",
 })
 REQUIRED_TARGET_TRANSPORT_ANCHORS = {

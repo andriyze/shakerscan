@@ -444,6 +444,7 @@ async def list_cli_v1_findings(
         not_seen_within_days=None,
         first_seen_within_days=None,
         resolved_within_days=None,
+        updated_after=None,
         sort_by=None,
         sort_order="desc",
         include_candidates=False,
