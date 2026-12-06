@@ -344,7 +344,9 @@ def _dockerfile_copy_sources() -> dict[str, set[str]]:
     """Every build-context COPY/ADD source per Dockerfile, read independently of the script."""
     contexts = {"ui/Dockerfile": "ui"}
     found: dict[str, set[str]] = {}
-    for dockerfile in subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split():
+    for dockerfile in subprocess.check_output(
+        ["git", "-c", "safe.directory=*", "ls-files"], cwd=ROOT, text=True
+    ).split():
         if "Dockerfile" not in Path(dockerfile).name:
             continue
         context = contexts.get(dockerfile, "")
@@ -362,7 +364,9 @@ def _dockerfile_copy_sources() -> dict[str, set[str]]:
 def test_every_file_copied_into_an_image_is_code_and_runs_the_image_checks():
     sources = _dockerfile_copy_sources()
     assert "THIRD_PARTY_NOTICES.md" in sources["scanner/Dockerfile"]
-    tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split()
+    tracked = subprocess.check_output(
+        ["git", "-c", "safe.directory=*", "ls-files"], cwd=ROOT, text=True
+    ).split()
     checked = 0
     for dockerfile, patterns in sources.items():
         for pattern in patterns:
