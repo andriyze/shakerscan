@@ -63,7 +63,7 @@ def _docker(monkeypatch, *, foreign_worker=False, image_built=True):
 def test_capture_checks_digest_images_against_every_running_container_and_redacts_env(monkeypatch):
     calls, _, _ = _docker(monkeypatch)
     snapshot = binding.capture_snapshot(CANDIDATE, ["compose", "--project-name", "release"])
-    assert len(snapshot["containers"]) == 6
+    assert len(snapshot["containers"]) == len(binding.RELEASE_IMAGES) + 1
     assert snapshot["images"] == IMAGES and snapshot["image_built"] is True
     assert "SECRET" not in json.dumps(snapshot) and "Config" not in json.dumps(snapshot)
     assert sum(args[1:3] == ["image", "inspect"] for args in calls) == len(IMAGES)
