@@ -35,6 +35,8 @@ import { managedTargetAuthorizationIsAutomatic } from '@/lib/workspaceCapabiliti
 import { HuntHistoryList } from '@/components/hunt/HuntHistoryList'
 import { HuntRunView } from '@/components/hunt/HuntRunView'
 import { TerminalHuntStart, useWorkspaceIsManaged } from '@/components/hunt/TerminalHuntStart'
+import { CopyButton } from '@/components/CopyButton'
+import { MAX_SEED_ADVISORIES, parseSeedAdvisoryInput, seededHuntStartCommand } from '@/lib/huntRunModel.mjs'
 import { cleanTargetLocator, huntTargetTitle } from '@/lib/huntListModel.mjs'
 import type { TargetAsset } from '@/lib/targetAssetApi'
 import { useTargetSearch } from '@/lib/useTargetSearch'
@@ -99,6 +101,8 @@ function HuntContent() {
   const [scopeReceipt, setScopeReceipt] = useState('')
   const [approvalReceipt, setApprovalReceipt] = useState('')
   const [capabilityIds, setCapabilityIds] = useState('')
+  const [seedAdvisoriesInput, setSeedAdvisoriesInput] = useState('')
+  const [seedFindingIds, setSeedFindingIds] = useState<string[]>([])
   const [requestCollectionIds, setRequestCollectionIds] = useState<string[]>([])
   const [credentialProfiles, setCredentialProfiles] = useState<CredentialProfile[]>([])
   const [credentialIds, setCredentialIds] = useState<Record<CredentialPrincipalSlot, string>>({
@@ -117,12 +121,33 @@ function HuntContent() {
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Link parameters preselect the launcher's target and objective.
+  // Link parameters preselect the launcher's target, objective, and seeded CVEs/findings.
   useEffect(() => {
     const requested = searchParams.get('target') || searchParams.get('target_id')
     if (requested) setTargetId(requested)
+    const rawAdvisories = [
+      ...searchParams.getAll('advisory'),
+      ...searchParams.getAll('advisories'),
+      ...searchParams.getAll('seed_advisory'),
+    ].join(', ')
+    const parsedAdvisories = parseSeedAdvisoryInput(rawAdvisories)
+    if (parsedAdvisories.valid.length > 0) {
+      setSeedAdvisoriesInput(parsedAdvisories.valid.slice(0, MAX_SEED_ADVISORIES).join(', '))
+    }
+    const rawFindings = [
+      ...searchParams.getAll('finding'),
+      ...searchParams.getAll('seed_finding'),
+    ].flatMap((entry) => entry.split(/[\s,]+/)).map((entry) => entry.trim()).filter((entry) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry))
+    if (rawFindings.length > 0) {
+      setSeedFindingIds(Array.from(new Set(rawFindings)))
+    }
     const requestedObjective = searchParams.get('objective')
-    if (requestedObjective) setObjective(requestedObjective)
+    if (requestedObjective) {
+      setObjective(requestedObjective)
+    } else if (parsedAdvisories.valid.length > 0) {
+      const list = parsedAdvisories.valid.slice(0, MAX_SEED_ADVISORIES).join(', ')
+      setObjective(`Verify whether seeded advisory ${list} applies to this target with evidence, running bundled checks where available and recording confirmed findings or refutations.`)
+    }
   }, [searchParams])
 
   useEffect(() => {
@@ -319,6 +344,13 @@ function HuntContent() {
         }
         setAuthorizedTargetId(selectedChoice.id)
       }
+      const parsedSeeds = parseSeedAdvisoryInput(seedAdvisoriesInput)
+      if (parsedSeeds.invalid.length > 0) {
+        throw new Error(`Invalid CVE identifier: ${parsedSeeds.invalid.join(', ')}`)
+      }
+      if (parsedSeeds.valid.length > MAX_SEED_ADVISORIES) {
+        throw new Error(`At most ${MAX_SEED_ADVISORIES} seeded advisories may be provided per Hunt.`)
+      }
       const created = await startHuntV2Native({
         targetId,
         targetKind,
@@ -337,6 +369,8 @@ function HuntContent() {
         credentialRefs,
         capabilities: splitIds(capabilityIds),
         requestCollectionIds,
+        seedAdvisoryIds: parsedSeeds.valid,
+        seedFindingIds,
       })
       setHunt(created)
       window.history.pushState(
@@ -407,6 +441,36 @@ function HuntContent() {
               <Field label="Objective">
                 <Textarea rows={4} value={objective} onChange={(event) => setObjective(event.target.value)} />
               </Field>
+
+              <Field
+                label="Seeded advisories (CVEs, optional)"
+                hint="Comma- or space-separated CVE IDs (e.g. CVE-2025-55182). Opens the Hunt briefing and lead board with bundled checks and threat-intel context."
+              >
+                <input
+                  aria-label="Seeded advisories"
+                  value={seedAdvisoriesInput}
+                  onChange={(event) => setSeedAdvisoriesInput(event.target.value)}
+                  placeholder="CVE-2025-55182"
+                  className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-white"
+                />
+              </Field>
+
+              {seedFindingIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-gray-300" data-testid="seeded-findings-strip">
+                  <span className="text-gray-400">Seeded findings:</span>
+                  {seedFindingIds.map((fid) => (
+                    <span key={fid} className="inline-flex items-center gap-1 rounded-sm bg-gray-800 px-2 py-0.5 font-mono text-gray-200">
+                      {fid}
+                      <button
+                        type="button"
+                        aria-label={`Remove seeded finding ${fid}`}
+                        onClick={() => setSeedFindingIds((current) => current.filter((item) => item !== fid))}
+                        className="ml-1 text-gray-400 hover:text-white"
+                      >×</button>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {selectedChoice && <TargetSkillEditor key={selectedChoice.id} targetId={selectedChoice.id} targetName={selectedChoice.label} />}
 
@@ -622,6 +686,29 @@ function HuntContent() {
                 </Field>
                 </div>
               </details>
+
+              {selectedChoice && (() => {
+                const cliCommand = seededHuntStartCommand({
+                  targetId: selectedChoice.id,
+                  targetKind,
+                  budgetProfile: budget,
+                  seedAdvisoryIds: parseSeedAdvisoryInput(seedAdvisoriesInput).valid,
+                  seedFindingIds,
+                  activeTesting,
+                  networkDiscovery,
+                  allowStateChangingHttp: allowStateChanging,
+                  allowOobInteractions,
+                })
+                return (
+                  <div className="rounded-lg border border-gray-800 bg-gray-950 p-3" data-testid="hunt-cli-builder">
+                    <p className="text-xs text-gray-400">Or launch this seeded Hunt from your terminal:</p>
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-sm bg-black/50 px-2.5 py-1.5 font-mono text-xs text-gray-200">{cliCommand}</code>
+                      <CopyButton text={cliCommand} label="Copy Hunt CLI command" />
+                    </div>
+                  </div>
+                )
+              })()}
 
               {error && (
                 <p role="alert" className="rounded-lg border border-red-800 bg-red-950/30 p-3 text-sm text-red-300">

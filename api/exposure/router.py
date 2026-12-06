@@ -158,7 +158,7 @@ def _build_exposure_graph(
                 "model_supply_chain",
                 "Model supply chain",
                 subtitle="External model artifacts",
-                href="/model-intake",
+                href="/findings?source_type=model_intake",
             ))
             edges.append(_graph_edge(model_supply_chain_id, node_id, "contains_artifact", label="supply chain artifact"))
         else:

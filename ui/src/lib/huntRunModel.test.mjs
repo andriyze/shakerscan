@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { agentHandoff, budgetUsage, decidedPermissionRequests, defaultRunTab, huntIsLive, huntStopReasonLabel, huntStopReasonText, pendingDecisions, requestsByAction } from './huntRunModel.mjs'
+import { agentHandoff, budgetUsage, decidedPermissionRequests, defaultRunTab, huntIsLive, huntStopReasonLabel, huntStopReasonText, parseSeedAdvisoryInput, pendingDecisions, requestsByAction, seededHuntStartCommand } from './huntRunModel.mjs'
 
 test('a live run opens on its requests, a finished one on its results, and a hash wins', () => {
   assert.equal(defaultRunTab({ status: 'active' }), 'requests')
@@ -70,6 +70,37 @@ test('the agent handoff names the Hunt so a terminal agent can pick it up', () =
   assert.equal(handoff.command, 'shakerscan agent')
   assert.match(handoff.prompt, /Hunt abc-123/)
   assert.match(handoff.prompt, /shakerscan hunt get abc-123/)
+
+  const seeded = agentHandoff({
+    hunt_id: 'abc-456',
+    context_pack: {
+      seed_advisories: { present: true, items: [{ cve_id: 'CVE-2025-55182' }] },
+      seed_findings: { present: true, items: [{ id: '11111111-2222-4333-8444-555555555555' }] },
+    },
+  })
+  assert.match(seeded.prompt, /CVE-2025-55182/)
+  assert.match(seeded.prompt, /11111111-2222-4333-8444-555555555555/)
+})
+
+test('seededHuntStartCommand builds copy-safe CLI commands and rejects shell injection', () => {
+  const tid = '11111111-2222-4333-8444-555555555555'
+  const fid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  assert.equal(
+    seededHuntStartCommand({
+      targetId: tid,
+      targetKind: 'web',
+      budgetProfile: 'thorough',
+      seedAdvisoryIds: ['cve-2025-55182', 'CVE-2025-55182', '; rm -rf /'],
+      seedFindingIds: [fid, 'not-a-uuid'],
+      activeTesting: true,
+    }),
+    `shakerscan hunt start --target-id ${tid} --target-kind web --budget-profile thorough --seed-advisory CVE-2025-55182 --seed-finding ${fid} --active-testing`,
+  )
+  assert.equal(seededHuntStartCommand({ targetId: '$(whoami)' }), 'shakerscan agent')
+  assert.deepEqual(parseSeedAdvisoryInput('cve-2025-55182, bad-id CVE-2024-12345'), {
+    valid: ['CVE-2025-55182', 'CVE-2024-12345'],
+    invalid: ['bad-id'],
+  })
 })
 
 test('the record gives each action its call arguments and its failure reason', async () => {

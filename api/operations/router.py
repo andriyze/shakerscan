@@ -1760,14 +1760,14 @@ async def _build_dashboard_product_status(
             label="Model Intake",
             status=status,
             summary=summary,
-            href="/model-intake?remediate=trust" if active_findings or untrusted else "/model-intake",
+            href="/findings?source_type=model_intake&status=active" if active_findings or untrusted else "/findings?source_type=model_intake",
             primary_count=active_findings,
             primary_label="findings",
             secondary_count=untrusted,
             secondary_label="untrusted",
             actions=[
-                {"label": "Fix trust", "href": "/model-intake?remediate=trust", "variant": "primary"},
-                {"label": "Model findings", "href": "/findings?source_type=model_intake&status=active", "variant": "secondary"},
+                {"label": "Model findings", "href": "/findings?source_type=model_intake&status=active", "variant": "primary"},
+                {"label": "Model scans", "href": "/scans?source_type=model_intake", "variant": "secondary"},
             ],
         ))
     except Exception as exc:
@@ -1777,7 +1777,7 @@ async def _build_dashboard_product_status(
             label="Model Intake",
             status="info",
             summary="Model Intake status unavailable.",
-            href="/model-intake",
+            href="/findings?source_type=model_intake",
         ))
 
     try:
@@ -2277,11 +2277,11 @@ async def _build_dashboard_action_center(
                 category="Model Intake",
                 title="Model artifacts lack trusted signatures",
                 detail="Latest model-intake scans include artifacts that are not verified against an operator trust root.",
-                href="/model-intake",
-                action_label="Review intake",
+                href="/findings?source_type=model_intake&status=active",
+                action_label="Review findings",
                 actions=[
-                    {"label": "Fix model trust", "href": "/model-intake?remediate=trust", "variant": "primary"},
-                    {"label": "Latest scan", "href": samples[0]["href"] if samples else "/model-intake", "variant": "secondary"},
+                    {"label": "Model findings", "href": "/findings?source_type=model_intake&status=active", "variant": "primary"},
+                    {"label": "Latest scan", "href": samples[0]["href"] if samples else "/scans", "variant": "secondary"},
                 ],
                 count=len(model_rows),
                 samples=samples,

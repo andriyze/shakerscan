@@ -170,6 +170,9 @@ async def old_list(conn, *, proof_state=None, sort_by=None, sort_order="desc", l
         item.update(findings_router.finding_proof_fields(dict(item)))
         # Added in 2.11 beside the previous fields: a resolved row says whether a release retired it.
         item.update(retirement_fields(item))
+        # Added in 2.18 beside the previous fields: inline KEV and curated-briefing threat intel.
+        item.setdefault("known_exploited", False)
+        item.setdefault("briefing_id", None)
         if proof_state and item["proof_state"] not in proof_state.split(","):
             continue
         for key in DETAIL:
