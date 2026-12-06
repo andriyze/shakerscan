@@ -157,6 +157,8 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("GET", "/exposure/briefings", "Exposure Briefings"),
     ("GET", "/exposure/changes", "Exposure Changes"),
     ("GET", "/exposure/graph", "Exposure Graph"),
+    ("POST", "/exposure/intel/install", "Exposure Intel Install"),
+    ("GET", "/exposure/intel/status", "Exposure Intel Status"),
     ("GET", "/exposure/services", "Exposure Services"),
     ("GET", "/exposure/targets/{target_id}", "Exposure Target"),
     ("GET", "/finding-exceptions", "List Finding Exceptions"),

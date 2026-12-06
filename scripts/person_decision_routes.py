@@ -206,6 +206,9 @@ ROUTES: tuple[PersonRoute, ...] = (
     PersonRoute("PUT", "/settings/ai", "changing the AI settings", _SETTINGS),
     PersonRoute("PUT", "/settings/automation", "changing the automation settings", _SETTINGS),
     PersonRoute("PUT", "/settings/scan-execution", "changing the scan execution settings", _SETTINGS),
+    PersonRoute("POST", "/exposure/intel/install",
+                "installing a signed vulnerability-intelligence bundle",
+                "read GET /exposure/intel/status"),
 )
 
 
