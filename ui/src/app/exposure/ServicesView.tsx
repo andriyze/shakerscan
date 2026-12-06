@@ -6,6 +6,9 @@ import { getServiceIntelligence, submitVerifyScan, type ListenerGroup, type Serv
 import { useUrlFilters } from '@/lib/useUrlFilters'
 import { safeHttpUrl } from '@/lib/safeUrl'
 import { Button, Card, EmptyState, ErrorState, Select } from '@/components/ui'
+import { CopyButton } from '@/components/CopyButton'
+import { useWorkspaceIsManaged } from '@/components/hunt/TerminalHuntStart'
+import { seededHuntStartCommand } from '@/lib/huntRunModel.mjs'
 
 const PAGE_SIZE = 10
 const readable = (value: string) => value.replaceAll('_', ' ')
@@ -178,6 +181,7 @@ function ServiceComponents({ service }: { service: ServiceRecord }) {
 
 function ServiceDetails({ service, target, onClose }: { service: ServiceRecord; target: ServiceTarget; onClose: () => void }) {
   const [tab, setTab] = useState('overview')
+  const managed = useWorkspaceIsManaged()
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => { panel.current?.focus({ preventScroll: true }); panel.current?.scrollIntoView({ block: 'nearest' }) }, [service.id])
   const tabs = ['overview', 'components', 'weaknesses', 'activities', 'evidence']
@@ -235,6 +239,22 @@ function ServiceDetails({ service, target, onClose }: { service: ServiceRecord; 
             {candidate.identity_stale && <p className="text-amber-300">Product evidence is stale or undated.</p>}
             {(candidate.checks || []).length > 0 && <p className="mt-2 text-xs text-gray-400">Checks for this CVE in this release: {(candidate.checks || []).map((check) => check.id).join(', ')} (they run only as part of an authorized Scan).</p>}
             <CandidateVerification candidate={candidate} />
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+              {managed ? (
+                <span className="inline-flex items-center gap-1.5 text-gray-400">
+                  <span>Hunt CLI:</span>
+                  <code className="rounded-sm bg-gray-900 px-1.5 py-0.5 font-mono text-gray-200">{seededHuntStartCommand({ targetId: target.id, targetKind: target.kind, seedAdvisoryIds: [candidate.id] })}</code>
+                  <CopyButton text={seededHuntStartCommand({ targetId: target.id, targetKind: target.kind, seedAdvisoryIds: [candidate.id] })} label={`Copy Hunt command for ${candidate.id}`} />
+                </span>
+              ) : (
+                <Link
+                  href={`/hunt?target=${encodeURIComponent(target.id)}&advisory=${encodeURIComponent(candidate.id)}`}
+                  className="text-blue-300 hover:underline"
+                >
+                  Prepare Hunt for {candidate.id}
+                </Link>
+              )}
+            </div>
             {candidate.exploit_references.length === 0 ? <p className="mt-2 text-xs text-gray-500">No exploit reference in this snapshot. This is not evidence that none exists.</p> : <div className="mt-2 space-y-1">{candidate.exploit_references.map((ref) => <p key={ref.url}>{safeHttpUrl(ref.url) ? <a href={safeHttpUrl(ref.url)!} target="_blank" rel="noopener noreferrer" className="text-blue-300 hover:underline">{ref.source} · {readable(ref.kind)}</a> : <span className="text-gray-300">{ref.source} · {readable(ref.kind)}</span>}<span className="ml-2 text-xs text-gray-500">Reference only; never executed here</span></p>)}</div>}
           </div>)}
           <h4 className="pt-2 font-medium text-white">Exactly linked active findings</h4>

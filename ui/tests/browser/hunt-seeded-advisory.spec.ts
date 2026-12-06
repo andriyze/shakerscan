@@ -1,0 +1,86 @@
+import { expect, test } from '@playwright/test'
+import { MOCK_API_ORIGIN, pinMockApiOrigin } from './mock-api-origin'
+
+const TARGET_ID = '5c7c3dee-a91b-4de7-82c6-fc2353ac8c7d'
+const HUNT_ID = '9a1b2c3d-4e5f-4678-9abc-def012345678'
+
+test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and submits seed_advisory_ids', async ({ page }) => {
+  const posted: Array<Record<string, unknown>> = []
+  await pinMockApiOrigin(page)
+  await page.route(`${MOCK_API_ORIGIN}/**`, async (route) => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    if (path === '/hunts' && req.method() === 'POST') {
+      posted.push(req.postDataJSON())
+      return route.fulfill({
+        status: 201,
+        headers: { 'x-shakerscan-hunt-contract': 'v2' },
+        json: {
+          hunt_id: HUNT_ID,
+          target_id: TARGET_ID,
+          target_kind: 'web',
+          objective: 'Verify CVE-2025-55182',
+          status: 'active',
+          budget_profile: 'balanced',
+          policy: { active_testing: false },
+          budget: { max_http_requests: 1000 },
+          budget_used: { http_requests: 0 },
+          context_pack: {
+            seed_advisories: { present: true, items: [{ cve_id: 'CVE-2025-55182' }] },
+          },
+          actions: [],
+          actions_omitted: true,
+          actions_total: 0,
+        },
+      })
+    }
+    if (path === `/hunts/${HUNT_ID}`) {
+      return route.fulfill({
+        json: {
+          hunt_id: HUNT_ID,
+          target_id: TARGET_ID,
+          target_kind: 'web',
+          objective: 'Verify CVE-2025-55182',
+          status: 'active',
+          budget_profile: 'balanced',
+          policy: { active_testing: false },
+          budget: { max_http_requests: 1000 },
+          budget_used: { http_requests: 0 },
+          context_pack: {
+            seed_advisories: { present: true, items: [{ cve_id: 'CVE-2025-55182' }] },
+          },
+          actions: [],
+          actions_omitted: true,
+          actions_total: 0,
+        },
+      })
+    }
+    if (path === '/hunts') return route.fulfill({ json: { hunts: [], total: 0 } })
+    if (path === '/targets/inventory') {
+      return route.fulfill({
+        json: {
+          targets: [{
+            id: TARGET_ID, asset_id: TARGET_ID, name: 'Shop', url: 'https://shop.example.test',
+            locator: 'shop.example.test', environment: 'production', is_active: true,
+            connected_device: false, origin_count: 1, service_count: 1,
+          }],
+          total: 1, offset: 0, limit: 500,
+        },
+      })
+    }
+    return route.fulfill({ json: { status: 'healthy', rows: [], profiles: [], requests: [], total: 0, has_more: false } })
+  })
+
+  await page.goto(`/hunt?target=${TARGET_ID}&advisory=CVE-2025-55182`, { waitUntil: 'domcontentloaded' })
+  await expect(page.getByRole('heading', { name: 'New Hunt' })).toBeVisible()
+  await expect(page.getByLabel('Seeded advisories')).toHaveValue('CVE-2025-55182')
+
+  const cliBuilder = page.getByTestId('hunt-cli-builder')
+  await expect(cliBuilder).toBeVisible()
+  await expect(cliBuilder).toContainText(`shakerscan hunt start --target-id ${TARGET_ID} --target-kind web --seed-advisory CVE-2025-55182`)
+
+  await page.getByRole('button', { name: 'Open agent session' }).click()
+  await expect.poll(() => posted.length).toBe(1)
+  expect(posted[0].seed_advisory_ids).toEqual(['CVE-2025-55182'])
+  await expect(page.getByText(/CVE-2025-55182/)).toBeVisible()
+})

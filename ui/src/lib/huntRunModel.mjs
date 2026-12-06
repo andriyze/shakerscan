@@ -139,12 +139,84 @@ export function requestsByAction(rows) {
   return { byAction, unlinked }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CVE_RE = /^CVE-[0-9]{4}-[0-9]{4,19}$/i
+const HUNT_KINDS = new Set(['web', 'api', 'network', 'device'])
+const HUNT_BUDGETS = new Set(['fast', 'balanced', 'thorough'])
+export const MAX_SEED_ADVISORIES = 10
+
+/** Parse comma/whitespace-separated CVE identifiers into unique uppercase valid/invalid lists. */
+export function parseSeedAdvisoryInput(raw) {
+  const tokens = String(raw || '').split(/[\s,]+/).map(item => item.trim()).filter(Boolean)
+  const valid = []
+  const invalid = []
+  for (const token of tokens) {
+    const normalized = token.toUpperCase()
+    if (CVE_RE.test(normalized)) {
+      if (!valid.includes(normalized)) valid.push(normalized)
+    } else if (!invalid.includes(token)) {
+      invalid.push(token)
+    }
+  }
+  return { valid, invalid }
+}
+
+/**
+ * Build a copy-safe `shakerscan hunt start ...` CLI command for a target and optional seeds.
+ * Accepts only strictly validated UUIDs, CVE IDs, target kinds, and budget profiles so untrusted
+ * text can never inject shell metacharacters.
+ */
+export function seededHuntStartCommand(options = {}) {
+  const targetId = typeof options.targetId === 'string' && UUID_RE.test(options.targetId.trim())
+    ? options.targetId.trim().toLowerCase()
+    : ''
+  if (!targetId) return 'shakerscan agent'
+  const parts = ['shakerscan hunt start', `--target-id ${targetId}`]
+  const kind = String(options.targetKind || '').trim().toLowerCase()
+  if (HUNT_KINDS.has(kind)) parts.push(`--target-kind ${kind}`)
+  const budget = String(options.budgetProfile || '').trim().toLowerCase()
+  if (HUNT_BUDGETS.has(budget) && budget !== 'balanced') parts.push(`--budget-profile ${budget}`)
+  const advisories = Array.isArray(options.seedAdvisoryIds) ? options.seedAdvisoryIds : []
+  const seenAdv = new Set()
+  for (const item of advisories) {
+    const cve = String(item || '').trim().toUpperCase()
+    if (CVE_RE.test(cve) && !seenAdv.has(cve) && seenAdv.size < MAX_SEED_ADVISORIES) {
+      seenAdv.add(cve)
+      parts.push(`--seed-advisory ${cve}`)
+    }
+  }
+  const findings = Array.isArray(options.seedFindingIds) ? options.seedFindingIds : []
+  const seenFind = new Set()
+  for (const item of findings) {
+    const fid = String(item || '').trim().toLowerCase()
+    if (UUID_RE.test(fid) && !seenFind.has(fid)) {
+      seenFind.add(fid)
+      parts.push(`--seed-finding ${fid}`)
+    }
+  }
+  if (options.activeTesting) parts.push('--active-testing')
+  if (options.networkDiscovery) parts.push('--network-discovery')
+  if (options.allowStateChangingHttp) parts.push('--allow-state-changing-http')
+  if (options.allowOobInteractions) parts.push('--allow-oob-interactions')
+  return parts.join(' ')
+}
+
 /** What to paste into the terminal so a coding agent picks this Hunt up. */
 export function agentHandoff(hunt) {
   const id = String(hunt?.hunt_id || '')
+  const seedAdvisories = (hunt?.context_pack?.seed_advisories?.items || [])
+    .map(item => String(item?.cve_id || '').trim().toUpperCase())
+    .filter(cve => CVE_RE.test(cve))
+  const seedFindings = (hunt?.context_pack?.seed_findings?.items || [])
+    .map(item => String(item?.id || '').trim())
+    .filter(fid => UUID_RE.test(fid))
+  const focus = []
+  if (seedAdvisories.length > 0) focus.push(`seeded advisories (${seedAdvisories.join(', ')})`)
+  if (seedFindings.length > 0) focus.push(`seeded finding${seedFindings.length === 1 ? '' : 's'} (${seedFindings.join(', ')})`)
+  const suffix = focus.length > 0 ? ` Start from the ${focus.join(' and ')} in its briefing.` : ''
   return {
     command: 'shakerscan agent',
-    prompt: `Drive ShakerScan Hunt ${id}. Read it with \`shakerscan hunt get ${id}\`, then work toward its objective using only the capabilities it allows, and finish with a debrief.`,
+    prompt: `Drive ShakerScan Hunt ${id}. Read it with \`shakerscan hunt get ${id}\`, then work toward its objective using only the capabilities it allows, and finish with a debrief.${suffix}`,
   }
 }
 
