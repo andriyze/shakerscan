@@ -145,8 +145,6 @@ if [ "${INSTALLED_STACK_SMOKE_E2E:-0}" = "1" ]; then
         SHAKERSCAN_E2E_FIXTURES_HOST="shakerscan-fixtures.internal" \
         SHAKERSCAN_E2E_DAST_TARGET="http://juice-shop:3000" \
         SHAKERSCAN_E2E_HUNT_TARGET="http://juice-shop:3000" \
-        SHAKERSCAN_E2E_MODEL_INTAKE_OPERATOR_TOKEN="$token" \
-        SHAKERSCAN_E2E_MODEL_INTAKE_OPERATOR_ORIGIN="http://127.0.0.1:$UI_PORT" \
         SHAKERSCAN_RELEASE_DECLARED_DEBT="${SHAKERSCAN_RELEASE_DECLARED_DEBT:-}" \
         python3 "$ROOT_DIR/tests/e2e/run_e2e.py" "${e2e_args[@]}"
     bind_release_receipt "$scorecard_path"
@@ -234,4 +232,4 @@ if [ "${INSTALLED_STACK_SMOKE_E2E:-0}" = "1" ]; then
     fi
 fi
 
-echo "installed-stack smoke passed: release identity, local Model Intake session, and Firecracker guidance"
+echo "installed-stack smoke passed: release identity and exact-image certification"
