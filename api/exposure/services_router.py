@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import tempfile
 from typing import Literal
 import uuid
 
@@ -17,10 +19,21 @@ except ModuleNotFoundError:  # package import layout
 from .advisory_lookup import CVE_ID_PATTERN, list_briefings, lookup_advisory
 from .intel_sources import load_intel_sources
 from .service_actions import canonical_registry
+from . import service_intel
 from .service_intel import load_service_intelligence, snapshot_summary
 from .service_store import service_page, service_page_v1, target_exposure
 
 router = APIRouter()
+
+MAX_INTEL_BUNDLE_UPLOAD_BYTES = 36 * 1024 * 1024
+
+
+def _intel_bundle_modules():
+    try:
+        from scanner_tools import device_advisories, intel_bundle
+    except ModuleNotFoundError:  # package import layout
+        from scanner.scanner_tools import device_advisories, intel_bundle
+    return device_advisories, intel_bundle
 
 
 async def health_service_intelligence(pool) -> dict:
@@ -226,3 +239,108 @@ async def exposure_target(
     if body is None:
         raise HTTPException(status_code=404, detail="Target not found")
     return body
+
+
+@router.get("/exposure/intel/status")
+async def exposure_intel_status(request: Request):
+    """Snapshot in force, signed external bundle state, trusted key IDs, high-water mark, and intel source toggles."""
+    device_advisories, intel_bundle = _intel_bundle_modules()
+    loaded = await asyncio.to_thread(
+        device_advisories.load_verified_snapshot,
+        os.environ.get("DEVICE_INTEL_DB_PATH"),
+        os.environ.get("DEVICE_INTEL_DB_SHA256"),
+    )
+    bundle = await asyncio.to_thread(
+        intel_bundle.bundle_status,
+        not_older_than=device_advisories.BUNDLED_SNAPSHOT_GENERATED_AT,
+        minimum_version=intel_bundle.read_high_water(),
+    )
+    sources = {"curated_briefings": False, "vendor_declared_ranges": False}
+    db_high_water = 0
+    pool = getattr(request.app.state, "db_pool", None)
+    if pool is not None:
+        try:
+            async with pool.acquire() as conn:
+                sources = await load_intel_sources(conn)
+                try:
+                    db_high_water = await intel_bundle.database_high_water(conn)
+                except Exception:
+                    db_high_water = 0
+        except Exception:
+            pass
+    return {
+        "in_force": {
+            key: loaded.get(key)
+            for key in ("status", "source", "snapshot_sha256", "record_count", "generated_at")
+        },
+        "bundle": bundle,
+        "trusted_key_ids": sorted(intel_bundle.accepted_signers()),
+        "high_water_version": max(db_high_water, intel_bundle.read_high_water()),
+        "sources": sources,
+    }
+
+
+@router.post("/exposure/intel/install")
+async def exposure_intel_install(request: Request):
+    """Verify and activate an uploaded Ed25519-signed offline intelligence bundle (.tar.gz).
+
+    Preserves the offline trust boundary: the engine never fetches remote bundle URLs itself.
+    Operators or ShakerScan Enterprise download the signed archive and upload its raw bytes here.
+    Signature, SHA-256, freshness, and monotonic high-water rollback checks are enforced before
+    atomic activation; the active snapshot reloads on the next request with no container restart.
+    """
+    pool = getattr(request.app.state, "db_pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail="Database is not ready")
+
+    _, intel_bundle = _intel_bundle_modules()
+    total = 0
+    with tempfile.TemporaryDirectory(prefix="shakerscan-intel-upload-") as staging_dir:
+        archive_path = os.path.join(staging_dir, "bundle.tar.gz")
+        with open(archive_path, "wb") as handle:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_INTEL_BUNDLE_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Intelligence bundle exceeds {MAX_INTEL_BUNDLE_UPLOAD_BYTES} bytes",
+                    )
+                handle.write(chunk)
+        if total == 0:
+            raise HTTPException(
+                status_code=422,
+                detail="Request body must contain a signed intelligence bundle (.tar.gz)",
+            )
+
+        async with pool.acquire() as conn:
+            await conn.execute(intel_bundle.HIGH_WATER_SCHEMA_SQL)
+            floor = await intel_bundle.database_high_water(conn)
+            try:
+                result = await asyncio.to_thread(
+                    intel_bundle.install_bundle, archive_path, floor=floor,
+                )
+            except intel_bundle.BundleError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": "intel_bundle_refused",
+                        "reason": exc.reason,
+                        "message": f"Signed intelligence bundle refused: {exc.reason}",
+                    },
+                ) from None
+            await intel_bundle.record_database_high_water(
+                conn, result["bundle_version"], result.get("key_id"),
+            )
+
+    service_intel._INDEXED.pop("current", None)
+    return {
+        "status": "installed",
+        "bundle_version": result.get("bundle_version"),
+        "generated_at": result.get("generated_at"),
+        "key_id": result.get("key_id"),
+        "record_count": result.get("record_count"),
+        "replaced_version": result.get("replaced_version"),
+        "snapshot_sha256": result.get("snapshot_sha256"),
+    }

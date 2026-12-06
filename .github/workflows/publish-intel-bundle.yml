@@ -1,0 +1,150 @@
+name: Publish signed intelligence bundle
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      bundle_version:
+        description: Optional monotonic integer bundle version (defaults to YYYYMMDD01 UTC)
+        required: false
+        type: string
+      publish_release:
+        description: Publish signed bundle to GitHub Releases when signing key is configured
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-intel-bundle
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build, sign, and publish intelligence bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+
+      - name: Install cryptography for Ed25519 bundle signing and verification
+        run: python -m pip install --no-cache-dir cryptography
+
+      - name: Fetch CISA KEV, FIRST EPSS, and Cloudflare Zero Wire feeds
+        run: |
+          mkdir -p /tmp/intel-work
+          curl -fsSL --retry 4 --retry-all-errors --max-time 60 \
+            https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json \
+            -o /tmp/intel-work/kev.json
+          curl -fsSL --retry 4 --retry-all-errors --max-time 60 \
+            https://epss.empiricalsecurity.com/epss_scores-current.csv.gz \
+            -o /tmp/intel-work/epss.csv.gz
+          curl -fsSL --retry 4 --retry-all-errors --max-time 60 \
+            https://radar.cloudflare.com/zero-wire/feed \
+            -o /tmp/intel-work/zero-wire.rss
+
+      - name: Build and self-check refreshed offline advisory snapshot
+        run: |
+          python3 scripts/generate_device_advisories.py \
+            --base scanner/data/device_advisories.json \
+            --offline \
+            --kev /tmp/intel-work/kev.json \
+            --epss /tmp/intel-work/epss.csv.gz \
+            --zero-wire /tmp/intel-work/zero-wire.rss \
+            --output /tmp/intel-work/device_advisories.json \
+            --self-check
+
+      - name: Resolve monotonic bundle version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.bundle_version }}
+          HAS_SIGNING_KEY: ${{ secrets.INTEL_BUNDLE_SIGNING_KEY != '' }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            case "$INPUT_VERSION" in
+              *[!0-9]*|0*) echo "bundle_version must be a positive integer" >&2; exit 2 ;;
+            esac
+            BUNDLE_VERSION="$INPUT_VERSION"
+          else
+            BUNDLE_VERSION="$(date -u +%Y%m%d)01"
+          fi
+          echo "bundle_version=$BUNDLE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "has_signing_key=$HAS_SIGNING_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Sign and verify intelligence bundle
+        if: ${{ steps.meta.outputs.has_signing_key == 'true' }}
+        env:
+          INTEL_BUNDLE_SIGNING_KEY: ${{ secrets.INTEL_BUNDLE_SIGNING_KEY }}
+          BUNDLE_VERSION: ${{ steps.meta.outputs.bundle_version }}
+        run: |
+          KEY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$KEY_DIR"' EXIT
+          chmod 700 "$KEY_DIR"
+          printf '%s\n' "$INTEL_BUNDLE_SIGNING_KEY" > "$KEY_DIR/intel-bundle.key"
+          chmod 600 "$KEY_DIR/intel-bundle.key"
+
+          mkdir -p /tmp/intel-out
+          ARCHIVE="/tmp/intel-out/shakerscan-intel-${BUNDLE_VERSION}.tar.gz"
+          python3 scripts/intel_bundle.py build \
+            --snapshot /tmp/intel-work/device_advisories.json \
+            --private-key "$KEY_DIR/intel-bundle.key" \
+            --bundle-version "$BUNDLE_VERSION" \
+            --source "github-actions:publish-intel-bundle:${GITHUB_SHA}" \
+            --out /tmp/intel-work/bundle-dir \
+            --archive "$ARCHIVE"
+          python3 scripts/intel_bundle.py verify --bundle "$ARCHIVE"
+          (cd /tmp/intel-out && sha256sum "shakerscan-intel-${BUNDLE_VERSION}.tar.gz" > "shakerscan-intel-${BUNDLE_VERSION}.tar.gz.sha256")
+          cp "$ARCHIVE" /tmp/intel-out/shakerscan-intel-latest.tar.gz
+          (cd /tmp/intel-out && sha256sum "shakerscan-intel-latest.tar.gz" > "shakerscan-intel-latest.tar.gz.sha256")
+
+      - name: Publish signed bundle to GitHub Releases
+        if: ${{ steps.meta.outputs.has_signing_key == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish_release) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_VERSION: ${{ steps.meta.outputs.bundle_version }}
+        run: |
+          TAG="intel-${BUNDLE_VERSION}"
+          ARCHIVE="/tmp/intel-out/shakerscan-intel-${BUNDLE_VERSION}.tar.gz"
+          SHA_FILE="${ARCHIVE}.sha256"
+          NOTES="Signed ShakerScan vulnerability intelligence bundle v${BUNDLE_VERSION} (CISA KEV, FIRST EPSS, and Cloudflare Zero Wire briefings). Install via \`shakerscan intel install <url>\` or \`POST /exposure/intel/install\`."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARCHIVE" "$SHA_FILE" --clobber
+          else
+            gh release create "$TAG" "$ARCHIVE" "$SHA_FILE" \
+              --title "ShakerScan Intelligence Bundle ${BUNDLE_VERSION}" \
+              --notes "$NOTES" \
+              --prerelease
+          fi
+          if gh release view "intel-latest" >/dev/null 2>&1; then
+            gh release edit "intel-latest" --notes "$NOTES"
+            gh release upload "intel-latest" \
+              /tmp/intel-out/shakerscan-intel-latest.tar.gz \
+              /tmp/intel-out/shakerscan-intel-latest.tar.gz.sha256 \
+              --clobber
+          else
+            gh release create "intel-latest" \
+              /tmp/intel-out/shakerscan-intel-latest.tar.gz \
+              /tmp/intel-out/shakerscan-intel-latest.tar.gz.sha256 \
+              --title "ShakerScan Intelligence Bundle (latest)" \
+              --notes "$NOTES" \
+              --prerelease
+          fi
+
+      - name: Upload bundle artifact or dry-run snapshot summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intel-bundle-${{ steps.meta.outputs.bundle_version }}
+          path: |
+            /tmp/intel-work/device_advisories.json
+            /tmp/intel-out/shakerscan-intel-*.tar.gz*
+          if-no-files-found: ignore
+          retention-days: 14

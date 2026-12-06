@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 432 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 359 | `api/**/*.py` |
+| Public REST operations | 434 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 361 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2256,6 +2256,8 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/exposure/briefings` | `exposure_briefings` |
 | `GET` | `/exposure/changes` | `exposure_changes` |
 | `GET` | `/exposure/graph` | `exposure_graph` |
+| `POST` | `/exposure/intel/install` | `exposure_intel_install` |
+| `GET` | `/exposure/intel/status` | `exposure_intel_status` |
 | `GET` | `/exposure/services` | `exposure_services` |
 | `GET` | `/exposure/targets/{target_id}` | `exposure_target` |
 | `GET` | `/finding-exceptions` | `list_finding_exceptions` |
@@ -2768,8 +2770,8 @@ Only key names and declaring sources are documented; secret values are never rea
 | `DATABASE_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/operations/router.py`, `api/worker.py`, `scanner/gungnir_worker.py`, `scanner/scanner_tools/intel_bundle.py`, `scripts/upgrade_schema_smoke.py` |
 | `DB_STATEMENT_TIMEOUT_MS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `DEFAULT_ASM_ENABLED` | `api/api.py` |
-| `DEVICE_INTEL_DB_PATH` | `api/device_agent.py`, `api/devices/router.py`, `api/exposure/service_intel.py`, `api/finding_detail/other.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
-| `DEVICE_INTEL_DB_SHA256` | `api/device_agent.py`, `api/devices/router.py`, `api/exposure/service_intel.py`, `api/finding_detail/other.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
+| `DEVICE_INTEL_DB_PATH` | `api/device_agent.py`, `api/devices/router.py`, `api/exposure/service_intel.py`, `api/exposure/services_router.py`, `api/finding_detail/other.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
+| `DEVICE_INTEL_DB_SHA256` | `api/device_agent.py`, `api/devices/router.py`, `api/exposure/service_intel.py`, `api/exposure/services_router.py`, `api/finding_detail/other.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
 | `DEVICE_ONLY_WORKER` | `api/worker.py` |
 | `DEVICE_POSTURE_ENABLED` | `api/devices/router.py`, `api/worker_handlers/device.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `DEVICE_QUEUE_NAME` | `api/api.py`, `api/devices/router.py`, `api/operations/router.py`, `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |

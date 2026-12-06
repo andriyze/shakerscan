@@ -95,6 +95,7 @@ PERSON_ONLY = {
     ("DELETE", "/targets/{target_id}/discovered-secrets/{secret_id}/grants/{grant_target_id}"),
     ("DELETE", "/fleet/join-tokens/{token_id}"),
     ("POST", "/credential-profiles/{profile_id}/grants"), ("POST", "/targets/{target_id}/skill/confirm"),
+    ("POST", "/exposure/intel/install"),
 }
 
 # Body-dependent ones besides: a finding's dismissal by status, a target registered with its
@@ -125,7 +126,7 @@ def _served() -> set[tuple[str, str]]:
 
 def test_every_person_only_decision_is_listed():
     listed = {(entry.method, entry.template) for entry in routes.ROUTES}
-    assert len(PERSON_ONLY) == 32
+    assert len(PERSON_ONLY) == 33
     assert PERSON_ONLY <= listed
     assert BODY_DEPENDENT <= listed
     assert listed == PERSON_ONLY | BODY_DEPENDENT, "a new entry is named here as well"

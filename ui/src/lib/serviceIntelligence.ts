@@ -218,6 +218,8 @@ export async function getServiceIntelligence(options: {
   targetKind?: 'all' | 'web' | 'device'
   targetId?: string
   search?: string
+  sort?: 'default' | 'risk'
+  intel?: Array<'briefed' | 'kev'>
   limit?: number
   offset?: number
   signal?: AbortSignal
@@ -227,6 +229,10 @@ export async function getServiceIntelligence(options: {
   if (options.targetKind && options.targetKind !== 'all') params.set('target_kind', options.targetKind)
   if (options.targetId) params.set('target_id', options.targetId)
   if (options.search) params.set('search', options.search)
+  if (options.sort && options.sort !== 'default') params.set('sort', options.sort)
+  for (const tag of options.intel || []) {
+    if (tag === 'briefed' || tag === 'kev') params.append('intel', tag)
+  }
   params.set('limit', String(options.limit ?? 10))
   params.set('offset', String(options.offset ?? 0))
   const response = await fetchHeavyRead(`${API_URL}/exposure/services?${params}`, { signal: options.signal, cache: 'no-store' })

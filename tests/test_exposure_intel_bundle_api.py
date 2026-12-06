@@ -1,0 +1,239 @@
+"""Tests for GET /exposure/intel/status, POST /exposure/intel/install, and publish-intel-bundle.yml."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+from pathlib import Path
+import sys
+import tarfile
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "api") not in sys.path:
+    sys.path.insert(0, str(ROOT / "api"))
+if str(ROOT / "scanner") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scanner"))
+
+from api.exposure import services_router  # noqa: E402
+from scanner.scanner_tools import device_advisories, intel_bundle  # noqa: E402
+
+
+class _FakeConn:
+    def __init__(self, high_water: int = 0) -> None:
+        self.high_water = high_water
+        self.recorded: list[tuple[int, str | None]] = []
+
+    async def execute(self, sql: str, *args):
+        return "OK"
+
+    async def fetchval(self, sql: str, *args):
+        if "SELECT bundle_version" in sql:
+            return self.high_water or None
+        if "INSERT INTO intel_bundle_high_water" in sql:
+            version = int(args[0])
+            key_id = args[1]
+            self.high_water = max(self.high_water, version)
+            self.recorded.append((version, key_id))
+            return self.high_water
+        if "FROM app_settings" in sql or "settings" in sql.lower():
+            return None
+        return None
+
+    async def fetchrow(self, sql: str, *args):
+        return None
+
+    async def fetch(self, sql: str, *args):
+        return []
+
+
+class _FakePool:
+    def __init__(self, conn: _FakeConn) -> None:
+        self.conn = conn
+
+    def acquire(self):
+        conn = self.conn
+
+        class _Ctx:
+            async def __aenter__(self):
+                return conn
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Ctx()
+
+
+def _make_signed_archive(
+    private_key_raw: bytes,
+    *,
+    bundle_version: int,
+    generated_at: str = "2099-01-01T00:00:00Z",
+    corrupt_signature: bool = False,
+) -> tuple[bytes, str, str]:
+    public_raw = intel_bundle.public_key_for(private_key_raw)
+    key_id = intel_bundle.key_id_for(public_raw)
+    snapshot = {
+        "schema_version": "shakerscan-device-advisories/v2",
+        "generated_at": generated_at,
+        "source": "test-signed-bundle",
+        "advisories": [
+            {
+                "advisory_id": "CVE-2099-0001",
+                "cve": "CVE-2099-0001",
+                "product": "nginx",
+                "cpe": "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*",
+                "severity": "critical",
+                "title": "Test signed bundle CVE",
+                "affected_range": {"version_end_excluding": "1.99.0"},
+            }
+        ],
+    }
+    snapshot_bytes = (json.dumps(snapshot, sort_keys=True) + "\n").encode("utf-8")
+    manifest_bytes = intel_bundle.build_manifest(
+        snapshot_bytes,
+        key_id=key_id,
+        bundle_version=bundle_version,
+        generated_at=generated_at,
+        record_count=1,
+        source="unit-test",
+    )
+    signature_bytes = intel_bundle.sign_manifest(private_key_raw, manifest_bytes)
+    if corrupt_signature:
+        sig_raw = bytearray(base64.b64decode(signature_bytes.strip()))
+        sig_raw[0] ^= 0xFF
+        signature_bytes = base64.b64encode(bytes(sig_raw)) + b"\n"
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, payload in (
+            (intel_bundle.MANIFEST_NAME, manifest_bytes),
+            (intel_bundle.SIGNATURE_NAME, signature_bytes),
+            (intel_bundle.SNAPSHOT_NAME, snapshot_bytes),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    return buf.getvalue(), key_id, base64.b64encode(public_raw).decode("ascii")
+
+
+def _app(conn: _FakeConn) -> FastAPI:
+    app = FastAPI()
+    app.state.db_pool = _FakePool(conn)
+    app.include_router(services_router.router)
+    return app
+
+
+@pytest.mark.asyncio
+async def test_intel_status_and_install_lifecycle(tmp_path, monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    priv = Ed25519PrivateKey.generate().private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    archive_v1, key_id, pub_b64 = _make_signed_archive(priv, bundle_version=2099010101)
+    archive_v2, _, _ = _make_signed_archive(priv, bundle_version=2099010201)
+    bad_sig_archive, _, _ = _make_signed_archive(priv, bundle_version=2099010301, corrupt_signature=True)
+
+    bundle_dir = tmp_path / "intel"
+    monkeypatch.setenv("SHAKERSCAN_INTEL_BUNDLE_DIR", str(bundle_dir))
+    monkeypatch.setenv("SHAKERSCAN_INTEL_TRUSTED_KEYS", f"{key_id}={pub_b64}")
+    monkeypatch.delenv("DEVICE_INTEL_DB_PATH", raising=False)
+    monkeypatch.delenv("DEVICE_INTEL_DB_SHA256", raising=False)
+    monkeypatch.setattr(intel_bundle, "_PROCESS_HIGH_WATER", {})
+    monkeypatch.setattr(device_advisories, "_SNAPSHOT_CACHE", {})
+
+    conn = _FakeConn()
+    app = _app(conn)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Status before install reports builtin snapshot and trusted key id
+        res = await client.get("/exposure/intel/status")
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["in_force"]["source"] == "builtin"
+        assert body["bundle"]["status"] == "absent"
+        assert key_id in body["trusted_key_ids"]
+        assert body["high_water_version"] == 0
+
+        # 2. Empty upload refused with 422
+        empty = await client.post("/exposure/intel/install", content=b"")
+        assert empty.status_code == 422
+
+        # 3. Corrupted signature refused with 422 and stable reason
+        bad = await client.post("/exposure/intel/install", content=bad_sig_archive)
+        assert bad.status_code == 422
+        assert bad.json()["detail"]["reason"] == "bad_signature"
+
+        # 4. Valid signed bundle v1 installs, updates DB high-water, and activates immediately
+        ok1 = await client.post(
+            "/exposure/intel/install",
+            content=archive_v1,
+            headers={"Content-Type": "application/gzip"},
+        )
+        assert ok1.status_code == 200, ok1.text
+        installed1 = ok1.json()
+        assert installed1["status"] == "installed"
+        assert installed1["bundle_version"] == 2099010101
+        assert installed1["key_id"] == key_id
+        assert installed1["record_count"] == 1
+        assert conn.high_water == 2099010101
+
+        # 5. Status now reflects external_bundle in force without restart
+        st_after = await client.get("/exposure/intel/status")
+        assert st_after.status_code == 200
+        after_body = st_after.json()
+        assert after_body["in_force"]["source"] == "external_bundle"
+        assert after_body["in_force"]["record_count"] == 1
+        assert after_body["bundle"]["status"] == "verified"
+        assert after_body["high_water_version"] == 2099010101
+
+        # 6. Upgrade to v2 succeeds and records replaced_version
+        ok2 = await client.post("/exposure/intel/install", content=archive_v2)
+        assert ok2.status_code == 200, ok2.text
+        assert ok2.json()["replaced_version"] == 2099010101
+        assert conn.high_water == 2099010201
+
+        # 7. Rollback to v1 is refused with version_rollback
+        rollback = await client.post("/exposure/intel/install", content=archive_v1)
+        assert rollback.status_code == 422
+        assert rollback.json()["detail"]["reason"] == "version_rollback"
+
+
+@pytest.mark.asyncio
+async def test_intel_install_rejects_oversized_upload(monkeypatch):
+    monkeypatch.setattr(services_router, "MAX_INTEL_BUNDLE_UPLOAD_BYTES", 64)
+    app = _app(_FakeConn())
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await client.post("/exposure/intel/install", content=b"x" * 128)
+        assert res.status_code == 413
+
+
+def test_publish_intel_bundle_workflow_is_valid_and_pinned():
+    path = ROOT / ".github" / "workflows" / "publish-intel-bundle.yml"
+    raw = path.read_text(encoding="utf-8")
+    doc = yaml.safe_load(raw)
+    assert doc["name"] == "Publish signed intelligence bundle"
+    assert "schedule" in doc[True] and "workflow_dispatch" in doc[True]
+    assert "scripts/generate_device_advisories.py" in raw
+    assert "scripts/intel_bundle.py build" in raw
+    assert "scripts/intel_bundle.py verify" in raw
+    assert "INTEL_BUNDLE_SIGNING_KEY" in raw
+    # Every GitHub Action must be pinned to a full 40-char SHA.
+    for job in doc["jobs"].values():
+        for step in job.get("steps", []):
+            uses = step.get("uses")
+            if uses:
+                _, _, ref = uses.partition("@")
+                assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref), uses
