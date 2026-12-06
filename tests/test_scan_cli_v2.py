@@ -176,8 +176,6 @@ def test_scan_api_error_json_preserves_sanitized_status_and_detail(monkeypatch, 
 
 
 def test_scan_cli_sends_the_bearer_token_from_a_file_over_https_only(tmp_path, monkeypatch):
-    import scan_cli
-
     token_file = tmp_path / "token"
     token_file.write_text("sse_secret\n", encoding="utf-8")
     monkeypatch.setenv("SHAKERSCAN_API_TOKEN_FILE", str(token_file))
