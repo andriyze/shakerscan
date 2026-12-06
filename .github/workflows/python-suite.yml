@@ -103,7 +103,7 @@ jobs:
         run: |
           base="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
           head="${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"
-          if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+          if [[ "${{ github.event_name }}" == push || -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
             echo "python_mode=full" >> "$GITHUB_OUTPUT"
           else
             python3 scripts/ci_smoke_scope.py --base "$base" --head "$head" >> "$GITHUB_OUTPUT"
@@ -154,7 +154,7 @@ jobs:
         run: |
           base="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
           head="${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"
-          if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+          if [[ "${{ github.event_name }}" == push || -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
             echo "python_mode=full" >> "$GITHUB_OUTPUT"
           else
             python3 scripts/ci_smoke_scope.py --base "$base" --head "$head" >> "$GITHUB_OUTPUT"
@@ -233,7 +233,7 @@ jobs:
         run: |
           base="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
           head="${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"
-          if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+          if [[ "${{ github.event_name }}" == push || -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
             echo "python_mode=full" >> "$GITHUB_OUTPUT"
           else
             python3 scripts/ci_smoke_scope.py --base "$base" --head "$head" >> "$GITHUB_OUTPUT"
