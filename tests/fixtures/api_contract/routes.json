@@ -1094,6 +1094,20 @@
     "name": "exposure_graph"
   },
   {
+    "path": "/exposure/intel/install",
+    "methods": [
+      "POST"
+    ],
+    "name": "exposure_intel_install"
+  },
+  {
+    "path": "/exposure/intel/status",
+    "methods": [
+      "GET"
+    ],
+    "name": "exposure_intel_status"
+  },
+  {
     "path": "/exposure/services",
     "methods": [
       "GET"

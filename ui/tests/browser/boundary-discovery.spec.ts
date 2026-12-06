@@ -33,7 +33,7 @@ test('discovery prepares an unverified candidate and keeps confirmed principal f
     { id: 'target-1', name: 'Observed agent', target_type: 'api_chat', endpoint_url: 'https://app.test:8443/chat', is_active: true, production_mode: false },
     { id: 'target-2', name: 'Other port', target_type: 'api_chat', endpoint_url: 'https://app.test/chat', is_active: true, production_mode: false },
   ] } }))
-  await page.route(`**/hunts/${huntId}`, (route) => route.fulfill({ json: { id: huntId, status: 'active', actions: [], target_url: 'https://app.test:8443' } }))
+  await page.route(new RegExp(`/hunts/${huntId}(?:\\?|$)`), (route) => route.fulfill({ json: { id: huntId, status: 'active', actions: [], target_url: 'https://app.test:8443' } }))
   await page.route(`**/hunts/${huntId}/boundary-discovery`, (route) => {
     writes.push('discovery')
     return route.fulfill({ json: discovery })

@@ -38,7 +38,7 @@ def test_generated_scan_types_match_the_server_contract():
     assert "interface ScanV2Request" not in api_source
     assert "interface ScanPublicContract" not in api_source
     assert "from './scanContract.generated'" in api_source
-    assert "from './publicApi.generated'" in api_source
+    assert "from './publicApi.generated'" in generated
 
 
 def test_scan_cli_budget_values_match_the_public_contract():

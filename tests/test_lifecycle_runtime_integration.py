@@ -26,7 +26,7 @@ def _layout(root: Path, *, installed: bool) -> Path:
 
 def _map(root: Path, *, installed: bool) -> dict[str, str]:
     if installed:
-        return runtime_file_map(str(root), str(root / "locks"), str(root / "inputs"))
+        return runtime_file_map(str(root), str(root / "locks"))
     return source_file_map(str(root))
 
 

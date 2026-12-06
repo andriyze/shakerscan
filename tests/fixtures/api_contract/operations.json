@@ -770,6 +770,16 @@
     "operation_id": "exposure_graph_exposure_graph_get"
   },
   {
+    "path": "/exposure/intel/install",
+    "method": "post",
+    "operation_id": "exposure_intel_install_exposure_intel_install_post"
+  },
+  {
+    "path": "/exposure/intel/status",
+    "method": "get",
+    "operation_id": "exposure_intel_status_exposure_intel_status_get"
+  },
+  {
     "path": "/exposure/services",
     "method": "get",
     "operation_id": "exposure_services_exposure_services_get"
