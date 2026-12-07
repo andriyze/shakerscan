@@ -309,15 +309,21 @@ def _target_intel_counts(item: dict[str, Any]) -> tuple[int, int]:
 
 
 def _strip_service_candidates(items: list[dict[str, Any]]) -> None:
+    """``include_candidates=false`` with ``intel=``/``sort=risk``: candidates were computed only to
+    filter and rank. Drop them and rebuild the summaries derived from them (``listener_groups``,
+    ``severity_counts``), so the page reads exactly as an ``include_candidates=false`` page."""
     for item in items:
-        for service in item.get("services") or ():
-            if not isinstance(service, dict):
-                continue
+        services = [service for service in item.get("services") or () if isinstance(service, dict)]
+        for service in services:
             service["cve_candidates"] = []
             service["candidates_truncated"] = False
             service["advisory_changes"] = []
             service["advisory_follow_up"] = []
             service["intelligence_status"] = "omitted"
+        if "listener_groups" in item:
+            groups = listener_groups(services)
+            item["listener_groups"] = groups
+            item["severity_counts"] = severity_counts(groups)
 
 
 def _risk_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:

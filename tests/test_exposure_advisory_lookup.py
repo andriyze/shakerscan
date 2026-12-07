@@ -418,10 +418,19 @@ async def test_unready_database_is_503():
         assert (await http.get(f"/exposure/targets/{DEVICE_ID}")).status_code == 503
 
 
-@pytest.mark.parametrize("path", ["/exposure/advisories/CVE-2026-1000", f"/exposure/targets/{DEVICE_ID}"])
-def test_new_reads_share_the_exposure_request_class(path):
-    """The same guard class, and so the same read admission, as /exposure/services."""
+def test_target_exposure_shares_the_exposure_request_class():
+    """One target's uncapped evaluation reads its evidence and evaluates every advisory per
+    listener: the same guard class, and so the same read admission, as /exposure/services."""
+    path = f"/exposure/targets/{DEVICE_ID}"
     assert request_guards.classify_request("GET", path, "") == request_guards.classify_request("GET", "/exposure/services", "")
+
+
+def test_advisory_lookup_is_an_interactive_read():
+    """One CVE's lookup is one settings read and an indexed snapshot lookup (the snapshot index is
+    built once and cached, off the event loop): bounded, so it takes the interactive budget and
+    never waits behind the two heavy /exposure slots."""
+    rule = request_guards.classify_request("GET", "/exposure/advisories/CVE-2026-1000", "")
+    assert rule.kind == request_guards.INTERACTIVE and rule.group is None
 
 
 def test_evaluate_service_shape_is_stable():
