@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
@@ -127,6 +128,23 @@ test('server groups keep the server order, list members by location, and count t
   // A browser group has no server count: its size is its members.
   assert.equal(groupSize(groupFindings([lead, exposure('e', '/x')])[0]), 2)
   assert.notEqual(first.key, second.key)
+})
+
+test('a server group lead carries its KEV and briefing fields to the grouped row badges', () => {
+  // The engine annotates a group lead with known_exploited (bool) and briefing_id (str | null).
+  const lead = { ...exposure('a', '/.aws/credentials'), known_exploited: true, briefing_id: 'zw-2026-001' }
+  const plain = { ...exposure('b', '/id_rsa'), known_exploited: false, briefing_id: null }
+  const [kev, quiet] = groupsFromServer([serverGroup(lead, ['a', 'c']), serverGroup(plain, ['b'])])
+  assert.equal(kev.lead.known_exploited, true)
+  assert.equal(kev.lead.briefing_id, 'zw-2026-001')
+  assert.equal(quiet.lead.known_exploited, false)
+  assert.equal(quiet.lead.briefing_id, null)
+  // The grouped row renders the badges from the lead, with the same component as a single row.
+  const row = readFileSync(new URL('../components/findings/list/FindingGroupRow.tsx', import.meta.url), 'utf8')
+  assert.match(row, /<IntelBadges finding=\{lead\} \/>/)
+  const single = readFileSync(new URL('../app/findings/FindingRow.tsx', import.meta.url), 'utf8')
+  assert.match(single, /finding\.known_exploited &&/)
+  assert.match(single, /finding\.briefing_id &&/)
 })
 
 test('only a page of groups is taken for server grouping; rows mean the engine cannot group', () => {

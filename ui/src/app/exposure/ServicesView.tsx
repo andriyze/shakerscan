@@ -241,8 +241,8 @@ function ServiceDetails({ service, target, onClose }: { service: ServiceRecord; 
             <CandidateVerification candidate={candidate} />
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
               {managed ? (() => {
-                const huntKind = target.locator?.startsWith('host://') ? 'network' : target.kind
-                const cliCommand = seededHuntStartCommand({ targetId: target.id, targetKind: huntKind, seedAdvisoryIds: [candidate.id] })
+                // The services API reports an inventory target as kind 'web' or 'device' (it does not mark host targets).
+                const cliCommand = seededHuntStartCommand({ targetId: target.id, targetKind: target.kind, seedAdvisoryIds: [candidate.id] })
                 return (
                   <span className="inline-flex items-center gap-1.5 text-gray-400">
                     <span>Hunt CLI:</span>
