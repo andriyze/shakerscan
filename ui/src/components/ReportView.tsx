@@ -8,17 +8,11 @@ import ComplianceSection from '@/components/ComplianceSection'
 import RemediationSummary from '@/components/RemediationSummary'
 import FindingActions from '@/components/FindingActions'
 import FindingCard from '@/components/FindingCard'
-import {
-  API_URL,
-  getModelIntakeSbomSummary,
-  downloadModelIntakeLicenseArtifact,
-  downloadModelIntakeSbom,
-  type ModelIntakeSbomSummary,
-} from '@/lib/api'
+import { API_URL } from '@/lib/api'
 import { gradeTextColor } from '@/components/ui'
 import { SEVERITY_BADGE_STYLES, type SeverityLevel } from '@/lib/constants'
 import { safeHttpUrl } from '@/lib/safeUrl'
-import { AlertTriangle, CheckCircle2, Download } from 'lucide-react'
+import { AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { normalizeSkipReasons } from '@/lib/deferredWorkContracts'
 import { authorizationStopNotice } from '@/lib/authorizationStop'
 import { deviceScorePresentation } from '@/lib/deviceScanPresentation.mjs'
@@ -461,99 +455,6 @@ function renderFindingEvidence(finding: any) {
   const text = renderGenericEvidence(evidence)
   if (!text) return null
   return <p className="text-gray-300 text-sm mt-1 whitespace-pre-wrap wrap-break-word">{text}</p>
-}
-
-// Keep the engineer-facing AIBOM prominent; generic package-manager exports
-// remain available for downstream automation without dominating the UI.
-function ModelIntakeSbomDownload({ scanId }: { scanId: string }) {
-  const [summary, setSummary] = useState<ModelIntakeSbomSummary | null>(null)
-  const [busy, setBusy] = useState('')
-  const [error, setError] = useState<string | null>(null)
-
-  React.useEffect(() => {
-    let cancelled = false
-    getModelIntakeSbomSummary(scanId).then((next) => {
-      if (!cancelled) setSummary(next)
-    })
-    return () => { cancelled = true }
-  }, [scanId])
-
-  async function download(format: 'cyclonedx' | 'spdx' | 'aibom') {
-    setBusy(format)
-    setError(null)
-    try {
-      await downloadModelIntakeSbom(scanId, format)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Export failed')
-    } finally {
-      setBusy('')
-    }
-  }
-
-  async function downloadLicense(format: 'license-bom' | 'third-party-notices') {
-    setBusy(format)
-    setError(null)
-    try {
-      await downloadModelIntakeLicenseArtifact(scanId, format)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Export failed')
-    } finally {
-      setBusy('')
-    }
-  }
-
-  if (!summary?.available) return null
-  const thin = summary.dependency_inventory !== 'generated'
-  return (
-    <div className="text-right">
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {summary.aibom_available && (
-          <button
-            type="button"
-            onClick={() => download('aibom')}
-            disabled={busy === 'aibom'}
-            className="inline-flex items-center gap-2 rounded-sm border border-cyan-700 px-3 py-1.5 text-sm font-semibold text-cyan-200 hover:bg-cyan-950/50 disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            {busy === 'aibom' ? 'Exporting…' : 'AIBOM'}
-          </button>
-        )}
-        <details className="rounded-sm border border-gray-600 px-3 py-1.5 text-left text-sm text-gray-200">
-          <summary className="cursor-pointer select-none">More inventory exports</summary>
-          <div className="mt-3 grid gap-2">
-            <button type="button" onClick={() => download('cyclonedx')} disabled={busy === 'cyclonedx'} className="inline-flex items-center gap-2 rounded-sm border border-gray-600 px-3 py-1.5 hover:bg-gray-700 disabled:opacity-50">
-              <Download className="h-4 w-4" />
-              {busy === 'cyclonedx' ? 'Exporting…' : `SBOM (CycloneDX ${summary.spec_version || '1.5'})`}
-            </button>
-            <button type="button" onClick={() => download('spdx')} disabled={busy === 'spdx'} className="inline-flex items-center gap-2 rounded-sm border border-gray-600 px-3 py-1.5 hover:bg-gray-700 disabled:opacity-50">
-              <Download className="h-4 w-4" />
-              {busy === 'spdx' ? 'Exporting…' : 'SBOM (SPDX 2.3)'}
-            </button>
-            <button type="button" onClick={() => downloadLicense('license-bom')} disabled={busy === 'license-bom'} className="inline-flex items-center gap-2 rounded-sm border border-gray-600 px-3 py-1.5 hover:bg-gray-700 disabled:opacity-50">
-              <Download className="h-4 w-4" />
-              {busy === 'license-bom' ? 'Exporting…' : 'License BOM'}
-            </button>
-            <button type="button" onClick={() => downloadLicense('third-party-notices')} disabled={busy === 'third-party-notices'} className="inline-flex items-center gap-2 rounded-sm border border-gray-600 px-3 py-1.5 hover:bg-gray-700 disabled:opacity-50">
-              <Download className="h-4 w-4" />
-              {busy === 'third-party-notices' ? 'Exporting…' : 'Notices draft'}
-            </button>
-          </div>
-        </details>
-      </div>
-      <div className={`mt-1 text-xs ${thin ? 'text-yellow-300' : 'text-gray-500'}`}>
-        {summary.ai_component_count ?? 1} model-system component{summary.ai_component_count === 1 ? '' : 's'} · {' '}
-        {summary.dependency_component_count ?? 0} pinned dependenc{summary.dependency_component_count === 1 ? 'y' : 'ies'}
-        {thin ? ' · no dependency manifest inventory: re-run at Full scan depth' : ''}
-      </div>
-      {summary.inventory_note && <div className="mt-1 max-w-xl text-xs text-gray-500">{summary.inventory_note}</div>}
-      {summary.license_summary && (
-        <div className={`mt-1 text-xs ${summary.license_follow_up_required ? 'text-yellow-300' : 'text-gray-500'}`}>
-          License evidence: {summary.license_summary}
-        </div>
-      )}
-      {error && <div className="mt-1 text-xs text-red-300">{error}</div>}
-    </div>
-  )
 }
 
 function saveBlob(blob: Blob, filename: string) {
@@ -1912,7 +1813,6 @@ export default function ReportView({ scan, shareControls, isAuthenticated, remed
                   {String(modelIntakeDisplayFormatPosture).replace(/_/g, ' ')}
                 </span>
               )}
-              <ModelIntakeSbomDownload scanId={scan.id} />
               <div className="no-print flex flex-wrap items-center gap-2">
                 <ExportPDFButton />
                 {isAuthenticated && (
@@ -1926,11 +1826,10 @@ export default function ReportView({ scan, shareControls, isAuthenticated, remed
 
           {modelIntakeIsPreflight && (
             <div className="mb-5 rounded-lg border border-cyan-700/50 bg-cyan-950/20 p-4 text-cyan-50">
-              <div className="text-sm font-semibold">Static acquisition and scanner stage</div>
+              <div className="text-sm font-semibold">Static acquisition and scanner stage (archived)</div>
               <p className="mt-1 max-w-4xl text-sm text-cyan-100/80">
-                This page records the pinned revision, complete acquisition, hashes, format checks, repository scanners, and inventory artifacts. It does not contain the later Firecracker result. If this scan was started by Automatic Review, return there for the end-to-end technical result.
+                This archived record captures the pinned revision, acquisition hashes, format checks, repository scanners, and inventory artifacts from an earlier release.
               </p>
-              <Link href="/model-intake" className="mt-3 inline-flex rounded-sm border border-cyan-600/60 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-900/30">Open Automatic Review</Link>
             </div>
           )}
 

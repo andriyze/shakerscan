@@ -102,3 +102,22 @@ test('finding investigation starts a canonical Hunt, not a Research episode', as
   assert.ok(!client.includes('export async function launchResearchEpisode'))
   assert.ok(!client.includes('export async function getResearchReadiness'))
 })
+
+test('history sort and search in the URL leave the launcher and what the operator typed alone', () => {
+  // The deep-link effect re-runs only when a deep-link parameter changes (huntDeepLink key).
+  assert.match(hunt, /\}, \[deepLink\.key\]\)/)
+  // It opens the launcher for a target or seed link and never closes or reopens it otherwise.
+  assert.match(hunt, /if \(deepLink\.openLauncher\) setLauncherOpen\(true\)/)
+  assert.ok(!hunt.includes("if (requested && !runId) setLauncherOpen(true)"))
+  // The managed seeded banner prints hunt start only with the target kind the CLI requires.
+  assert.match(hunt, /seededHuntLaunchCommand\(\{\s*targetId: seededLinkTargetId,\s*targetKind: managedTargetKind\.kind/)
+})
+
+test('the paged Timeline refreshes loaded rows on every read of a live run', () => {
+  // Each re-read of the run (a new object) drives the refresh; statuses are replaced by action id.
+  assert.match(runView, /refreshLoadedActions\(loaded, \{/)
+  assert.match(runView, /\}, \[lazy, hunt\]\)/)
+  // The call-details record follows status changes, not only the action count.
+  assert.match(runView, /const recordKey = timelineRecordKey\(hunt\)/)
+  assert.match(runView, /\}, \[hunt\.hunt_id, expectedTotal, recordKey\]\)/)
+})

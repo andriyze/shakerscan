@@ -101,19 +101,18 @@ function EvidenceContent() {
       const [instRes, objRes] = await Promise.all([
         // /evidence/instances only accepts UUID finding_ids (it 400s on fingerprint
         // ids like "t:abc…"), and instances never carry a finding_id anyway. In finding
-        // mode we show objects (below), so skip the instances call; its own catch keeps
-        // a browse-mode failure from discarding everything.
+        // mode we show objects (below), so skip the instances call.
         findingFilter
           ? Promise.resolve({ evidence_instances: [] as EvidenceInstance[] })
           : getEvidenceInstances({
               tool_receipt_id: toolReceiptFilter || undefined,
               limit: 200,
               summary_only: true,
-            }).catch(() => ({ evidence_instances: [] as EvidenceInstance[] })),
+            }),
         // A finding's durable proof is stored as evidence OBJECTS, not instances,
         // so a finding deep-link must load objects or it looks empty. See getFindingEvidence.
         findingFilter
-          ? getFindingEvidence(findingFilter).catch(() => ({ evidence_objects: [] as EvidenceObject[] }))
+          ? getFindingEvidence(findingFilter)
           : Promise.resolve({ evidence_objects: [] as EvidenceObject[] }),
       ])
       setInstances(instRes.evidence_instances || [])

@@ -36,9 +36,9 @@ import { HuntHistoryList } from '@/components/hunt/HuntHistoryList'
 import { HuntRunView } from '@/components/hunt/HuntRunView'
 import { TerminalHuntStart, useWorkspaceIsManaged } from '@/components/hunt/TerminalHuntStart'
 import { CopyButton } from '@/components/CopyButton'
-import { MAX_SEED_ADVISORIES, parseSeedAdvisoryInput, seededHuntStartCommand } from '@/lib/huntRunModel.mjs'
+import { MAX_SEED_ADVISORIES, huntDeepLink, huntKindForTargetDetail, parseSeedAdvisoryInput, seededHuntLaunchCommand, seededHuntStartCommand } from '@/lib/huntRunModel.mjs'
 import { cleanTargetLocator, huntTargetTitle } from '@/lib/huntListModel.mjs'
-import type { TargetAsset } from '@/lib/targetAssetApi'
+import { getTargetAsset, type TargetAsset } from '@/lib/targetAssetApi'
 import { useTargetSearch } from '@/lib/useTargetSearch'
 import { TargetSkillEditor } from '@/components/targets/TargetSkillEditor'
 
@@ -74,6 +74,7 @@ function isHuntLaunchTarget(target: TargetAsset): boolean {
 }
 
 const ZEROABLE_BUDGETS = HUNT_BUDGET_DIMENSIONS.filter((item) => item.zeroable)
+const DEFAULT_HUNT_OBJECTIVE = 'Find exploitable vulnerabilities and record evidence-backed candidates.'
 
 function HuntContent() {
   const searchParams = useSearchParams()
@@ -84,9 +85,7 @@ function HuntContent() {
   const [authorizationRetry, setAuthorizationRetry] = useState(0)
   const [targetId, setTargetId] = useState('')
   const [webTargetKind, setWebTargetKind] = useState<Exclude<HuntTargetKind, 'device'>>('web')
-  const [objective, setObjective] = useState(
-    'Find exploitable vulnerabilities and record evidence-backed candidates.',
-  )
+  const [objective, setObjective] = useState(DEFAULT_HUNT_OBJECTIVE)
   const [budget, setBudget] = useState<HuntBudgetProfile>('balanced')
   const [maxDurationSeconds, setMaxDurationSeconds] = useState('')
   const [maxHttpRequests, setMaxHttpRequests] = useState('')
@@ -121,34 +120,49 @@ function HuntContent() {
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Link parameters preselect the launcher's target, objective, and seeded CVEs/findings.
+  // Link parameters preselect the launcher's target, objective, and seeded CVEs/findings. Only a
+  // change of those parameters is a new link: the history list writes its sort, status, page and
+  // search into the URL, which must neither wipe what the operator typed nor reopen a closed
+  // launcher. A new link clears the previous link's seeds so another target's seeds never leak.
+  const deepLink = useMemo(() => huntDeepLink(searchParams), [searchParams])
   useEffect(() => {
-    const requested = searchParams.get('target') || searchParams.get('target_id')
-    if (requested) setTargetId(requested)
-    const rawAdvisories = [
-      ...searchParams.getAll('advisory'),
-      ...searchParams.getAll('advisories'),
-      ...searchParams.getAll('seed_advisory'),
-    ].join(', ')
-    const parsedAdvisories = parseSeedAdvisoryInput(rawAdvisories)
-    if (parsedAdvisories.valid.length > 0) {
-      setSeedAdvisoriesInput(parsedAdvisories.valid.slice(0, MAX_SEED_ADVISORIES).join(', '))
-    }
-    const rawFindings = [
-      ...searchParams.getAll('finding'),
-      ...searchParams.getAll('seed_finding'),
-    ].flatMap((entry) => entry.split(/[\s,]+/)).map((entry) => entry.trim()).filter((entry) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry))
-    if (rawFindings.length > 0) {
-      setSeedFindingIds(Array.from(new Set(rawFindings)))
-    }
-    const requestedObjective = searchParams.get('objective')
-    if (requestedObjective) {
-      setObjective(requestedObjective)
-    } else if (parsedAdvisories.valid.length > 0) {
-      const list = parsedAdvisories.valid.slice(0, MAX_SEED_ADVISORIES).join(', ')
+    if (deepLink.targetId) setTargetId(deepLink.targetId)
+    if (deepLink.openLauncher) setLauncherOpen(true)
+    setSeedAdvisoriesInput(deepLink.advisories.join(', '))
+    setSeedFindingIds(deepLink.findings)
+    if (deepLink.objective) {
+      setObjective(deepLink.objective)
+    } else if (deepLink.advisories.length > 0) {
+      const list = deepLink.advisories.join(', ')
       setObjective(`Verify whether seeded advisory ${list} applies to this target with evidence, running bundled checks where available and recording confirmed findings or refutations.`)
+    } else {
+      setObjective(DEFAULT_HUNT_OBJECTIVE)
     }
-  }, [searchParams])
+    // deepLink.key stands for the deep-link parameters; nothing else in the URL re-runs this.
+  }, [deepLink.key])
+
+  // A managed workspace starts a seeded link's Hunt from the terminal. `hunt start` needs the
+  // target's kind, so the target is read first; without a known kind no command is offered.
+  const [managedTargetKind, setManagedTargetKind] = useState<{ id: string; kind: string | null } | null>(null)
+  const seededLinkTargetId = managed && !searchParams.get('run') && (deepLink.advisories.length > 0 || deepLink.findings.length > 0)
+    ? deepLink.targetId
+    : ''
+  useEffect(() => {
+    if (!seededLinkTargetId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(seededLinkTargetId)) return
+    const controller = new AbortController()
+    getTargetAsset(seededLinkTargetId, controller.signal)
+      .then((detail) => setManagedTargetKind({ id: seededLinkTargetId, kind: huntKindForTargetDetail(detail, seededLinkTargetId) }))
+      .catch(() => { if (!controller.signal.aborted) setManagedTargetKind({ id: seededLinkTargetId, kind: null }) })
+    return () => controller.abort()
+  }, [seededLinkTargetId])
+  const managedSeededCommand = seededLinkTargetId && managedTargetKind?.id === seededLinkTargetId
+    ? seededHuntLaunchCommand({
+      targetId: seededLinkTargetId,
+      targetKind: managedTargetKind.kind,
+      seedAdvisoryIds: parseSeedAdvisoryInput(seedAdvisoriesInput).valid,
+      seedFindingIds,
+    })
+    : null
 
   useEffect(() => {
     const runId = searchParams.get('run')
@@ -374,7 +388,7 @@ function HuntContent() {
       })
       setHunt(created)
       window.history.pushState(
-        null,
+        window.history.state,
         '',
         `/hunt?target=${encodeURIComponent(created.target_id)}&run=${encodeURIComponent(created.hunt_id)}`,
       )
@@ -409,6 +423,15 @@ function HuntContent() {
         <p role="status" className="text-sm text-gray-400">Loading Hunt…</p>
       ) : !hunt ? (
         <>
+          {managedSeededCommand && (
+            <Card className="p-4" data-testid="managed-seeded-hunt-command">
+              <p className="text-xs font-medium text-gray-300">Launch this seeded Hunt from your terminal:</p>
+              <div className="mt-2 flex items-center gap-2">
+                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-sm bg-black/50 px-2.5 py-1.5 font-mono text-xs text-gray-200">{managedSeededCommand}</code>
+                <CopyButton text={managedSeededCommand} label="Copy seeded Hunt CLI command" />
+              </div>
+            </Card>
+          )}
           {launcherOpen && !managed && <Card className="space-y-5 p-5">
           <div className="flex items-center justify-between gap-3">
             <h2 className="font-medium text-white">New Hunt</h2>
@@ -729,7 +752,7 @@ function HuntContent() {
           <HuntHistoryList />
         </>
       ) : (
-        <HuntRunView hunt={hunt} onChange={setHunt} target={runTarget} />
+        <HuntRunView hunt={hunt} key={hunt.hunt_id} onChange={setHunt} target={runTarget} />
       )}
     </div>
   )

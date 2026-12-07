@@ -144,6 +144,7 @@ const CVE_RE = /^CVE-[0-9]{4}-[0-9]{4,19}$/i
 const HUNT_KINDS = new Set(['web', 'api', 'network', 'device'])
 const HUNT_BUDGETS = new Set(['fast', 'balanced', 'thorough'])
 export const MAX_SEED_ADVISORIES = 10
+export const MAX_SEED_FINDINGS = 20
 
 /** Parse comma/whitespace-separated CVE identifiers into unique uppercase valid/invalid lists. */
 export function parseSeedAdvisoryInput(raw) {
@@ -189,7 +190,7 @@ export function seededHuntStartCommand(options = {}) {
   const seenFind = new Set()
   for (const item of findings) {
     const fid = String(item || '').trim().toLowerCase()
-    if (UUID_RE.test(fid) && !seenFind.has(fid)) {
+    if (UUID_RE.test(fid) && !seenFind.has(fid) && seenFind.size < MAX_SEED_FINDINGS) {
       seenFind.add(fid)
       parts.push(`--seed-finding ${fid}`)
     }
@@ -199,6 +200,58 @@ export function seededHuntStartCommand(options = {}) {
   if (options.allowStateChangingHttp) parts.push('--allow-state-changing-http')
   if (options.allowOobInteractions) parts.push('--allow-oob-interactions')
   return parts.join(' ')
+}
+
+/**
+ * The Hunt target kind of a target read (`GET /targets/{id}/asset`), as the launcher derives it:
+ * a connected device, a host (`host://`) or a web origin. Null when the read does not say.
+ */
+export function huntKindForTargetDetail(detail, targetId) {
+  const target = detail?.target
+  if (!target) return null
+  const id = String(targetId || '').trim().toLowerCase()
+  // The id may name one of the asset's web origins rather than the asset itself.
+  if ((detail.origins || []).some((origin) => String(origin?.id || '').toLowerCase() === id)) return 'web'
+  if (target.connected_device) return 'device'
+  const locator = String(target.url || target.locator || '')
+  if (/^host:\/\//i.test(locator)) return 'network'
+  if (/^https?:\/\//i.test(locator)) return 'web'
+  return null
+}
+
+/**
+ * The terminal command a managed workspace shows for a seeded Hunt link, or null when it would not
+ * run: `hunt start` needs a target id and its kind (the CLI refuses a start without
+ * `--target-kind`), and a seeded launch needs at least one seed.
+ */
+export function seededHuntLaunchCommand({ targetId, targetKind, seedAdvisoryIds = [], seedFindingIds = [] } = {}) {
+  if (!UUID_RE.test(String(targetId || '').trim())) return null
+  if (!HUNT_KINDS.has(String(targetKind || '').trim().toLowerCase())) return null
+  const command = seededHuntStartCommand({ targetId, targetKind, seedAdvisoryIds, seedFindingIds })
+  return /--seed-(advisory|finding) /.test(command) ? command : null
+}
+
+/** The link parameters that preselect the Hunt launcher; other parameters (history sort, page, search) are not. */
+export const HUNT_DEEP_LINK_PARAMS = ['target', 'target_id', 'advisory', 'advisories', 'seed_advisory', 'finding', 'seed_finding', 'objective']
+
+/**
+ * Read a Hunt page link. `key` changes only when a deep-link parameter does, so the page reacts to
+ * a new link and not to the history list writing its sort or search into the URL. The launcher
+ * opens for a `target` or a seed; `target_id` alone is a history filter and opens nothing.
+ */
+export function huntDeepLink(params) {
+  const getAll = (name) => (params && typeof params.getAll === 'function' ? params.getAll(name) : [])
+  const get = (name) => getAll(name)[0] || ''
+  const key = HUNT_DEEP_LINK_PARAMS.map((name) => `${name}=${getAll(name).join(',')}`).join('&')
+  const advisories = parseSeedAdvisoryInput(['advisory', 'advisories', 'seed_advisory'].flatMap(getAll).join(', '))
+    .valid.slice(0, MAX_SEED_ADVISORIES)
+  const findings = Array.from(new Set(['finding', 'seed_finding'].flatMap(getAll)
+    .flatMap((entry) => entry.split(/[\s,]+/))
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => UUID_RE.test(entry)))).slice(0, MAX_SEED_FINDINGS)
+  const targetId = get('target') || get('target_id')
+  const openLauncher = !get('run') && Boolean(get('target') || advisories.length > 0 || findings.length > 0)
+  return { key, targetId, advisories, findings, objective: get('objective'), openLauncher }
 }
 
 /** What to paste into the terminal so a coding agent picks this Hunt up. */

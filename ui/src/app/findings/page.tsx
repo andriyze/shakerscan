@@ -146,6 +146,7 @@ function FindingsContent() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
   const hasLoadedRef = useRef(false)
+  const fetchSeqRef = useRef(0)
   const [domains, setDomains] = useState<string[]>([])
   const [total, setTotal] = useState(0)
   // Groups the engine formed over every match (null: the browser groups the loaded rows).
@@ -259,6 +260,7 @@ function FindingsContent() {
   }, [severityFilter, statusFilter, sourceTypeFilter, domainFilter, scanIdFilter, targetIdFilter, aiTargetIdFilter, deviceTargetIdFilter, drivenByFilter, researchCampaignFilter, searchQuery, lastSeenFilter, firstSeenWithinFilter, resolvedWithinFilter, verificationVerdictFilter, verificationModeFilter, verifiedOnlyFilter, proofFilter, freshnessFilter, rawPage, sortBy, sortOrder, pageSize])
 
   async function fetchFindings() {
+    const seq = ++fetchSeqRef.current
     try {
       // One set of filters for the list and for the count of what its freshness window hides.
       const scope: NonNullable<Parameters<typeof getFindings>[0]> = {
@@ -294,6 +296,7 @@ function FindingsContent() {
           return
         }
         const result = await getFindingGroupsPage(scope, { limit: GROUP_PAGE_SIZE, cursor, sort })
+        if (seq !== fetchSeqRef.current) return
         if (result) {
           const pages = groupPages.current
           if (result.next_cursor) pages.cursors[rawPage] = result.next_cursor
@@ -306,7 +309,8 @@ function FindingsContent() {
           setGroupTotal(pages.groups)
           setFindings(groups.flatMap((group) => group.members))
           setTotal(pages.findings)
-          await countHiddenOlder(scope)
+          await countHiddenOlder(scope, seq)
+          if (seq !== fetchSeqRef.current) return
           setLoadError(false)
           hasLoadedRef.current = true
           setLoading(false)
@@ -321,6 +325,7 @@ function FindingsContent() {
         limit: pageSize,
         offset: (rawPage - 1) * pageSize
       })
+      if (seq !== fetchSeqRef.current) return
       const fetchedTotal = data.total || 0
       const maxPage = Math.max(1, Math.ceil(fetchedTotal / pageSize))
 
@@ -333,11 +338,13 @@ function FindingsContent() {
 
       setFindings(data.findings || [])
       setTotal(fetchedTotal)
-      await countHiddenOlder(scope)
+      await countHiddenOlder(scope, seq)
+      if (seq !== fetchSeqRef.current) return
       setLoadError(false)
       hasLoadedRef.current = true
       setLoading(false)
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return
       console.error('Failed to fetch findings:', err)
       if (hasLoadedRef.current) {
         // Keep existing data on background refresh failures
@@ -351,9 +358,9 @@ function FindingsContent() {
 
   // Count what the Current view excludes, so the page can say so rather than quietly showing a
   // shorter list.
-  async function countHiddenOlder(scope: NonNullable<Parameters<typeof getFindings>[0]>) {
+  async function countHiddenOlder(scope: NonNullable<Parameters<typeof getFindings>[0]>, seq: number) {
     if (freshnessFilter !== 'current') {
-      setHiddenOlder(0)
+      if (seq === fetchSeqRef.current) setHiddenOlder(0)
       return
     }
     try {
@@ -364,9 +371,9 @@ function FindingsContent() {
         limit: 1,
         offset: 0,
       })
-      setHiddenOlder(Number(older?.total || 0))
+      if (seq === fetchSeqRef.current) setHiddenOlder(Number(older?.total || 0))
     } catch {
-      setHiddenOlder(0)
+      if (seq === fetchSeqRef.current) setHiddenOlder(0)
     }
   }
 
@@ -723,7 +730,7 @@ function FindingsContent() {
             <Button variant="ghost" size="sm" onClick={() => setLegendOpen(true)}>
               What the badges mean
             </Button>
-            {selectableFindings.length > 0 && (
+            {(canTriage || canDeleteRecords) && selectableFindings.length > 0 && (
               <Button
                 ref={selectButtonRef}
                 variant={selecting ? 'primary' : 'ghost'}

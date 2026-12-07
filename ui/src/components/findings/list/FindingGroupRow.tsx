@@ -9,7 +9,7 @@ import { cn } from '@/lib/cn'
 import { formatRelativeTime } from '@/lib/format'
 import { findingLocation, groupSize, type FindingGroup } from '@/lib/findingGroups'
 import { FindingStatusBadge, ProofStateBadge, SeverityBadge } from '@/components/ui'
-import { FindingRow, FindingWhere, LastSeen, RetestNote, findingFacts } from '@/app/findings/FindingRow'
+import { FindingRow, FindingWhere, IntelBadges, LastSeen, RetestNote, findingFacts } from '@/app/findings/FindingRow'
 
 function GroupCheckbox({ label, checked, indeterminate, onChange }: {
   label: string
@@ -119,6 +119,7 @@ export function FindingGroupRow({
               aria-hidden="true"
             />
             <span className="line-clamp-2 text-sm font-medium text-gray-100 sm:truncate" title={facts || undefined}>{lead.title}</span>
+            <IntelBadges finding={lead} />
             <span className="shrink-0 rounded-sm bg-gray-800 px-1.5 text-xs font-semibold tabular-nums text-gray-300">
               ×{size}
             </span>

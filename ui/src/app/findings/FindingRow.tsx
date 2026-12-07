@@ -33,6 +33,31 @@ function absoluteTime(value: string | null | undefined): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : `Last seen ${date.toLocaleString()}`
 }
 
+/** Threat-intel signals attached inline on CVE-linked findings (KEV / Zero Wire briefing). */
+export function IntelBadges({ finding }: { finding: Pick<Finding, 'known_exploited' | 'briefing_id'> }) {
+  if (!finding.known_exploited && !finding.briefing_id) return null
+  return (
+    <span className="flex shrink-0 items-center gap-1">
+      {finding.known_exploited && (
+        <span
+          className="rounded-sm bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-200"
+          title="Linked CVE is in CISA Known Exploited Vulnerabilities (KEV)"
+        >
+          KEV
+        </span>
+      )}
+      {finding.briefing_id && (
+        <span
+          className="rounded-sm bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200"
+          title={`Linked to active threat-intel briefing ${finding.briefing_id}`}
+        >
+          Briefed
+        </span>
+      )}
+    </span>
+  )
+}
+
 /** The latest retest, rendered only when it adds something the row does not already say. */
 export function RetestNote({ finding }: { finding: Finding }) {
   const signal = retestSignal(finding.latest_retest_verdict, finding.status)
@@ -141,6 +166,7 @@ export function FindingRow({
           <span className="line-clamp-2 text-sm font-medium text-gray-100 sm:truncate" title={facts || undefined}>
             {finding.title}
           </span>
+          <IntelBadges finding={finding} />
         </span>
         <span className="flex min-w-0 items-center gap-3 sm:max-w-[48%]">
           <FindingWhere finding={finding} sourceType={sourceType} />
