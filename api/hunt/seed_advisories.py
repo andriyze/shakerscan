@@ -10,12 +10,16 @@ waives approvals or budgets, or marks a target vulnerable.
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
+import logging
 import re
 from typing import Any
 import uuid
 
 from .followup_leads import record_leads
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "hunt-seed-advisories/v1"
 MAX_SEED_ADVISORIES = 10
@@ -207,10 +211,10 @@ async def record_seed_advisory_leads(
     return {"considered": len(proposals), **counts}
 
 
-async def build_and_seed_advisories(
-    conn: Any, target_id: Any, advisory_ids: Sequence[str],
+async def build_seed_advisories_section(
+    conn: Any, advisory_ids: Sequence[str],
 ) -> dict[str, Any] | None:
-    """Resolve ``advisory_ids`` against loaded intel sources, seed the lead board, and return the briefing section."""
+    """Resolve ``advisory_ids`` against loaded intel sources off the event loop (read-only)."""
     if not advisory_ids:
         return None
     try:
@@ -218,18 +222,33 @@ async def build_and_seed_advisories(
     except ModuleNotFoundError:  # pragma: no cover - package import layout
         from ..exposure.intel_sources import load_intel_sources
     sources = await load_intel_sources(conn)
-    section = seed_advisories_section(advisory_ids, sources=sources)
+    return await asyncio.to_thread(seed_advisories_section, advisory_ids, sources=sources)
+
+
+async def persist_seed_advisory_leads(
+    conn: Any, target_id: Any, section: Mapping[str, Any] | None,
+) -> dict[str, int]:
+    """Persist lead-board entries for ``section``; advisory only, never fails Hunt start.
+
+    Hunt start calls this after its ``hunt_runs`` row, skill bindings and start permissions are
+    written, outside any enclosing transaction: those rows are already committed. Failing here
+    (a statement timeout included) would answer 504 for a Hunt that exists and runs, and a client
+    retry would start a duplicate. So every failure is logged and the Hunt starts without the
+    lead-board entries; the seeded advisories stay in its context pack and briefing either way.
+    The lead writes share one transaction, so a failure leaves none of them behind.
+    """
+    empty = {"considered": 0, "created": 0, "endorsed": 0}
+    if not section:
+        return empty
     try:
         transaction = getattr(conn, "transaction", None)
         if transaction is not None:
             async with transaction():
-                await record_seed_advisory_leads(conn, target_id, section)
-        else:
-            await record_seed_advisory_leads(conn, target_id, section)
-    except Exception:
-        # Lead-board seeding is advisory; never block Hunt start if lead tables are unavailable.
-        pass
-    return section
+                return await record_seed_advisory_leads(conn, target_id, section)
+        return await record_seed_advisory_leads(conn, target_id, section)
+    except Exception as exc:  # noqa: BLE001 - lead seeding is advisory; the Hunt already exists
+        logger.warning("seed_advisory lead-board write failed for target %s: %s", target_id, type(exc).__name__)
+        return empty
 
 
 def briefing_section(context: Mapping[str, Any]) -> dict[str, Any] | None:

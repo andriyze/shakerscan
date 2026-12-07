@@ -162,19 +162,22 @@ async def update_policy_profile(profile_id: str, req: PolicyProfileRequest, http
         if not previous:
             raise HTTPException(status_code=404, detail="Policy profile not found")
         required_anchor_ids = await _validate_policy_profile_required_anchor_ids(conn, req)
-        row = await conn.fetchrow(
-            """
-            UPDATE policy_profiles SET
-                name=$2, product_area=$3, environment=$4, minimum_block_severity=$5,
-                expires_days=$6, strict_model_intake=$7, allow_active_exceptions=$8,
-                required_trust_anchor_ids=$9, owner=$10, version=$11, is_active=$12, updated_at=NOW()
-            WHERE id=$1 RETURNING *
-            """,
-            uuid.UUID(profile_id), req.name, req.product_area, req.environment.strip().lower(),
-            req.minimum_block_severity, req.expires_days, req.strict_model_intake,
-            req.allow_active_exceptions, json.dumps(required_anchor_ids),
-            req.owner, req.version, req.is_active,
-        )
+        try:
+            row = await conn.fetchrow(
+                """
+                UPDATE policy_profiles SET
+                    name=$2, product_area=$3, environment=$4, minimum_block_severity=$5,
+                    expires_days=$6, strict_model_intake=$7, allow_active_exceptions=$8,
+                    required_trust_anchor_ids=$9, owner=$10, version=$11, is_active=$12, updated_at=NOW()
+                WHERE id=$1 RETURNING *
+                """,
+                uuid.UUID(profile_id), req.name, req.product_area, req.environment.strip().lower(),
+                req.minimum_block_severity, req.expires_days, req.strict_model_intake,
+                req.allow_active_exceptions, json.dumps(required_anchor_ids),
+                req.owner, req.version, req.is_active,
+            )
+        except asyncpg.UniqueViolationError:
+            raise HTTPException(status_code=409, detail="Policy profile name already exists")
         invalidation = {"admissions_invalidated": 0, "deployment_bindings_staled": 0}
     return {**row_to_dict(row), "downstream_invalidation": invalidation}
 

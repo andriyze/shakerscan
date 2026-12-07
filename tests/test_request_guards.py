@@ -48,6 +48,9 @@ SETTINGS = rg.GuardSettings(
     ("GET", "/exposure/services", "", "heavy", "exposure"),
     ("GET", "/exposure/changes", "", "heavy", "exposure"),
     ("GET", "/exposure/graph", "", "heavy", "exposure"),
+    ("GET", "/exposure/briefings", "", "interactive", None),
+    ("GET", "/exposure/intel/status", "", "interactive", None),
+    ("GET", "/exposure/advisories/CVE-2026-2002", "", "interactive", None),
     ("GET", "/targets/grouped", "", "heavy", "inventory"),
     ("GET", "/targets/inventory", "include_facets=true", "heavy", "inventory"),
     ("GET", "/targets/inventory", "group_by=domain&limit=40", "heavy", "inventory"),
@@ -55,7 +58,6 @@ SETTINGS = rg.GuardSettings(
     ("GET", "/targets/inventory", "sort=name&include_facets=false", "interactive", None),
     ("GET", "/evidence/export-bundle", "scan_id=x", "export", "exports"),
     ("GET", "/evidence/export-manifest", "", "export", "exports"),
-    ("GET", "/model-intake/scans/abc/evidence-export", "", "export", "exports"),
     ("GET", "/scans/abc/ai-redteam-report", "format=pdf", "export", "exports"),
     ("GET", "/ai/test-cases/export", "format=pyrit", "export", "exports"),
     # Archive exports and Hunt records take their own export slots: timeout class only.

@@ -830,6 +830,149 @@ def test_mcp_verify_sends_the_attempt_a_retry_needs():
     assert client.calls[-1][2] in (None, {})
 
 
+VERIFY_HUNT, VERIFY_CANDIDATE = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+
+
+class ScriptedVerifyClient(FakeClient):
+    """shakerscan_hunt_verify against scripted answers of the engine's verify route, which wraps the
+    candidate.verify action under ``action`` (api/hunt/interaction_router.py)."""
+
+    def __init__(self, answers):
+        super().__init__()
+        self.answers = list(answers)
+        self.action_wait_seconds, self.poll_seconds = 0.2, 0.01
+
+    def request_json(self, method, path, payload=None):
+        if path.endswith("/verify"):
+            self.calls.append((method, path, payload))
+            answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return super().request_json(method, path, payload)
+
+
+def _verify_answer(status, *, attempt=1, observations=0):
+    return {
+        "hunt_id": VERIFY_HUNT, "candidate_id": VERIFY_CANDIDATE, "attempt": attempt,
+        "verification": {"verified": status == "success"},
+        "action": {
+            "hunt_id": VERIFY_HUNT, "capability": "candidate.verify", "action_id": "act-1",
+            "status": status, "action_result": {
+                "status": status, "observations": [{"kind": "probe", "n": i, "text": "y" * 400}
+                                                   for i in range(observations)]},
+            "result": {"verification": {"verified": status == "success"}},
+        },
+    }
+
+
+def _verify(client, **extra):
+    return client.call_tool("shakerscan_hunt_verify", {
+        "hunt_id": VERIFY_HUNT, "candidate_id": VERIFY_CANDIDATE, **extra})
+
+
+def test_mcp_verify_success_answer_with_action_is_returned():
+    """P0: every successful verify answer carries ``action``; compacting it raised TypeError."""
+    out = _verify(ScriptedVerifyClient([_verify_answer("success")]))
+    assert out["isError"] is False
+    answer = out["structuredContent"]
+    assert answer["verification"] == {"verified": True}
+    assert answer["action"]["action_result"]["status"] == "success"
+    # A large action is compacted, and its note never names an idempotency key for verify.
+    big = _verify(ScriptedVerifyClient([_verify_answer("success", observations=400)]))["structuredContent"]
+    assert "mcp_view" in big["action"]
+    assert "idempotency_key" not in json.dumps(big["action"]["mcp_view"])
+    assert "attempt" in big["action"]["mcp_view"]["full_view"]
+
+
+def test_mcp_verify_settles_a_running_verification_and_names_the_attempt_to_collect_it():
+    client = ScriptedVerifyClient([_verify_answer("running"), _verify_answer("success")])
+    out = _verify(client, attempt=2)["structuredContent"]
+    assert out["action"]["action_result"]["status"] == "success"
+    assert [call[2] for call in client.calls] == [{"attempt": 2}, {"attempt": 2}]
+    still = _verify(ScriptedVerifyClient([_verify_answer("running", attempt=3)]), attempt=3)["structuredContent"]
+    assert still["outcome"] == "running"
+    assert "shakerscan_hunt_verify" in still["continue"] and "attempt 3" in still["continue"]
+    assert "idempotency_key" not in still["continue"] and "None" not in still["continue"]
+
+
+def _verify_error(answer, **extra):
+    with pytest.raises(mcp.MCPError) as failed:
+        _verify(ScriptedVerifyClient([answer]), **extra)
+    error = failed.value
+    text = error.message + json.dumps(error.data, default=str)
+    assert "idempotency_key" not in text and "idempotency key" not in text
+    assert "candidate-verify-" not in text
+    return error
+
+
+def test_mcp_verify_refusal_names_the_next_attempt_never_a_key():
+    in_progress = mcp.MCPError(
+        -32002, "ShakerScan API returned HTTP 409: Finding verification is already in progress",
+        json.dumps({"detail": "Finding verification is already in progress"}), http_status=409)
+    error = _verify_error(in_progress, attempt=2)
+    assert error.data["outcome"] == "refused" and error.data["attempt"] == 2
+    assert "attempt 3" in error.message
+    assert "next attempt" in error.data["recovery"]
+    last = _verify_error(in_progress, attempt=20)
+    assert "last attempt" in last.message
+
+
+def test_mcp_verify_retry_later_and_unknown_outcomes_name_the_same_attempt():
+    busy = mcp.MCPError(-32002, "ShakerScan API returned HTTP 429", json.dumps({"detail": {
+        "message": "busy", "in_flight": [{"capability_name": "sqli.verify", "action_id": "a1"}]}}),
+        http_status=429, retry_after=3)
+    error = _verify_error(busy)
+    assert error.data["outcome"] == "retry_later"
+    assert "call shakerscan_hunt_verify again" in error.message and "attempt 1" in error.message
+    assert "In flight: sqli.verify." in error.message
+    lost = mcp.MCPError(-32001, "ShakerScan API is unavailable", "refused")
+    error = _verify_error(lost, attempt=4)
+    assert error.data["outcome"] == "unknown" and "attempt 4" in error.message
+    assert "Do not raise attempt" in error.data["recovery"]
+    asked = mcp.MCPError(-32002, "HTTP 403", json.dumps({"detail": {
+        "code": "permission_required", "message": "needs a person",
+        "permission_request": {"id": "pr-1", "title": "Allow writes", "kind": "state_changing"}}}), http_status=403)
+    error = _verify_error(asked, attempt=2)
+    assert error.data["outcome"] == "awaiting_permission" and "attempt 2" in error.message
+
+
+def test_capability_retry_later_names_the_in_flight_capabilities():
+    busy = mcp.MCPError(-32002, "HTTP 429", json.dumps({"detail": {
+        "message": "busy", "in_flight": [{"capability_name": "web.crawl", "action_id": "a1"}]}}), http_status=429)
+    error = mcp._capability_failure(busy, {"hunt_id": "h", "capability_name": "http.request",
+                                            "mcp_idempotency_key": "key-1", "mcp_generated_idempotency_key": False})
+    assert "In flight: web.crawl." in error.message and "idempotency_key key-1" in error.message
+
+
+class PermissionHuntClient(ManifestHuntClient):
+    def request_json(self, method, path, payload=None):
+        if path.split("?", 1)[0] == f"/hunts/{self.HUNT_ID}" and method == "GET":
+            self.calls.append((method, path, payload))
+            return {
+                "hunt_id": self.HUNT_ID, "status": "active", "capabilities": self.capabilities,
+                "actions": [{"action_id": f"a{i}", "capability_name": "http.request", "status": "completed",
+                             "result": {"blob": "z" * 3000}} for i in range(40)],
+                "pending_permission_requests": [
+                    {"id": "pr-1", "title": "T" * 5000, "kind": "state_changing"}],
+            }
+        return super().request_json(method, path, payload)
+
+
+def test_mcp_hunt_get_names_pending_permission_requests_once():
+    client = PermissionHuntClient()
+    for view in (None, "status"):
+        out = client.call_tool("shakerscan_hunt_get", {"hunt_id": client.HUNT_ID, **({"view": view} if view else {})})
+        note = out["structuredContent"]["mcp_permission_requests"]
+        assert "shakerscan approve pr-1" in note
+        assert len(note) < mcp.PERMISSION_NOTE_TITLE_CHARS + 600  # the title is bounded
+    first = client.call_tool("shakerscan_hunt_get", {"hunt_id": client.HUNT_ID, "view": "full"})["structuredContent"]
+    assert "mcp_permission_requests" in first
+    assert first["mcp_view"]["pages"] > 1
+    later = client.call_tool("shakerscan_hunt_get", {"hunt_id": client.HUNT_ID, "view": "full", "page": 2})
+    assert "mcp_permission_requests" not in later["structuredContent"]
+
+
 def test_capability_tool_describes_each_capabilitys_input_fields():
     """D50: input was an untyped object, so GLM in OpenCode sent input {} (or the fields at the top
     level). The tool says where the fields go and lists each capability's fields from the contract."""

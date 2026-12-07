@@ -168,3 +168,37 @@ def test_without_a_proof_filter_too_many_unreadable_rows_are_keyed_not_refused(m
     assert body["total"] == 1
     grouped = next(q for q in conn.queries if "GROUP BY" in q)
     assert f"'{list_groups.UNDETERMINED_PROOF_KEY}'" in grouped and "row_number()" in grouped
+
+
+def test_group_leads_carry_known_exploited_and_briefing_like_the_list_rows(monkeypatch):
+    """The grouped view (the Findings page's default) shows the KEV and Briefed badges of its leads:
+    the lead read selects the CVE hint and annotates each lead as the flat list annotates its rows,
+    not the SQL placeholders (``known_exploited FALSE``, ``briefing_id NULL``)."""
+    from exposure import service_intel
+
+    cve = "CVE-2025-11111"
+    record = {"advisory_id": cve, "known_exploited": {"date_added": "2025-05-01"},
+              "briefing": {"id": "zw-2025-01", "published": "2025-05-01"}}
+    snapshot = {"status": "available", "advisories": [record], "_advisories_by_id": {cve: [record]}}
+    monkeypatch.setattr(service_intel, "load_service_intelligence", lambda: (snapshot, None))
+
+    class IntelConn(FakeConn):
+        async def fetchval(self, query, *args):
+            if "app_settings" in query:  # every optional intel source enabled
+                return "true"
+            return await super().fetchval(query, *args)
+
+        async def fetch(self, query, *args):
+            rows = await super().fetch(query, *args)
+            if "_intel_cve_hint" in query and "unnest" in query:
+                # The first lead names the CVE in its evidence hint only; the second names none.
+                return [{**row, "known_exploited": False, "briefing_id": None,
+                         "_intel_cve_hint": f"nuclei {cve}" if index == 0 else "xss"}
+                        for index, row in enumerate(rows)]
+            return rows
+
+    body = _run(IntelConn([_group(1), _group(2)]), _page())
+    first, second = (item["lead"] for item in body["items"])
+    assert first["known_exploited"] is True and first["briefing_id"] == "zw-2025-01"
+    assert second["known_exploited"] is False and second["briefing_id"] is None
+    assert "_intel_cve_hint" not in first

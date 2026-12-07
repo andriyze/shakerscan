@@ -721,7 +721,7 @@ try:
         HuntStartContractError,
         bind_validated_receipts,
     )
-    from hunt.seed_advisories import build_and_seed_advisories
+    from hunt.seed_advisories import build_seed_advisories_section, persist_seed_advisory_leads
     from hunt.seed_findings import SeedFindingsRefused, seed_findings_section
     from hunt.credential_uses import HuntCredentialRefusal
     from hunt.start_permissions import (
@@ -797,7 +797,7 @@ except ModuleNotFoundError:
         HuntStartContractError,
         bind_validated_receipts,
     )
-    from api.hunt.seed_advisories import build_and_seed_advisories
+    from api.hunt.seed_advisories import build_seed_advisories_section, persist_seed_advisory_leads
     from api.hunt.seed_findings import SeedFindingsRefused, seed_findings_section
     from api.hunt.credential_uses import HuntCredentialRefusal
     from api.hunt.start_permissions import (
@@ -7868,6 +7868,7 @@ async def health():
     legacy_compatibility = compatibility_snapshot(None)
     # The background index builder's outcome: an index it gave up on reads "failed" here.
     loop_indexes: dict[str, Any] = {"status": "unavailable"}
+    health_intel_sources: dict[str, bool] = {"curated_briefings": False, "vendor_declared_ranges": False}
     try:
         async with db_pool.acquire() as conn:
             await conn.fetchval("SELECT 1")
@@ -7875,6 +7876,11 @@ async def health():
                 loop_indexes = await loop_index_health(conn)
             except Exception:
                 loop_indexes = {"status": "unavailable"}
+            try:
+                from exposure.intel_sources import load_intel_sources as _load_intel_sources
+                health_intel_sources = await _load_intel_sources(conn)
+            except Exception:
+                pass
             try:
                 action_budget_reconciliation = (
                     await scan_action_budget_reconciliation(conn)
@@ -7962,7 +7968,7 @@ async def health():
         # Deployment-level facts an operator or a gateway needs without the Docker socket.
         # Offload Docker /info lookup off the event loop and compute max_workers once.
         "capacity": await _health_capacity_snapshot(),
-        "service_intelligence": await health_service_intelligence(db_pool),
+        "service_intelligence": await health_service_intelligence(None, sources=health_intel_sources),
         "deployment_policy": deployment_policy.health_report(),
     }
 
@@ -10025,8 +10031,8 @@ async def list_scans(
     ``since=`` deltas (scan/list_v1.py); rows keep the list shape. Otherwise the deprecated
     limit/offset response.
     """
-    limit, offset, cursor, count, fields, since, updated_after = (direct(value) for value in (
-        limit, offset, cursor, count, fields, since, updated_after))
+    target_id, limit, offset, cursor, count, fields, since, updated_after = (direct(value) for value in (
+        target_id, limit, offset, cursor, count, fields, since, updated_after))
     v1 = wants_list_v1(cursor=cursor, count=count, fields=fields, since=since)
     if v1 and include_details:
         raise HTTPException(status_code=400, detail={
@@ -10098,6 +10104,7 @@ async def list_scans(
             "created_within_days": created_within_days, "include_shards": include_shards,
             "include_internal": include_internal, "include_model_intake": include_model_intake,
             "include_devices": include_devices,
+            "updated_after": updated_after.isoformat() if hasattr(updated_after, "isoformat") else updated_after,
         }
         async with db_pool.acquire() as conn:
             return await scans_page(conn, page, columns=columns, from_sql=from_sql, where_sql=where_sql,
@@ -11653,8 +11660,9 @@ async def _start_hunt_v2(contract: HuntStartContract) -> dict[str, Any]:
                 )
             except SeedFindingsRefused as exc:
                 raise HuntStartContractError(str(exc), code=exc.code) from None
+        seed_adv = None
         if contract.seed_advisory_ids:
-            seed_adv = await build_and_seed_advisories(conn, target_uuid, contract.seed_advisory_ids)
+            seed_adv = await build_seed_advisories_section(conn, contract.seed_advisory_ids)
             if seed_adv:
                 context_pack["seed_advisories"] = seed_adv
 
@@ -11684,6 +11692,9 @@ async def _start_hunt_v2(contract: HuntStartContract) -> dict[str, Any]:
         )
         await _hunt_skills.record_initial_skill_bindings(conn, hunt_run_id=row["id"], specs=bound.specs, requested_skill_ids=contract.skill_ids)
         started_permissions = await record_start_permissions(conn, row, contract, preauthorized_credentials)
+        # Last of the writes and best-effort: the Hunt is complete before its lead-board entries.
+        if seed_adv:
+            await persist_seed_advisory_leads(conn, target_uuid, seed_adv)
         started = await _hunt_with_live_briefing(conn, _hunt_public(row), row)
     return {**started, **started_permissions}
 

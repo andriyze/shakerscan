@@ -107,7 +107,17 @@ def resolve_json_field_path(document: Any, field_name: str) -> tuple[str | int, 
             raise ValueError("JSON field path does not match the body shape")
         path.append(component)
 
-    for raw_part in field_name.split("."):
+    # Accept RFC 6901 JSON Pointer syntax (/params/arguments/command) alongside dotted paths
+    # (params.arguments.command) so callers reusing http.request body_pointer values succeed.
+    if field_name.startswith("/"):
+        raw_parts = [
+            part.replace("~1", "/").replace("~0", "~")
+            for part in field_name[1:].split("/")
+        ]
+    else:
+        raw_parts = field_name.split(".")
+
+    for raw_part in raw_parts:
         key, arrays = raw_part, 0
         while key.endswith("[]"):
             key, arrays = key[:-2], arrays + 1

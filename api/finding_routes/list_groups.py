@@ -49,7 +49,9 @@ try:
 except ModuleNotFoundError:  # package import in host-side tests
     from ..list_contract import ListSpec, Page, SortKey, SqlParams, snapshot_time
 
+from .intel import annotate_finding_rows_async, read_intel_sources_safe
 from .list_query import (
+    _INTEL_CVE_HINT_SQL,
     FINDINGS_LIST,
     FINDINGS_LIST_UNRANKED,
     INDEXED_UNDETERMINED_SQL,
@@ -234,12 +236,16 @@ async def groups_page(
     members: dict[Any, dict[str, Any]] = {}
     if page_groups:
         lead_rows = await conn.fetch(
-            f"""SELECT {V1_ROW_SELECT_SQL}, {V1_PROOF_INPUT_COLUMNS}
+            f"""SELECT {V1_ROW_SELECT_SQL}, {V1_PROOF_INPUT_COLUMNS}, {_INTEL_CVE_HINT_SQL}
                 FROM unnest($1::uuid[]) AS page(id) JOIN findings f ON f.id = page.id
                 {ROW_JOINS_SQL}""",
             [row["lead_id"] for row in page_groups],
         )
-        leads = {row["id"]: finish_v1_row(row, project) for row in lead_rows}
+        lead_hints = [row.get("_intel_cve_hint") for row in lead_rows]
+        lead_items = [finish_v1_row(row, project) for row in lead_rows]
+        sources = await read_intel_sources_safe(conn)
+        await annotate_finding_rows_async(lead_items, hints=lead_hints, sources=sources)
+        leads = {row["id"]: item for row, item in zip(lead_rows, lead_items)}
         member_rows = await conn.fetch(
             """SELECT f.id, f.url, f.last_seen_at,
                       COALESCE(latest_retest.verdict, f.last_verification_verdict) AS latest_retest_verdict
