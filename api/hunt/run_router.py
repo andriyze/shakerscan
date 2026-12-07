@@ -15,8 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .run_service import HuntRunService
 
 try:
+    from list_compat import direct
     from list_contract import PageDep
 except ModuleNotFoundError:  # package import layout
+    from ..list_compat import direct
     from ..list_contract import PageDep
 
 try:
@@ -651,12 +653,14 @@ async def list_hunts(
 ):
     """List hunts across every target, filtered, sorted and paged. ``handoff_id``: the Hunt a
     start with that handoff id created (``hunt_start_public_contract`` ``handoff``)."""
+    updated_after_val = direct(updated_after)
+    handoff_id_val = direct(handoff_id)
     return await _service().list(
-        target_id=target_id, status=status, target_kind=target_kind,
-        budget_profile=budget_profile, root_domain=root_domain, search=search,
-        sort_by=sort_by, sort_order=sort_order, limit=limit, offset=offset,
-        **({"handoff_id": handoff_id} if handoff_id else {}),
-        **({"updated_after": updated_after} if updated_after is not None else {}),
+        target_id=direct(target_id), status=direct(status), target_kind=direct(target_kind),
+        budget_profile=direct(budget_profile), root_domain=direct(root_domain), search=direct(search),
+        sort_by=direct(sort_by), sort_order=direct(sort_order), limit=direct(limit), offset=direct(offset),
+        **({"handoff_id": handoff_id_val} if handoff_id_val else {}),
+        **({"updated_after": updated_after_val} if updated_after_val is not None else {}),
     )
 
 

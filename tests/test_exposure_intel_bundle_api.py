@@ -220,6 +220,71 @@ async def test_intel_install_rejects_oversized_upload(monkeypatch):
         assert res.status_code == 413
 
 
+class _TransactionalConn(_FakeConn):
+    """Records the install's statements and transaction boundaries in order."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[str] = []
+
+    def transaction(self):
+        events = self.events
+
+        class _Tx:
+            async def __aenter__(self):
+                events.append("begin")
+
+            async def __aexit__(self, exc_type, *exc):
+                events.append("rollback" if exc_type else "commit")
+                return False
+
+        return _Tx()
+
+    async def execute(self, sql: str, *args):
+        if "pg_advisory_xact_lock" in sql:
+            self.events.append(f"lock {args[0]}")
+        elif "intel_bundle_high_water" in sql:
+            self.events.append("schema")
+        return "OK"
+
+    async def fetchval(self, sql: str, *args):
+        if "SELECT bundle_version" in sql:
+            self.events.append("read floor")
+        elif "INSERT INTO intel_bundle_high_water" in sql:
+            self.events.append(f"record {args[0]}")
+        return await super().fetchval(sql, *args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True])
+async def test_intel_install_holds_one_lock_from_floor_read_to_high_water_record(monkeypatch, refused):
+    """Two uploads must not both pass the rollback check against the same floor: the install runs in
+    one transaction under a cluster-wide advisory lock taken before the floor is read and released
+    only after the new high-water is recorded (or the refusal rolled back)."""
+    conn = _TransactionalConn()
+    conn.high_water = 7
+    _, router_bundle = services_router._intel_bundle_modules()  # the module object the route uses
+
+    def install_bundle(path, *, floor):
+        conn.events.append(f"install floor={floor}")
+        if refused:
+            raise router_bundle.BundleError("version_rollback")
+        return {"bundle_version": 8, "key_id": "k1", "record_count": 1}
+
+    monkeypatch.setattr(router_bundle, "install_bundle", install_bundle)
+    monkeypatch.setattr(services_router.service_intel, "invalidate_service_intelligence_cache", lambda: None)
+    async with AsyncClient(transport=ASGITransport(app=_app(conn)), base_url="http://test") as client:
+        res = await client.post("/exposure/intel/install", content=b"signed bundle bytes")
+    assert conn.events[:5] == [
+        "begin", f"lock {services_router.INTEL_INSTALL_LOCK}", "schema", "read floor", "install floor=7"]
+    if refused:
+        assert res.status_code == 422 and res.json()["detail"]["reason"] == "version_rollback"
+        assert conn.events[5:] == ["rollback"]
+    else:
+        assert res.status_code == 200, res.text
+        assert conn.events[5:] == ["record 8", "commit"]
+
+
 def test_publish_intel_bundle_workflow_is_valid_and_pinned():
     path = ROOT / ".github" / "workflows" / "publish-intel-bundle.yml"
     raw = path.read_text(encoding="utf-8")
