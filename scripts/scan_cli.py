@@ -220,6 +220,12 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _WARNED_TIMEOUTS: set[str] = set()
 
 
+def _is_scan_result_url(url: str) -> bool:
+    """GET /scans/{id}/result: a large Scan's result is legitimately large, so it is not capped."""
+    parts = urllib.parse.urlsplit(url).path.rstrip("/").split("/")
+    return len(parts) >= 3 and parts[-1] == "result" and parts[-3] == "scans"
+
+
 def _request_timeout() -> float:
     """Seconds per API request: SHAKERSCAN_MCP_TIMEOUT_SECONDS when it is a finite positive
     number, otherwise the default (with a one-line warning for a value that was set)."""
@@ -245,7 +251,6 @@ def _request_json(
     payload: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
     _person_proof: str | None = None,
-    max_bytes: int | None = MAX_RESPONSE_BYTES,
 ) -> dict[str, Any]:
     headers = {
         "Accept": "application/json",
@@ -268,6 +273,7 @@ def _request_json(
         headers["Idempotency-Key"] = idempotency_key
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     timeout = _request_timeout()
+    max_bytes = None if _is_scan_result_url(url) else MAX_RESPONSE_BYTES
     try:
         with _opener().open(request, timeout=timeout) as response:
             if max_bytes is None:
@@ -636,9 +642,7 @@ def _follow(argv: list[str], prog: str | None) -> int:
             answer = _request_json(f"{api_url}/scans/{scan}/cancel", payload={})
         else:
             path = {"status": "", "coverage": "/coverage", "result": "/result"}[args.command]
-            # A large Scan's result is legitimately large: no response cap for it.
-            answer = _request_json(f"{api_url}/scans/{scan}{path}",
-                                   max_bytes=None if args.command == "result" else MAX_RESPONSE_BYTES)
+            answer = _request_json(f"{api_url}/scans/{scan}{path}")
     except ScanCliError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return getattr(exc, "exit_code", 1)
