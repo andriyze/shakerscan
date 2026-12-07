@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { agentHandoff, budgetUsage, decidedPermissionRequests, defaultRunTab, huntIsLive, huntStopReasonLabel, huntStopReasonText, parseSeedAdvisoryInput, pendingDecisions, requestsByAction, seededHuntStartCommand } from './huntRunModel.mjs'
+import { agentHandoff, budgetUsage, decidedPermissionRequests, defaultRunTab, huntDeepLink, huntIsLive, huntKindForTargetDetail, huntStopReasonLabel, huntStopReasonText, parseSeedAdvisoryInput, pendingDecisions, requestsByAction, seededHuntLaunchCommand, seededHuntStartCommand } from './huntRunModel.mjs'
 
 test('a live run opens on its requests, a finished one on its results, and a hash wins', () => {
   assert.equal(defaultRunTab({ status: 'active' }), 'requests')
@@ -155,4 +155,49 @@ test('decided permission requests stay readable with who decided, how and when, 
   })
   assert.equal(decided[2].decidedBy, null)
   assert.deepEqual(decidedPermissionRequests(null), [])
+})
+
+const TARGET = '11111111-2222-4333-8444-555555555555'
+const FINDING = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+
+test('only deep-link parameters make a new Hunt link; history sort, status, page and search do not', () => {
+  const link = huntDeepLink(new URLSearchParams(`target=${TARGET}&advisory=CVE-2024-1234`))
+  for (const extra of ['sort=-created_at', 'status=completed', 'page=3', 'search=admin', 'sort=target&page=2&search=x']) {
+    const withHistory = huntDeepLink(new URLSearchParams(`target=${TARGET}&advisory=CVE-2024-1234&${extra}`))
+    assert.equal(withHistory.key, link.key, extra)
+  }
+  assert.notEqual(huntDeepLink(new URLSearchParams(`target=${TARGET}&advisory=CVE-2024-9999`)).key, link.key)
+  assert.notEqual(huntDeepLink(new URLSearchParams(`target=${TARGET}&advisory=CVE-2024-1234&objective=x`)).key, link.key)
+  assert.deepEqual(link.advisories, ['CVE-2024-1234'])
+  assert.equal(link.targetId, TARGET)
+})
+
+test('a target or seed link opens the launcher; a target_id history filter and a run link do not', () => {
+  assert.equal(huntDeepLink(new URLSearchParams(`target=${TARGET}`)).openLauncher, true)
+  assert.equal(huntDeepLink(new URLSearchParams(`finding=${FINDING}`)).openLauncher, true)
+  const filter = huntDeepLink(new URLSearchParams(`target_id=${TARGET}`))
+  assert.equal(filter.openLauncher, false)
+  assert.equal(filter.targetId, TARGET)
+  assert.equal(huntDeepLink(new URLSearchParams(`target=${TARGET}&run=${FINDING}`)).openLauncher, false)
+  assert.equal(huntDeepLink(new URLSearchParams('sort=-created_at')).openLauncher, false)
+  assert.deepEqual(huntDeepLink(new URLSearchParams(`finding=${FINDING.toUpperCase()},nope`)).findings, [FINDING])
+})
+
+test('a managed seeded link offers hunt start only with the target kind the CLI requires', () => {
+  const asset = (url, extra = {}) => ({ target: { id: TARGET, url, connected_device: false, ...extra }, origins: [] })
+  assert.equal(huntKindForTargetDetail(asset('https://app.example'), TARGET), 'web')
+  assert.equal(huntKindForTargetDetail(asset('host://10.0.0.5'), TARGET), 'network')
+  assert.equal(huntKindForTargetDetail(asset('host://10.0.0.5', { connected_device: true }), TARGET), 'device')
+  assert.equal(huntKindForTargetDetail({ ...asset('host://10.0.0.5'), origins: [{ id: FINDING }] }, FINDING), 'web')
+  assert.equal(huntKindForTargetDetail(null, TARGET), null)
+
+  const command = seededHuntLaunchCommand({ targetId: TARGET, targetKind: 'network', seedAdvisoryIds: ['CVE-2024-1234'] })
+  assert.match(command, /--target-kind network/)
+  assert.match(command, /--seed-advisory CVE-2024-1234/)
+  // Unknown kind: the CLI would refuse ("--target-kind is required"), so nothing is offered.
+  assert.equal(seededHuntLaunchCommand({ targetId: TARGET, targetKind: null, seedAdvisoryIds: ['CVE-2024-1234'] }), null)
+  // A link value that is not a target id would only print the plain `shakerscan agent`.
+  assert.equal(seededHuntLaunchCommand({ targetId: 'example.com', targetKind: 'web', seedAdvisoryIds: ['CVE-2024-1234'] }), null)
+  assert.equal(seededHuntLaunchCommand({ targetId: TARGET, targetKind: 'web' }), null)
+  assert.match(seededHuntLaunchCommand({ targetId: TARGET, targetKind: 'web', seedFindingIds: [FINDING] }), /--target-kind web --seed-finding/)
 })

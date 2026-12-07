@@ -37,6 +37,25 @@ export function seededHuntStartCommand(options?: {
   allowStateChangingHttp?: boolean
   allowOobInteractions?: boolean
 }): string
+export function huntKindForTargetDetail(
+  detail: { target?: { url?: string | null; locator?: string | null; connected_device?: boolean | null } | null; origins?: Array<{ id?: string | null }> | null } | null | undefined,
+  targetId: string | null | undefined,
+): 'web' | 'network' | 'device' | null
+export function seededHuntLaunchCommand(options?: {
+  targetId?: string | null
+  targetKind?: string | null
+  seedAdvisoryIds?: string[]
+  seedFindingIds?: string[]
+}): string | null
+export const HUNT_DEEP_LINK_PARAMS: string[]
+export function huntDeepLink(params: { getAll(name: string): string[] } | null | undefined): {
+  key: string
+  targetId: string
+  advisories: string[]
+  findings: string[]
+  objective: string
+  openLauncher: boolean
+}
 export function agentHandoff(hunt: { hunt_id?: string; context_pack?: Record<string, unknown> } | null | undefined): { command: string; prompt: string }
 export interface ActionOutcome { input: Record<string, unknown> | null; errors: string[] }
 export function actionOutcomes(record: { decision_trace?: unknown[] } | null | undefined): Map<string, ActionOutcome>

@@ -36,9 +36,9 @@ import { HuntHistoryList } from '@/components/hunt/HuntHistoryList'
 import { HuntRunView } from '@/components/hunt/HuntRunView'
 import { TerminalHuntStart, useWorkspaceIsManaged } from '@/components/hunt/TerminalHuntStart'
 import { CopyButton } from '@/components/CopyButton'
-import { MAX_SEED_ADVISORIES, MAX_SEED_FINDINGS, parseSeedAdvisoryInput, seededHuntStartCommand } from '@/lib/huntRunModel.mjs'
+import { MAX_SEED_ADVISORIES, huntDeepLink, huntKindForTargetDetail, parseSeedAdvisoryInput, seededHuntLaunchCommand, seededHuntStartCommand } from '@/lib/huntRunModel.mjs'
 import { cleanTargetLocator, huntTargetTitle } from '@/lib/huntListModel.mjs'
-import type { TargetAsset } from '@/lib/targetAssetApi'
+import { getTargetAsset, type TargetAsset } from '@/lib/targetAssetApi'
 import { useTargetSearch } from '@/lib/useTargetSearch'
 import { TargetSkillEditor } from '@/components/targets/TargetSkillEditor'
 
@@ -120,36 +120,49 @@ function HuntContent() {
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Link parameters preselect the launcher's target, objective, and seeded CVEs/findings.
-  // Clear prior seeds when navigating between deep-links so another target's seeds never leak.
+  // Link parameters preselect the launcher's target, objective, and seeded CVEs/findings. Only a
+  // change of those parameters is a new link: the history list writes its sort, status, page and
+  // search into the URL, which must neither wipe what the operator typed nor reopen a closed
+  // launcher. A new link clears the previous link's seeds so another target's seeds never leak.
+  const deepLink = useMemo(() => huntDeepLink(searchParams), [searchParams])
   useEffect(() => {
-    const requested = searchParams.get('target') || searchParams.get('target_id')
-    const runId = searchParams.get('run')
-    if (requested) setTargetId(requested)
-    if (requested && !runId) setLauncherOpen(true)
-    const rawAdvisories = [
-      ...searchParams.getAll('advisory'),
-      ...searchParams.getAll('advisories'),
-      ...searchParams.getAll('seed_advisory'),
-    ].join(', ')
-    const parsedAdvisories = parseSeedAdvisoryInput(rawAdvisories)
-    const nextAdvisories = parsedAdvisories.valid.slice(0, MAX_SEED_ADVISORIES)
-    setSeedAdvisoriesInput(nextAdvisories.join(', '))
-    const rawFindings = [
-      ...searchParams.getAll('finding'),
-      ...searchParams.getAll('seed_finding'),
-    ].flatMap((entry) => entry.split(/[\s,]+/)).map((entry) => entry.trim()).filter((entry) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry))
-    setSeedFindingIds(Array.from(new Set(rawFindings)).slice(0, MAX_SEED_FINDINGS))
-    const requestedObjective = searchParams.get('objective')
-    if (requestedObjective) {
-      setObjective(requestedObjective)
-    } else if (nextAdvisories.length > 0) {
-      const list = nextAdvisories.join(', ')
+    if (deepLink.targetId) setTargetId(deepLink.targetId)
+    if (deepLink.openLauncher) setLauncherOpen(true)
+    setSeedAdvisoriesInput(deepLink.advisories.join(', '))
+    setSeedFindingIds(deepLink.findings)
+    if (deepLink.objective) {
+      setObjective(deepLink.objective)
+    } else if (deepLink.advisories.length > 0) {
+      const list = deepLink.advisories.join(', ')
       setObjective(`Verify whether seeded advisory ${list} applies to this target with evidence, running bundled checks where available and recording confirmed findings or refutations.`)
     } else {
       setObjective(DEFAULT_HUNT_OBJECTIVE)
     }
-  }, [searchParams])
+    // deepLink.key stands for the deep-link parameters; nothing else in the URL re-runs this.
+  }, [deepLink.key])
+
+  // A managed workspace starts a seeded link's Hunt from the terminal. `hunt start` needs the
+  // target's kind, so the target is read first; without a known kind no command is offered.
+  const [managedTargetKind, setManagedTargetKind] = useState<{ id: string; kind: string | null } | null>(null)
+  const seededLinkTargetId = managed && !searchParams.get('run') && (deepLink.advisories.length > 0 || deepLink.findings.length > 0)
+    ? deepLink.targetId
+    : ''
+  useEffect(() => {
+    if (!seededLinkTargetId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(seededLinkTargetId)) return
+    const controller = new AbortController()
+    getTargetAsset(seededLinkTargetId, controller.signal)
+      .then((detail) => setManagedTargetKind({ id: seededLinkTargetId, kind: huntKindForTargetDetail(detail, seededLinkTargetId) }))
+      .catch(() => { if (!controller.signal.aborted) setManagedTargetKind({ id: seededLinkTargetId, kind: null }) })
+    return () => controller.abort()
+  }, [seededLinkTargetId])
+  const managedSeededCommand = seededLinkTargetId && managedTargetKind?.id === seededLinkTargetId
+    ? seededHuntLaunchCommand({
+      targetId: seededLinkTargetId,
+      targetKind: managedTargetKind.kind,
+      seedAdvisoryIds: parseSeedAdvisoryInput(seedAdvisoriesInput).valid,
+      seedFindingIds,
+    })
+    : null
 
   useEffect(() => {
     const runId = searchParams.get('run')
@@ -410,25 +423,15 @@ function HuntContent() {
         <p role="status" className="text-sm text-gray-400">Loading Hunt…</p>
       ) : !hunt ? (
         <>
-          {managed && (() => {
-            const urlTargetId = searchParams.get('target') || searchParams.get('target_id') || ''
-            const parsedAdvs = parseSeedAdvisoryInput(seedAdvisoriesInput).valid
-            if (!urlTargetId || (parsedAdvs.length === 0 && seedFindingIds.length === 0)) return null
-            const seededCmd = seededHuntStartCommand({
-              targetId: urlTargetId,
-              seedAdvisoryIds: parsedAdvs,
-              seedFindingIds,
-            })
-            return (
-              <Card className="p-4" data-testid="managed-seeded-hunt-command">
-                <p className="text-xs font-medium text-gray-300">Launch this seeded Hunt from your terminal:</p>
-                <div className="mt-2 flex items-center gap-2">
-                  <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-sm bg-black/50 px-2.5 py-1.5 font-mono text-xs text-gray-200">{seededCmd}</code>
-                  <CopyButton text={seededCmd} label="Copy seeded Hunt CLI command" />
-                </div>
-              </Card>
-            )
-          })()}
+          {managedSeededCommand && (
+            <Card className="p-4" data-testid="managed-seeded-hunt-command">
+              <p className="text-xs font-medium text-gray-300">Launch this seeded Hunt from your terminal:</p>
+              <div className="mt-2 flex items-center gap-2">
+                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-sm bg-black/50 px-2.5 py-1.5 font-mono text-xs text-gray-200">{managedSeededCommand}</code>
+                <CopyButton text={managedSeededCommand} label="Copy seeded Hunt CLI command" />
+              </div>
+            </Card>
+          )}
           {launcherOpen && !managed && <Card className="space-y-5 p-5">
           <div className="flex items-center justify-between gap-3">
             <h2 className="font-medium text-white">New Hunt</h2>
