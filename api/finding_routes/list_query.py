@@ -40,7 +40,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..scan.finding_observations import observed_by_scan_sql
 
 from .hunt_scope import finding_hunt_predicate
-from .intel import annotate_finding_rows, annotate_finding_rows_async, read_intel_sources_safe
+from .intel import annotate_finding_rows_async, read_intel_sources_safe
 from .retirement import not_retired_sql, resolution_reason_sql, retirement_record, retirement_sql
 from .list_filters import host_in_domain_sql
 from .list_schema import (
