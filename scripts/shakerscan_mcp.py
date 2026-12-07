@@ -934,6 +934,13 @@ VIEW_PROPERTY = {
                    "shakerscan_hunt_get for one contract. full returns the whole record in pages of at "
                    "most 32 KB (agent tools truncate larger output); avoid it.",
 }
+HUNT_GET_VIEW_PROPERTY = {
+    "type": "string", "enum": ["compact", "status", "full"],
+    "description": "status: lightweight polling view (~2 KB: status, budget_used, counts, recent_actions, "
+                   "in_flight_actions, pending_permission_requests, mcp_uncollected_actions — prefer this when "
+                   "checking progress). compact (the default): also includes briefing and capability summaries. "
+                   "Use capability=<name> for one capability's full contract. full: whole record in 32 KB pages.",
+}
 # D11: a full Hunt record is 70-150 KB and agent hosts (OpenCode) truncate tool output near 50 KB,
 # so the full view is served in pages of at most this many bytes; shakerscan_hunt_get takes page.
 FULL_VIEW_PAGE_BYTES = 32_000
@@ -999,7 +1006,8 @@ CAPABILITY_PAGE_PROPERTY = {
 }
 HUNT_TOOLS = tuple(
     replace(tool, properties={
-        **tool.properties, "view": VIEW_PROPERTY,
+        **tool.properties,
+        "view": HUNT_GET_VIEW_PROPERTY if tool.name == "shakerscan_hunt_get" else VIEW_PROPERTY,
         **({"capability": CAPABILITY_DETAIL_PROPERTY, "page": PAGE_PROPERTY,
             "actions_offset": ACTIONS_OFFSET_PROPERTY}
            if tool.name == "shakerscan_hunt_get" else {}),
@@ -1100,6 +1108,30 @@ def _bounded_briefing(value: Any) -> Any:
         briefing[key] = {"trimmed": True}
         trimmed.append(f"{key} removed by the MCP compact view; shakerscan_hunt_get view=full has it")
     return briefing
+
+
+def _status_hunt(record: Any) -> Any:
+    """Lightweight polling projection for ``shakerscan_hunt_get view=status`` (~2-3 KB).
+
+    Omits static ``capabilities``, ``briefing``, ``policy``, ``saved_logins`` and ``context_pack``
+    while keeping live status, budget usage, recent/in-flight actions, counts, and pending permissions.
+    """
+    compact = _compact_hunt(record)
+    if not isinstance(compact, dict) or "hunt_id" not in compact:
+        return compact
+    keep = (
+        "hunt_id", "status", "target_id", "target_kind", "budget_profile",
+        "budget", "budget_used", "budget_warnings", "stop_reason",
+        "counts", "recent_actions", "in_flight_actions", "pending_permission_requests",
+        "next_action", "deferred_finish", "created_at", "updated_at", "finished_at",
+    )
+    out = {key: compact[key] for key in keep if key in compact}
+    out["mcp_view"] = {
+        "view": "status",
+        "omitted": ["briefing", "capabilities", "context_pack", "policy", "saved_logins"],
+        "compact_view": "Call shakerscan_hunt_get without view (or capability=<name>) to read briefing or capability schemas.",
+    }
+    return out
 
 
 def _compact_hunt(record: Any) -> Any:
@@ -1302,7 +1334,7 @@ FINDING_SUMMARY_KEYS = (
     "id", "title", "severity", "cvss_score", "status", "proof_state", "is_verified", "is_suspected",
     "url", "cwe", "owasp", "tool", "source", "source_type", "target_id", "target_name", "target_url",
     "root_domain", "scan_id", "hunt_run_id", "fingerprint", "first_seen_at", "last_seen_at",
-    "latest_retest_verdict", "is_candidate",
+    "latest_retest_verdict", "is_candidate", "known_exploited", "briefing_id",
 )
 PLAN_SUMMARY_KEYS = (
     "id", "objective", "risk_tier", "status", "valid", "created_at", "created_by", "context_hash",
@@ -2391,7 +2423,14 @@ def _capability_failure(exc: BaseException, identity: Mapping[str, Any]) -> MCPE
         }, http_status=status)
     if _definite_refusal(exc):
         next_call = _next_call_fields(detail)
-        return MCPError(exc.code, f"Hunt capability {capability} was refused: {exc.message}", {
+        next_call_hint = ""
+        if next_call:
+            next_call_hint = (
+                " next_call="
+                + json.dumps(next_call["next_call"], separators=(",", ":"), sort_keys=True)
+                + " (send with shakerscan_hunt_capability and a new idempotency_key)."
+            )
+        return MCPError(exc.code, f"Hunt capability {capability} was refused: {exc.message}{next_call_hint}", {
             "outcome": "refused", "http_status": status, "detail": reason, **_reason_fields(detail),
             **next_call, **identity,
             "recovery": REFUSED_RECOVERY + (" Send next_call with shakerscan_hunt_capability (a new "
@@ -2401,13 +2440,18 @@ def _capability_failure(exc: BaseException, identity: Mapping[str, Any]) -> MCPE
     if _retryable_answer(exc):
         retry_after = exc.retry_after if isinstance(exc, MCPError) else None
         wait = f" {retry_after} s" if retry_after is not None else ""
+        in_flight = _in_flight_fields(detail)
+        in_flight_hint = ""
+        if in_flight.get("in_flight"):
+            names = [str(item.get("capability") or item.get("action_id") or "") for item in in_flight["in_flight"]]
+            in_flight_hint = f" In flight: {', '.join(n for n in names if n)}."
         return MCPError(exc.code, (
             f"Hunt capability {capability} got a retry-later answer (HTTP {status}"
-            + (f": {reason}" if reason else "") + f"). Wait{wait}, then call again with idempotency_key "
+            + (f": {reason}" if reason else "") + f").{in_flight_hint} Wait{wait}, then call again with idempotency_key "
             f"{identity['mcp_idempotency_key']} and unchanged input."
         ), {
             "outcome": "retry_later", "http_status": status, "detail": reason,
-            "retry_after_seconds": retry_after, **_reason_fields(detail), **_in_flight_fields(detail),
+            "retry_after_seconds": retry_after, **_reason_fields(detail), **in_flight,
             **identity, "recovery": RETRY_LATER_RECOVERY,
         }, http_status=status, retry_after=retry_after)
     # The POST may have been admitted before its response was lost.
@@ -2719,8 +2763,12 @@ class ArsenalClient:
             deadline = time.monotonic() + self.action_wait_seconds
         last = first
         dispatched = _dispatch_evidence(first) if isinstance(first, dict) else None
+        immediate_replay = isinstance(first, MCPError)
         while (remaining := deadline - time.monotonic()) > 0:
-            time.sleep(min(self.poll_seconds, remaining))
+            if immediate_replay:
+                immediate_replay = False
+            else:
+                time.sleep(min(self.poll_seconds, remaining))
             override = _REQUEST_TIMEOUT.set(max(1.0, min(self.timeout_seconds, deadline - time.monotonic())))
             try:
                 result = self.request_json("POST", path, payload)
@@ -2849,7 +2897,7 @@ class ArsenalClient:
 
         allowed = schema.get("enum")
         if isinstance(allowed, list) and value not in allowed:
-            raise MCPError(-32602, f"Tool argument {name} must be one of: {', '.join(map(str, allowed))}")
+            raise MCPError(-32602, f"Tool argument {name} must be one of: {', '.join(map(str, allowed))}{about}")
         if expected == "integer":
             minimum = schema.get("minimum")
             maximum = schema.get("maximum")
@@ -3156,7 +3204,15 @@ class ArsenalClient:
                     item for item in manifest
                     if isinstance(item, dict) and str(item.get("name") or "") == capability_name
                 ), None)
-                capability_input = payload.get("input") or {}
+                capability_input = dict(payload.get("input") or {})
+                # Models frequently pass {"method": "GET"} to xss.verify / sqli.verify when testing
+                # URL query parameters; GET without body fields is identical to omitting method.
+                if (
+                    capability_name in {"xss.verify", "sqli.verify"}
+                    and str(capability_input.get("method") or "").upper() == "GET"
+                    and not any(k in capability_input for k in ("body_field_names", "injection_field", "content_type"))
+                ):
+                    capability_input.pop("method", None)
                 if capability is None:
                     # D31: the server says why a capability is withheld (a reason code, and a
                     # permission request when a person can allow it); this adapter cannot.
@@ -3193,6 +3249,10 @@ class ArsenalClient:
                     result = self._run_capability(
                         path, payload, _capability_wall_seconds(capability, capability_input), capability_name,
                     )
+                elif name == "shakerscan_hunt_verify":
+                    result = self._run_capability(
+                        path, payload or {}, 150.0, "candidate.verify",
+                    )
                 elif start_key is not None:
                     key_token = _IDEMPOTENCY_KEY.set(start_key)
                     headers_token = _EXTRA_HEADERS.set(start_headers)
@@ -3223,8 +3283,17 @@ class ArsenalClient:
                     if _definite_refusal(exc):
                         raise
                     raise _start_failure(exc, start_key, generated_idempotency_key is not None) from exc
-                if name != "shakerscan_hunt_capability":
+                if name not in {"shakerscan_hunt_capability", "shakerscan_hunt_verify"}:
                     raise
+                if name == "shakerscan_hunt_verify":
+                    identity = {
+                        "hunt_id": str(arguments.get("hunt_id") or ""),
+                        "capability_name": "candidate.verify",
+                        "candidate_id": str(arguments.get("candidate_id") or ""),
+                        "mcp_idempotency_key": f"candidate-verify-{arguments.get('candidate_id')}-{arguments.get('attempt', 1)}",
+                        "mcp_generated_idempotency_key": False,
+                    }
+                    raise _capability_failure(exc, identity) from exc
                 identity = {
                     "hunt_id": hunt_id,
                     "capability_name": capability_name,
@@ -3234,6 +3303,11 @@ class ArsenalClient:
                 if streaming_ssh:
                     raise self._ssh_failure(exc, identity) from exc
                 raise _capability_failure(exc, identity) from exc
+            if name == "shakerscan_hunt_verify" and isinstance(result, dict) and isinstance(result.get("action"), dict):
+                result = {
+                    **result,
+                    "action": _compact_capability_answer(result["action"]),
+                }
             if name == "shakerscan_hunt_capability":
                 identity_keys = {
                     "mcp_idempotency_key": payload["idempotency_key"],
@@ -3270,8 +3344,14 @@ class ArsenalClient:
                 ), None)
                 if entry is None:
                     raise MCPError(-32602, f"Capability {detail_capability} is not in this Hunt's manifest")
-            note = _permission_requests_note(result) if start_key is not None and isinstance(result, Mapping) else None
-            if view != "full":
+            note = (
+                _permission_requests_note(result)
+                if (start_key is not None or name == "shakerscan_hunt_get") and isinstance(result, Mapping)
+                else None
+            )
+            if name == "shakerscan_hunt_get" and view == "status":
+                result = _status_hunt(result)
+            elif view != "full":
                 result = _compact_hunt(result)
             elif name in COMPACT_HUNT_TOOLS:
                 actions_page = result.pop("mcp_actions_page", None) if isinstance(result, dict) else None
@@ -3287,6 +3367,8 @@ class ArsenalClient:
                     "mcp_generated_idempotency_key": generated_idempotency_key is not None,
                     **({"mcp_permission_requests": note} if note else {}),
                 }
+            elif name == "shakerscan_hunt_get" and note and isinstance(result, dict):
+                result = {**result, "mcp_permission_requests": note}
             if detail_capability is not None:
                 result = {**result, "capability": entry}
             if name == "shakerscan_hunt_get" and page == 1 and isinstance(result, dict):

@@ -33,7 +33,7 @@ session hook automatically.
 
 | Skill | Use it for |
 |---|---|
-| [`shakerscan`](shakerscan/SKILL.md) | General scans, targets, findings, Continuous ASM, AI Gate, Model Intake, workers, schedules, evidence, and operation routing |
+| [`shakerscan`](shakerscan/SKILL.md) | General scans, targets, findings, Continuous ASM, AI Gate, workers, schedules, evidence, and operation routing |
 | [`ai-security-session`](ai-security-session/SKILL.md) | Interactive Testing: browser exploration, auth workflows, endpoint replay, and BOLA/IDOR testing |
 | [`js-analyze`](js-analyze/SKILL.md) | Frontend routes, browser-captured APIs, libraries, source-map hints, and secret candidates |
 | [`content-discovery`](content-discovery/SKILL.md) | High-signal route/file seeds, `custom_list`, and `custom_endpoints` |

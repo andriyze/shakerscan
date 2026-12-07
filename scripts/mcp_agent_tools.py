@@ -162,8 +162,16 @@ TARGET_TEXT_KEYS = frozenset({
 
 
 def _q(path: str, **query: Any) -> str:
-    kept = {key: (str(value).lower() if isinstance(value, bool) else value)
-            for key, value in query.items() if value is not None}
+    kept: list[tuple[str, Any]] = []
+    for key, value in query.items():
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                if item is not None:
+                    kept.append((key, str(item).lower() if isinstance(item, bool) else item))
+        else:
+            kept.append((key, str(value).lower() if isinstance(value, bool) else value))
     return path + ("?" + urllib.parse.urlencode(kept) if kept else "")
 
 
@@ -410,10 +418,10 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
 
 
 def _scan_list(client: Any, arguments: dict[str, Any]) -> Any:
-    filters = {key: arguments.get(key) for key in ("status", "target_id")}
+    filters = {key: arguments.get(key) for key in ("status", "target_id", "updated_after")}
     offset, limit = _offset(client, "shakerscan_scans", arguments, filters)
-    listed = _get(client, "/scans", status=filters["status"], target_id=filters["target_id"], limit=limit + 1,
-                  offset=offset)
+    listed = _get(client, "/scans", status=filters["status"], target_id=filters["target_id"],
+                  updated_after=filters["updated_after"], limit=limit + 1, offset=offset)
     rows = listed.get("scans") if isinstance(listed.get("scans"), list) else listed.get("items") or []
     return _page(client, "shakerscan_scans", "scans", [_scan_row(row) for row in rows], offset, limit, filters,
                  listed.get("total"))
@@ -448,10 +456,11 @@ SCANS = Tool(
      "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 200},
      "view": {"type": "string", "enum": ["summary", "coverage", "result", "actions"]},
      "status": {"type": "string", "enum": ["pending", "queued", "running", "completed", "failed", "cancelled"]},
+     "updated_after": {"type": "string", "minLength": 10, "maxLength": 64, "description": "ISO-8601 timestamp delta filter"},
      "limit": LIMIT, "cursor": CURSOR},
     {"start": (("target", "target_id", "budget_profile", "policy", "credential_profile_ids", "name",
                 "idempotency_key"), _scan_start),
-     "list": (("status", "target_id", "limit", "cursor"), _scan_list),
+     "list": (("status", "target_id", "updated_after", "limit", "cursor"), _scan_list),
      "get": (("scan_id", "view"), _scan_get),
      "cancel": (("scan_id",), _scan_cancel)},
     _annotations(read_only=False, destructive=True, open_world=True), "/scans",
@@ -541,10 +550,11 @@ HUNT_ROW_KEYS = ("hunt_id", "id", "status", "target_id", "target_kind", "budget_
 
 
 def _hunt_list(client: Any, arguments: dict[str, Any]) -> Any:
-    filters = {key: arguments.get(key) for key in ("status", "target_id")}
+    filters = {key: arguments.get(key) for key in ("status", "target_id", "handoff_id", "updated_after")}
     offset, limit = _offset(client, "shakerscan_hunts", arguments, filters)
-    listed = _get(client, "/hunts", status=filters["status"], target_id=filters["target_id"], limit=limit + 1,
-                  offset=offset)
+    listed = _get(client, "/hunts", status=filters["status"], target_id=filters["target_id"],
+                  handoff_id=filters["handoff_id"], updated_after=filters["updated_after"],
+                  limit=limit + 1, offset=offset)
     rows = listed.get("hunts") if isinstance(listed.get("hunts"), list) else listed.get("items") or []
     rows = [envelope(_pick(row, HUNT_ROW_KEYS), frozenset({"objective"})) for row in rows]
     return _page(client, "shakerscan_hunts", "hunts", rows, offset, limit, filters, listed.get("total"))
@@ -570,9 +580,11 @@ HUNTS = Tool(
     "Hunts beyond one Hunt's tools: list (filters status, target_id), resume a paused Hunt, permissions (permission "
     "requests, pending by default; a person decides them with `shakerscan approve`, never this tool).",
     {"hunt_id": {"type": "string", "minLength": 1, "maxLength": 128},
-     "target_id": UUID, "status": {"type": "string", "minLength": 1, "maxLength": 40}, "limit": LIMIT,
-     "cursor": CURSOR},
-    {"list": (("status", "target_id", "limit", "cursor"), _hunt_list), "resume": (("hunt_id",), _hunt_resume),
+     "target_id": UUID, "status": {"type": "string", "minLength": 1, "maxLength": 40},
+     "handoff_id": {"type": "string", "minLength": 1, "maxLength": 36},
+     "updated_after": {"type": "string", "minLength": 10, "maxLength": 64, "description": "ISO-8601 timestamp delta filter"},
+     "limit": LIMIT, "cursor": CURSOR},
+    {"list": (("status", "target_id", "handoff_id", "updated_after", "limit", "cursor"), _hunt_list), "resume": (("hunt_id",), _hunt_resume),
      "permissions": (("hunt_id", "status", "limit"), _hunt_permissions)},
     _annotations(read_only=False, open_world=True), "/hunts", required={"resume": ("hunt_id",)},
 )
@@ -753,8 +765,16 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
             "exposure_services": ("/exposure/services", {"target_id": arguments.get("target_id"),
                                                          "root_domain": arguments.get("root_domain"),
                                                          "advisory_id": arguments.get("advisory_id"),
+                                                         "advisory_status": arguments.get("advisory_status"),
+                                                         "intel": arguments.get("intel"),
+                                                         "sort": arguments.get("sort"),
+                                                         "include_candidates": arguments.get("include_candidates"),
+                                                         "target_kind": arguments.get("target_kind"),
+                                                         "search": arguments.get("search"),
                                                          "scan_id": arguments.get("scan_id"),
-                                                         "limit": min(limit, 25), "offset": arguments.get("offset")}),
+                                                         "limit": min(limit, 200), "offset": arguments.get("offset")}),
+            "exposure_briefings": ("/exposure/briefings", {"include_catalog": arguments.get("include_catalog")}),
+            "exposure_intel_status": ("/exposure/intel/status", {}),
             "exposure_target": (f"/exposure/targets/{target}", {}),
             "advisory": (f"/exposure/advisories/{_seg(arguments.get('advisory_id') or '')}", {}),
             "exposure_changes": ("/exposure/changes", {"target_id": arguments.get("target_id"),
@@ -791,7 +811,7 @@ def _advisory_page_view(page: Any) -> Any:
              "listeners": [{key: row.get(key) for key in _LISTENER_KEYS}
                            for row in (target.get("advisory_evaluation") or {}).get("listeners") or ()]}
             for target in targets or () if isinstance(target, Mapping)]
-    paging = {key: page[key] for key in ("total_targets", "limit", "offset", "has_more", "next_cursor", "total")
+    paging = {key: page[key] for key in ("total_targets", "limit", "offset", "has_more", "next_cursor", "total", "advisory_status_counts")
               if key in page}
     return {"advisory": page.get("advisory"), "intelligence": page.get("intelligence"), "targets": rows, **paging}
 
@@ -854,20 +874,31 @@ _ASM_TARGET_VIEWS = ("coverage", "endpoints", "diff", "activity", "policy")
 ASM = Tool(
     "shakerscan_asm",
     "Continuous ASM, exposure and discovery. Reads: coverage, endpoints, diff, activity, policy (per target_id); "
-    "exposure_assets, exposure_services (advisory_id: one CVE per listener; scan_id), exposure_target (all "
-    "advisories), advisory (one CVE), exposure_changes; discovery_list, discovery_get. Passive actions: "
-    "discovery_start (subdomains of root_domain under a declared target), recon (passive recon of target_id). "
+    "exposure_assets, exposure_services (advisory_id/advisory_status, intel, sort=risk, include_candidates, scan_id), "
+    "exposure_briefings (active Zero Wire / curated briefings), exposure_intel_status (snapshot freshness), "
+    "exposure_target (all advisories), advisory (one CVE), exposure_changes; discovery_list, discovery_get. Passive "
+    "actions: discovery_start (subdomains of root_domain under a declared target), recon (passive recon of target_id). "
     "Active ASM tests are not here: they need a person's authorization.",
     {"target_id": UUID, "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
      "discovery_id": UUID, "scan_id": UUID,
      "advisory_id": {"type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,19}$", "description": "a CVE id"},
+     "advisory_status": {"type": "array", "items": {"type": "string", "enum": ["affected", "unresolved", "not_affected", "not_observed"]}, "maxItems": 4},
+     "intel": {"type": "array", "items": {"type": "string", "enum": ["briefed", "kev"]}, "maxItems": 2},
+     "sort": {"type": "string", "enum": ["default", "risk"]},
+     "include_candidates": {"type": "boolean"},
+     "include_catalog": {"type": "boolean"},
+     "target_kind": {"type": "string", "enum": ["all", "web", "device"]},
+     "search": {"type": "string", "maxLength": 200},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough"]},
      "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
     {**{view: (("target_id", "limit", *(("offset",) if view == "endpoints" else ())), _asm_read(view))
         for view in _ASM_TARGET_VIEWS},
      "exposure_assets": (("root_domain", "limit"), _asm_read("exposure_assets")),
-     "exposure_services": (("target_id", "root_domain", "advisory_id", "scan_id", "limit", "offset"),
+     "exposure_services": (("target_id", "root_domain", "advisory_id", "advisory_status", "intel", "sort",
+                            "include_candidates", "target_kind", "search", "scan_id", "limit", "offset"),
                            _asm_read("exposure_services")),
+     "exposure_briefings": (("include_catalog",), _asm_read("exposure_briefings")),
+     "exposure_intel_status": ((), _asm_read("exposure_intel_status")),
      "exposure_target": (("target_id", "limit", "offset"), _asm_read("exposure_target")),
      "advisory": (("advisory_id",), _asm_read("advisory")),
      "exposure_changes": (("target_id", "root_domain"), _asm_read("exposure_changes")),

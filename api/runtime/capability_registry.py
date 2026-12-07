@@ -1766,7 +1766,11 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
                 "create_action_id": {"type": "string", "maxLength": 36,
                     "description": "planted_object: the http.request that created the object as one principal."},
                 "planted_field": {"type": "string", "maxLength": 120,
-                    "description": "planted_object: the private body field it planted."},
+                    "description": (
+                        "planted_object: the private body field it planted (must name a private/sensitive field such as "
+                        "secret, password, token, note, notes, address, phone, email, salary, ssn, card, medical, "
+                        "personal, memo, comment, bio, iban, license, etc.)."
+                    )},
                 "origin": _SERVICE_ORIGIN_PROPERTY,
                 "primary_principal": {"type": "string", "enum": ["primary"]},
                 "secondary_principal": {"type": "string", "enum": ["secondary"]},
