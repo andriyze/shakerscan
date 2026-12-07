@@ -430,7 +430,7 @@ def test_advisory_lookup_is_an_interactive_read():
     built once and cached, off the event loop): bounded, so it takes the interactive budget and
     never waits behind the two heavy /exposure slots."""
     rule = request_guards.classify_request("GET", "/exposure/advisories/CVE-2026-1000", "")
-    assert rule.kind == request_guards.INTERACTIVE and rule.group is None
+    assert rule.kind == request_guards.INTERACTIVE and rule.admission_group is None
 
 
 def test_evaluate_service_shape_is_stable():
