@@ -88,6 +88,7 @@ except ModuleNotFoundError:  # package import in host-side tests
 
 
 from .hunt_scope import candidate_hunt_predicate
+from .intel import annotate_finding_rows_async, read_intel_sources_safe
 from .list_filters import (
     PROOF_STATES, SEVERITIES, FindingSourceType, FindingStatus, VerificationVerdict,
     host_in_domain_sql, parse_choice_list,
@@ -433,7 +434,7 @@ async def list_findings(
     sort_order: Optional[str] = Query("desc", pattern="^(asc|desc)$"),
     include_candidates: bool = False,
     limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=100_000),
     include_details: bool = False,
     include_retest: bool = False,
     # list/v1 (api/list_contract.py). Plain defaults: in-process callers pass only the legacy set.
@@ -553,6 +554,11 @@ async def list_findings(
             where.append(await resolved_proof_filter(conn, where, params, proof_states, finding_proof_fields))
         # With candidates the merge below cuts the page, so the findings side takes the same
         # offset+limit prefix window instead of its own OFFSET.
+        if candidates_included and limit + offset > 10_000:
+            raise HTTPException(
+                status_code=422,
+                detail="limit + offset must be at most 10000 when include_candidates=true",
+            )
         page_rows, total = await legacy_page(
             conn, where=where, values=params.values, order=order,
             limit=limit + offset if candidates_included else limit,
@@ -566,7 +572,9 @@ async def list_findings(
             candidate_items, candidates_total = await _open_candidates(
                 conn, hunt_id=hunt_id, severities=severities, target_id=target_ids,
                 root_domain=root_domain, search=search, seen_within_days=seen_within_days,
-                first_seen_within_days=first_seen_within_days, sort_by=sort_by,
+                not_seen_within_days=not_seen_within_days,
+                first_seen_within_days=first_seen_within_days,
+                updated_after=filters.updated_after, sort_by=sort_by,
                 sort_order=sort_order, window=limit + offset,
             )
 
@@ -613,7 +621,9 @@ async def list_findings(
 async def _open_candidates(
     conn: Any, *, hunt_id: Optional[str], severities: Optional[list[str]], target_id: Optional[list[uuid.UUID]],
     root_domain: Optional[str], search: Optional[str], seen_within_days: Optional[int],
-    first_seen_within_days: Optional[int], sort_by: Optional[str], sort_order: str, window: int,
+    not_seen_within_days: Optional[int] = None, first_seen_within_days: Optional[int] = None,
+    updated_after: Optional[datetime] = None, sort_by: Optional[str] = None,
+    sort_order: str = "desc", window: int = 100,
 ) -> tuple[list[dict[str, Any]], int]:
     """The opt-in candidate side of the legacy list: its first ``window`` rows and its total."""
     order_dir = "DESC" if sort_order == "desc" else "ASC"
@@ -663,9 +673,17 @@ async def _open_candidates(
         candidate_query += f" AND c.last_seen_at >= NOW() - INTERVAL '1 day' * ${cand_idx}"
         candidate_params.append(seen_within_days)
         cand_idx += 1
+    if not_seen_within_days:
+        candidate_query += f" AND (c.last_seen_at IS NULL OR c.last_seen_at < NOW() - INTERVAL '1 day' * ${cand_idx})"
+        candidate_params.append(not_seen_within_days)
+        cand_idx += 1
     if first_seen_within_days:
         candidate_query += f" AND c.first_seen_at >= NOW() - INTERVAL '1 day' * ${cand_idx}"
         candidate_params.append(first_seen_within_days)
+        cand_idx += 1
+    if updated_after is not None:
+        candidate_query += f" AND COALESCE(c.updated_at, c.last_seen_at, c.first_seen_at) >= ${cand_idx}"
+        candidate_params.append(updated_after)
         cand_idx += 1
     if sort_by == "first_seen":
         cand_order = f"c.first_seen_at {order_dir} NULLS LAST"
@@ -735,6 +753,7 @@ async def get_finding(finding_id: str):
         # Whether a retest could run as the identity the source Scan was signed in with. The
         # options are read for that decision alone and never returned.
         identity_refusal = await _retest_identity_refusal(conn, finding)
+        intel_sources = await read_intel_sources_safe(conn)
 
     result = dict(finding)
     # Stored copyable commands are rebuilt from their inputs or shown as recorded text only.
@@ -743,6 +762,7 @@ async def get_finding(finding_id: str):
     result.update(finding_proof_fields(result))
     # A release's retirement is labelled as such, never read as a fix.
     result.update(retirement_fields(result))
+    await annotate_finding_rows_async([result], sources=intel_sources)
     result["remediation"] = finding_remediation(result)
     # The per-class brief (facts, proof, reproduce, fix, verify, severity reason), from stored data.
     # Off the event loop: a CVE brief reads (and on first use hashes) the offline advisory snapshot.

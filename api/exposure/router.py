@@ -29,7 +29,7 @@ try:
         _severity_sort_value, _short_url_label,
     )
     from serialization import row_to_dict
-    from finding_routes.list_query import VERIFIED_FILTER_SQL, without_jit
+    from finding_routes.list_query import VERIFIED_FILTER_SQL, host_in_domain_sql, without_jit
     from finding_routes.retirement import not_retired_sql
     from list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from list_contract import CURSOR_MAX_LENGTH, EXACT_COUNT_CAP, SqlParams, snapshot_time
@@ -40,7 +40,7 @@ except ModuleNotFoundError:  # package import in host-side tests
         _severity_sort_value, _short_url_label,
     )
     from ..serialization import row_to_dict
-    from ..finding_routes.list_query import VERIFIED_FILTER_SQL, without_jit
+    from ..finding_routes.list_query import VERIFIED_FILTER_SQL, host_in_domain_sql, without_jit
     from ..finding_routes.retirement import not_retired_sql
     from ..list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from ..list_contract import CURSOR_MAX_LENGTH, EXACT_COUNT_CAP, SqlParams, snapshot_time
@@ -1107,11 +1107,11 @@ async def exposure_changes(
         ) if examples else []
         return int(total or 0), list(rows)
 
-    findings_scope = """
+    ai_domain_sql = host_in_domain_sql("endpoint_url", "$2::text")
+    findings_scope = f"""
               AND ($2::text IS NULL
                    OR f.target_id IN (SELECT id FROM targets WHERE root_domain = $2::text)
-                   OR f.ai_target_id IN (SELECT id FROM ai_targets
-                                         WHERE LOWER(endpoint_url) LIKE '%' || LOWER($2::text) || '%'))
+                   OR f.ai_target_id IN (SELECT id FROM ai_targets WHERE {ai_domain_sql}))
               AND ($3::uuid[] IS NULL OR f.target_id = ANY($3::uuid[]) OR f.ai_target_id = ANY($3::uuid[])
                    OR f.device_target_id = ANY($3::uuid[]))"""
     finding_columns = """f.title, f.severity, f.first_seen_at, f.resolved_at,
@@ -1128,9 +1128,9 @@ async def exposure_changes(
         )
         new_ai_count, new_ai = await counted(
             conn,
-            """FROM ai_targets
+            f"""FROM ai_targets
             WHERE is_active = true AND created_at > $1
-              AND ($2::text IS NULL OR LOWER(endpoint_url) LIKE '%' || LOWER($2::text) || '%')
+              AND ($2::text IS NULL OR {ai_domain_sql})
               AND ($3::uuid[] IS NULL OR id = ANY($3::uuid[]))""",
             "name AS label, endpoint_url AS url, created_at", "created_at DESC",
         )

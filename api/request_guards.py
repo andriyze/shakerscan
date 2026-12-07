@@ -217,7 +217,7 @@ ROUTE_CLASSES: tuple[RouteRule, ...] = (
     # counts) by projecting proof over every active finding, so its cost grows with the findings,
     # not the page. Under the 5 s interactive budget the dashboard's first read was cancelled
     # (504 statement_timeout) on a large or busy install and its posture cards stayed unavailable.
-    _rule(r"^/exposure/.+$", HEAVY, "exposure"),
+    _rule(r"^/exposure/(?:graph|assets|services|changes|targets/.+)$", HEAVY, "exposure"),
     _rule(r"^/targets/grouped$", HEAVY, "inventory"),
     _rule(r"^/targets/inventory$", HEAVY, "inventory", _inventory_is_heavy),
     # Unbounded today, measured or suspected over 5 s at scale. Interim rows until each
@@ -234,9 +234,6 @@ ROUTE_CLASSES: tuple[RouteRule, ...] = (
     _rule(r"^/arsenal/refuter-reviews/summary$", HEAVY, "arsenal"),
     # Exports with no admission of their own share one slot pool.
     _rule(r"^/evidence/export-(?:bundle|manifest)$", EXPORT, "exports"),
-    _rule(r"^/model-intake/scans/[^/]+/evidence-export$", EXPORT, "exports"),
-    _rule(r"^/model-intake/submissions/[^/]+/report$", EXPORT, "exports"),
-    _rule(r"^/model-intake/automatic-reviews/[^/]+/report$", EXPORT, "exports"),
     _rule(r"^/ai/test-cases/export$", EXPORT, "exports"),
     _rule(r"^/ai/targets/[^/]+/campaign-history/export$", EXPORT, "exports"),
     _rule(r"^/scans/[^/]+/ai-redteam-report$", EXPORT, "exports"),

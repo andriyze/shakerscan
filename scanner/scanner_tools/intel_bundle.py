@@ -377,6 +377,9 @@ _BUNDLE_FILES = {MANIFEST_NAME: MAX_MANIFEST_BYTES, SIGNATURE_NAME: MAX_SIGNATUR
                  SNAPSHOT_NAME: MAX_SNAPSHOT_FILE_BYTES}
 
 
+MAX_ARCHIVE_MEMBERS = 16
+
+
 def _extract_archive(archive: str, staging: str) -> None:
     """Extract exactly the three bundle files from a tar(.gz); links, devices, nested paths and
     anything else are refused rather than skipped."""
@@ -385,7 +388,11 @@ def _extract_archive(archive: str, staging: str) -> None:
     try:
         with tarfile.open(archive, "r:*") as bundle:
             seen: set[str] = set()
-            for member in bundle.getmembers():
+            member_count = 0
+            while (member := bundle.next()) is not None:
+                member_count += 1
+                if member_count > MAX_ARCHIVE_MEMBERS:
+                    raise BundleError("unexpected_archive_member")
                 name = member.name[2:] if member.name.startswith("./") else member.name
                 if member.isdir() and name in {"", "."}:
                     continue

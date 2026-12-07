@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 import re
+import threading
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
@@ -42,6 +43,12 @@ def reference_url(value: Any) -> str | None:
 # The index built for the snapshot object last loaded. The loader returns the same verified object
 # until the file changes, so an unchanged snapshot is indexed once per process, not per request.
 _INDEXED: dict[str, tuple[dict[str, Any], Callable[..., Any]]] = {}
+_INDEX_LOCK = threading.Lock()
+
+
+def invalidate_service_intelligence_cache() -> None:
+    with _INDEX_LOCK:
+        _INDEXED.pop("current", None)
 
 
 def load_service_intelligence() -> tuple[dict[str, Any], Callable[..., Any]]:
@@ -50,53 +57,54 @@ def load_service_intelligence() -> tuple[dict[str, Any], Callable[..., Any]]:
         from scanner_tools import device_advisories
     except ModuleNotFoundError:
         from scanner.scanner_tools import device_advisories
-    snapshot = device_advisories.load_verified_snapshot(
-        os.environ.get("DEVICE_INTEL_DB_PATH"), os.environ.get("DEVICE_INTEL_DB_SHA256"),
-    )
-    cached = _INDEXED.get("current")
-    if cached is not None and cached[0] is snapshot:
-        return cached
-    # Build a request-local candidate index once. Matching the entire custom
-    # snapshot for every visible listener would turn one page into O(S * CVEs).
-    records = [row for row in snapshot.get("advisories", []) if isinstance(row, Mapping)]
-    products: dict[str, list[int]] = {}
-    identities: dict[tuple[str, ...], list[int]] = {}
-    references: dict[str, list[Mapping[str, Any]]] = {}
-    for index, row in enumerate(records):
-        products.setdefault(str(row.get("product") or "").strip().lower(), []).append(index)
-        identity = device_advisories._cpe_identity(row.get("cpe"))
-        if identity and all(not part.wildcard and not part.not_applicable for part in identity[:3]):
-            identities.setdefault(tuple(part.value for part in identity[:3]), []).append(index)
-        aid = str(row.get("advisory_id") or row.get("cve") or "").upper()
-        if CVE_ID.fullmatch(aid):
-            references.setdefault(aid, []).append(row)
-    snapshot["_advisories_by_id"] = references
-    # The same selection by advisory id, for the uncapped per-advisory evaluation (advisory_lookup).
-    snapshot["_advisory_index"] = {
-        "products": {key: {str(records[i].get("advisory_id") or records[i].get("cve") or "").upper() for i in rows}
-                     for key, rows in products.items()},
-        "identities": {key: {str(records[i].get("advisory_id") or records[i].get("cve") or "").upper() for i in rows}
-                       for key, rows in identities.items()},
-    }
-
-    @lru_cache(maxsize=256)
-    def lookup(cpe, product, version, limit):
-        selected = set(products.get(str(product or "").strip().lower(), ())) if product else set()
-        identity = device_advisories._cpe_identity(cpe)
-        if identity:
-            selected.update(identities.get(tuple(part.value for part in identity[:3]), ()))
-        return device_advisories.match_advisories(
-            [records[index] for index in sorted(selected)], cpe=cpe, product=product,
-            version=version, identity_evidence_tier="network_service_fingerprint", limit=limit,
-            vendor_ranges=True,  # indexed for all; enrich_service applies the operator's choice
+    with _INDEX_LOCK:
+        snapshot = device_advisories.load_verified_snapshot(
+            os.environ.get("DEVICE_INTEL_DB_PATH"), os.environ.get("DEVICE_INTEL_DB_SHA256"),
         )
+        cached = _INDEXED.get("current")
+        if cached is not None and cached[0] is snapshot:
+            return cached
+        # Build a request-local candidate index once. Matching the entire custom
+        # snapshot for every visible listener would turn one page into O(S * CVEs).
+        records = [row for row in snapshot.get("advisories", []) if isinstance(row, Mapping)]
+        products: dict[str, list[int]] = {}
+        identities: dict[tuple[str, ...], list[int]] = {}
+        references: dict[str, list[Mapping[str, Any]]] = {}
+        for index, row in enumerate(records):
+            products.setdefault(str(row.get("product") or "").strip().lower(), []).append(index)
+            identity = device_advisories._cpe_identity(row.get("cpe"))
+            if identity and all(not part.wildcard and not part.not_applicable for part in identity[:3]):
+                identities.setdefault(tuple(part.value for part in identity[:3]), []).append(index)
+            aid = str(row.get("advisory_id") or row.get("cve") or "").upper()
+            if CVE_ID.fullmatch(aid):
+                references.setdefault(aid, []).append(row)
+        snapshot["_advisories_by_id"] = references
+        # The same selection by advisory id, for the uncapped per-advisory evaluation (advisory_lookup).
+        snapshot["_advisory_index"] = {
+            "products": {key: {str(records[i].get("advisory_id") or records[i].get("cve") or "").upper() for i in rows}
+                         for key, rows in products.items()},
+            "identities": {key: {str(records[i].get("advisory_id") or records[i].get("cve") or "").upper() for i in rows}
+                           for key, rows in identities.items()},
+        }
 
-    def indexed_matcher(_records, *, cpe, product, version, identity_evidence_tier=None, limit=50):
-        return lookup(cpe, product, version, limit)
+        @lru_cache(maxsize=256)
+        def lookup(cpe, product, version, limit):
+            selected = set(products.get(str(product or "").strip().lower(), ())) if product else set()
+            identity = device_advisories._cpe_identity(cpe)
+            if identity:
+                selected.update(identities.get(tuple(part.value for part in identity[:3]), ()))
+            return device_advisories.match_advisories(
+                [records[index] for index in sorted(selected)], cpe=cpe, product=product,
+                version=version, identity_evidence_tier="network_service_fingerprint", limit=limit,
+                vendor_ranges=True,  # indexed for all; enrich_service applies the operator's choice
+            )
 
-    if snapshot.get("status") == "available":
-        _INDEXED["current"] = (snapshot, indexed_matcher)
-    return snapshot, indexed_matcher
+        def indexed_matcher(_records, *, cpe, product, version, identity_evidence_tier=None, limit=50):
+            return lookup(cpe, product, version, limit)
+
+        if snapshot.get("status") == "available":
+            _INDEXED["current"] = (snapshot, indexed_matcher)
+        return snapshot, indexed_matcher
 
 
 def snapshot_summary(snapshot: Mapping[str, Any]) -> dict[str, Any]:

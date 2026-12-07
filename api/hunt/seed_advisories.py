@@ -10,12 +10,16 @@ waives approvals or budgets, or marks a target vulnerable.
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
+import logging
 import re
 from typing import Any
 import uuid
 
 from .followup_leads import record_leads
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "hunt-seed-advisories/v1"
 MAX_SEED_ADVISORIES = 10
@@ -207,10 +211,10 @@ async def record_seed_advisory_leads(
     return {"considered": len(proposals), **counts}
 
 
-async def build_and_seed_advisories(
-    conn: Any, target_id: Any, advisory_ids: Sequence[str],
+async def build_seed_advisories_section(
+    conn: Any, advisory_ids: Sequence[str],
 ) -> dict[str, Any] | None:
-    """Resolve ``advisory_ids`` against loaded intel sources, seed the lead board, and return the briefing section."""
+    """Resolve ``advisory_ids`` against loaded intel sources off the event loop (read-only)."""
     if not advisory_ids:
         return None
     try:
@@ -218,17 +222,38 @@ async def build_and_seed_advisories(
     except ModuleNotFoundError:  # pragma: no cover - package import layout
         from ..exposure.intel_sources import load_intel_sources
     sources = await load_intel_sources(conn)
-    section = seed_advisories_section(advisory_ids, sources=sources)
+    return await asyncio.to_thread(seed_advisories_section, advisory_ids, sources=sources)
+
+
+async def persist_seed_advisory_leads(
+    conn: Any, target_id: Any, section: Mapping[str, Any] | None,
+) -> dict[str, int]:
+    """Persist lead-board entries for ``section``; advisory only, never fails Hunt start."""
+    if not section:
+        return {"considered": 0, "created": 0, "endorsed": 0}
+    try:
+        from request_guards import reraise_statement_timeout
+    except ModuleNotFoundError:  # pragma: no cover - package import layout
+        from ..request_guards import reraise_statement_timeout
     try:
         transaction = getattr(conn, "transaction", None)
         if transaction is not None:
             async with transaction():
-                await record_seed_advisory_leads(conn, target_id, section)
-        else:
-            await record_seed_advisory_leads(conn, target_id, section)
-    except Exception:
-        # Lead-board seeding is advisory; never block Hunt start if lead tables are unavailable.
-        pass
+                return await record_seed_advisory_leads(conn, target_id, section)
+        return await record_seed_advisory_leads(conn, target_id, section)
+    except Exception as exc:
+        reraise_statement_timeout(exc)
+        logger.warning("seed_advisory lead-board write failed for target %s: %s", target_id, exc)
+        return {"considered": 0, "created": 0, "endorsed": 0}
+
+
+async def build_and_seed_advisories(
+    conn: Any, target_id: Any, advisory_ids: Sequence[str],
+) -> dict[str, Any] | None:
+    """Resolve ``advisory_ids`` against loaded intel sources, seed the lead board, and return the briefing section."""
+    section = await build_seed_advisories_section(conn, advisory_ids)
+    if section:
+        await persist_seed_advisory_leads(conn, target_id, section)
     return section
 
 

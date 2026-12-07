@@ -153,7 +153,7 @@ async def test_exposure_briefings_route_and_health_summary(monkeypatch):
 def test_exposure_services_post_filters_advisory_status_intel_and_risk_sort():
     t_clean = {
         "id": "t-clean", "observed": True, "severity_counts": {"critical": 0, "high": 0, "medium": 0},
-        "services": [{"advisory_candidates": []}],
+        "services": [{"cve_candidates": []}],
         "advisory_evaluation": {"status_counts": {"affected": 0, "unresolved": 0, "not_affected": 1}},
     }
     t_unobs = {
@@ -163,12 +163,12 @@ def test_exposure_services_post_filters_advisory_status_intel_and_risk_sort():
     }
     t_briefed = {
         "id": "t-briefed", "observed": True, "severity_counts": {"critical": 0, "high": 1, "medium": 0},
-        "services": [{"advisory_candidates": [{"id": "CVE-2026-2002", "briefing": {"id": "zw-1"}}]}],
+        "services": [{"cve_candidates": [{"id": "CVE-2026-2002", "briefing": {"id": "zw-1"}}]}],
         "advisory_evaluation": {"status_counts": {"affected": 0, "unresolved": 1, "not_affected": 0}},
     }
     t_kev = {
         "id": "t-kev", "observed": True, "severity_counts": {"critical": 1, "high": 0, "medium": 0},
-        "services": [{"advisory_candidates": [{"id": "CVE-2026-1000", "known_exploited": {"date_added": "2026-01-01"}}]}],
+        "services": [{"cve_candidates": [{"id": "CVE-2026-1000", "known_exploited": {"date_added": "2026-01-01"}}]}],
         "advisory_evaluation": {"status_counts": {"affected": 1, "unresolved": 0, "not_affected": 0}},
     }
 
@@ -190,6 +190,46 @@ def test_exposure_services_post_filters_advisory_status_intel_and_risk_sort():
         sort="default",
     )
     assert [i["id"] for i in only_briefed] == ["t-briefed"]
+
+    only_kev, _ = _post_process_targets(
+        [t_clean, t_briefed, t_kev],
+        advisory_id=None,
+        advisory_status=None,
+        intel=["kev"],
+        sort="default",
+    )
+    assert [i["id"] for i in only_kev] == ["t-kev"]
+
+
+def test_seed_advisory_hypothesis_source_and_exposure_route_classes():
+    from request_models import HypothesisRequest
+    from request_guards import classify_request, INTERACTIVE, HEAVY
+
+    req = HypothesisRequest(
+        source="seed_advisory",
+        family="known_vulnerability",
+        dedupe_key="advisory:cve-2026-2002",
+        title="Verify seeded advisory CVE-2026-2002",
+    )
+    assert req.source == "seed_advisory"
+
+    assert classify_request("GET", "/exposure/briefings").kind == INTERACTIVE
+    assert classify_request("GET", "/exposure/intel/status").kind == INTERACTIVE
+    assert classify_request("GET", "/exposure/advisories/CVE-2026-2002").kind == INTERACTIVE
+    assert classify_request("GET", "/exposure/services").kind == HEAVY
+    assert classify_request("GET", "/exposure/graph").kind == HEAVY
+
+
+@pytest.mark.asyncio
+async def test_exposure_services_rejects_advisory_status_without_advisory_id():
+    app = FastAPI()
+    app.state.db_pool = _FakePool(_FakeConn({}))
+    app.include_router(services_router.router)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/exposure/services?advisory_status=affected")
+        assert res.status_code == 422
+        assert "advisory_id" in res.text
 
 
 def test_advisory_leads_supports_long_cves_and_boosts_briefed_leads():

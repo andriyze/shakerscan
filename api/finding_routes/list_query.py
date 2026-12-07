@@ -40,7 +40,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..scan.finding_observations import observed_by_scan_sql
 
 from .hunt_scope import finding_hunt_predicate
-from .intel import annotate_finding_rows, read_intel_sources_safe
+from .intel import annotate_finding_rows, annotate_finding_rows_async, read_intel_sources_safe
 from .retirement import not_retired_sql, resolution_reason_sql, retirement_record, retirement_sql
 from .list_filters import host_in_domain_sql
 from .list_schema import (
@@ -449,8 +449,10 @@ def order_sql(order: list[tuple[str, str]]) -> str:
 
 
 _INTEL_CVE_HINT_SQL = (
-    "LEFT(COALESCE(f.evidence->>'cve', f.evidence->>'cve_id', "
-    "f.evidence->>'advisory_id', f.evidence->>'template_id', ''), 64) AS _intel_cve_hint"
+    "LEFT(CONCAT_WS(' ', "
+    "NULLIF(f.evidence->>'cve', ''), NULLIF(f.evidence->>'cve_id', ''), "
+    "NULLIF(f.evidence->>'advisory_id', ''), NULLIF(f.evidence->>'template_id', ''), "
+    "NULLIF(f.title, ''), NULLIF(f.fingerprint, '')), 512) AS _intel_cve_hint"
 )
 
 
@@ -487,7 +489,7 @@ async def legacy_page(
     hints = [row.get("_intel_cve_hint") for row in rows]
     items = [apply_proof(row, project) for row in rows]
     sources = await read_intel_sources_safe(conn)
-    annotate_finding_rows(items, hints=hints, sources=sources)
+    await annotate_finding_rows_async(items, hints=hints, sources=sources)
     return items, total
 
 
@@ -588,7 +590,7 @@ async def v1_page(
     hints = [row.get("_intel_cve_hint") for row in rows]
     items = [finish_v1_row(row, project) for row in rows]
     sources = await read_intel_sources_safe(conn)
-    annotate_finding_rows(items, hints=hints, sources=sources, only_present_fields=True)
+    await annotate_finding_rows_async(items, hints=hints, sources=sources, only_present_fields=True)
     total, kind = await count_total(conn, page.count, from_sql="findings f", where=where,
                                     values=count_values, table="findings")
     return plan.envelope(items, total=total, total_kind=kind, generated_at=generated_at)
