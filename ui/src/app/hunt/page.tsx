@@ -749,7 +749,7 @@ function HuntContent() {
           <HuntHistoryList />
         </>
       ) : (
-        <HuntRunView key={hunt.hunt_id} hunt={hunt} onChange={setHunt} target={runTarget} />
+        <HuntRunView hunt={hunt} key={hunt.hunt_id} onChange={setHunt} target={runTarget} />
       )}
     </div>
   )
