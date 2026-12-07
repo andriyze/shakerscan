@@ -79,7 +79,9 @@ upgrade_missing_image_gb() {
 
 shakerscan_image_repositories() {
     printf '%s\n' "${API_IMAGE_REPO:-}" "${SCANNER_IMAGE_REPO:-}" "${UI_IMAGE_REPO:-}" \
-        "${MODEL_INTAKE_IMAGE_REPO:-}" "${MODEL_INTAKE_SIGNER_IMAGE_REPO:-}" | sed '/^$/d' | sort -u
+        "${MODEL_INTAKE_IMAGE_REPO:-shakerscan/shakerscan-model-intake}" \
+        "${MODEL_INTAKE_SIGNER_IMAGE_REPO:-shakerscan/shakerscan-model-intake-signer}" \
+        | sed '/^$/d' | sort -u
 }
 
 # Whether an image (ref or id) belongs to one of this install's ShakerScan repositories, by any of

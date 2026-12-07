@@ -4201,7 +4201,7 @@ show_env_help() {
         echo "Launcher:          $launcher"
     else
         echo "Launcher:          not found in PATH"
-        echo "Expected path:     $default_launcher"
+        echo "Expected path:     $HOME/.local/bin/shakerscan"
     fi
 
     case ":$PATH:" in
@@ -4326,7 +4326,7 @@ gungnir_cmd() {
             ;;
         stop)
             echo -e "${YELLOW}Stopping Gungnir CT monitor...${NC}"
-            compose stop gungnir-worker
+            compose --profile gungnir stop gungnir-worker
             # Update Redis status
             compose exec -T redis sh -c 'redis-cli -a "$REDIS_PASSWORD" HSET gungnir:status running false' > /dev/null 2>&1 || true
             echo -e "${GREEN}Gungnir stopped${NC}"
@@ -4334,16 +4334,16 @@ gungnir_cmd() {
         status)
             if curl -s "$(api_probe_url)/gungnir/status" > /dev/null 2>&1; then
                 STATUS=$(curl -s "$(api_probe_url)/gungnir/status")
-                RUNNING=$(echo $STATUS | jq -r '.running')
+                RUNNING=$(printf '%s\n' "$STATUS" | jq -r '.running')
                 if [ "$RUNNING" = "true" ]; then
                     echo -e "${GREEN}Gungnir CT Monitor: Running${NC}"
                 else
                     echo -e "${YELLOW}Gungnir CT Monitor: Stopped${NC}"
                 fi
-                echo "  Domains monitored: $(echo $STATUS | jq -r '.domains_monitored')"
-                echo "  Subdomains found: $(echo $STATUS | jq -r '.subdomains_found')"
-                echo "  Session found: $(echo $STATUS | jq -r '.session_found')"
-                LAST=$(echo $STATUS | jq -r '.last_discovery')
+                echo "  Domains monitored: $(printf '%s\n' "$STATUS" | jq -r '.domains_monitored')"
+                echo "  Subdomains found: $(printf '%s\n' "$STATUS" | jq -r '.subdomains_found')"
+                echo "  Session found: $(printf '%s\n' "$STATUS" | jq -r '.session_found')"
+                LAST=$(printf '%s\n' "$STATUS" | jq -r '.last_discovery')
                 if [ "$LAST" != "null" ] && [ -n "$LAST" ]; then
                     echo "  Last discovery: $LAST"
                 fi
@@ -4353,7 +4353,7 @@ gungnir_cmd() {
             fi
             ;;
         logs)
-            compose logs --tail=100 gungnir-worker ${FOLLOW:-}
+            compose --profile gungnir logs --tail=100 gungnir-worker ${FOLLOW:-}
             ;;
         *)
             echo "Usage: ./scanner.sh gungnir {start|stop|status|logs}"
@@ -4549,8 +4549,8 @@ if [ "$COMMAND_HELP_ONLY" -eq 1 ]; then
             exit 0
             ;;
         model-intake)
-            echo "Usage: ./scanner.sh model-intake {enable|disable [--remove-images]|status}"
-            exit 0
+            model_intake_cmd
+            exit $?
             ;;
         *)
             print_help

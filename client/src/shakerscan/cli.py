@@ -992,6 +992,8 @@ def cmd_agent(args: argparse.Namespace) -> int:
     env = {**agent_environment(url, token_file, agent), **allowed}
     print(f"starting:  {agent} in {workspace}")
     sys.stdout.flush()
+    if sys.platform == "win32":
+        return int(subprocess.run(argv, env=env, cwd=workspace, check=False).returncode)
     os.chdir(workspace)
     os.execvpe(agent, argv, env)
     return 0  # unreachable
@@ -1002,7 +1004,8 @@ def cmd_api(args: argparse.Namespace) -> int:
     rest = list(args.args) or ["--help"]
     if rest and rest[0] == "--":
         rest = rest[1:]
-    return int(load("_api_cli").main(["--api-url", url, *rest]))
+    timeout_args = ["--timeout", str(args.timeout)] if getattr(args, "timeout", None) is not None else []
+    return int(load("_api_cli").main(["--api-url", url, *timeout_args, *rest]))
 
 
 def cmd_catalog(args: argparse.Namespace) -> int:
@@ -1021,7 +1024,8 @@ def cmd_evidence(args: argparse.Namespace) -> int:
     rest = list(args.args) or ["--help"]
     if rest and rest[0] == "--":
         rest = rest[1:]
-    return int(load("_v2_cli").main(["--api-url", url, "evidence", *rest]))
+    timeout_args = ["--timeout", str(args.timeout)] if getattr(args, "timeout", None) is not None else []
+    return int(load("_v2_cli").main(["--api-url", url, *timeout_args, "evidence", *rest]))
 
 
 def scan_ui_url(api_url: str) -> str:
@@ -1813,7 +1817,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # `shakerscan scan --budget-profile fast URL` failed unless `--` came first.
         # Only the leading connection options are the client's; the rest is forwarded as is.
         own, forwarded = split_connection_options(argv[1:])
-        if argv[0] in {"catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets"}:
+        if argv[0] in {"api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets"}:
             # The runtime CLI's own options and subcommands are what `scan --help` and
             # `hunt --help` should list; the wrapper's usage named none of them.
             if any(token in ("-h", "--help") for token in own):

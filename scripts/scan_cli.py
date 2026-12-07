@@ -238,9 +238,16 @@ def _request_json(
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    timeout = float(os.environ.get("SHAKERSCAN_MCP_TIMEOUT_SECONDS") or 30)
     try:
-        with _opener().open(request, timeout=30) as response:
-            body = response.read()
+        with _opener().open(request, timeout=timeout) as response:
+            max_bytes = 8 * 1024 * 1024
+            try:
+                body = response.read(max_bytes + 1)
+            except TypeError:
+                body = response.read()
+            if len(body) > max_bytes:
+                raise ScanCliError(f"API response exceeded {max_bytes} bytes")
     except urllib.error.HTTPError as exc:
         if 300 <= exc.code < 400:
             try:
@@ -263,10 +270,13 @@ def _request_json(
         if isinstance(detail, dict):
             detail = detail.get("message") or detail.get("error") or detail
         if isinstance(detail, list):
-            detail = "; ".join(
-                str(item.get("msg") or "invalid request")
-                for item in detail if isinstance(item, dict)
-            )
+            parts = []
+            for item in detail:
+                if isinstance(item, dict):
+                    loc = ".".join(str(x) for x in (item.get("loc") or ()) if x != "body")
+                    msg = str(item.get("msg") or "invalid request")
+                    parts.append(f"{loc}: {msg}" if loc else msg)
+            detail = "; ".join(parts)
         raise ScanCliError(
             f"API rejected the request (HTTP {exc.code}): {detail or 'unknown error'}",
             http_status=exc.code,
@@ -559,6 +569,7 @@ def _follow_parser(prog: str | None) -> argparse.ArgumentParser:
     parser.add_argument("scan_id", nargs="?", help="the Scan id (status, coverage, result, cancel)")
     parser.add_argument("--status", help="list: only Scans in this status")
     parser.add_argument("--target-id", help="list: only this target's Scans")
+    parser.add_argument("--updated-after", help="list: only Scans updated at or after this ISO-8601 timestamp")
     parser.add_argument("--limit", type=int, default=20, help="list: rows (at most 200)")
     parser.add_argument("--json", action="store_true", help="print the API answer as JSON")
     parser.add_argument("--api-url", required=True, help=argparse.SUPPRESS)
@@ -576,8 +587,11 @@ def _follow(argv: list[str], prog: str | None) -> int:
     scan = urllib.parse.quote(str(args.scan_id or ""), safe="")
     try:
         if args.command == "list":
-            query = {key: value for key, value in (("status", args.status), ("target_id", args.target_id),
-                                                   ("limit", max(1, min(args.limit, 200)))) if value}
+            query = {key: value for key, value in (
+                ("status", args.status), ("target_id", args.target_id),
+                ("updated_after", getattr(args, "updated_after", None)),
+                ("limit", max(1, min(args.limit, 200))),
+            ) if value}
             answer = _request_json(f"{api_url}/scans?{urllib.parse.urlencode(query)}")
         elif args.command == "cancel":
             answer = _request_json(f"{api_url}/scans/{scan}/cancel", payload={})
@@ -603,11 +617,24 @@ def _follow(argv: list[str], prog: str | None) -> int:
     return 0
 
 
+def _leading_follow_command(argv: Sequence[str]) -> bool:
+    """True only when the first non-connection argument is a follow verb (never a flag value like --execution coverage)."""
+    idx = 0
+    while idx < len(argv):
+        token = argv[idx]
+        if token in ("--api-url", "--ui-url"):
+            idx += 2
+            continue
+        if token.startswith(("--api-url=", "--ui-url=")):
+            idx += 1
+            continue
+        return token in FOLLOW_COMMANDS
+    return False
+
+
 def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    positional = [token for index, token in enumerate(argv)
-                  if not token.startswith("-") and (index == 0 or argv[index - 1] not in ("--api-url", "--ui-url"))]
-    if positional and positional[0] in FOLLOW_COMMANDS:
+    if _leading_follow_command(argv):
         return _follow(argv, prog)
     parser = _parser(prog)
     args = parser.parse_args(argv)
