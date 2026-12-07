@@ -18,6 +18,8 @@ export interface GroupableFinding {
   last_seen_at?: string | null
   latest_retest_verdict?: string | null
   is_candidate?: boolean
+  known_exploited?: boolean
+  briefing_id?: string | null
 }
 
 export interface FindingGroup<T extends GroupableFinding> {

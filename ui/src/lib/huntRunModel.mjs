@@ -144,6 +144,7 @@ const CVE_RE = /^CVE-[0-9]{4}-[0-9]{4,19}$/i
 const HUNT_KINDS = new Set(['web', 'api', 'network', 'device'])
 const HUNT_BUDGETS = new Set(['fast', 'balanced', 'thorough'])
 export const MAX_SEED_ADVISORIES = 10
+export const MAX_SEED_FINDINGS = 20
 
 /** Parse comma/whitespace-separated CVE identifiers into unique uppercase valid/invalid lists. */
 export function parseSeedAdvisoryInput(raw) {
@@ -189,7 +190,7 @@ export function seededHuntStartCommand(options = {}) {
   const seenFind = new Set()
   for (const item of findings) {
     const fid = String(item || '').trim().toLowerCase()
-    if (UUID_RE.test(fid) && !seenFind.has(fid)) {
+    if (UUID_RE.test(fid) && !seenFind.has(fid) && seenFind.size < MAX_SEED_FINDINGS) {
       seenFind.add(fid)
       parts.push(`--seed-finding ${fid}`)
     }

@@ -1,7 +1,7 @@
 'use client'
 
 import { pathSegment } from '@/lib/apiPath.mjs'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from '@/components/WorkspaceLink'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Button, Card } from '@/components/ui'
@@ -128,54 +128,112 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   const [hasMore, setHasMore] = useState<boolean>(Boolean(hunt.actions_has_more || (lazy && expectedTotal > 0)))
   const [loadingActions, setLoadingActions] = useState<boolean>(lazy && expectedTotal > 0)
   const [actionsError, setActionsError] = useState<string | null>(null)
+  const loadedHuntIdRef = useRef<string | null>(lazy ? null : hunt.hunt_id)
+  const loadedActionsRef = useRef<HuntAction[]>(loadedActions)
+  loadedActionsRef.current = loadedActions
+  const hasMoreRef = useRef<boolean>(hasMore)
+  hasMoreRef.current = hasMore
+  const loadGenRef = useRef(0)
+
+  const mergeActions = (existing: HuntAction[], incoming: HuntAction[]): HuntAction[] => {
+    if (incoming.length === 0) return existing
+    const seen = new Set(existing.map((item) => item.action_id))
+    const appended = incoming.filter((item) => !seen.has(item.action_id))
+    return appended.length > 0 ? [...existing, ...appended] : existing
+  }
+
+  // Non-lazy Hunt reads carry all actions inline; reflect updates directly.
+  useEffect(() => {
+    if (lazy) return
+    const rows = hunt.actions || []
+    loadedHuntIdRef.current = hunt.hunt_id
+    setLoadedActions(rows)
+    setActionsTotal(rows.length)
+    setHasMore(false)
+    setLoadingActions(false)
+    setActionsError(null)
+  }, [lazy, hunt.hunt_id, hunt.actions])
 
   // Lazily fetch paged actions only when the Timeline tab is open on a slim Hunt read.
+  // Never wipe already-loaded pages (>100) when live polling ticks expectedTotal upward.
   useEffect(() => {
-    if (!lazy) {
-      setLoadedActions(hunt.actions || [])
-      setActionsTotal((hunt.actions || []).length)
+    if (!lazy) return
+    const huntChanged = loadedHuntIdRef.current !== hunt.hunt_id
+    if (expectedTotal === 0) {
+      loadedHuntIdRef.current = hunt.hunt_id
+      loadGenRef.current += 1
+      setLoadedActions([])
+      setActionsTotal(0)
       setHasMore(false)
       setLoadingActions(false)
       setActionsError(null)
       return
     }
+    const existing = huntChanged ? [] : loadedActionsRef.current
+    if (!huntChanged && existing.length > 0) {
+      if (expectedTotal <= existing.length) {
+        setActionsTotal(Math.max(expectedTotal, existing.length))
+        return
+      }
+      // If user hasn't reached the end yet, just raise the total and keep their loaded pages intact.
+      if (hasMoreRef.current) {
+        setActionsTotal(expectedTotal)
+        setHasMore(true)
+        return
+      }
+    }
+    const gen = ++loadGenRef.current
+    const offset = existing.length
     let cancelled = false
+    if (huntChanged) {
+      loadedHuntIdRef.current = hunt.hunt_id
+      setLoadedActions([])
+    }
     setLoadingActions(true)
     setActionsError(null)
-    getHuntV2(hunt.hunt_id, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: 0 })
+    getHuntV2(hunt.hunt_id, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset })
       .then((page) => {
-        if (cancelled) return
+        if (cancelled || loadGenRef.current !== gen) return
         const rows = page.actions || []
-        const total = page.actions_total ?? rows.length
-        setLoadedActions(rows)
+        const next = offset === 0 ? rows : mergeActions(loadedActionsRef.current, rows)
+        const total = page.actions_total ?? next.length
+        setLoadedActions(next)
         setActionsTotal(total)
-        setHasMore(Boolean(page.actions_has_more ?? rows.length < total))
+        setHasMore(Boolean(page.actions_has_more ?? next.length < total))
       })
       .catch((cause) => {
-        if (!cancelled) setActionsError(cause instanceof Error ? cause.message : 'Failed to load actions')
+        if (!cancelled && loadGenRef.current === gen) {
+          setActionsError(cause instanceof Error ? cause.message : 'Failed to load actions')
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoadingActions(false)
+        if (!cancelled && loadGenRef.current === gen) setLoadingActions(false)
       })
     return () => { cancelled = true }
-  }, [hunt.hunt_id, lazy, expectedTotal, hunt.actions])
+  }, [hunt.hunt_id, lazy, expectedTotal])
 
   async function loadMoreActions() {
     if (loadingActions || !hasMore) return
+    const gen = ++loadGenRef.current
+    const requestHuntId = hunt.hunt_id
+    const offset = loadedActionsRef.current.length
     setLoadingActions(true)
     setActionsError(null)
     try {
-      const page = await getHuntV2(hunt.hunt_id, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: loadedActions.length })
+      const page = await getHuntV2(requestHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset })
+      if (loadGenRef.current !== gen || loadedHuntIdRef.current !== requestHuntId) return
       const rows = page.actions || []
-      const next = [...loadedActions, ...rows]
+      const next = mergeActions(loadedActionsRef.current, rows)
       const total = page.actions_total ?? next.length
       setLoadedActions(next)
       setActionsTotal(total)
       setHasMore(Boolean(page.actions_has_more ?? next.length < total))
     } catch (cause) {
-      setActionsError(cause instanceof Error ? cause.message : 'Failed to load more actions')
+      if (loadGenRef.current === gen) {
+        setActionsError(cause instanceof Error ? cause.message : 'Failed to load more actions')
+      }
     } finally {
-      setLoadingActions(false)
+      if (loadGenRef.current === gen) setLoadingActions(false)
     }
   }
 
@@ -190,8 +248,14 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   const shown = failedOnly ? actions.filter(action => FAILED.has(action.status)) : actions
 
   // The record export is the server's masked decision trace: the arguments each call was made with
-  // and the reason it failed. It is the same document the Export menu downloads.
+  // and the reason it failed. Keyed on expectedTotal (not loaded page count) so paging through
+  // actions does not re-download the full record on every "Load more".
   useEffect(() => {
+    if (expectedTotal === 0) {
+      setOutcomes(new Map())
+      setRecordError(null)
+      return
+    }
     let cancelled = false
     fetchRetryingBusy(`${API_URL}/hunts/${pathSegment(hunt.hunt_id)}/record`, { cache: 'no-store' })
       .then(async response => {
@@ -201,7 +265,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
       .then(record => { if (!cancelled) { setOutcomes(actionOutcomes(record)); setRecordError(null) } })
       .catch(cause => { if (!cancelled) setRecordError(cause instanceof Error ? cause.message : 'Call details unavailable') })
     return () => { cancelled = true }
-  }, [hunt.hunt_id, actions.length])
+  }, [hunt.hunt_id, expectedTotal])
   return (
     <Card className="p-0">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 p-4">
@@ -211,7 +275,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
         </div>
         <div className="flex items-center gap-2">
           {failedCount > 0 && <div role="group" aria-label="Filter actions" className="flex gap-1 text-xs">
-            <button type="button" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)} className={`rounded-md px-2 py-1 ${!failedOnly ? 'bg-blue-500/15 text-blue-200' : 'text-gray-400 hover:bg-gray-800'}`}>All {actions.length}</button>
+            <button type="button" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)} className={`rounded-md px-2 py-1 ${!failedOnly ? 'bg-blue-500/15 text-blue-200' : 'text-gray-400 hover:bg-gray-800'}`}>All {hasMore ? `${actions.length} of ${actionsTotal}` : actions.length}</button>
             <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)} className={`rounded-md px-2 py-1 ${failedOnly ? 'bg-red-500/15 text-red-200' : 'text-gray-400 hover:bg-gray-800'}`}>Failed {failedCount}</button>
           </div>}
           {failedCount === 0 && <span className="text-xs text-gray-500">{actionsTotal} action{actionsTotal === 1 ? '' : 's'}</span>}

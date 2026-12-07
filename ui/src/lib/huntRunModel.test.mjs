@@ -97,6 +97,9 @@ test('seededHuntStartCommand builds copy-safe CLI commands and rejects shell inj
     `shakerscan hunt start --target-id ${tid} --target-kind web --budget-profile thorough --seed-advisory CVE-2025-55182 --seed-finding ${fid} --active-testing`,
   )
   assert.equal(seededHuntStartCommand({ targetId: '$(whoami)' }), 'shakerscan agent')
+  const manyFindings = Array.from({ length: 25 }, (_, i) => `aaaaaaaa-bbbb-4ccc-8ddd-${String(i).padStart(12, '0')}`)
+  const capped = seededHuntStartCommand({ targetId: tid, seedFindingIds: manyFindings })
+  assert.equal((capped.match(/--seed-finding /g) || []).length, 20)
   assert.deepEqual(parseSeedAdvisoryInput('cve-2025-55182, bad-id CVE-2024-12345'), {
     valid: ['CVE-2025-55182', 'CVE-2024-12345'],
     invalid: ['bad-id'],

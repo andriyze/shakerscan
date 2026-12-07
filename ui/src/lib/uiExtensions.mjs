@@ -107,8 +107,9 @@ function section(entry) {
 export const BADGE_TONES = Object.freeze(['neutral', 'info', 'warning', 'danger'])
 
 function safeBadge(value) {
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 9999) {
-    return value === 0 ? null : String(value)
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    if (value === 0) return null
+    return value > 9999 ? '9999+' : String(value)
   }
   if (typeof value !== 'string') return null
   const text = value.trim()

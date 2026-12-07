@@ -267,6 +267,8 @@ test('nav entries preserve validated optional badge and badge_tone', () => {
     nav: [
       { label: 'Alerts', href: '/deployment/alerts', badge: 12, badge_tone: 'danger' },
       { label: 'Zero', href: '/deployment/zero', badge: 0, badge_tone: 'danger' },
+      { label: 'Huge', href: '/deployment/huge', badge: 12500, badge_tone: 'warning' },
+      { label: 'Negative', href: '/deployment/neg', badge: -3, badge_tone: 'danger' },
       { label: 'Briefings', href: '/deployment/cve', badge: ' 3 NEW ', badge_tone: 'warning' },
       { label: 'UnknownTone', href: '/deployment/info', badge: '99+', badge_tone: 'rainbow' },
       { label: 'TooLong', href: '/deployment/long', badge: '1234567890123' },
@@ -276,6 +278,8 @@ test('nav entries preserve validated optional badge and badge_tone', () => {
   assert.deepEqual(parsed.nav.map((entry) => [entry.label, entry.badge, entry.badge_tone]), [
     ['Alerts', '12', 'danger'],
     ['Zero', undefined, undefined],
+    ['Huge', '9999+', 'warning'],
+    ['Negative', undefined, undefined],
     ['Briefings', '3 NEW', 'warning'],
     ['UnknownTone', '99+', 'neutral'],
     ['TooLong', undefined, undefined],

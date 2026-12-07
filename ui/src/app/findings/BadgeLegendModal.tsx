@@ -30,6 +30,13 @@ export function BadgeLegendModal({ open, onClose }: { open: boolean; onClose: ()
           <FindingStatusBadge status="active" />
           <p className="text-xs leading-5 text-gray-400"><span className="font-medium text-gray-200">Status</span> — your triage decision: open (active), resolved, false positive, or accepted risk. Rows show it in the All view; the other views are one status each.</p>
         </div>
+        <div className="flex items-start gap-3 sm:col-span-2">
+          <div className="flex shrink-0 items-center gap-1">
+            <span className="rounded-sm bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-200">KEV</span>
+            <span className="rounded-sm bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200">Briefed</span>
+          </div>
+          <p className="text-xs leading-5 text-gray-400"><span className="font-medium text-gray-200">Threat intel</span> — shown when a finding references a CVE in the CISA Known Exploited Vulnerabilities catalog (<span className="text-gray-200">KEV</span>) or an active exploitation briefing (<span className="text-gray-200">Briefed</span>).</p>
+        </div>
       </div>
     </Modal>
   )

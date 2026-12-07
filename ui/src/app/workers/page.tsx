@@ -50,7 +50,7 @@ export default function WorkersPage() {
 
       {error && <ErrorState message={error} onRetry={() => void load()} />}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {POOLS.map(({ key, label, detail, optIn }) => {
           const pool = workers?.pools?.[key]
           const badge = pool ? poolBadge(pool, optIn) : null

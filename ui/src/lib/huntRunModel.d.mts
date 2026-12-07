@@ -24,6 +24,7 @@ export interface DecidedPermissionRequest { id: string; title: string; status: s
 export function decidedPermissionRequests(rows: Array<{ id?: string; kind?: string; title?: string; status?: string; decided_by?: string | null; decision_via?: string | null; decided_at?: string | null }> | null | undefined): DecidedPermissionRequest[]
 export function requestsByAction<T extends { hunt_action_id?: string | null }>(rows: T[] | null | undefined): { byAction: Map<string, T[]>; unlinked: T[] }
 export const MAX_SEED_ADVISORIES: number
+export const MAX_SEED_FINDINGS: number
 export function parseSeedAdvisoryInput(raw: string | null | undefined): { valid: string[]; invalid: string[] }
 export function seededHuntStartCommand(options?: {
   targetId?: string | null

@@ -42,7 +42,7 @@ interface HuntFilters {
 
 /** Every Hunt across targets, filtered and paged through the URL. */
 export function HuntHistoryList() {
-  const { filters, setFilter, buildUrl } = useUrlFilters<HuntFilters>({
+  const { filters, setFilter, setFilters } = useUrlFilters<HuntFilters>({
     defaults: { page: 1 },
   })
   const [hunts, setHunts] = useState<HuntV2[]>([])
@@ -159,8 +159,7 @@ export function HuntHistoryList() {
               value={`${sort}:${order}`}
               onChange={(event) => {
                 const [nextSort, nextOrder] = event.target.value.split(':')
-                setFilter('sort', nextSort)
-                setFilter('order', nextOrder)
+                setFilters({ sort: nextSort, order: nextOrder })
               }}
             >
               {SORT_OPTIONS.flatMap((option) => ([

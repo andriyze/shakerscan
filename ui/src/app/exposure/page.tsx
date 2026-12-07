@@ -11,7 +11,7 @@ import { ServicesView } from './ServicesView'
 // and the weaknesses known for that version. The earlier Triage, Map and Attack paths views were
 // removed in 2.10 (they restated Targets and Findings); an old ?lens= link lands here.
 function ExposureView() {
-  const { filters, setFilter } = useUrlFilters()
+  const { filters, setFilters } = useUrlFilters()
   const domain = typeof filters.domain === 'string' ? filters.domain : ''
   const [domains, setDomains] = useState<string[]>([])
   const [revision, setRevision] = useState(0)
@@ -31,7 +31,7 @@ function ExposureView() {
           <Select
             fullWidth={false}
             value={domain}
-            onChange={(event) => setFilter('domain', event.target.value || undefined)}
+            onChange={(event) => setFilters({ domain: event.target.value || undefined, service_page: undefined, service_id: undefined })}
             aria-label="Filter by domain"
           >
             <option value="">All domains</option>

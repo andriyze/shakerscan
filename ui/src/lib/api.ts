@@ -2231,6 +2231,9 @@ export interface Finding {
   is_candidate?: boolean
   verification_status?: string
   trust_tier?: 'suspected' | string
+  // Threat-intel context attached inline by GET /findings (v2.18+).
+  known_exploited?: boolean
+  briefing_id?: string | null
 }
 
 // Research provenance stamped on hunt-driven scanner findings (evidence.research):

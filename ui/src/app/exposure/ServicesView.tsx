@@ -240,13 +240,17 @@ function ServiceDetails({ service, target, onClose }: { service: ServiceRecord; 
             {(candidate.checks || []).length > 0 && <p className="mt-2 text-xs text-gray-400">Checks for this CVE in this release: {(candidate.checks || []).map((check) => check.id).join(', ')} (they run only as part of an authorized Scan).</p>}
             <CandidateVerification candidate={candidate} />
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-              {managed ? (
-                <span className="inline-flex items-center gap-1.5 text-gray-400">
-                  <span>Hunt CLI:</span>
-                  <code className="rounded-sm bg-gray-900 px-1.5 py-0.5 font-mono text-gray-200">{seededHuntStartCommand({ targetId: target.id, targetKind: target.kind, seedAdvisoryIds: [candidate.id] })}</code>
-                  <CopyButton text={seededHuntStartCommand({ targetId: target.id, targetKind: target.kind, seedAdvisoryIds: [candidate.id] })} label={`Copy Hunt command for ${candidate.id}`} />
-                </span>
-              ) : (
+              {managed ? (() => {
+                const huntKind = target.locator?.startsWith('host://') ? 'network' : target.kind
+                const cliCommand = seededHuntStartCommand({ targetId: target.id, targetKind: huntKind, seedAdvisoryIds: [candidate.id] })
+                return (
+                  <span className="inline-flex items-center gap-1.5 text-gray-400">
+                    <span>Hunt CLI:</span>
+                    <code className="rounded-sm bg-gray-900 px-1.5 py-0.5 font-mono text-gray-200">{cliCommand}</code>
+                    <CopyButton text={cliCommand} label={`Copy Hunt command for ${candidate.id}`} />
+                  </span>
+                )
+              })() : (
                 <Link
                   href={`/hunt?target=${encodeURIComponent(target.id)}&advisory=${encodeURIComponent(candidate.id)}`}
                   className="text-blue-300 hover:underline"
@@ -343,7 +347,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
         <p className="text-sm text-gray-400" data-testid="service-target-count">{data.total_targets - repeated} matching target{data.total_targets - repeated === 1 ? '' : 's'} · {data.targets.reduce((sum, target) => sum + target.services.length, 0)} service observations on this page. Counts are separate from web vulnerability scores.</p>
         <details className="rounded-sm border border-gray-800 p-3 text-xs text-gray-400"><summary className="cursor-pointer">Intelligence: {data.intelligence.status} · {data.intelligence.record_count} records · {data.intelligence.source === 'external_bundle' ? `signed bundle v${data.intelligence.bundle?.bundle_version ?? '?'}` : data.intelligence.source === 'operator_pinned' ? 'operator-pinned snapshot' : 'built-in snapshot'} · generated {when(data.intelligence.generated_at)}</summary><div className="mt-2 space-y-1">{data.intelligence.bundle && !['absent', 'verified'].includes(data.intelligence.bundle.status) && <p className="text-amber-200">An installed intelligence bundle is not in use: {readable(data.intelligence.bundle.status)}.</p>}{[...data.intelligence.limitations, ...data.limitations].map((item) => <p key={item}>{item}</p>)}</div></details>
         {data.intelligence.status !== 'available' && <p role="status" className="text-sm text-amber-200">Intelligence is unavailable or failed integrity checks. Empty candidate lists must not be read as a clean result.</p>}
-        {data.targets.length === 0 && <EmptyState message="No targets on this page" hint="Clear a filter or return to the first page. Missing service evidence is not a clean scan." />}
+        {listed.length === 0 && <EmptyState message="No targets on this page" hint="Clear a filter or return to the first page. Missing service evidence is not a clean scan." />}
         {listed.map((target) => <Card key={`${target.kind}:${target.id}`} className="overflow-hidden" data-testid="service-target">
           <div className="border-b border-gray-800 p-4"><h3 className="wrap-break-word font-medium text-white">{target.root_domain ? `${target.root_domain} → ` : ''}{target.label}</h3><p className="mt-1 wrap-anywhere text-xs text-gray-500">{[target.kind, target.locator, `${target.source_count} evidence source${target.source_count === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</p>{target.warnings.map((warning) => <p key={warning} className="mt-2 text-xs text-amber-200">{warning}</p>)}{target.unlinked_findings_count > 0 && <p role="status" className="mt-2 rounded-sm border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200"><strong className="font-semibold">{target.unlinked_findings_count} active findings are not shown below.</strong> They are scoped to this target but could not be tied to one listener, so the table understates what is known. Open Findings for this target to see them.</p>}{target.findings_truncated && <p className="mt-2 text-xs text-amber-200">Active-finding association window is truncated.</p>}</div>
           {target.services.length === 0 ? <p className="p-4 text-sm text-gray-500">No positive service evidence retained in this window. Run an authorized Scan or Hunt with the relevant discovery policy to collect evidence.</p> : (() => {

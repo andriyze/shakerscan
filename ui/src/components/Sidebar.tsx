@@ -464,12 +464,19 @@ function NavContent({
 
   const renderItem = (item: NavItem) => {
     const declared = 'extension' in item
-    const active = declared ? pathname === item.href : isActive(item.href)
+    const declaredPath = declared ? item.href.split(/[?#]/, 1)[0] : item.href
+    const active = declared ? pathname === declaredPath : isActive(item.href)
     const className = `${menuRow} ${active ? menuRowActive : menuRowIdle}`
+    const itemKey = declared ? `${item.label} ${item.href}` : item.href
     // A deployment's own page is not a route of this UI: a plain navigation.
     if (declared && !item.hosted) {
       return (
-        <a key={`${item.label} ${item.href}`} href={sameOriginPath(item.href, origin) ?? undefined} className={className}>
+        <a
+          key={itemKey}
+          href={sameOriginPath(item.href, origin) ?? undefined}
+          aria-current={active ? 'page' : undefined}
+          className={className}
+        >
           <ExtensionIcon name={item.icon} />
           <span className="truncate">{item.label}</span>
           {renderBadge(item)}
@@ -478,7 +485,7 @@ function NavContent({
     }
     return (
       <Link
-        key={item.href}
+        key={itemKey}
         href={item.href}
         // Every page fetches its own data on the client, so prefetching the route
         // shell for all fourteen links on each navigation only adds a 307+200
