@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import tempfile
@@ -28,6 +29,8 @@ from .service_store import service_page, service_page_v1, target_exposure
 router = APIRouter()
 
 MAX_INTEL_BUNDLE_UPLOAD_BYTES = 36 * 1024 * 1024
+#: Advisory-lock key serialising POST /exposure/intel/install across API processes.
+INTEL_INSTALL_LOCK = "shakerscan:intel_bundle_install"
 
 
 def _intel_bundle_modules():
@@ -322,29 +325,13 @@ async def exposure_intel_install(request: Request):
             )
 
         async with pool.acquire() as conn:
-            tx = getattr(conn, "transaction", None)
-            if tx is not None:
-                async with tx():
-                    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('shakerscan:intel_bundle_install'))")
-                    await conn.execute(intel_bundle.HIGH_WATER_SCHEMA_SQL)
-                    floor = await intel_bundle.database_high_water(conn)
-                    try:
-                        result = await asyncio.to_thread(
-                            intel_bundle.install_bundle, archive_path, floor=floor,
-                        )
-                    except intel_bundle.BundleError as exc:
-                        raise HTTPException(
-                            status_code=422,
-                            detail={
-                                "error": "intel_bundle_refused",
-                                "reason": exc.reason,
-                                "message": f"Signed intelligence bundle refused: {exc.reason}",
-                            },
-                        ) from None
-                    await intel_bundle.record_database_high_water(
-                        conn, result["bundle_version"], result.get("key_id"),
-                    )
-            else:
+            # One install at a time across API processes: the lock is held from reading the
+            # high-water floor until the new version is recorded, so two uploads cannot both pass
+            # the rollback check against the same floor.
+            transaction = getattr(conn, "transaction", None)
+            async with transaction() if transaction is not None else contextlib.nullcontext():
+                if transaction is not None:
+                    await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", INTEL_INSTALL_LOCK)
                 await conn.execute(intel_bundle.HIGH_WATER_SCHEMA_SQL)
                 floor = await intel_bundle.database_high_water(conn)
                 try:
