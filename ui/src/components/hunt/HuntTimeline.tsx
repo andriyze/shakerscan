@@ -9,6 +9,7 @@ import { API_URL } from '@/lib/api'
 import { fetchRetryingBusy } from '@/lib/busyRetry.mjs'
 import { getHuntV2, type HuntV2 } from '@/lib/huntV2'
 import { actionOutcomes, callArguments, requestsByAction, type ActionOutcome } from '@/lib/huntRunModel.mjs'
+import { mergeActionRows, refreshLoadedActions, timelineRecordKey } from '@/lib/huntTimelineModel.mjs'
 import { RequestRow, useExpandedSet, type HuntArchive, type HuntTransaction } from './HuntRequestsPanel'
 import { formatHuntDuration, huntActionStatusClass } from './huntFormat'
 
@@ -125,22 +126,18 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   const expectedTotal = hunt.actions_total ?? (hunt.actions || []).length
   const [loadedActions, setLoadedActions] = useState<HuntAction[]>(() => (lazy ? [] : (hunt.actions || [])))
   const [actionsTotal, setActionsTotal] = useState<number>(expectedTotal)
-  const [hasMore, setHasMore] = useState<boolean>(Boolean(hunt.actions_has_more || (lazy && expectedTotal > 0)))
   const [loadingActions, setLoadingActions] = useState<boolean>(lazy && expectedTotal > 0)
   const [actionsError, setActionsError] = useState<string | null>(null)
+  const hasMore = lazy && loadedActions.length < actionsTotal
   const loadedHuntIdRef = useRef<string | null>(lazy ? null : hunt.hunt_id)
   const loadedActionsRef = useRef<HuntAction[]>(loadedActions)
   loadedActionsRef.current = loadedActions
-  const hasMoreRef = useRef<boolean>(hasMore)
-  hasMoreRef.current = hasMore
-  const loadGenRef = useRef(0)
-
-  const mergeActions = (existing: HuntAction[], incoming: HuntAction[]): HuntAction[] => {
-    if (incoming.length === 0) return existing
-    const seen = new Set(existing.map((item) => item.action_id))
-    const appended = incoming.filter((item) => !seen.has(item.action_id))
-    return appended.length > 0 ? [...existing, ...appended] : existing
-  }
+  const actionsTotalRef = useRef<number>(actionsTotal)
+  actionsTotalRef.current = actionsTotal
+  const expectedTotalRef = useRef<number>(expectedTotal)
+  expectedTotalRef.current = expectedTotal
+  // One refresh at a time; a re-read of the run that lands meanwhile queues one more pass.
+  const syncRef = useRef<{ running: boolean; again: boolean }>({ running: false, again: false })
 
   // Non-lazy Hunt reads carry all actions inline; reflect updates directly.
   useEffect(() => {
@@ -149,91 +146,85 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
     loadedHuntIdRef.current = hunt.hunt_id
     setLoadedActions(rows)
     setActionsTotal(rows.length)
-    setHasMore(false)
     setLoadingActions(false)
     setActionsError(null)
   }, [lazy, hunt.hunt_id, hunt.actions])
 
-  // Lazily fetch paged actions only when the Timeline tab is open on a slim Hunt read.
-  // Never wipe already-loaded pages (>100) when live polling ticks expectedTotal upward.
+  // A slim Hunt read omits its actions: the Timeline reads them in pages. Every later read of the
+  // run (a live poll, a budget change) re-reads the loaded pages that still hold a reserved or
+  // running action and replaces those rows by id, and appends new actions once the operator has
+  // reached the end. Loaded pages are never dropped.
   useEffect(() => {
     if (!lazy) return
-    const huntChanged = loadedHuntIdRef.current !== hunt.hunt_id
-    if (expectedTotal === 0) {
-      loadedHuntIdRef.current = hunt.hunt_id
-      loadGenRef.current += 1
+    const huntId = hunt.hunt_id
+    if (loadedHuntIdRef.current !== huntId) {
+      loadedHuntIdRef.current = huntId
+      loadedActionsRef.current = []
+      actionsTotalRef.current = 0
       setLoadedActions([])
-      setActionsTotal(0)
-      setHasMore(false)
-      setLoadingActions(false)
+      setActionsTotal(expectedTotalRef.current)
+      setLoadingActions(expectedTotalRef.current > 0)
       setActionsError(null)
-      return
     }
-    const existing = huntChanged ? [] : loadedActionsRef.current
-    if (!huntChanged && existing.length > 0) {
-      if (expectedTotal <= existing.length) {
-        setActionsTotal(Math.max(expectedTotal, existing.length))
-        return
+    const sync = syncRef.current
+    if (sync.running) { sync.again = true; return }
+    sync.running = true
+    void (async () => {
+      try {
+        do {
+          sync.again = false
+          const readHuntId = loadedHuntIdRef.current
+          if (!readHuntId) break
+          const loaded = loadedActionsRef.current
+          const total = expectedTotalRef.current
+          try {
+            const result = await refreshLoadedActions(loaded, {
+              fetchPage: (offset) => getHuntV2(readHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset }),
+              pageSize: ACTIONS_PAGE_SIZE,
+              hasMore: loaded.length < actionsTotalRef.current,
+              total,
+            })
+            if (loadedHuntIdRef.current !== readHuntId) continue
+            const merged = mergeActionRows(loadedActionsRef.current, result.actions)
+            loadedActionsRef.current = merged
+            actionsTotalRef.current = Math.max(result.total, merged.length)
+            setLoadedActions(merged)
+            setActionsTotal(actionsTotalRef.current)
+            setActionsError(null)
+          } catch (cause) {
+            if (loadedHuntIdRef.current === readHuntId) setActionsError(cause instanceof Error ? cause.message : 'Failed to load actions')
+          } finally {
+            // Only the first page read shows as loading; a poll's refresh never blocks "Load more".
+            if (loaded.length === 0 && loadedHuntIdRef.current === readHuntId) setLoadingActions(false)
+          }
+        } while (sync.again)
+      } finally {
+        sync.running = false
       }
-      // If user hasn't reached the end yet, just raise the total and keep their loaded pages intact.
-      if (hasMoreRef.current) {
-        setActionsTotal(expectedTotal)
-        setHasMore(true)
-        return
-      }
-    }
-    const gen = ++loadGenRef.current
-    const offset = existing.length
-    let cancelled = false
-    if (huntChanged) {
-      loadedHuntIdRef.current = hunt.hunt_id
-      setLoadedActions([])
-    }
-    setLoadingActions(true)
-    setActionsError(null)
-    getHuntV2(hunt.hunt_id, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset })
-      .then((page) => {
-        if (cancelled || loadGenRef.current !== gen) return
-        const rows = page.actions || []
-        const next = offset === 0 ? rows : mergeActions(loadedActionsRef.current, rows)
-        const total = page.actions_total ?? next.length
-        setLoadedActions(next)
-        setActionsTotal(total)
-        setHasMore(Boolean(page.actions_has_more ?? next.length < total))
-      })
-      .catch((cause) => {
-        if (!cancelled && loadGenRef.current === gen) {
-          setActionsError(cause instanceof Error ? cause.message : 'Failed to load actions')
-        }
-      })
-      .finally(() => {
-        if (!cancelled && loadGenRef.current === gen) setLoadingActions(false)
-      })
-    return () => { cancelled = true }
-  }, [hunt.hunt_id, lazy, expectedTotal])
+    })()
+    // Each read of the run is a new object; that is the refresh signal.
+  }, [lazy, hunt])
 
   async function loadMoreActions() {
     if (loadingActions || !hasMore) return
-    const gen = ++loadGenRef.current
     const requestHuntId = hunt.hunt_id
     const offset = loadedActionsRef.current.length
     setLoadingActions(true)
     setActionsError(null)
     try {
       const page = await getHuntV2(requestHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset })
-      if (loadGenRef.current !== gen || loadedHuntIdRef.current !== requestHuntId) return
-      const rows = page.actions || []
-      const next = mergeActions(loadedActionsRef.current, rows)
-      const total = page.actions_total ?? next.length
+      if (loadedHuntIdRef.current !== requestHuntId) return
+      const next = mergeActionRows(loadedActionsRef.current, page.actions || [])
+      loadedActionsRef.current = next
+      actionsTotalRef.current = Math.max(page.actions_total ?? next.length, next.length)
       setLoadedActions(next)
-      setActionsTotal(total)
-      setHasMore(Boolean(page.actions_has_more ?? next.length < total))
+      setActionsTotal(actionsTotalRef.current)
     } catch (cause) {
-      if (loadGenRef.current === gen) {
+      if (loadedHuntIdRef.current === requestHuntId) {
         setActionsError(cause instanceof Error ? cause.message : 'Failed to load more actions')
       }
     } finally {
-      if (loadGenRef.current === gen) setLoadingActions(false)
+      if (loadedHuntIdRef.current === requestHuntId) setLoadingActions(false)
     }
   }
 
@@ -248,8 +239,9 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   const shown = failedOnly ? actions.filter(action => FAILED.has(action.status)) : actions
 
   // The record export is the server's masked decision trace: the arguments each call was made with
-  // and the reason it failed. Keyed on expectedTotal (not loaded page count) so paging through
-  // actions does not re-download the full record on every "Load more".
+  // and the reason it failed. It is re-read when the run gains actions or any action's status
+  // changes (the outcome summary counts every action), not on each "Load more".
+  const recordKey = timelineRecordKey(hunt)
   useEffect(() => {
     if (expectedTotal === 0) {
       setOutcomes(new Map())
@@ -265,7 +257,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
       .then(record => { if (!cancelled) { setOutcomes(actionOutcomes(record)); setRecordError(null) } })
       .catch(cause => { if (!cancelled) setRecordError(cause instanceof Error ? cause.message : 'Call details unavailable') })
     return () => { cancelled = true }
-  }, [hunt.hunt_id, expectedTotal])
+  }, [hunt.hunt_id, expectedTotal, recordKey])
   return (
     <Card className="p-0">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 p-4">
