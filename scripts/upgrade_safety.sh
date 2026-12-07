@@ -77,11 +77,21 @@ upgrade_missing_image_gb() {
     echo "$total"
 }
 
+# The repositories of the images this release installs (scanner, api, ui).
+engine_image_repositories() {
+    printf '%s\n' "${API_IMAGE_REPO:-}" "${SCANNER_IMAGE_REPO:-}" "${UI_IMAGE_REPO:-}" | sed '/^$/d' | sort -u
+}
+
+# Those plus Model Intake's, which releases before 2.18 installed and recorded: a 2.17 install's
+# release records still name its Model Intake images, so they are recognised as ShakerScan's and
+# can be pruned once superseded. Unset means the published default; an explicitly empty value
+# (MODEL_INTAKE_IMAGE_REPO=) means none.
 shakerscan_image_repositories() {
-    printf '%s\n' "${API_IMAGE_REPO:-}" "${SCANNER_IMAGE_REPO:-}" "${UI_IMAGE_REPO:-}" \
-        "${MODEL_INTAKE_IMAGE_REPO:-shakerscan/shakerscan-model-intake}" \
-        "${MODEL_INTAKE_SIGNER_IMAGE_REPO:-shakerscan/shakerscan-model-intake-signer}" \
-        | sed '/^$/d' | sort -u
+    {
+        engine_image_repositories
+        printf '%s\n' "${MODEL_INTAKE_IMAGE_REPO-shakerscan/shakerscan-model-intake}" \
+            "${MODEL_INTAKE_SIGNER_IMAGE_REPO-shakerscan/shakerscan-model-intake-signer}"
+    } | sed '/^$/d' | sort -u
 }
 
 # Whether an image (ref or id) belongs to one of this install's ShakerScan repositories, by any of
@@ -321,7 +331,9 @@ prune_superseded_release_images() {
 # Only when disk space would otherwise stop an upgrade or Redis: remove every ShakerScan release
 # image on this host that is neither this release's, nor this install's recorded releases', nor
 # used by any container (running or stopped). Never a volume, never another product's image, never
-# forced. Without any record of a previous release nothing is removed (nothing would protect a
+# forced. Only the repositories this release installs are swept: Model Intake is a standalone
+# product since 2.18 and its images may be that product's, so the engine removes a Model Intake
+# image only when its own release records name it (prune_superseded_release_images). Without any record of a previous release nothing is removed (nothing would protect a
 # rollback). Prints how many were removed.
 prune_unused_release_images() {
     local protected repo id
@@ -331,7 +343,7 @@ prune_unused_release_images() {
         return 0
     fi
     protected="$(protected_image_ids)"
-    for repo in $(shakerscan_image_repositories); do
+    for repo in $(engine_image_repositories); do
         docker_cli images --no-trunc --format '{{.ID}}' "$repo" 2>/dev/null | sort -u | while read -r id; do
             [ -n "$id" ] || continue
             if ! printf '%s\n' "$protected" | grep -qxF "$id"; then

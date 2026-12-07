@@ -586,8 +586,10 @@ _SEED_ADVISORY_RE = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,19}$")
 def _normalize_seed_advisories(values: Sequence[str], contract: Mapping[str, Any]) -> list[str]:
     if not values:
         return []
-    if contract.get("seed_advisories") is False:
-        raise CliError("This server does not support --seed-advisory")
+    if "seed_findings" in contract and "seed_advisories" not in contract:
+        # An engine before 2.18 publishes the seed_findings section but no seed_advisories one,
+        # and would refuse the unknown seed_advisory_ids field.
+        raise CliError("This server does not support --seed-advisory (it needs engine 2.18 or later)")
     limits = contract.get("limits") if isinstance(contract.get("limits"), Mapping) else {}
     max_items = int(limits.get("seed_advisory_ids") or 10)
     normalized: list[str] = []
@@ -1386,7 +1388,11 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_list.add_argument("--handoff-id", help="the Hunt a start with this handoff id created (a start a "
                                                 "person sent from their own terminal)")
     hunt_list.add_argument("--status")
-    hunt_list.add_argument("--updated-after", help="Return hunts created or updated at or after this ISO-8601 timestamp")
+    hunt_list.add_argument(
+        "--updated-after",
+        help=("Return hunts created or updated at or after this ISO-8601 timestamp (engine 2.18 or "
+              "later; an older engine ignores it and lists without this filter)"),
+    )
     hunt_list.add_argument("--limit", type=int, choices=range(1, 201), default=50, metavar="N", help="1-200 (default: 50)")
 
     hunt_query = hunt_commands.add_parser("query", help="Query bounded Hunt context")

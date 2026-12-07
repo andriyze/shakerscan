@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -211,12 +212,40 @@ def _person_decision():
     return person_decision
 
 
+DEFAULT_TIMEOUT_SECONDS = 30.0
+TIMEOUT_ENV = "SHAKERSCAN_MCP_TIMEOUT_SECONDS"
+# A guard against a misdirected URL streaming an unbounded body into memory; `scan result`
+# is exempt, since a large Scan's result is legitimately large.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_WARNED_TIMEOUTS: set[str] = set()
+
+
+def _request_timeout() -> float:
+    """Seconds per API request: SHAKERSCAN_MCP_TIMEOUT_SECONDS when it is a finite positive
+    number, otherwise the default (with a one-line warning for a value that was set)."""
+    raw = (os.environ.get("SHAKERSCAN_MCP_TIMEOUT_SECONDS") or "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = math.nan
+    if math.isfinite(seconds) and seconds > 0:
+        return seconds
+    if raw not in _WARNED_TIMEOUTS:
+        _WARNED_TIMEOUTS.add(raw)
+        print(f"Warning: ignoring {TIMEOUT_ENV}={raw!r} (not a positive number of seconds); "
+              f"using {DEFAULT_TIMEOUT_SECONDS:g}", file=sys.stderr)
+    return DEFAULT_TIMEOUT_SECONDS
+
+
 def _request_json(
     url: str,
     *,
     payload: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
     _person_proof: str | None = None,
+    max_bytes: int | None = MAX_RESPONSE_BYTES,
 ) -> dict[str, Any]:
     headers = {
         "Accept": "application/json",
@@ -238,16 +267,22 @@ def _request_json(
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    timeout = float(os.environ.get("SHAKERSCAN_MCP_TIMEOUT_SECONDS") or 30)
+    timeout = _request_timeout()
     try:
         with _opener().open(request, timeout=timeout) as response:
-            max_bytes = 8 * 1024 * 1024
-            try:
-                body = response.read(max_bytes + 1)
-            except TypeError:
+            if max_bytes is None:
                 body = response.read()
-            if len(body) > max_bytes:
-                raise ScanCliError(f"API response exceeded {max_bytes} bytes")
+            else:
+                try:
+                    body = response.read(max_bytes + 1)
+                except TypeError:
+                    body = response.read()
+                if len(body) > max_bytes:
+                    path = urllib.parse.urlsplit(url).path or "/"
+                    raise ScanCliError(
+                        f"API response exceeded {max_bytes} bytes; for the raw answer use "
+                        f"`shakerscan api GET {path}`"
+                    )
     except urllib.error.HTTPError as exc:
         if 300 <= exc.code < 400:
             try:
@@ -569,7 +604,11 @@ def _follow_parser(prog: str | None) -> argparse.ArgumentParser:
     parser.add_argument("scan_id", nargs="?", help="the Scan id (status, coverage, result, cancel)")
     parser.add_argument("--status", help="list: only Scans in this status")
     parser.add_argument("--target-id", help="list: only this target's Scans")
-    parser.add_argument("--updated-after", help="list: only Scans updated at or after this ISO-8601 timestamp")
+    parser.add_argument(
+        "--updated-after",
+        help=("list: only Scans updated at or after this ISO-8601 timestamp (engine 2.18 or later; "
+              "an older engine ignores it and lists without this filter)"),
+    )
     parser.add_argument("--limit", type=int, default=20, help="list: rows (at most 200)")
     parser.add_argument("--json", action="store_true", help="print the API answer as JSON")
     parser.add_argument("--api-url", required=True, help=argparse.SUPPRESS)
@@ -597,7 +636,9 @@ def _follow(argv: list[str], prog: str | None) -> int:
             answer = _request_json(f"{api_url}/scans/{scan}/cancel", payload={})
         else:
             path = {"status": "", "coverage": "/coverage", "result": "/result"}[args.command]
-            answer = _request_json(f"{api_url}/scans/{scan}{path}")
+            # A large Scan's result is legitimately large: no response cap for it.
+            answer = _request_json(f"{api_url}/scans/{scan}{path}",
+                                   max_bytes=None if args.command == "result" else MAX_RESPONSE_BYTES)
     except ScanCliError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return getattr(exc, "exit_code", 1)
@@ -617,15 +658,21 @@ def _follow(argv: list[str], prog: str | None) -> int:
     return 0
 
 
+# Flags both the start and the follow parser accept that take no value: they may precede the
+# follow verb (`scan --json list`) without being mistaken for a flag's value.
+_FOLLOW_BOOLEAN_FLAGS = ("--json",)
+
+
 def _leading_follow_command(argv: list[str]) -> bool:
-    """True only when the first non-connection argument is a follow verb (never a flag value like --execution coverage)."""
+    """True only when the first argument that is neither a connection option nor a shared
+    boolean flag is a follow verb, so a flag value (`--execution coverage URL`) never is."""
     idx = 0
     while idx < len(argv):
         token = argv[idx]
         if token in ("--api-url", "--ui-url"):
             idx += 2
             continue
-        if token.startswith(("--api-url=", "--ui-url=")):
+        if token.startswith(("--api-url=", "--ui-url=")) or token in _FOLLOW_BOOLEAN_FLAGS:
             idx += 1
             continue
         return token in FOLLOW_COMMANDS

@@ -4549,8 +4549,9 @@ if [ "$COMMAND_HELP_ONLY" -eq 1 ]; then
             exit 0
             ;;
         model-intake)
-            model_intake_cmd
-            exit $?
+            # Help is not a failure: say where Model Intake went, then succeed.
+            model_intake_cmd 2>&1 || true
+            exit 0
             ;;
         *)
             print_help
