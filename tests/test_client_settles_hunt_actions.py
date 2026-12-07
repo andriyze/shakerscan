@@ -121,6 +121,45 @@ def test_mcp_wait_is_bounded_and_keeps_the_recovery_identity():
     assert "same key" in unsettled.value.data["recovery"]
 
 
+def _sleeps(monkeypatch):
+    slept = []
+    monkeypatch.setattr(mcp.time, "sleep", lambda seconds: slept.append(seconds))
+    return slept
+
+
+def test_mcp_replays_at_once_only_after_a_first_post_that_timed_out(monkeypatch):
+    """The engine answers a replay of a key at once with the recorded state, so a first POST that
+    timed out is replayed without the poll wait; nothing else is."""
+    timed_out = mcp.MCPError(-32001, "ShakerScan API is unavailable", "<urlopen error timed out>")
+    slept = _sleeps(monkeypatch)
+    client = ScriptedHunt([timed_out, _action("success")])
+    assert _call(client)["structuredContent"]["action_result"]["status"] == "success"
+    assert len(client.posts) == 2 and slept == []
+    # Timed out as the cause (socket timeout under URLError), whatever the data says.
+    import urllib.error
+    try:
+        try:
+            raise urllib.error.URLError(TimeoutError("read"))
+        except urllib.error.URLError as exc:
+            raise mcp.MCPError(-32001, "ShakerScan API is unavailable", "") from exc
+    except mcp.MCPError as caused:
+        assert mcp._timed_out(caused)
+
+
+@pytest.mark.parametrize("lost", [
+    mcp.MCPError(-32002, "ShakerScan API returned HTTP 502", "", http_status=502),
+    mcp.MCPError(-32002, "ShakerScan API returned HTTP 503", "", http_status=503),
+    mcp.MCPError(-32002, "ShakerScan API returned HTTP 504", "", http_status=504),
+    mcp.MCPError(-32001, "ShakerScan API is unavailable", "<urlopen error [Errno 61] Connection refused>"),
+])
+def test_mcp_waits_the_poll_interval_before_replaying_a_gateway_error_or_refused_connection(monkeypatch, lost):
+    slept = _sleeps(monkeypatch)
+    client = ScriptedHunt([lost, _action("success")])
+    assert _call(client)["structuredContent"]["action_result"]["status"] == "success"
+    assert len(client.posts) == 2
+    assert len(slept) == 1 and slept[0] > 0
+
+
 class ScriptedApi:
     def __init__(self, answers):
         self.answers, self.posts = list(answers), []

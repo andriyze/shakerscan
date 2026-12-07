@@ -1,6 +1,6 @@
 ---
 name: shakerscan
-description: Operate ShakerScan. Route deterministic assessment to one budgeted Scan, adaptive investigation of web or device targets to Hunt, and manual browser work to Interactive Testing; also manage targets, Continuous ASM, findings, AI Gate, Model Intake, evidence, schedules, workers, and fleets.
+description: Operate ShakerScan. Route deterministic assessment to one budgeted Scan, adaptive investigation of web or device targets to Hunt, and manual browser work to Interactive Testing; also manage targets, Continuous ASM, findings, AI Gate, evidence, schedules, workers, and fleets.
 ---
 
 # ShakerScan
@@ -63,7 +63,6 @@ each, the Arsenal risk tiers, and whether this install authenticates.
 | Archive or permanently delete a target | `/delete-target`: `POST /targets/{id}/archive` (reversible), or a preview the person then approves and executes in their own terminal, only on the user's explicit request |
 | Finding exceptions and deployment policies | `/finding-exceptions*`, `/policy-profiles*` |
 | AI chat, RAG, agent, MCP, or widget testing | `/ai/targets*` |
-| Model artifact intake | `/model-intake/*` |
 | Schedules and safe automation defaults | `/schedules*`, `/settings/automation` |
 | Evidence export or retention | `/evidence/*` |
 | Mission timeline and read-only campaign ledger | `/timeline`, `/arsenal/campaigns*` |
@@ -77,7 +76,7 @@ each, the Arsenal risk tiers, and whether this install authenticates.
 
 Web Scan and Hunt use one durable target per host. Different HTTP(S) schemes and ports share
 findings, inventory, credentials, and history, while each scan or hunt keeps its exact concrete
-origin. Model Intake artifacts remain exact-subject targets.
+origin.
 
 ## Apply Safety Gates
 
@@ -101,13 +100,6 @@ origin. Model Intake artifacts remain exact-subject targets.
 - Do not bypass a rejected scope, approval, risk, or budget decision.
 - Do not call a finding verified from a title, status code, reflection, or model judgment alone.
   Use ShakerScan proof and retest records.
-- Keep Model Intake preflight and admission structurally distinct. `POST /model-intake/scan` is always
-  non-deployable technical preflight. When the user asks whether a model may enter a corporate supply
-  chain, use the controlled `/model-intake/submissions/*` workflow and read
-  `skills/shakerscan/references/model-intake.md` before acting.
-- Never replace unavailable Firecracker/KVM execution with the semantic container sandbox, QEMU, Docker,
-  or an agent claim. Report `NOT_READY`/`INCOMPLETE`. The optional Model Intake coding-agent loop is
-  advisory only and cannot approve, freeze evidence, change policy, sign, promote, or suppress a non-pass.
 - Connected-device scans are a separate namespace. Require exact-device authorization; never guess
   credentials, discover a whole LAN, or route Device findings through Web DAST replay. Use encrypted
   device credential profiles only with `authenticated_active`; the planner never receives secrets.
@@ -120,7 +112,7 @@ For a normal scan:
 shakerscan api POST /scans '{"target":"https://app.example.test","budget_profile":"balanced","policy":{"active_testing":false}}'
 ```
 
-After any action queues a scan, ASM job, AI Gate run, Model Intake run, or finding retest:
+After any action queues a scan, ASM job, AI Gate run, or finding retest:
 
 1. Report the returned ID and accepted/queued state.
 2. Report the UI link `${UI_BASE}/scans/{scan_id}` when a scan ID exists.
@@ -128,37 +120,6 @@ After any action queues a scan, ASM job, AI Gate run, Model Intake run, or findi
 
 For batch submissions, report `queued_count`, `failed_count`, and per-target errors. Never report the
 requested count as successfully queued when the response is partial.
-
-### Model Intake routing
-
-- “Inspect/scan this model” means provider-neutral technical preflight unless the user explicitly asks for
-  corporate admission or deployment approval.
-- For the ordinary one-link request, call `/model-intake/resolve` with the pasted reference, take the
-  server-returned `scan_payload`, and queue it with complete artifact acquisition, complete repository
-  snapshot, generated scanners, and dynamic sandbox enabled. Do not ask the user to choose an artifact file
-  when the resolver already selected one. Report unavailable runtime/signing/evaluation controls as gaps.
-- “Can we use/admit/approve/deploy this model?” means the authenticated controlled workflow: submission,
-  completed static scan binding, exact-subject Firecracker evidence, frozen evidence, separated human
-  approvals, deterministic policy, and isolated signer promotion.
-- For a complete review, inspect the License BOM and Third-Party Notices draft as well as the SBOM/AIBOM.
-  Trivy is the sole external license scanner. Unknown, custom, reciprocal, dataset-related, conflicting, or
-  use-case-dependent terms remain `LEGAL REVIEW REQUIRED` until a distinct legal reviewer approves the latest
-  frozen evidence; never translate `NO LEGAL BLOCKER DETECTED` into legal approval.
-- Inspect `/model-intake/scanners/readiness` and `/model-intake/runners/readiness` before promising coverage.
-  Missing required tools or physical KVM is a non-pass, not a reason to omit the control.
-- The Firecracker microVM tier is **opt-in and not installed by default**, so `NOT_READY` on a KVM-capable
-  host usually means "never installed", not "broken". Check `./scanner.sh model-intake-runner status` or
-  `/model-intake/runners/install-plan`, then hand the operator the exact returned command. Production uses
-  `sudo ./scanner.sh model-intake-runner install --signer kms:<key-id> --confirm`; local PEM is limited to
-  development/test/staging. The command verifies the staged kernel/rootfs, refreshes the service and API,
-  and registers the purpose-scoped runner trust anchor. Installing takes root on the host: never run it
-  yourself, and never route it through the API or the Docker socket.
-- Named model examples are conformance cases, never allowlist branches. Resolve any supported
-  Hugging Face/HTTP/cloud/OCI/MLflow source through the same format- and fact-selected controls.
-- After queueing a preflight scan or runner job, report its ID and stop unless the user explicitly asked to
-  monitor or complete an end-to-end admission run.
-- Read `skills/shakerscan/references/model-intake.md` for exact endpoints, authority boundaries, bounded
-  planner actions, telemetry fields, stop conditions, and the passed/failed/not-run report contract.
 
 ## Manage Multi-Node Fleet
 
@@ -249,8 +210,6 @@ credentials, active authority, budgets, evidence, and proof.
 
 - Read `GET /scan/contracts`, `GET /hunts/contract` and `/openapi.json` for exact request bodies and filters; read `AGENTS.md` for safety and judgment rules.
 - Read `skills/ai-security-session/references/api.md` for interactive session schemas.
-- Read `skills/shakerscan/references/model-intake.md` before corporate Model Intake admission, Firecracker,
-  conversion, or Codex-guided Model Intake operations.
 - Use `$API_BASE/openapi.json` when an API contract may have changed (open-source engine only; an
   Enterprise gateway refuses it, so read `/hunts/contract` and `/scan/contracts` there).
 - Use the public
