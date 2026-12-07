@@ -74,15 +74,21 @@ def _private_directory(fd: int) -> None:
     """D4: the workspace holds Hunt notes and records; every directory in it is the owner's
     alone (0700), as the workspace itself is. A directory an older client made 0755 is tightened
     when it is next written through; one owned by someone else is left as it is."""
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None:
+        return
     with contextlib.suppress(OSError):
         status = os.fstat(fd)
-        if status.st_uid == os.geteuid() and status.st_mode & 0o077:
+        if status.st_uid == geteuid() and status.st_mode & 0o077:
             os.fchmod(fd, status.st_mode & 0o700)
 
 
 def _private_path(path: Path) -> None:
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None:
+        return
     status = path.lstat()
-    if stat.S_ISDIR(status.st_mode) and status.st_uid == os.geteuid() and status.st_mode & 0o077:
+    if stat.S_ISDIR(status.st_mode) and status.st_uid == geteuid() and status.st_mode & 0o077:
         os.chmod(path, status.st_mode & 0o700)
 
 

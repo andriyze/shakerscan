@@ -37,12 +37,12 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM pg_constraint
         WHERE conrelid='hypotheses'::regclass AND conname='hypotheses_source_check'
-          AND pg_get_constraintdef(oid) LIKE '%advisory_intel%'
+          AND pg_get_constraintdef(oid) LIKE '%seed_advisory%'
     ) THEN
         ALTER TABLE hypotheses DROP CONSTRAINT IF EXISTS hypotheses_source_check;
         ALTER TABLE hypotheses ADD CONSTRAINT hypotheses_source_check CHECK (source IN (
             'app_graph','source_ingest','ai_planner','scanner_signal','ai_gate','model_intake',
-            'benchmark','invariant','manual','proof_followup','advisory_intel'));
+            'benchmark','invariant','manual','proof_followup','advisory_intel','seed_advisory'));
     END IF;
 END
 $lead_sources$

@@ -425,6 +425,12 @@ async def _update_exception(conn: Any, exception_uuid: uuid.UUID, req: FindingEx
     expires_at = _validate_finding_exception_accountability(merged_req)
     if merged_req.status in EFFECTIVE_EXCEPTION_STATUSES:
         await _require_active_policy_profile(conn, merged_req.policy_id)
+    elif supplied.get("policy_id"):
+        # Only a policy the edit names: a stored one exists (the foreign key sets it NULL on delete).
+        policy_uuid = _uuid_or_422(merged_req.policy_id, "policy_id")
+        exists = await conn.fetchrow("SELECT id FROM policy_profiles WHERE id=$1", policy_uuid)
+        if not exists:
+            raise HTTPException(status_code=422, detail="Referenced policy profile was not found")
     prior_snapshot = {
         "policy_id": str(current["policy_id"]) if current["policy_id"] else None,
         "owner": current["owner"],

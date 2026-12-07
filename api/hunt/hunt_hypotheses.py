@@ -395,9 +395,12 @@ async def claim(conn: Any, run: Mapping[str, Any], values: Mapping[str, Any]) ->
         raise _refused(422, "invalid_lease_seconds",
                        f"lease_seconds is {MIN_CLAIM_LEASE_SECONDS}-{MAX_CLAIM_LEASE_SECONDS}")
     owner = _owner(run)
+    hypothesis_id = _hypothesis_id(values)
+    expected_version = _version(values)
+    target_uuid = _target(run)
     result = await _shared("claim")(
-        conn, _hypothesis_id(values), expected_version=_version(values), owner=owner,
-        lease_seconds=lease, target_uuid=_target(run), renewal_keeps_state=True)
+        conn, hypothesis_id, expected_version=expected_version, owner=owner,
+        lease_seconds=lease, target_uuid=target_uuid, renewal_keeps_state=True)
     row = await conn.fetchrow("SELECT * FROM hypotheses WHERE id=$1", uuid.UUID(str(result["hypothesis"]["id"])))
     return {"ok": True, "claimed": True, "hypothesis": hunt_view(row, owner=owner),
             "is_proof": False, "authority_granted": False}

@@ -389,16 +389,16 @@ def wait_for(send: Send, request: Mapping[str, Any], seconds: float, *, step: in
 def render_request(request: Mapping[str, Any]) -> str:
     """The server's own words for one request; nothing here is composed by the client."""
     lines = [
-        f"  {request.get('title')}",
-        f"    why:      {request.get('explanation')}",
-        f"    effect:   {request.get('effect')}",
-        f"    request:  {request.get('id')} ({request.get('kind')}, {request.get('reason_code')}) "
-        f"in Hunt {request.get('hunt_id')}",
+        f"  {_inert(str(request.get('title') or ''))}",
+        f"    why:      {_inert(str(request.get('explanation') or ''))}",
+        f"    effect:   {_inert(str(request.get('effect') or ''))}",
+        f"    request:  {_inert(str(request.get('id') or ''))} ({_inert(str(request.get('kind') or ''))}, {_inert(str(request.get('reason_code') or ''))}) "
+        f"in Hunt {_inert(str(request.get('hunt_id') or ''))}",
     ]
     if request.get("auto_grant_withheld_note"):
-        lines.append(f"    note:     {request.get('auto_grant_withheld_note')}")
+        lines.append(f"    note:     {_inert(str(request.get('auto_grant_withheld_note')))}")
     if request.get("expires_at"):
-        lines.append(f"    expires:  {request.get('expires_at')}")
+        lines.append(f"    expires:  {_inert(str(request.get('expires_at')))}")
     if request.get("remember_supported"):
         lines.append("    scope:    this Hunt only, or remembered for the target (--remember)")
     return "\n".join(lines)
