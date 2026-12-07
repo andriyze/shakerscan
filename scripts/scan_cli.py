@@ -617,7 +617,7 @@ def _follow(argv: list[str], prog: str | None) -> int:
     return 0
 
 
-def _leading_follow_command(argv: Sequence[str]) -> bool:
+def _leading_follow_command(argv: list[str]) -> bool:
     """True only when the first non-connection argument is a follow verb (never a flag value like --execution coverage)."""
     idx = 0
     while idx < len(argv):
