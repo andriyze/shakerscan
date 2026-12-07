@@ -6,6 +6,7 @@ per-row DB queries). Obeys the operator's ``curated_briefings`` opt-in for ``bri
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 import re
 from typing import Any
@@ -103,21 +104,47 @@ def annotate_finding_rows(
             item["briefing_id"] = briefing_id
 
 
+async def annotate_finding_rows_async(
+    items: Sequence[dict[str, Any]],
+    *,
+    hints: Sequence[str | None] | None = None,
+    sources: Mapping[str, bool] | None = None,
+    snapshot: Mapping[str, Any] | None = None,
+    only_present_fields: bool = False,
+) -> None:
+    """Async wrapper that loads the offline snapshot off the event loop before annotating rows."""
+    if not items:
+        return
+    if snapshot is None:
+        try:
+            from exposure.service_intel import load_service_intelligence
+        except ModuleNotFoundError:  # pragma: no cover - package import layout
+            from ..exposure.service_intel import load_service_intelligence
+        snapshot, _ = await asyncio.to_thread(load_service_intelligence)
+    annotate_finding_rows(
+        items, hints=hints, sources=sources, snapshot=snapshot, only_present_fields=only_present_fields,
+    )
+
+
 async def read_intel_sources_safe(conn: Any) -> dict[str, bool]:
     """Read operator intel source toggles without failing a findings read if settings are unavailable."""
     try:
         from exposure.intel_sources import load_intel_sources
+        from request_guards import reraise_statement_timeout
     except ModuleNotFoundError:  # pragma: no cover - package import layout
         from ..exposure.intel_sources import load_intel_sources
+        from ..request_guards import reraise_statement_timeout
     try:
         return await load_intel_sources(conn)
-    except Exception:
+    except Exception as exc:
+        reraise_statement_timeout(exc)
         return {"curated_briefings": False, "vendor_declared_ranges": False}
 
 
 __all__ = [
     "CVE_RE",
     "annotate_finding_rows",
+    "annotate_finding_rows_async",
     "extract_cve_ids",
     "lookup_finding_intel",
     "read_intel_sources_safe",

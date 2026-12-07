@@ -61,7 +61,9 @@ def built(monkeypatch):
     """Replace the per-target evidence read with one that reports which row it was built for."""
     calls = []
 
-    async def inventory(conn, target, snapshot, matcher, registry):
+    async def inventory(conn, target, snapshot, matcher, registry, *, intel_sources=None, **_scoped):
+        # The page reads the operator's intel sources once and hands them to every row.
+        assert intel_sources is not None
         calls.append((target["kind"], target["id"]))
         services = [{"transport": "tcp", "port": 22}, {"transport": "udp", "port": 161}]
         if target["kind"] != "device":
@@ -123,5 +125,62 @@ async def test_a_full_page_builds_only_its_own_rows_and_continues_after_the_last
     # The cursor resumes after the page's last row, the host target (web, D), not the device.
     plan = service_store.SERVICES_V1.plan(
         service_store.Page(limit=2, cursor=body["next_cursor"]),
-        filters={"target_kind": "all", "target_id": None, "root_domain": None, "search": ""})
+        filters={"target_kind": "all", "target_id": None, "root_domain": None, "search": "",
+                 "advisory_id": None, "advisory_status": None, "intel": None, "sort": "default",
+                 "scan_id": None})
     assert plan.position == ("web", DEVICE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [
+    {"advisory_id": "CVE-2026-1000"}, {"advisory_status": ["affected"]}, {"intel": ["kev"]},
+    {"sort": "risk"}, {"scan_id": "66666666-6666-4666-8666-666666666666"},
+])
+async def test_a_cursor_is_bound_to_the_advisory_intel_sort_and_scan_filters(built, changed):
+    """Each of these filters changes which targets a page holds, so it is part of the cursor's
+    fingerprint: a cursor from one query never resumes a different one."""
+    body = await service_store.service_page_v1(
+        Conn([DEVICE_ROW, HOST_ROW, WEB_ROW]), service_store.Page(limit=2), **ARGS)
+    filters = {"target_kind": "all", "target_id": None, "root_domain": None, "search": "",
+               "advisory_id": None, "advisory_status": None, "intel": None, "sort": "default",
+               "scan_id": None}
+    page = service_store.Page(limit=2, cursor=body["next_cursor"])
+    assert service_store.SERVICES_V1.plan(page, filters=filters).position == ("web", DEVICE)
+    with pytest.raises(Exception) as refused:
+        service_store.SERVICES_V1.plan(page, filters={**filters, **changed})
+    assert getattr(refused.value, "status_code", None) == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", [{"sort": "risk"}, {"intel": ["kev"]}])
+async def test_candidates_read_only_to_rank_or_filter_leave_no_trace_without_include_candidates(monkeypatch, query):
+    """``include_candidates=false`` with ``sort=risk`` or ``intel=``: candidates are evaluated to rank
+    and filter, then dropped, with the summaries built from them (listener_groups, severity_counts),
+    so the page reads like any include_candidates=false page."""
+    asked = []
+
+    async def inventory(conn, target, snapshot, matcher, registry, *, intel_sources=None, **scoped):
+        asked.append(scoped.get("include_candidates", True))
+        kev = target["kind"] == "web" and target["id"] == WEB
+        candidates = [{"id": "CVE-2026-1000", "severity": "critical", "known_exploited": {"date_added": "2026-01-01"}}]
+        services = [{"id": f"{target['id']}-22", "transport": "tcp", "port": 22, "product": "openssh",
+                     "version": "9.0", "presence": "observed_open",
+                     "cve_candidates": candidates if kev else [], "candidates_truncated": False,
+                     "advisory_changes": [], "advisory_follow_up": [{"product": "openssh", "advisories": 1}] if kev else [],
+                     "intelligence_status": "candidates_found" if kev else "no_match_in_snapshot"}]
+        groups = service_store.listener_groups(services)
+        return {"id": str(target["id"]), "kind": target["kind"], "locator": target["locator"], "services": services,
+                "listener_groups": groups, "severity_counts": service_store.severity_counts(groups)}
+
+    monkeypatch.setattr(service_store, "target_inventory", inventory)
+    body = await service_store.service_page_v1(
+        Conn([DEVICE_ROW, WEB_ROW]), service_store.Page(limit=10), **ARGS, include_candidates=False, **query)
+    assert asked and not any(flag is False for flag in asked)  # evaluated to rank/filter
+    assert body["items"][0]["id"] == str(WEB)  # the KEV target ranks (or filters) first
+    for item in body["items"]:
+        for service in item["services"]:
+            assert service["cve_candidates"] == [] and service["advisory_follow_up"] == []
+            assert service["intelligence_status"] == "omitted"
+        assert all(group["candidate_count"] == 0 and group["known_exploited"] == 0
+                   for group in item["listener_groups"])
+        assert item["severity_counts"]["critical"] == 0

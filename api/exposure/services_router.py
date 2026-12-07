@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import tempfile
@@ -13,9 +14,11 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 try:
     from list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from list_contract import CURSOR_MAX_LENGTH
+    from request_guards import reraise_statement_timeout
 except ModuleNotFoundError:  # package import layout
     from ..list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from ..list_contract import CURSOR_MAX_LENGTH
+    from ..request_guards import reraise_statement_timeout
 from .advisory_lookup import CVE_ID_PATTERN, list_briefings, lookup_advisory
 from .intel_sources import load_intel_sources
 from .service_actions import canonical_registry
@@ -26,6 +29,8 @@ from .service_store import service_page, service_page_v1, target_exposure
 router = APIRouter()
 
 MAX_INTEL_BUNDLE_UPLOAD_BYTES = 36 * 1024 * 1024
+#: Advisory-lock key serialising POST /exposure/intel/install across API processes.
+INTEL_INSTALL_LOCK = "shakerscan:intel_bundle_install"
 
 
 def _intel_bundle_modules():
@@ -36,20 +41,21 @@ def _intel_bundle_modules():
     return device_advisories, intel_bundle
 
 
-async def health_service_intelligence(pool) -> dict:
+async def health_service_intelligence(pool, *, sources: dict[str, bool] | None = None) -> dict:
     """Compact snapshot freshness & optional intelligence source flags for ``GET /health``."""
     try:
         snapshot, _ = await asyncio.to_thread(load_service_intelligence)
         summary = snapshot_summary(snapshot)
     except Exception:
         summary = {"status": "unavailable", "generated_at": None, "source": None, "record_count": 0}
-    sources = {"curated_briefings": False, "vendor_declared_ranges": False}
-    if pool is not None:
-        try:
-            async with pool.acquire() as conn:
-                sources = await load_intel_sources(conn)
-        except Exception:
-            pass
+    if sources is None:
+        sources = {"curated_briefings": False, "vendor_declared_ranges": False}
+        if pool is not None:
+            try:
+                async with pool.acquire() as conn:
+                    sources = await load_intel_sources(conn)
+            except Exception as exc:
+                reraise_statement_timeout(exc)
     return {
         "status": summary.get("status"),
         "generated_at": summary.get("generated_at"),
@@ -117,6 +123,8 @@ async def exposure_services(
     scan = raw_scan if isinstance(raw_scan, uuid.UUID) else None
     raw_adv_status = direct(advisory_status)
     adv_status = list(dict.fromkeys(raw_adv_status)) if isinstance(raw_adv_status, list) and raw_adv_status else None
+    if adv_status and not advisory:
+        raise HTTPException(status_code=422, detail="advisory_status requires advisory_id")
     raw_intel = direct(intel)
     intel_filter = list(dict.fromkeys(raw_intel)) if isinstance(raw_intel, list) and raw_intel else None
     raw_sort = direct(sort)
@@ -250,11 +258,6 @@ async def exposure_intel_status(request: Request):
         os.environ.get("DEVICE_INTEL_DB_PATH"),
         os.environ.get("DEVICE_INTEL_DB_SHA256"),
     )
-    bundle = await asyncio.to_thread(
-        intel_bundle.bundle_status,
-        not_older_than=device_advisories.BUNDLED_SNAPSHOT_GENERATED_AT,
-        minimum_version=intel_bundle.read_high_water(),
-    )
     sources = {"curated_briefings": False, "vendor_declared_ranges": False}
     db_high_water = 0
     pool = getattr(request.app.state, "db_pool", None)
@@ -264,10 +267,17 @@ async def exposure_intel_status(request: Request):
                 sources = await load_intel_sources(conn)
                 try:
                     db_high_water = await intel_bundle.database_high_water(conn)
-                except Exception:
+                except Exception as exc:
+                    reraise_statement_timeout(exc)
                     db_high_water = 0
-        except Exception:
-            pass
+        except Exception as exc:
+            reraise_statement_timeout(exc)
+    effective_high_water = max(db_high_water, intel_bundle.read_high_water())
+    bundle = await asyncio.to_thread(
+        intel_bundle.bundle_status,
+        not_older_than=device_advisories.BUNDLED_SNAPSHOT_GENERATED_AT,
+        minimum_version=effective_high_water,
+    )
     return {
         "in_force": {
             key: loaded.get(key)
@@ -275,7 +285,7 @@ async def exposure_intel_status(request: Request):
         },
         "bundle": bundle,
         "trusted_key_ids": sorted(intel_bundle.accepted_signers()),
-        "high_water_version": max(db_high_water, intel_bundle.read_high_water()),
+        "high_water_version": effective_high_water,
         "sources": sources,
     }
 
@@ -315,26 +325,33 @@ async def exposure_intel_install(request: Request):
             )
 
         async with pool.acquire() as conn:
-            await conn.execute(intel_bundle.HIGH_WATER_SCHEMA_SQL)
-            floor = await intel_bundle.database_high_water(conn)
-            try:
-                result = await asyncio.to_thread(
-                    intel_bundle.install_bundle, archive_path, floor=floor,
+            # One install at a time across API processes: the lock is held from reading the
+            # high-water floor until the new version is recorded, so two uploads cannot both pass
+            # the rollback check against the same floor.
+            transaction = getattr(conn, "transaction", None)
+            async with transaction() if transaction is not None else contextlib.nullcontext():
+                if transaction is not None:
+                    await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", INTEL_INSTALL_LOCK)
+                await conn.execute(intel_bundle.HIGH_WATER_SCHEMA_SQL)
+                floor = await intel_bundle.database_high_water(conn)
+                try:
+                    result = await asyncio.to_thread(
+                        intel_bundle.install_bundle, archive_path, floor=floor,
+                    )
+                except intel_bundle.BundleError as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "error": "intel_bundle_refused",
+                            "reason": exc.reason,
+                            "message": f"Signed intelligence bundle refused: {exc.reason}",
+                        },
+                    ) from None
+                await intel_bundle.record_database_high_water(
+                    conn, result["bundle_version"], result.get("key_id"),
                 )
-            except intel_bundle.BundleError as exc:
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "error": "intel_bundle_refused",
-                        "reason": exc.reason,
-                        "message": f"Signed intelligence bundle refused: {exc.reason}",
-                    },
-                ) from None
-            await intel_bundle.record_database_high_water(
-                conn, result["bundle_version"], result.get("key_id"),
-            )
 
-    service_intel._INDEXED.pop("current", None)
+    service_intel.invalidate_service_intelligence_cache()
     return {
         "status": "installed",
         "bundle_version": result.get("bundle_version"),

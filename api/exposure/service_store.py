@@ -143,7 +143,8 @@ async def validated_scan_source(conn: Any, row: dict[str, Any]) -> dict[str, Any
 
 async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str, Any], matcher: Any, registry: Any, *,
                            advisory_id: str | None = None, scan_id: str | None = None,
-                           every_advisory: bool = False, include_candidates: bool = True) -> dict[str, Any]:
+                           every_advisory: bool = False, include_candidates: bool = True,
+                           intel_sources: dict[str, bool] | None = None) -> dict[str, Any]:
     """One target's listeners. ``scan_id`` keeps the listeners that Scan observed;
     ``advisory_id`` adds that one CVE's evaluation per listener; ``every_advisory`` adds every
     advisory naming each listener, each evaluated on its own (no candidate cap)."""
@@ -207,12 +208,15 @@ async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str
             ORDER BY last_seen_at DESC,id LIMIT $2""", target_id, MAX_FINDINGS + 1,
     )
     unlinked = attach_findings(target, services, [dict(row) for row in finding_rows[:MAX_FINDINGS]])
-    intel_sources = await load_intel_sources(conn)
+    if intel_sources is None:
+        intel_sources = await load_intel_sources(conn)
     for service in services:
         if include_candidates or every_advisory:
             enrich_service(service, snapshot, matcher, intel_sources)
         else:
-            service.setdefault("advisory_candidates", [])
+            service.setdefault("cve_candidates", [])
+            service.setdefault("candidates_truncated", False)
+            service.setdefault("advisory_changes", [])
             service.setdefault("advisory_follow_up", [])
             service.setdefault("intelligence_status", "omitted")
         service["activities"] = service_activities(target, service, registry)
@@ -294,7 +298,7 @@ def _target_intel_counts(item: dict[str, Any]) -> tuple[int, int]:
     for service in item.get("services") or ():
         if not isinstance(service, dict):
             continue
-        for cand in service.get("advisory_candidates") or ():
+        for cand in service.get("cve_candidates") or ():
             if not isinstance(cand, dict):
                 continue
             if cand.get("known_exploited"):
@@ -302,6 +306,24 @@ def _target_intel_counts(item: dict[str, Any]) -> tuple[int, int]:
             if cand.get("briefing"):
                 briefed += 1
     return kev, briefed
+
+
+def _strip_service_candidates(items: list[dict[str, Any]]) -> None:
+    """``include_candidates=false`` with ``intel=``/``sort=risk``: candidates were computed only to
+    filter and rank. Drop them and rebuild the summaries derived from them (``listener_groups``,
+    ``severity_counts``), so the page reads exactly as an ``include_candidates=false`` page."""
+    for item in items:
+        services = [service for service in item.get("services") or () if isinstance(service, dict)]
+        for service in services:
+            service["cve_candidates"] = []
+            service["candidates_truncated"] = False
+            service["advisory_changes"] = []
+            service["advisory_follow_up"] = []
+            service["intelligence_status"] = "omitted"
+        if "listener_groups" in item:
+            groups = listener_groups(services)
+            item["listener_groups"] = groups
+            item["severity_counts"] = severity_counts(groups)
 
 
 def _risk_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
@@ -355,8 +377,12 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
     """One list/v1 page of targets (keyset by kind, then id), each with its service inventory."""
     target_id = _target_ids(target_id)
     params = (target_kind, target_id, root_domain.lower().rstrip(".") if root_domain else None, search.lower().strip())
-    plan = SERVICES_V1.plan(page, filters={"target_kind": target_kind, "target_id": target_id,
-                                           "root_domain": params[2], "search": params[3]})
+    plan = SERVICES_V1.plan(page, filters={
+        "target_kind": target_kind, "target_id": target_id,
+        "root_domain": params[2], "search": params[3],
+        "advisory_id": advisory_id, "advisory_status": advisory_status,
+        "intel": intel, "sort": sort, "scan_id": scan_id,
+    })
     sql_params = SqlParams(params)
     keyset = plan.keyset_clauses(sql_params)
     inner = (f"SELECT f.*, {plan.keyset_select} FROM ({FILTERED_TARGETS_SQL}) f"
@@ -377,15 +403,19 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
     # id, so the id alone does not name a row.
     need_candidates = include_candidates or bool(intel) or sort == "risk"
     scoped = _scoped(advisory_id, scan_id, include_candidates=need_candidates)
-    items = [await target_inventory(conn, dict(row), snapshot, matcher, registry, **scoped)
+    intel_sources = await load_intel_sources(conn)
+    items = [await target_inventory(conn, dict(row), snapshot, matcher, registry,
+                                    intel_sources=intel_sources, **scoped)
              for row in rows[: page.limit]]
     items, status_counts = _post_process_targets(
         items, advisory_id=advisory_id, advisory_status=advisory_status, intel=intel, sort=sort,
     )
+    if not include_candidates and need_candidates:
+        _strip_service_candidates(items)
     body["items"] = items
     body.update(_intelligence_fields(snapshot))
     if advisory_id:
-        body["advisory"] = advisory_header(snapshot, advisory_id, await load_intel_sources(conn))
+        body["advisory"] = advisory_header(snapshot, advisory_id, intel_sources)
         if status_counts is not None:
             body["advisory_status_counts"] = status_counts
     return body
@@ -405,11 +435,15 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
     )
     need_candidates = include_candidates or bool(intel) or sort == "risk"
     scoped = _scoped(advisory_id, scan_id, include_candidates=need_candidates)
-    targets = [await target_inventory(conn, dict(row), snapshot, matcher, registry, **scoped) for row in rows]
+    intel_sources = await load_intel_sources(conn)
+    targets = [await target_inventory(conn, dict(row), snapshot, matcher, registry,
+                                      intel_sources=intel_sources, **scoped) for row in rows]
     raw_count = len(targets)
     targets, status_counts = _post_process_targets(
         targets, advisory_id=advisory_id, advisory_status=advisory_status, intel=intel, sort=sort,
     )
+    if not include_candidates and need_candidates:
+        _strip_service_candidates(targets)
     fields = _intelligence_fields(snapshot)
     body = {
         "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,
@@ -417,7 +451,7 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
         "intelligence": fields["intelligence"], "limitations": fields["limitations"],
     }
     if advisory_id:
-        body["advisory"] = advisory_header(snapshot, advisory_id, await load_intel_sources(conn))
+        body["advisory"] = advisory_header(snapshot, advisory_id, intel_sources)
         if status_counts is not None:
             body["advisory_status_counts"] = status_counts
     return body
