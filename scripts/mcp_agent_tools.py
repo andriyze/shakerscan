@@ -457,7 +457,7 @@ SCANS = Tool(
      "view": {"type": "string", "enum": ["summary", "coverage", "result", "actions"]},
      "status": {"type": "string", "enum": ["pending", "queued", "running", "completed", "failed", "cancelled"]},
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64,
-                       "description": "ISO-8601 timestamp delta filter (engine 2.18+; older engines ignore it)"},
+                       "description": "ISO-8601 delta filter (engine 2.18+)"},
      "limit": LIMIT, "cursor": CURSOR},
     {"start": (("target", "target_id", "budget_profile", "policy", "credential_profile_ids", "name",
                 "idempotency_key"), _scan_start),
@@ -584,7 +584,7 @@ HUNTS = Tool(
      "target_id": UUID, "status": {"type": "string", "minLength": 1, "maxLength": 40},
      "handoff_id": {"type": "string", "minLength": 1, "maxLength": 36, "description": "filter Hunts created from a handoff UUID"},
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64,
-                       "description": "ISO-8601 timestamp delta filter (engine 2.18+; older engines ignore it)"},
+                       "description": "ISO-8601 delta filter (engine 2.18+)"},
      "limit": LIMIT, "cursor": CURSOR},
     {"list": (("status", "target_id", "handoff_id", "updated_after", "limit", "cursor"), _hunt_list), "resume": (("hunt_id",), _hunt_resume),
      "permissions": (("hunt_id", "status", "limit"), _hunt_permissions)},
@@ -880,21 +880,20 @@ ASM = Tool(
     "shakerscan_asm",
     "Continuous ASM, exposure and discovery. Reads: coverage, endpoints, diff, activity, policy (per target_id); "
     "exposure_assets, exposure_services (advisory_id/advisory_status, intel, sort=risk, include_candidates, scan_id; "
-    "at most 25 rows a page), exposure_briefings (active Zero Wire / curated briefings), exposure_intel_status "
-    "(snapshot freshness). Engine 2.18+ only: exposure_briefings, exposure_intel_status and the advisory_status, "
-    "intel, sort and include_candidates filters; an older engine answers 404 for the two reads and silently "
-    "ignores those filters (an unfiltered answer), so check the rows. "
+    "25 rows a page), exposure_briefings (Zero Wire / curated briefings), exposure_intel_status "
+    "(snapshot freshness). Engine 2.18+ only: those two reads (else 404) and the advisory_status, intel, sort, "
+    "include_candidates filters (silently ignored by older engines). "
     "exposure_target (all advisories), advisory (one CVE), exposure_changes; discovery_list, discovery_get. Passive "
     "actions: discovery_start (subdomains of root_domain under a declared target), recon (passive recon of target_id). "
     "Active ASM tests are not here: they need a person's authorization.",
     {"target_id": UUID, "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
      "discovery_id": UUID, "scan_id": UUID,
      "advisory_id": {"type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,19}$", "description": "a CVE id"},
-     "advisory_status": {"type": "array", "items": {"type": "string", "enum": ["affected", "unresolved", "not_affected", "not_observed"]}, "maxItems": 4, "description": "filter exposure_services by advisory applicability status (requires advisory_id; engine 2.18+, ignored by older engines)"},
-     "intel": {"type": "array", "items": {"type": "string", "enum": ["briefed", "kev"]}, "maxItems": 2, "description": "filter exposure_services to targets with KEV or active-briefing matches (engine 2.18+, ignored by older engines)"},
-     "sort": {"type": "string", "enum": ["default", "risk"], "description": "order exposure_services by risk (KEV, briefed, critical/high first) or default (engine 2.18+, ignored by older engines)"},
-     "include_candidates": {"type": "boolean", "description": "include per-service CVE candidates on exposure_services (false for lightweight inventory; engine 2.18+, ignored by older engines)"},
-     "include_catalog": {"type": "boolean", "description": "include full catalog metadata on exposure_briefings (engine 2.18+)"},
+     "advisory_status": {"type": "array", "items": {"type": "string", "enum": ["affected", "unresolved", "not_affected", "not_observed"]}, "maxItems": 4, "description": "filter exposure_services by advisory applicability status (requires advisory_id)"},
+     "intel": {"type": "array", "items": {"type": "string", "enum": ["briefed", "kev"]}, "maxItems": 2, "description": "filter exposure_services to targets with KEV or active-briefing matches"},
+     "sort": {"type": "string", "enum": ["default", "risk"], "description": "order exposure_services by risk (KEV, briefed, critical/high first) or default"},
+     "include_candidates": {"type": "boolean", "description": "include per-service CVE candidates on exposure_services (false for lightweight inventory)"},
+     "include_catalog": {"type": "boolean", "description": "include full catalog metadata on exposure_briefings"},
      "target_kind": {"type": "string", "enum": ["all", "web", "device"], "description": "filter exposure_services by target asset kind"},
      "search": {"type": "string", "maxLength": 200},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough"]},

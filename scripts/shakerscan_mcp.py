@@ -967,10 +967,8 @@ VIEW_PROPERTY = {
 }
 HUNT_GET_VIEW_PROPERTY = {
     "type": "string", "enum": ["compact", "status", "full"],
-    "description": "status: polling view of live state only (status, budget, budget_used, counts, the last 5 "
-                   "recent_actions, in_flight_actions, pending_permission_requests, mcp_uncollected_actions); it "
-                   "leaves out the briefing and the capability manifest, so it is usually 1-5 KB where compact is "
-                   "tens of KB (each kept field is capped at 4 KB). Prefer it when checking progress. "
+    "description": "status: live state only (status, budget_used, counts, last 5 actions, in-flight actions, "
+                   "pending permissions), no briefing/capabilities: usually 1-5 KB, for polling. "
                    "compact (the default): also includes briefing and capability summaries. "
                    "Use capability=<name> for one capability's full contract. full: whole record in 32 KB pages.",
 }

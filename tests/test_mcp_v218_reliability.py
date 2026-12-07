@@ -131,7 +131,7 @@ def test_exposure_services_limit_stays_within_what_older_engines_take():
     agent_tools._asm_read("exposure_services")(Client(), {"limit": 100})
     assert "limit=25" in sent[-1]
     described = agent_tools.ASM.descriptor()["description"]
-    assert "Engine 2.18+ only" in described and "silently ignores" in described
+    assert "Engine 2.18+ only" in described and "silently ignored" in described
 
 
 def test_every_private_word_the_planted_field_description_names_is_accepted():
