@@ -797,7 +797,7 @@ except ModuleNotFoundError:
         HuntStartContractError,
         bind_validated_receipts,
     )
-    from api.hunt.seed_advisories import build_and_seed_advisories
+    from api.hunt.seed_advisories import build_seed_advisories_section, persist_seed_advisory_leads
     from api.hunt.seed_findings import SeedFindingsRefused, seed_findings_section
     from api.hunt.credential_uses import HuntCredentialRefusal
     from api.hunt.start_permissions import (
@@ -11690,10 +11690,11 @@ async def _start_hunt_v2(contract: HuntStartContract) -> dict[str, Any]:
             json.dumps(context_pack, default=str),
             _optional_uuid(validated_approval_id) if validated_approval_id else None,
         )
-        if seed_adv:
-            await persist_seed_advisory_leads(conn, target_uuid, seed_adv)
         await _hunt_skills.record_initial_skill_bindings(conn, hunt_run_id=row["id"], specs=bound.specs, requested_skill_ids=contract.skill_ids)
         started_permissions = await record_start_permissions(conn, row, contract, preauthorized_credentials)
+        # Last of the writes and best-effort: the Hunt is complete before its lead-board entries.
+        if seed_adv:
+            await persist_seed_advisory_leads(conn, target_uuid, seed_adv)
         started = await _hunt_with_live_briefing(conn, _hunt_public(row), row)
     return {**started, **started_permissions}
 

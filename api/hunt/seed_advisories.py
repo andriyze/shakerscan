@@ -228,33 +228,27 @@ async def build_seed_advisories_section(
 async def persist_seed_advisory_leads(
     conn: Any, target_id: Any, section: Mapping[str, Any] | None,
 ) -> dict[str, int]:
-    """Persist lead-board entries for ``section``; advisory only, never fails Hunt start."""
+    """Persist lead-board entries for ``section``; advisory only, never fails Hunt start.
+
+    Hunt start calls this after its ``hunt_runs`` row, skill bindings and start permissions are
+    written, outside any enclosing transaction: those rows are already committed. Failing here
+    (a statement timeout included) would answer 504 for a Hunt that exists and runs, and a client
+    retry would start a duplicate. So every failure is logged and the Hunt starts without the
+    lead-board entries; the seeded advisories stay in its context pack and briefing either way.
+    The lead writes share one transaction, so a failure leaves none of them behind.
+    """
+    empty = {"considered": 0, "created": 0, "endorsed": 0}
     if not section:
-        return {"considered": 0, "created": 0, "endorsed": 0}
-    try:
-        from request_guards import reraise_statement_timeout
-    except ModuleNotFoundError:  # pragma: no cover - package import layout
-        from ..request_guards import reraise_statement_timeout
+        return empty
     try:
         transaction = getattr(conn, "transaction", None)
         if transaction is not None:
             async with transaction():
                 return await record_seed_advisory_leads(conn, target_id, section)
         return await record_seed_advisory_leads(conn, target_id, section)
-    except Exception as exc:
-        reraise_statement_timeout(exc)
-        logger.warning("seed_advisory lead-board write failed for target %s: %s", target_id, exc)
-        return {"considered": 0, "created": 0, "endorsed": 0}
-
-
-async def build_and_seed_advisories(
-    conn: Any, target_id: Any, advisory_ids: Sequence[str],
-) -> dict[str, Any] | None:
-    """Resolve ``advisory_ids`` against loaded intel sources, seed the lead board, and return the briefing section."""
-    section = await build_seed_advisories_section(conn, advisory_ids)
-    if section:
-        await persist_seed_advisory_leads(conn, target_id, section)
-    return section
+    except Exception as exc:  # noqa: BLE001 - lead seeding is advisory; the Hunt already exists
+        logger.warning("seed_advisory lead-board write failed for target %s: %s", target_id, type(exc).__name__)
+        return empty
 
 
 def briefing_section(context: Mapping[str, Any]) -> dict[str, Any] | None:
