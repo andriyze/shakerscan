@@ -18,6 +18,7 @@ import argparse
 import getpass
 import ipaddress
 import json
+import math
 import os
 import re
 import shlex
@@ -337,6 +338,17 @@ def connection_environment(
     if timeout is not None:
         overrides[ENV_TIMEOUT] = str(timeout)
     return overrides
+
+
+def positive_seconds(value: str) -> float:
+    """argparse type for --timeout: a finite number of seconds greater than zero."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number of seconds") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return seconds
 
 
 def apply_connection(args: argparse.Namespace) -> str:
@@ -905,6 +917,27 @@ def deployment_servers(url: str, notes: list[str]) -> dict[str, str]:
     return servers
 
 
+def launch_agent_windows(resolved: str, argv: list[str], env: Mapping[str, str], workspace: Path) -> int:
+    """Windows has no exec: run the agent as a child and wait for it.
+
+    CreateProcess does not apply PATHEXT, so the npm ``.cmd`` shims that Codex, Claude Code
+    and OpenCode install are found only by the full path ``shutil.which`` resolved. Ctrl+C
+    reaches every process on the console; the parent ignores it while the agent runs so the
+    keypress belongs to the agent's session, not to this wrapper."""
+    import signal
+
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        completed = subprocess.run([resolved, *argv[1:]], env=dict(env), cwd=workspace, check=False)
+    except FileNotFoundError:
+        raise ClientError(f"{argv[0]} could not be started from {resolved}; reinstall it or check PATH") from None
+    except OSError as exc:
+        raise ClientError(f"{argv[0]} could not be started from {resolved}: {exc.strerror or exc}") from None
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    return int(completed.returncode)
+
+
 def cmd_agent(args: argparse.Namespace) -> int:
     url, token_file, who = resolve_agent_instance(args)
     authenticated = token_file is not None
@@ -987,11 +1020,14 @@ def cmd_agent(args: argparse.Namespace) -> int:
             # already carries it.
             print(f"launch:    cd {shlex.quote(str(workspace))} && {ENV_URL}={shlex.quote(url)} {ENV_ALLOW_REMOTE}=true {bounds}{command}")
         return 0
-    if not shutil.which(agent):
+    resolved = shutil.which(agent)
+    if not resolved:
         raise ClientError(f"{agent} is not on this PATH")
     env = {**agent_environment(url, token_file, agent), **allowed}
     print(f"starting:  {agent} in {workspace}")
     sys.stdout.flush()
+    if sys.platform == "win32":
+        return launch_agent_windows(resolved, argv, env, workspace)
     os.chdir(workspace)
     os.execvpe(agent, argv, env)
     return 0  # unreachable
@@ -1002,7 +1038,8 @@ def cmd_api(args: argparse.Namespace) -> int:
     rest = list(args.args) or ["--help"]
     if rest and rest[0] == "--":
         rest = rest[1:]
-    return int(load("_api_cli").main(["--api-url", url, *rest]))
+    timeout_args = ["--timeout", str(args.timeout)] if getattr(args, "timeout", None) is not None else []
+    return int(load("_api_cli").main(["--api-url", url, *timeout_args, *rest]))
 
 
 def cmd_catalog(args: argparse.Namespace) -> int:
@@ -1021,7 +1058,8 @@ def cmd_evidence(args: argparse.Namespace) -> int:
     rest = list(args.args) or ["--help"]
     if rest and rest[0] == "--":
         rest = rest[1:]
-    return int(load("_v2_cli").main(["--api-url", url, "evidence", *rest]))
+    timeout_args = ["--timeout", str(args.timeout)] if getattr(args, "timeout", None) is not None else []
+    return int(load("_v2_cli").main(["--api-url", url, *timeout_args, "evidence", *rest]))
 
 
 def scan_ui_url(api_url: str) -> str:
@@ -1630,7 +1668,7 @@ def build_parser() -> argparse.ArgumentParser:
                 f"(default: ${ENV_TOKEN_FILE}, else ${ENV_TOKEN}); never printed, never on argv"
             ),
         )
-        sub.add_argument("--timeout", type=float, help="seconds per API request (default 20)")
+        sub.add_argument("--timeout", type=positive_seconds, help="seconds per API request (default 20)")
 
     connect = commands.add_parser(
         "connect",
@@ -1654,7 +1692,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     connect.add_argument("--claude", action="store_true", help="also register `shakerscan mcp` in Claude Code (user scope)")
     connect.add_argument("--token-stdin", action="store_true", help="read the token from standard input instead of a prompt")
-    connect.add_argument("--timeout", type=float, help="seconds per request (default 20)")
+    connect.add_argument("--timeout", type=positive_seconds, help="seconds per request (default 20)")
     commands.add_parser("disconnect", help="forget the saved instance and delete its token file")
     agent = commands.add_parser(
         "agent",
@@ -1691,7 +1729,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     agent.add_argument("--account", help="Enterprise step-up for --allow: your sign-in name")
     agent.add_argument("--method", choices=("totp", "security_key", "sso"), help="Enterprise step-up method for --allow")
-    agent.add_argument("--timeout", type=float, help="seconds per request for the --allow step-up (default 60)")
+    agent.add_argument("--timeout", type=positive_seconds, help="seconds per request for the --allow step-up (default 60)")
     catalog = commands.add_parser(
         "catalog",
         help="what the instance can do and how an agent drives it: catalog [overview|mcp_tools|cli|rest|hunt|"
@@ -1723,7 +1761,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--path", help="URL path for the CORS probe (default /); a URL target's path is used when given")
     check.add_argument("--dkim-selector", help="DKIM selector to check, e.g. google or selector1")
     check.add_argument("--json", action="store_true", help="print the public service JSON response")
-    check.add_argument("--timeout", type=float, help="seconds to wait for the public service (default 20)")
+    check.add_argument("--timeout", type=positive_seconds, help="seconds to wait for the public service (default 20)")
     mcp = commands.add_parser(
         "mcp",
         help="run MCP against the configured/local ShakerScan instance; with none configured, use the public service. "
@@ -1813,7 +1851,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # `shakerscan scan --budget-profile fast URL` failed unless `--` came first.
         # Only the leading connection options are the client's; the rest is forwarded as is.
         own, forwarded = split_connection_options(argv[1:])
-        if argv[0] in {"catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets"}:
+        if argv[0] in {"api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets"}:
             # The runtime CLI's own options and subcommands are what `scan --help` and
             # `hunt --help` should list; the wrapper's usage named none of them.
             if any(token in ("-h", "--help") for token in own):

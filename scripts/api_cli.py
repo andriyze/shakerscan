@@ -346,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="shakerscan api",
         description="Call the ShakerScan API: METHOD PATH [JSON body]. Prints the JSON answer.",
     )
-    parser.add_argument("--api-url", help=argparse.SUPPRESS)
+    parser.add_argument("--api-url", "--url", dest="api_url", help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=float, default=60.0, help="seconds (default 60)")
     parser.add_argument("--stream", action="store_true", help="print SSE events as they arrive; never retry")
     parser.add_argument("--idempotency-key", metavar="KEY",
@@ -365,7 +365,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"shakerscan api: {refused}", file=sys.stderr)
             return _person_decision().EXIT_REFUSED
         if args.stream:
-            from api_stream import stream_response
+            try:
+                from api_stream import stream_response
+            except ModuleNotFoundError:
+                from scripts.api_stream import stream_response
             try:
                 return stream_response(request, opener=_opener(), timeout=args.timeout)
             except urllib.error.HTTPError as exc:

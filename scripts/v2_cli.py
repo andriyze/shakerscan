@@ -577,12 +577,68 @@ def _hunt_start_payload(args: argparse.Namespace, contract: Mapping[str, Any]) -
                 f"budget {name} exceeds the server's {args.budget_profile} ceiling"
             )
         budgets[name] = value
+    return _hunt_start_payload_body(args, contract, budgets)
 
+
+_SEED_ADVISORY_RE = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,19}$")
+
+
+def _normalize_seed_advisories(values: Sequence[str], contract: Mapping[str, Any]) -> list[str]:
+    if not values:
+        return []
+    if "seed_findings" in contract and "seed_advisories" not in contract:
+        # An engine before 2.18 publishes the seed_findings section but no seed_advisories one,
+        # and would refuse the unknown seed_advisory_ids field.
+        raise CliError("This server does not support --seed-advisory (it needs engine 2.18 or later)")
+    limits = contract.get("limits") if isinstance(contract.get("limits"), Mapping) else {}
+    max_items = int(limits.get("seed_advisory_ids") or 10)
+    normalized: list[str] = []
+    for raw in values:
+        item = str(raw or "").strip().upper()
+        if not item:
+            raise CliError("--seed-advisory cannot be empty")
+        if not _SEED_ADVISORY_RE.fullmatch(item):
+            raise CliError(f"--seed-advisory {raw!r} must be a CVE identifier (e.g. CVE-2025-1234)")
+        if item not in normalized:
+            normalized.append(item)
+    if len(normalized) > max_items:
+        raise CliError(f"at most {max_items} --seed-advisory values are allowed")
+    return normalized
+
+
+def _normalize_seed_findings(values: Sequence[str], contract: Mapping[str, Any]) -> list[str]:
+    if not values:
+        return []
+    limits = contract.get("limits") if isinstance(contract.get("limits"), Mapping) else {}
+    max_items = int(limits.get("seed_finding_ids") or 20)
+    normalized: list[str] = []
+    for raw in values:
+        text = str(raw or "").strip()
+        try:
+            canonical = str(uuid.UUID(text))
+        except ValueError as exc:
+            raise CliError(f"--seed-finding {raw!r} must be a finding UUID") from exc
+        if canonical not in normalized:
+            normalized.append(canonical)
+    if len(normalized) > max_items:
+        raise CliError(f"at most {max_items} --seed-finding values are allowed")
+    return normalized
+
+
+def _hunt_start_payload_body(args: argparse.Namespace, contract: Mapping[str, Any], budgets: dict[str, Any]) -> dict[str, Any]:
+    seed_findings = _normalize_seed_findings(getattr(args, "seed_finding", None) or (), contract)
+    seed_advisories = _normalize_seed_advisories(getattr(args, "seed_advisory", None) or (), contract)
+    goal = args.goal
+    goal_field: dict[str, Any] = {}
+    if goal is not None:
+        goal_field["goal"] = goal
+    elif not seed_findings and not seed_advisories:
+        goal_field["goal"] = "Investigate the authorized target."
     return {
         "schema_version": str(contract["schema_version"]),
         "target_id": args.target_id,
         "target_kind": args.target_kind,
-        "goal": args.goal,
+        **goal_field,
         "budget_profile": args.budget_profile,
         "policy": {
             "active_testing": bool(args.active_testing),
@@ -601,10 +657,8 @@ def _hunt_start_payload(args: argparse.Namespace, contract: Mapping[str, Any]) -
         "skill_ids": list(dict.fromkeys(args.skill_id)),
         **({"saved_logins": _saved_logins(getattr(args, "saved_login", None) or ())}
            if getattr(args, "saved_login", None) else {}),
-        **({"seed_finding_ids": list(dict.fromkeys(args.seed_finding))}
-           if getattr(args, "seed_finding", None) else {}),
-        **({"seed_advisory_ids": list(dict.fromkeys(args.seed_advisory))}
-           if getattr(args, "seed_advisory", None) else {}),
+        **({"seed_finding_ids": seed_findings} if seed_findings else {}),
+        **({"seed_advisory_ids": seed_advisories} if seed_advisories else {}),
     }
 
 
@@ -796,7 +850,8 @@ def _run_hunt(args: argparse.Namespace, client: ApiClient) -> Any:
             idempotency_key=_validate_idempotency_key(args.idempotency_key), headers=headers,
         )
     if args.hunt_command == "get":
-        return client.get(f"/hunts/{urllib.parse.quote(args.hunt_id, safe='')}")
+        suffix = "?include_actions=false" if getattr(args, "no_actions", False) else ""
+        return client.get(f"/hunts/{urllib.parse.quote(args.hunt_id, safe='')}{suffix}")
     if args.hunt_command == "list":
         query = {"limit": str(args.limit)}
         if args.target_id:
@@ -805,6 +860,8 @@ def _run_hunt(args: argparse.Namespace, client: ApiClient) -> Any:
             query["handoff_id"] = args.handoff_id
         if args.status:
             query["status"] = args.status
+        if getattr(args, "updated_after", None):
+            query["updated_after"] = args.updated_after
         return client.get(f"/hunts?{urllib.parse.urlencode(query)}")
     if args.hunt_command == "query":
         filters = _read_json(args.filter, default={})
@@ -1187,7 +1244,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="shakerscan",
         description="Canonical ShakerScan V2 command line",
     )
-    parser.add_argument("--api-url", required=True, help=argparse.SUPPRESS)
+    parser.add_argument("--api-url", "--url", dest="api_url", required=True, help=argparse.SUPPRESS)
     parser.add_argument(
         "--timeout", type=_positive_seconds, metavar="SECONDS",
         help=f"seconds to wait for each API answer (default {DEFAULT_TIMEOUT_SECONDS:g})",
@@ -1242,7 +1299,10 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_start.add_argument("--idempotency-key")
     hunt_start.add_argument("--target-id")
     hunt_start.add_argument("--target-kind")
-    hunt_start.add_argument("--goal", default="Investigate the authorized target.")
+    hunt_start.add_argument(
+        "--goal", default=None,
+        help="Objective for the Hunt (omitting lets the server apply seeded default goals when --seed-finding/--seed-advisory is set)",
+    )
     hunt_start.add_argument("--budget-profile", default="balanced")
     hunt_start.add_argument("--active-testing", action="store_true")
     hunt_start.add_argument("--allow-state-changing-http", action="store_true")
@@ -1321,12 +1381,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     hunt_get = hunt_commands.add_parser("get", help="Read one Hunt and its capability manifest")
     hunt_get.add_argument("hunt_id")
+    hunt_get.add_argument("--no-actions", action="store_true", help="Omit full action history (uses ?include_actions=false)")
 
     hunt_list = hunt_commands.add_parser("list", help="List Hunts using bounded server filters")
     hunt_list.add_argument("--target-id")
     hunt_list.add_argument("--handoff-id", help="the Hunt a start with this handoff id created (a start a "
                                                 "person sent from their own terminal)")
     hunt_list.add_argument("--status")
+    hunt_list.add_argument(
+        "--updated-after",
+        help=("Return hunts created or updated at or after this ISO-8601 timestamp (engine 2.18 or "
+              "later; an older engine ignores it and lists without this filter)"),
+    )
     hunt_list.add_argument("--limit", type=int, choices=range(1, 201), default=50, metavar="N", help="1-200 (default: 50)")
 
     hunt_query = hunt_commands.add_parser("query", help="Query bounded Hunt context")

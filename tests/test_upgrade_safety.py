@@ -1349,3 +1349,33 @@ def test_a_source_checkout_is_pointed_to_the_2_10_0_tag_not_to_the_installer(tmp
     assert "install.shakerscan.com" not in result.stderr
     prebuilt = run(tmp_path, _LEGACY_GATE).stderr
     assert "SHAKERSCAN_INSTALL_VERSION=2.10.0" in prebuilt and "git checkout" not in prebuilt
+
+
+def test_retired_model_intake_images_go_only_by_the_release_records(tmp_path):
+    """Model Intake left the engine in 2.18. A 2.17 install's recorded Model Intake images are
+    ShakerScan's and are pruned once superseded; the low-disk sweep never touches the Model
+    Intake repositories, whose other images may be the standalone product's. An explicitly empty
+    MODEL_INTAKE_IMAGE_REPO= means none."""
+    body = """
+    unset MODEL_INTAKE_IMAGE_REPO MODEL_INTAKE_SIGNER_IMAGE_REPO
+    cat > "$WORK/images" <<'X'
+    ghcr.io/x/shakerscan-api@sha256:old1 id-old-api ghcr.io/x/shakerscan-api
+    shakerscan/shakerscan-model-intake@sha256:mi217 id-mi-217 shakerscan/shakerscan-model-intake
+    shakerscan/shakerscan-model-intake:standalone id-mi-standalone shakerscan/shakerscan-model-intake
+    X
+    sed -i.bak 's/^ *//' "$WORK/images"
+    printf '# release 2.17.0\\nghcr.io/x/shakerscan-api@sha256:prev\\n' > "$WORK/.release-images.previous"
+    printf '# superseded\\nshakerscan/shakerscan-model-intake@sha256:mi217\\n' > "$WORK/.release-images.superseded"
+    echo "repos=$(shakerscan_image_repositories | tr '\\n' ' ')"
+    echo "sweep=$(prune_unused_release_images)"
+    echo "records=$(prune_superseded_release_images)"
+    MODEL_INTAKE_IMAGE_REPO=; MODEL_INTAKE_SIGNER_IMAGE_REPO=
+    echo "empty=$(shakerscan_image_repositories | tr '\\n' ' ')"
+    """
+    result = run(tmp_path, body)
+    assert "sweep=1" in result.stdout and "records=1" in result.stdout, result.stdout + result.stderr
+    assert "shakerscan/shakerscan-model-intake shakerscan/shakerscan-model-intake-signer" in result.stdout
+    removed = [line for line in calls(tmp_path).splitlines() if line.startswith("docker image rm")]
+    assert removed == ["docker image rm id-old-api", "docker image rm shakerscan/shakerscan-model-intake@sha256:mi217"]
+    empty = result.stdout.split("empty=", 1)[1]
+    assert "model-intake" not in empty
