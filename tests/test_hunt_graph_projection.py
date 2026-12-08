@@ -62,3 +62,48 @@ def test_invalid_hunt_scope_filter_fails_before_a_database_read():
 def test_hunt_filter_is_not_accepted_for_an_unrelated_table():
     with pytest.raises(KnowledgeQueryError, match="Unsupported knowledge filters"):
         asyncio.run(query_knowledge_page(None, target_id=TARGET, kind="findings", filters={"hunt_id": HUNT}))
+
+
+@pytest.mark.parametrize("path,shown", [
+    # Route words after a value-carrying name stay readable.
+    ("/api/token/refresh", "/api/token/refresh"),
+    ("/oauth/tokens/revoke", "/oauth/tokens/revoke"),
+    ("/api-keys/new", "/api-keys/new"),
+    ("/api_keys/list", "/api_keys/list"),
+    ("/users/me", "/users/me"),
+    ("/invites/{invite_id}/accept", "/invites/{invite_id}/accept"),
+    # The value after each value-carrying name is masked.
+    ("/verify/abc", "/verify/{redacted}"),
+    ("/confirm/hello", "/confirm/{redacted}"),
+    ("/activate/x7", "/activate/{redacted}"),
+    ("/unsubscribe/q", "/unsubscribe/{redacted}"),
+    ("/share/AbC", "/share/{redacted}"),
+    ("/invitations/xyz/accept", "/invitations/{redacted}/accept"),
+    ("/apikey/k1", "/apikey/{redacted}"),
+    ("/magic/abc", "/magic/{redacted}"),
+    ("/otp/123456", "/otp/{redacted}"),
+    ("/sso/abc", "/sso/{redacted}"),
+    ("/oauth/callback/abc", "/oauth/callback/{redacted}"),
+    ("/verify/email/abc", "/verify/email/{redacted}"),
+    # Two values deep: a Django-style uid and token, then the route continues.
+    ("/reset-password/MQ/c4x9ab-1234abcd", "/reset-password/{redacted}/{redacted}"),
+    ("/reset-password/MQ/c4x9ab-1234abcd/done", "/reset-password/{redacted}/{redacted}/done"),
+    ("/magic/abc/def9", "/magic/{redacted}/{redacted}"),
+    # ...but a plain word sub-resource after one value is the route, not a second value.
+    ("/api-keys/42/usage", "/api-keys/{redacted}/usage"),
+    # Token-looking segments anywhere, from 12 characters.
+    ("/a/k8fj3lq9wz2p/b", "/a/{redacted}/b"),
+    ("/a/aZ3kP9qLm2Xw", "/a/{redacted}"),
+    ("/files/550e8400e29b41d4a716446655440000", "/files/{redacted}"),
+    # Camel-case names with numbers and word routes are not tokens.
+    ("/p/iPhone15ProMax2024", "/p/iPhone15ProMax2024"),
+    ("/tools/Base64Encoder", "/tools/Base64Encoder"),
+    ("/hash/sha256checksum", "/hash/sha256checksum"),
+    ("/api/v1/user_profile_settings2", "/api/v1/user_profile_settings2"),
+])
+def test_graph_path_masking_covers_value_routes_and_keeps_route_words(path, shown):
+    from api.hunt.graph_projection import mask_path
+
+    assert mask_path(path) == shown
+    node = project_graph_node({"node_type": "endpoint", "attributes": {"method": "GET", "path": path}})
+    assert node["attributes"]["path"] == shown

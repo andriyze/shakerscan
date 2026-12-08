@@ -55,13 +55,41 @@ _TOKEN_SEGMENT_RE = re.compile(
     r"|eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.?[A-Za-z0-9_-]*)$"
 )
 _LONG_RUN_RE = re.compile(r"^[A-Za-z0-9_~-]{20,}$")
+_SHORT_RUN_RE = re.compile(r"^[A-Za-z0-9_~-]{12,}$")
 _TEMPLATE_RE = re.compile(r"^(?:\{[^/{}]{1,64}\}|:[A-Za-z_][A-Za-z0-9_]{0,63})$")
 REDACTED_SEGMENT = "{redacted}"
+# Route names whose following segment carries a value (a reset or verification token, an invite
+# code, an API key, a one-time code or an SSO/OAuth callback code), compared after lowercasing
+# and turning ``_`` into ``-``.
 _SECRET_ROUTE_NAMES = frozenset({
-    "token", "tokens", "api-key", "api-keys", "reset-password", "password-reset",
-    "reset-token", "invite", "invitation", "magic-link", "verify-email", "session-token",
+    "token", "tokens", "access-token", "refresh-token", "auth-token", "id-token", "session-token",
+    "reset-token", "verify-token", "verification-token",
+    "apikey", "apikeys", "api-key", "api-keys", "key", "keys", "secret", "secrets",
+    "reset", "reset-password", "password-reset", "forgot-password", "recover", "recovery",
+    "verify", "verify-email", "verification", "confirm", "confirm-email", "confirmation",
+    "activate", "activation", "unsubscribe", "share", "shares", "shared",
+    "invite", "invites", "invitation", "invitations", "magic", "magic-link", "magic-links",
+    "otp", "sso", "callback", "oauth-callback", "code", "ticket", "nonce", "signature",
 })
+# Words that name an endpoint rather than a value when they follow one of the names above
+# (``/token/refresh``, ``/api-keys/new``, ``/invites/accept``): they stay readable.
+_ROUTE_WORDS = frozenset({
+    "refresh", "new", "edit", "revoke", "list", "me", "self", "current", "all", "create", "delete",
+    "update", "rotate", "regenerate", "renew", "issue", "generate", "validate", "verify",
+    "introspect", "exchange", "status", "info", "details", "search", "request", "resend",
+    "send", "confirm", "complete", "accept", "decline", "reject", "cancel", "start", "finish",
+    "check", "email", "phone", "sms", "login", "logout", "callback", "settings",
+    "oauth", "oauth2", "oidc", "saml", "acs", "metadata", "initiate",
+})
+_SENSITIVE_DEPTH = 2
+_PLAIN_WORD_RE = re.compile(r"^[a-z]+(?:-[a-z]+)*$")
 
+
+
+def _class_changes(segment: str) -> int:
+    def kind(char: str) -> int:
+        return 0 if char.isupper() else 1 if char.islower() else 2 if char.isdigit() else 3
+    return sum(1 for left, right in zip(segment, segment[1:]) if kind(left) != kind(right))
 
 
 def _token_like(segment: str) -> bool:
@@ -76,21 +104,61 @@ def _token_like(segment: str) -> bool:
         # ``user_profile_settings2`` stays readable).
         if (mixed_case and digits) or digits >= 4:
             return True
+    # Shorter random runs (12+ characters) mixing letters and digits whose character class
+    # changes at least every other character (``k8fj3lq9wz2p``); a camel-case name with a
+    # number (``iPhone15ProMax2024``, ``Base64Encoder``) changes far less often.
+    if (
+        len(segment) >= 12 and _SHORT_RUN_RE.fullmatch(segment)
+        and re.search(r"[A-Za-z]", segment) and re.search(r"[0-9]", segment)
+        and 2 * _class_changes(segment) >= len(segment) - 1
+    ):
+        return True
     # The shared secret detector (provider key prefixes, bearer/api-key shapes).
     return redact_sensitive(f"/{segment}", redact_strings=True, scrub_text=True) != f"/{segment}"
 
 
+def _route_name(segment: str) -> str:
+    return segment.lower().replace("_", "-")
+
+
 def mask_path(path: str) -> str:
-    """``path`` with every token-like segment replaced by ``{redacted}``."""
+    """``path`` with every token-like segment replaced by ``{redacted}``.
+
+    Up to two segments after a value-carrying route name (``/reset-password/<uid>/<token>``)
+    are masked too, unless they are a template or a route word (``/token/refresh``); the
+    second one only when the first was itself a value and the second is not a plain
+    lowercase word.
+    """
     parts = path.split("/")
-    return "/".join(
-        REDACTED_SEGMENT if segment and (
-            _token_like(segment)
-            or (index > 0 and parts[index - 1].lower().replace("_", "-") in _SECRET_ROUTE_NAMES
-                and not _TEMPLATE_RE.fullmatch(segment))
-        ) else segment
-        for index, segment in enumerate(parts)
-    )
+    shown: list[str] = []
+    value_run = 0  # how many value segments may still follow a sensitive route name
+    for segment in parts:
+        name = _route_name(segment)
+        if not segment:
+            shown.append(segment)
+            value_run = 0
+            continue
+        if _token_like(segment):
+            shown.append(REDACTED_SEGMENT)
+            value_run = value_run - 1 if value_run > 0 else 0
+            continue
+        if (
+            value_run > 0 and not _TEMPLATE_RE.fullmatch(segment) and name not in _ROUTE_WORDS
+            # The second value (``<uid>/<token>``) is masked unless it reads as a plain
+            # lowercase word naming a sub-resource (``/api-keys/<id>/usage``).
+            and (value_run == _SENSITIVE_DEPTH or not _PLAIN_WORD_RE.fullmatch(segment))
+        ):
+            shown.append(REDACTED_SEGMENT)
+            value_run -= 1
+            continue
+        shown.append(segment)
+        if name in _SECRET_ROUTE_NAMES:
+            value_run = _SENSITIVE_DEPTH
+        elif not (value_run > 0 and name in _ROUTE_WORDS):
+            # A route word keeps the pending value (``/verify/email/<token>``); any other
+            # readable segment ends it.
+            value_run = 0
+    return "/".join(shown)
 
 
 def _safe_structural_value(key: str, value: Any) -> Any:
