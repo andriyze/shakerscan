@@ -251,12 +251,12 @@ function ServiceDetails({
       className="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col border-l border-gray-800 bg-gray-950 shadow-2xl shadow-black/80 outline-hidden"
     >
       <div className="shrink-0 border-b border-gray-800 bg-gray-900/95 px-5 py-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
+        <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+          <div className="w-full min-w-0 sm:w-auto sm:flex-1">
             <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-gray-400">
-              <span className="break-words">{target.root_domain || 'Device inventory'}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{target.root_domain || 'Device inventory'}</span>
               <span aria-hidden="true">→</span>
-              <span className="break-words">{target.locator || target.label}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{target.locator || target.label}</span>
               <span aria-hidden="true">→</span>
               <span className="whitespace-nowrap">{listenerWithAddress(service)}</span>
             </p>
@@ -265,7 +265,7 @@ function ServiceDetails({
             </h3>
             <p className="mt-0.5 text-xs text-gray-400">Observation relationship—not a proven attack path.</p>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-auto">
             {(onPrev || onNext) && (
               <div className="mr-1 inline-flex items-center gap-1 rounded-md border border-gray-800 bg-gray-950 px-1 py-0.5 text-xs text-gray-400">
                 <button
