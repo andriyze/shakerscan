@@ -61,7 +61,7 @@ def test_the_port_hint_is_only_a_hint():
 
 
 def test_a_device_service_carries_the_adapter_identity_into_the_inventory():
-    from api.exposure.service_store import _adapter_identity
+    from api.exposure.service_sources import _adapter_identity
 
     stored = {"status": "identified", "protocol": "mongodb", "version_reported": "7.0.5-ent",
               "version_basis": "reported", "authentication": "required",

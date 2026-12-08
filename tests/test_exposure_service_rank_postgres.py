@@ -262,3 +262,122 @@ def test_risk_rank_of_a_three_thousand_target_estate_is_interactive(template_dat
                 print(f"exposure rank at 3000 targets ({scope} rows in scope): " + ", ".join(f"{k}={v:.2f}s" for k, v in timings.items()))
                 assert max(timings.values()) < 15, timings
     asyncio.run(run())
+
+
+async def _add_fingerprint(conn, target, url, *, product, version, finished_at):
+    """A later Scan of ``target`` that fingerprints ``product version`` on its origin."""
+    from api.runtime.observation_store import PostgresObservationManifestStore
+    from api.scan.capability_result import CapabilityReceiptReference, CapabilityResultReference
+
+    scan = uuid.uuid4()
+    await conn.execute("INSERT INTO scans (id, target_id, target_url, status, created_at) VALUES ($1,$2,$3,'completed',$4)",
+                       scan, target, url, finished_at)
+    reference = await PostgresObservationManifestStore().persist(
+        conn, scan_id=str(scan), action_id="discover.services", capability_name="service.fingerprint",
+        output_schema="nmap-xml/v1", observations=[{
+            "kind": "service", "address": "192.0.2.77", "transport": "tcp", "port": 443, "state": "open",
+            "service": "https", "product": product, "version": version,
+            "cpe": f"cpe:2.3:a:acme:server:{version}:*:*:*:*:*:*:*", "web_origin": url}])
+    result = CapabilityResultReference(
+        action_id="discover.services", action_digest=_hex(f"action:{scan}"), capability_name="service.fingerprint",
+        adapter_name="nmap", adapter_version="1", output_schema="nmap-xml/v1", status="success", partial=False,
+        timed_out=False, reason_code=None,
+        receipt_ref=CapabilityReceiptReference(receipt_id=str(uuid.uuid4()), receipt_hash="b" * 64),
+        observation_manifest_ref=reference, budget_reserved={}, budget_consumed={})
+    await conn.execute(
+        """INSERT INTO scan_capability_actions (scan_id, action_id, stage, ordinal, capability_name,
+               adapter_name, adapter_version, output_schema, action_digest, execution_plan_digest,
+               target_binding_digest, input_binding_digest, requested_budget, placement_json, required,
+               supporting, status, receipt_id, receipt_hash, observation_manifest_id, result_digest,
+               result_json, worker_id, finished_at)
+           VALUES ($1,'discover.services','deterministic_baseline',0,'service.fingerprint','nmap','1',
+               'nmap-xml/v1',$2,$2,$2,$2,'{}'::jsonb,'{}'::jsonb,true,false,'success',$3,
+               'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',$4,$5,$6::jsonb,'worker-1',$7)""",
+        scan, result.action_digest, str(uuid.uuid4()), uuid.UUID(reference.manifest_id), result.result_digest,
+        json.dumps(result.canonical_dict()), finished_at)
+
+
+class _Counting:
+    """The connection, counting the statements that read stored evidence (manifests, receipts)."""
+
+    def __init__(self, conn):
+        self.conn, self.content_reads = conn, 0
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+    async def fetch(self, sql, *args):
+        if "__manifest_json" in sql or "src.*\nFROM unnest($1::text[]" in sql:
+            self.content_reads += 1
+        return await self.conn.fetch(sql, *args)
+
+
+def test_rank_cache_reuses_unchanged_targets_and_recomputes_changed_ones(template_database):
+    """Paging and repeat views reuse each target's summary; a new finding or a new Scan manifest on
+    one target changes that target's token, so it alone is read again and its summary changes."""
+    from api.exposure import service_store
+    from api.exposure.intel_sources import load_intel_sources
+    from api.exposure.service_actions import canonical_registry
+    from api.exposure.service_rank import RankCache
+    from scanner.scanner_tools import device_advisories
+
+    async def run():
+        async with scan_database(template_database) as pool:
+            async with pool.acquire() as conn:
+                expected = await _seed(conn, webs=40, devices=10, kev_every=9, critical_every=13)
+                rows = [dict(row) for row in await conn.fetch(
+                    service_store.page_targets_sql(service_store.FILTERED_TARGETS_SQL)
+                    + " ORDER BY page.kind, page.id", "all", None, None, "")]
+                sources = await load_intel_sources(conn)
+                cache = RankCache(10_000)
+                counting = _Counting(conn)
+
+                async def rank():
+                    counting.content_reads = 0
+                    out = await service_store.rank_summaries(
+                        counting, rows, SNAPSHOT, device_advisories.match_advisories, sources, cache=cache)
+                    return {(s["kind"], uuid.UUID(s["id"])): s for s in out}
+
+                first = await rank()
+                assert counting.content_reads > 0 and len(cache) == len(rows)
+                again = await rank()
+                assert again == first and counting.content_reads == 0  # nothing re-read
+
+                quiet = sorted(t for k, t in (key for key in first if key[0] == "web")
+                               if ("web", t) not in expected["kev"] | expected["critical"]
+                               and first[("web", t)]["services"] == 1)
+                finding_target, scan_target = quiet[0], quiet[1]
+                url = next(row["locator"] for row in rows if row["kind"] == "web" and row["id"] == finding_target)
+                await conn.execute(
+                    """INSERT INTO findings (target_id, url, title, severity, status, fingerprint, evidence, last_seen_at)
+                       VALUES ($1,$2,'New','critical','active',$3,'{}'::jsonb,$4)""",
+                    finding_target, url + "/new", _hex("new finding"), NOW)
+                scan_url = next(row["locator"] for row in rows if row["kind"] == "web" and row["id"] == scan_target)
+                await _add_fingerprint(conn, scan_target, scan_url, product="Acme Server", version="2.4.0",
+                                       finished_at=NOW + timedelta(hours=1))
+                changed = await rank()
+                # Only the two changed targets' evidence: one read of Scan manifests, one of Hunt receipts.
+                assert counting.content_reads == 2
+                assert changed[("web", finding_target)]["severity_counts"]["critical"] == 1
+                assert first[("web", finding_target)]["severity_counts"]["critical"] == 0
+                assert changed[("web", scan_target)]["kev"] == 1 and first[("web", scan_target)]["kev"] == 0
+                assert {k: v for k, v in changed.items() if k[1] not in (finding_target, scan_target)} == \
+                    {k: v for k, v in first.items() if k[1] not in (finding_target, scan_target)}
+                # What the cache serves is what a full inventory says now.
+                for row in rows:
+                    if row["id"] in (finding_target, scan_target) and row["kind"] == "web":
+                        full = await service_store.target_inventory(
+                            conn, row, SNAPSHOT, device_advisories.match_advisories, canonical_registry(),
+                            intel_sources=sources)
+                        assert changed[("web", row["id"])] == service_store.summary_of(full)
+                # A different advisory snapshot is a different token for every target.
+                other = dict(SNAPSHOT, snapshot_sha256="c" * 64)
+                counting.content_reads = 0
+                await service_store.rank_summaries(counting, rows, other, device_advisories.match_advisories,
+                                                   sources, cache=cache)
+                assert counting.content_reads > 0
+                small = RankCache(5)
+                await service_store.rank_summaries(conn, rows, SNAPSHOT, device_advisories.match_advisories,
+                                                   sources, cache=small)
+                assert len(small) == 5
+    asyncio.run(run())

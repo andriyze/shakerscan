@@ -12,6 +12,9 @@ few numbers a rank or filter reads, never the inventories, so memory stays bound
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+from datetime import datetime, timezone
+import hashlib
 import json
 import re
 from typing import Any, Iterable, Mapping
@@ -23,13 +26,20 @@ from .hunt_service_sources import (
 )
 from .service_intel import enrich_service
 from .service_inventory import attach_findings, build_inventory
+from . import service_sources as store
 from .service_rows import (
     MAX_VERIFY_FINDINGS, MAX_VERIFY_SCANS, VERIFY_ACTIONS_SQL, VERIFY_FINDINGS_SQL, VERIFY_SCANS_SQL,
     attach_verification, candidate_check_ids, listener_groups, severity_counts,
 )
 
-#: Targets whose evidence is read together. Bounds the memory of one step, not the scope.
+#: Targets whose change tokens are read together. Bounds one step, not the scope.
 RANK_CHUNK = 250
+#: Stored evidence (manifests and Hunt receipts) fetched in one statement; a target over it alone
+#: is still read, by itself. Bounds the memory of a first (uncached) rank.
+CONTENT_BATCH_BYTES = 32 * 1024 * 1024
+#: Rank summaries kept per process. An entry is a few hundred bytes of fixed shape (a key, two
+#: digests, a few check ids and integers), so this also bounds the cache's memory (~10-20 MB).
+RANK_CACHE_ENTRIES = 20_000
 
 _UUID_TEXT = "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'"
 
@@ -45,7 +55,26 @@ def scan_sources_batch_sql(scan_sources_sql: str) -> str:
     # The manifest the result names, joined here instead of read one statement per action; the
     # store's validator still checks the stored manifest against that reference.
     return f"""SELECT t.id AS __owner_id, src.*, m.id AS __manifest_id,
-       m.manifest_json AS __manifest_json, m.observations_json AS __observations_json
+       m.manifest_json AS __manifest_json,
+       -- Over the read budget: never fetched; the validator then rejects the source, as the
+       -- single-target read does after reading it.
+       CASE WHEN m.size_bytes <= $3 AND m.observation_count <= $4 THEN m.observations_json END
+         AS __observations_json
+FROM unnest($1::uuid[]) AS t(id)
+CROSS JOIN LATERAL ({body}) src
+LEFT JOIN scan_observation_manifests m
+  ON m.id = CASE WHEN lower(src.result_json->'observation_manifest_ref'->>'manifest_id') ~ {_UUID_TEXT}
+                 THEN (src.result_json->'observation_manifest_ref'->>'manifest_id')::uuid END
+ AND m.scan_id = src.scan_id AND m.action_id = src.action_id
+ORDER BY t.id, src.finished_at DESC NULLS LAST, src.scan_id, src.action_id"""
+
+
+def scan_meta_batch_sql(scan_sources_sql: str) -> str:
+    """What the rank's change token reads of the Scan sources: a digest of each action row and the
+    joined manifest's identity and size, never the observations."""
+    body = lateral(scan_sources_sql, {1: "t.id", 2: "$2"})
+    return f"""SELECT t.id AS __owner_id, md5(to_jsonb(src)::text) AS row_md5, m.id AS manifest_id,
+       m.manifest_digest, m.size_bytes, m.observation_count
 FROM unnest($1::uuid[]) AS t(id)
 CROSS JOIN LATERAL ({body}) src
 LEFT JOIN scan_observation_manifests m
@@ -64,6 +93,14 @@ ORDER BY t.id, src.transport, src.port, src.id"""
 
 
 HUNT_SOURCES_BATCH_SQL = f"""SELECT t.kind AS __owner_kind, t.id AS __owner_id, src.*
+FROM unnest($1::text[], $2::uuid[]) AS t(kind, id)
+CROSS JOIN LATERAL ({lateral(HUNT_SOURCES_SQL, {1: "t.kind", 2: "t.id"})}) src
+ORDER BY t.kind, t.id, src.finished_at DESC, src.id"""
+
+# The change token's view of Hunt evidence: a digest of each settlement row (receipt included,
+# hashed in the database) and its size, never the receipt itself.
+HUNT_META_BATCH_SQL = f"""SELECT t.kind AS __owner_kind, t.id AS __owner_id, md5(to_jsonb(src)::text) AS row_md5,
+       COALESCE(octet_length(src.receipt_json::text), 0) AS receipt_bytes
 FROM unnest($1::text[], $2::uuid[]) AS t(kind, id)
 CROSS JOIN LATERAL ({lateral(HUNT_SOURCES_SQL, {1: "t.kind", 2: "t.id"})}) src
 ORDER BY t.kind, t.id, src.finished_at DESC, src.id"""
@@ -149,40 +186,133 @@ def summary_of(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+class RankCache:
+    """Process-local LRU of rank summaries.
+
+    The key names the target and the query parts that change a summary (``advisory_id``,
+    ``scan_id``); the entry keeps the change token it was computed under. A summary is reused only
+    when the token read now is identical: every evidence row the rank reads (Scan action rows and
+    their manifests' identity, device service rows, Hunt settlement rows, active findings), the
+    target's locator fields, the advisory snapshot, the operator's intelligence sources and the
+    UTC day (service freshness ages). Verification records are compared separately, against the
+    checks the cached summary looked up. Every input is compared, so a stale entry is never served;
+    an evicted or mismatched one is recomputed."""
+
+    def __init__(self, max_entries: int):
+        self.max_entries = max_entries
+        self._entries: OrderedDict[tuple, tuple] = OrderedDict()
+
+    def get(self, key: tuple) -> tuple | None:
+        entry = self._entries.get(key)
+        if entry is not None:
+            self._entries.move_to_end(key)
+        return entry
+
+    def put(self, key: tuple, entry: tuple) -> None:
+        self._entries[key] = entry
+        self._entries.move_to_end(key)
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+CACHE = RankCache(RANK_CACHE_ENTRIES)
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, default=str, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _unordered(rows: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Rows as an order-free token part (a statement without an outer ORDER BY)."""
+    return sorted(json.dumps({k: v for k, v in row.items() if not k.startswith("__")}, default=str, sort_keys=True)
+                  for row in rows)
+
+
+def _records_digest(records: Mapping[str, Any]) -> str:
+    return _digest({
+        "scans": _unordered(records.get("scans") or ()),
+        "actions": {scan: _unordered(rows) for scan, rows in (records.get("actions") or {}).items()},
+        "findings": _unordered(records.get("findings") or ()),
+    })
+
+
+def _memoized(matcher: Any) -> Any:
+    """The advisory matcher, answering a repeated query from memory for one rank. It is a pure
+    function of the snapshot's records and the query; an estate repeats a few product/version
+    identities across thousands of listeners. Bounded by the distinct queries of one rank."""
+    if matcher is None:
+        return None
+    memo: dict[tuple, tuple] = {}
+
+    def match(records: Any, **query: Any) -> tuple:
+        key = (id(records), tuple(sorted(query.items())))
+        found = memo.get(key)
+        if found is None:
+            found = memo[key] = tuple(matcher(records, **query))
+        return found
+    return match
+
+
+def _snapshot_key(snapshot: Mapping[str, Any]) -> list[Any]:
+    return [snapshot.get("status"), snapshot.get("snapshot_sha256"), snapshot.get("generated_at"),
+            snapshot.get("source"), len(snapshot.get("advisories") or ())]
+
+
+def _summary(target: Mapping[str, Any], services: list[dict[str, Any]], snapshot: Mapping[str, Any],
+             intel_sources: Mapping[str, bool], advisory_id: str | None) -> dict[str, Any]:
+    groups = listener_groups(services)
+    kev, briefed = intel_counts(services)
+    evaluation = advisory_evaluation(services, snapshot, advisory_id, intel_sources) if advisory_id else None
+    return {
+        "kind": target["kind"], "id": str(target["id"]), "kev": kev, "briefed": briefed,
+        "severity_counts": severity_counts(groups), "services": len(services),
+        "advisory_status": advisory_status(bool(services), evaluation),
+    }
+
+
 async def rank_summaries(conn: Any, targets: list[dict[str, Any]], snapshot: Mapping[str, Any], matcher: Any,
                          intel_sources: Mapping[str, bool], *, advisory_id: str | None = None,
-                         scan_id: str | None = None) -> list[dict[str, Any]]:
+                         scan_id: str | None = None, cache: RankCache | None = None) -> list[dict[str, Any]]:
     """One rank summary per target, in ``targets`` order (rows of ``page_targets_sql``)."""
-    from . import service_store as store
-
     statements = {
+        "scan_meta": scan_meta_batch_sql(store.SCAN_SOURCES_SQL),
         "scan": scan_sources_batch_sql(store.SCAN_SOURCES_SQL),
         "device": device_sources_batch_sql(store.DEVICE_SOURCES_SQL),
         # A rank reads finding severity and service links only, never their proof state.
         "findings": {owner: findings_batch_sql(store.findings_sql(owner))
                      for owner in ("target_id", "device_target_id")},
     }
+    matcher = _memoized(matcher)
+    context = [_snapshot_key(snapshot), sorted((intel_sources or {}).items()), advisory_id, scan_id,
+               datetime.now(timezone.utc).date().isoformat()]
     out: list[dict[str, Any]] = []
     for start in range(0, len(targets), RANK_CHUNK):
         out.extend(await _chunk(conn, targets[start:start + RANK_CHUNK], snapshot, matcher, intel_sources,
-                                statements, advisory_id=advisory_id, scan_id=scan_id))
+                                statements, context, CACHE if cache is None else cache,
+                                advisory_id=advisory_id, scan_id=scan_id))
     return out
 
 
 async def _chunk(conn: Any, targets: list[dict[str, Any]], snapshot: Mapping[str, Any], matcher: Any,
-                 intel_sources: Mapping[str, bool], statements: Mapping[str, Any], *,
-                 advisory_id: str | None, scan_id: str | None) -> list[dict[str, Any]]:
-    from . import service_store as store
-
-    web = [uuid.UUID(str(t["id"])) for t in targets if t["kind"] == "web"]
+                 intel_sources: Mapping[str, bool], statements: Mapping[str, Any], context: list[Any],
+                 cache: RankCache, *, advisory_id: str | None, scan_id: str | None) -> list[dict[str, Any]]:
+    ids = {id(target): uuid.UUID(str(target["id"])) for target in targets}
+    web = [ids[id(t)] for t in targets if t["kind"] == "web"]
     devices = [t for t in targets if t["kind"] == "device"]
-    device_ids = [uuid.UUID(str(t["id"])) for t in devices]
-    scan_rows = _owner_rows(await conn.fetch(statements["scan"], web, store.MAX_SOURCES + 1)) if web else {}
+    device_ids = [ids[id(t)] for t in devices]
+    # The change token: every evidence row the rank reads, without the stored evidence itself.
+    scan_meta = _owner_rows(await conn.fetch(statements["scan_meta"], web, store.MAX_SOURCES + 1)) if web else {}
     device_rows = _owner_rows(await conn.fetch(
         statements["device"], device_ids, [t.get("locator_changed_at") for t in devices], store.MAX_SERVICES + 1,
     )) if devices else {}
-    hunt_rows = _owner_rows(await conn.fetch(
-        HUNT_SOURCES_BATCH_SQL, [t["kind"] for t in targets], [uuid.UUID(str(t["id"])) for t in targets],
+    hunt_meta = _owner_rows(await conn.fetch(
+        HUNT_META_BATCH_SQL, [t["kind"] for t in targets], [ids[id(t)] for t in targets],
         MAX_RECEIPT_BYTES, list(SERVICE_OBSERVATION_KINDS), MAX_HUNT_SOURCES + 1,
     ), key=lambda row: (row["__owner_kind"], row["__owner_id"])) if targets else {}
     finding_rows: dict[str, dict[Any, list[dict[str, Any]]]] = {"web": {}, "device": {}}
@@ -193,56 +323,140 @@ async def _chunk(conn: Any, targets: list[dict[str, Any]], snapshot: Mapping[str
         finding_rows["device"] = _owner_rows(await conn.fetch(
             statements["findings"]["device_target_id"], device_ids, store.MAX_FINDINGS + 1))
 
-    assessed: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    def own(rows: Mapping[Any, list[dict[str, Any]]], key: Any) -> list[dict[str, Any]]:
+        return rows.get(key, [])
+
+    tokens: dict[int, str] = {}
+    hits: dict[int, tuple] = {}
+    for target in targets:
+        target_id, kind = ids[id(target)], target["kind"]
+        tokens[id(target)] = _digest([
+            context, kind, target_id, target.get("locator"), target.get("root_domain"),
+            target.get("locator_generation"), target.get("locator_changed_at"),
+            [_strip(row) for row in own(scan_meta, target_id)] if kind == "web" else None,
+            [_strip(row) for row in own(device_rows, target_id)] if kind == "device" else None,
+            [_strip(row) for row in own(hunt_meta, (kind, target_id))],
+            _unordered(own(finding_rows[kind], target_id)),
+        ])
+        entry = cache.get((kind, target_id, advisory_id, scan_id))
+        if entry is not None and entry[0] == tokens[id(target)]:
+            hits[id(target)] = entry
+
+    async def assess(group: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
+        """Services of ``group`` from its stored evidence, read in byte-bounded batches."""
+        services: dict[int, list[dict[str, Any]]] = {}
+        batch: list[dict[str, Any]] = []
+        size = 0
+
+        def weight(target: Mapping[str, Any]) -> int:
+            target_id, kind = ids[id(target)], target["kind"]
+            scans = sum(int(row["size_bytes"] or 0) for row in own(scan_meta, target_id)
+                        if (row["size_bytes"] or 0) <= store.MAX_SOURCE_BYTES) if kind == "web" else 0
+            return scans + sum(int(row["receipt_bytes"]) for row in own(hunt_meta, (kind, target_id)))
+
+        async def flush() -> None:
+            if not batch:
+                return
+            batch_web = [ids[id(t)] for t in batch if t["kind"] == "web"]
+            scan_rows = _owner_rows(await conn.fetch(
+                statements["scan"], batch_web, store.MAX_SOURCES + 1, store.MAX_SOURCE_BYTES,
+                store.MAX_SERVICES * 4)) if batch_web else {}
+            hunt_rows = _owner_rows(await conn.fetch(
+                HUNT_SOURCES_BATCH_SQL, [t["kind"] for t in batch], [ids[id(t)] for t in batch],
+                MAX_RECEIPT_BYTES, list(SERVICE_OBSERVATION_KINDS), MAX_HUNT_SOURCES + 1,
+            ), key=lambda row: (row["__owner_kind"], row["__owner_id"]))
+            for target in batch:
+                services[id(target)] = await _services(
+                    store, target, ids[id(target)], own(scan_rows, ids[id(target)]),
+                    own(device_rows, ids[id(target)]), own(hunt_rows, (target["kind"], ids[id(target)])),
+                    own(finding_rows[target["kind"]], ids[id(target)]), snapshot, matcher, intel_sources,
+                    scan_id=scan_id)
+            batch.clear()
+
+        for target in group:
+            cost = weight(target)
+            if batch and size + cost > CONTENT_BATCH_BYTES:
+                await flush()
+                size = 0
+            batch.append(target)
+            size += cost
+        await flush()
+        return services
+
+    misses = [target for target in targets if id(target) not in hits]
+    assessed = await assess(misses)
     wanted: dict[uuid.UUID, list[str]] = {}
     for target in targets:
-        target_id = uuid.UUID(str(target["id"]))
-        sources: list[dict[str, Any]] = []
-        if target["kind"] == "web":
-            for row in scan_rows.get(target_id, [])[:store.MAX_SOURCES]:
-                try:
-                    source = await store.validated_scan_source(_JoinedManifest(row), _strip(row))
-                except ValueError:
-                    continue
-                if source:
-                    sources.append(source)
-        else:
-            sources.extend(store.device_source(_strip(row)) for row in device_rows.get(target_id, [])[:store.MAX_SERVICES])
-        for row in hunt_rows.get((target["kind"], target_id), [])[:MAX_HUNT_SOURCES]:
-            try:
-                sources.append(validated_hunt_source(_strip(row), target))
-            except ValueError:
-                continue
-        services, _rejected = build_inventory(target, sources)
-        services = services[:store.MAX_SERVICES]
-        if scan_id is not None:
-            services = [service for service in services
-                        if any(item.get("scan_id") == scan_id for item in service.get("evidence") or ())]
-        findings = [_strip(row) for row in finding_rows[target["kind"]].get(target_id, [])[:store.MAX_FINDINGS]]
-        attach_findings(target, services, findings)
-        for service in services:
-            enrich_service(service, snapshot, matcher, intel_sources)
-        checks = sorted({check for service in services for candidate in service.get("cve_candidates") or ()
-                         for check in candidate_check_ids(candidate)})
+        checks = list(hits[id(target)][1]) if id(target) in hits else _checks(assessed[id(target)])
         if target["kind"] == "web" and checks:
-            wanted[target_id] = checks
-        assessed.append((target, services))
-
+            wanted[ids[id(target)]] = checks
     records = await _verification(conn, wanted)
     empty = {"scans": [], "actions": {}, "findings": []}
+
+    def verify_token(target: Mapping[str, Any]) -> str | None:
+        target_id = ids[id(target)]
+        return _records_digest(records[target_id]) if target_id in wanted else None
+
+    stale = [target for target in targets if id(target) in hits and hits[id(target)][2] != verify_token(target)]
+    assessed.update(await assess(stale))
     out = []
-    for target, services in assessed:
-        target_id = uuid.UUID(str(target["id"]))
-        attach_verification(target, services, records.get(target_id, empty) if target_id in wanted else empty)
-        groups = listener_groups(services)
-        kev, briefed = intel_counts(services)
-        evaluation = advisory_evaluation(services, snapshot, advisory_id, intel_sources) if advisory_id else None
-        out.append({
-            "kind": target["kind"], "id": str(target_id), "kev": kev, "briefed": briefed,
-            "severity_counts": severity_counts(groups), "services": len(services),
-            "advisory_status": advisory_status(bool(services), evaluation),
-        })
+    for target in targets:
+        key = id(target)
+        target_id = ids[key]
+        if key in hits and key not in assessed:
+            out.append(dict(hits[key][3], severity_counts=dict(hits[key][3]["severity_counts"])))
+            continue
+        services = assessed[key]
+        checks = _checks(services)
+        if target["kind"] == "web" and checks and checks != wanted.get(target_id):
+            # Same inputs give the same checks; read their records if that ever does not hold.
+            wanted[target_id] = checks
+            records.update(await _verification(conn, {target_id: checks}))
+        own_records = records.get(target_id, empty) if target["kind"] == "web" and checks else empty
+        attach_verification(target, services, own_records)
+        summary = _summary(target, services, snapshot, intel_sources, advisory_id)
+        cache.put((target["kind"], target_id, advisory_id, scan_id), (
+            tokens[key], tuple(checks if target["kind"] == "web" else ()),
+            _records_digest(own_records) if target["kind"] == "web" and checks else None, summary))
+        out.append(dict(summary, severity_counts=dict(summary["severity_counts"])))
     return out
+
+
+def _checks(services: list[dict[str, Any]]) -> list[str]:
+    return sorted({check for service in services for candidate in service.get("cve_candidates") or ()
+                   for check in candidate_check_ids(candidate)})
+
+
+async def _services(store: Any, target: Mapping[str, Any], target_id: uuid.UUID, scan_rows: list[dict[str, Any]],
+                    device_rows: list[dict[str, Any]], hunt_rows: list[dict[str, Any]],
+                    finding_rows: list[dict[str, Any]], snapshot: Mapping[str, Any], matcher: Any,
+                    intel_sources: Mapping[str, bool], *, scan_id: str | None) -> list[dict[str, Any]]:
+    """One target's enriched services, exactly as ``target_inventory`` derives them."""
+    sources: list[dict[str, Any]] = []
+    if target["kind"] == "web":
+        for row in scan_rows[:store.MAX_SOURCES]:
+            try:
+                source = await store.validated_scan_source(_JoinedManifest(row), _strip(row))
+            except ValueError:
+                continue
+            if source:
+                sources.append(source)
+    else:
+        sources.extend(store.device_source(_strip(row)) for row in device_rows[:store.MAX_SERVICES])
+    for row in hunt_rows[:MAX_HUNT_SOURCES]:
+        try:
+            sources.append(validated_hunt_source(_strip(row), target))
+        except ValueError:
+            continue
+    services, _rejected = build_inventory(target, sources)
+    services = services[:store.MAX_SERVICES]
+    if scan_id is not None:
+        services = [service for service in services
+                    if any(item.get("scan_id") == scan_id for item in service.get("evidence") or ())]
+    attach_findings(target, services, [_strip(row) for row in finding_rows[:store.MAX_FINDINGS]])
+    for service in services:
+        enrich_service(service, snapshot, matcher, intel_sources)
+    return services
 
 
 async def _verification(conn: Any, wanted: Mapping[uuid.UUID, list[str]]) -> dict[uuid.UUID, dict[str, Any]]:
