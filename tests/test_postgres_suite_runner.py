@@ -213,12 +213,18 @@ def _found():
 
 def _write_pg_shards(root: Path, artifacts: Path, found, count: int, *, drop=None, duplicate=None):
     artifacts.mkdir(exist_ok=True)
+    owner = None
+    if duplicate:
+        owner = next(index for index in range(1, count + 1)
+                     if duplicate in {str(path.relative_to(root))
+                                      for path in shard_files(root, found, index, count)})
     for index in range(1, count + 1):
         mine = shard_files(root, found, index, count)
         files = {str(path.relative_to(root)): sorted(names) for path, names in mine.items()}
         if drop in files:
             del files[drop]
-        if duplicate and index == count:
+        # The copy goes into a shard that does not own the file, whichever shard that is.
+        if duplicate and index == (count if owner != count else 1):
             files[duplicate] = ["*_postgres.py"]
         stem = f"postgres-shard-{index}-of-{count}"
         (artifacts / f"{stem}-manifest.json").write_text(json.dumps({

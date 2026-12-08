@@ -211,11 +211,15 @@ def test_worker_watchdog_wires_transactional_reservation_recovery():
     assert "BUDGET_RESERVATION_SWEEP_BATCH_SIZE" in helper
     main = source[source.index("async def async_main"):]
     # Its own task, led by one worker, independent of the job that worker executes.
-    assert 'loop_leader.run_led_loop(\n        db_pool, "sweep_stale_budget_reservations", sweep_stale_budget_reservations' in main
+    # Led on its own one-slot pool, so a held advisory lock never takes an action connection.
+    assert 'leadership_pool = await asyncpg.create_pool(' in main
+    assert 'min_size=0, max_size=1' in main
+    assert 'loop_leader.run_led_loop(\n        leadership_pool, "sweep_stale_budget_reservations", sweep_stale_budget_reservations' in main
     assert "await sweep_stale_budget_reservations()" not in main
     # Shutdown gives the leader connection back before the pool closes (else pool.close() hangs).
-    shutdown = main[main.index("Close database pool"):]
-    assert shutdown.index("leadership_for(db_pool).close()") < shutdown.index("await db_pool.close()")
+    shutdown = main[main.index("Release the advisory-lock session"):]
+    assert (shutdown.index("leadership_for(leadership_pool).close()")
+            < shutdown.index("await leadership_pool.close()"))
 
 
 def test_scan_action_recovery_matches_the_declared_column_type():
