@@ -218,7 +218,7 @@ test('on a phone the page does not scroll sideways and a target line wraps betwe
   })).toBe(true)
 })
 
-test('exposure defaults to inventory order and forwards explicit risk and intelligence filters', async ({ page }) => {
+test('exposure defaults to risk order and forwards explicit order and intelligence filters', async ({ page }) => {
   const seen: URLSearchParams[] = []
   await pinMockApiOrigin(page)
   await page.route(`${MOCK_API_ORIGIN}/**`, async (route) => {
@@ -232,17 +232,18 @@ test('exposure defaults to inventory order and forwards explicit risk and intell
   })
   await page.goto('/exposure')
   await expect(page.getByTestId('service-target').first()).toBeVisible()
-  expect(seen.at(-1)?.get('sort')).toBeNull()
+  expect(seen.at(-1)?.get('sort')).toBe('risk')
+  await expect(page.getByLabel('Service target sort order')).toHaveValue('risk')
 
-  await page.getByLabel('Service target sort order').selectOption('risk')
-  await expect(page).toHaveURL(/service_sort=risk/)
-  await expect.poll(() => seen.at(-1)?.get('sort')).toBe('risk')
+  await page.getByLabel('Service target sort order').selectOption('default')
+  await expect(page).toHaveURL(/service_sort=default/)
+  await expect.poll(() => seen[seen.length - 1]?.get('sort') ?? null).toBeNull()
 
   await page.getByLabel('Filter by threat intelligence').selectOption('any')
   await expect(page).toHaveURL(/service_intel=any/)
   await expect.poll(() => seen.some((p) => p.getAll('intel').join(',') === 'kev,briefed')).toBe(true)
 
-  await page.getByLabel('Service target sort order').selectOption('default')
+  await page.getByLabel('Service target sort order').selectOption('risk')
   await expect(page).not.toHaveURL(/service_sort=/)
-  await expect.poll(() => seen[seen.length - 1]?.get('sort') ?? null).toBeNull()
+  await expect.poll(() => seen.at(-1)?.get('sort')).toBe('risk')
 })
