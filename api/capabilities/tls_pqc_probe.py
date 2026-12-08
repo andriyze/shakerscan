@@ -343,24 +343,34 @@ async def probe_tls13_key_exchange(
             pqc_supported = True
             pqc_groups.append(preferred_name)
         else:
+            # One more probe within PQC_PROBE_COUNT. After a classical choice it offers every
+            # PQC group (FIPS 203 first, then the Kyber draft) so a server that accepts only the
+            # draft is still seen as draft_only. After a draft choice it offers the FIPS 203
+            # groups alone: a server preferring the draft may support both.
             if preferred_category == "pqc_draft":
                 draft_groups.append(preferred_name)
-            # Isolate the standardized groups: a server that prefers the draft
-            # could select it even though it supports both.
+                second_groups, second_label = STANDARD_PQC_GROUPS, "pqc_standard_only"
+            else:
+                second_groups, second_label = PQC_ONLY_GROUPS, "pqc_only"
             connections += 1
             second = await send_tls13_probe(
                 address, port,
-                tls13_client_hello(STANDARD_PQC_GROUPS, server_name),
-                offered_groups=STANDARD_PQC_GROUPS,
+                tls13_client_hello(second_groups, server_name),
+                offered_groups=second_groups,
                 timeout=timeout,
                 connect=connect,
             )
-            probes.append(_probe_row("pqc_standard_only", second))
+            probes.append(_probe_row(second_label, second))
             sec_name, sec_cat = _group_info(second.selected_group)
             if second.outcome == "accepted" and sec_name and sec_cat in {"pqc_hybrid", "pqc_standalone"}:
                 status = "supported_not_preferred"
                 pqc_supported = True
                 pqc_groups.append(sec_name)
+            elif second.outcome == "accepted" and sec_name and sec_cat == "pqc_draft":
+                status = "draft_only"
+                pqc_supported = False
+                if sec_name not in draft_groups:
+                    draft_groups.append(sec_name)
             elif second.outcome in {"refused", "downgraded"}:
                 status = "draft_only" if draft_groups else "not_supported"
                 pqc_supported = False

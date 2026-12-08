@@ -181,16 +181,37 @@ def test_pqc_probe_classifications():
     assert classical["preferred_group"] == "X25519"
     assert classical["probe_connections"] == 2
 
-    # 4. Server only supports deprecated pre-FIPS Kyber draft 0x6399 -> draft_only
-    draft = run_with_server_groups([0x6399, 0x001D])
+    # 4. Server prefers classical X25519 and also accepts only the deprecated pre-FIPS Kyber
+    #    draft 0x6399 -> draft_only (the second probe still offers the draft group)
+    draft = run_with_server_groups([0x001D, 0x6399])
     assert draft["status"] == "draft_only"
     assert draft["pqc_supported"] is False
+    assert draft["preferred_group"] == "X25519"
+    assert draft["pqc_groups_supported"] == []
     assert draft["draft_pqc_groups_supported"] == ["X25519Kyber768Draft00"]
+    assert draft["probe_connections"] == 2
 
-    mixed = run_with_server_groups([0x001D, 0x6399, 0x11EC])
+    # 4b. Server prefers the draft and supports nothing standardized -> draft_only
+    draft_preferred = run_with_server_groups([0x6399, 0x001D])
+    assert draft_preferred["status"] == "draft_only"
+    assert draft_preferred["pqc_supported"] is False
+    assert draft_preferred["draft_pqc_groups_supported"] == ["X25519Kyber768Draft00"]
+    assert draft_preferred["probe_connections"] == 2
+
+    # 4c. Server prefers the draft but also supports FIPS 203 ML-KEM: the second probe offers the
+    #     standardized groups alone, so the draft preference does not hide them.
+    mixed = run_with_server_groups([0x6399, 0x001D, 0x11EC])
     assert mixed["status"] == "supported_not_preferred"
+    assert mixed["pqc_supported"] is True
     assert mixed["pqc_groups_supported"] == ["X25519MLKEM768"]
+    assert mixed["draft_pqc_groups_supported"] == ["X25519Kyber768Draft00"]
     assert mixed["probe_connections"] == 2
+
+    # 4d. Classical preferred, FIPS 203 accepted ahead of the draft -> supported_not_preferred
+    classical_mixed = run_with_server_groups([0x001D, 0x11EC, 0x6399])
+    assert classical_mixed["status"] == "supported_not_preferred"
+    assert classical_mixed["pqc_groups_supported"] == ["X25519MLKEM768"]
+    assert classical_mixed["probe_connections"] == 2
 
     # 5. Server does not support TLS 1.3 -> tls13_required with 0 connections
     no_13 = run_with_server_groups([0x001D], tls13_supported=False)
