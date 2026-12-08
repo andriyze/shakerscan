@@ -126,14 +126,15 @@ async def list_policy_profiles():
 @router.get("/policy-profiles/operator-session")
 async def policy_profile_operator_session(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
+    # Authenticate the UI server before saying anything about this deployment:
+    # an unauthenticated caller learns neither whether a bootstrap secret is
+    # configured nor whether local minting is allowed.
+    secret = os.environ.get("MODEL_INTAKE_LOCAL_SESSION_SECRET", "").strip()
+    presented = request.headers.get("x-shakerscan-local-session-secret", "").strip()
+    if len(secret) < 32 or not secrets.compare_digest(presented.encode(), secret.encode()):
+        raise HTTPException(status_code=403, detail="Policy operator session bootstrap failed")
     if not _model_intake_local_session_allowed():
         return {"available": False, "reason": "manual_required"}
-    secret = os.environ.get("MODEL_INTAKE_LOCAL_SESSION_SECRET", "").strip()
-    if len(secret) < 32:
-        return {"available": False, "reason": "not_configured"}
-    presented = request.headers.get("x-shakerscan-local-session-secret", "").strip()
-    if not secrets.compare_digest(presented.encode(), secret.encode()):
-        raise HTTPException(status_code=403, detail="Policy operator session bootstrap failed")
     token, _ = _mint_model_intake_local_session()
     return {"available": True, "token": token}
 
