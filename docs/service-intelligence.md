@@ -257,11 +257,14 @@ The response contract is `service-intelligence/v1`. Pagination totals refer to m
 including targets with no retained service observations. Domain filtering and finding linkage must
 never be used as scope authorization. Registry risk/approval fields are descriptive, not approval receipts.
 
-When a ranked query reports `ranking.state=warming`, retry the same query after a delay. Its
-first page can preview inventory order or the matches ranked so far. A filtered preview's count
-is a lower bound (`total_kind=at_least` when a list/v1 count was requested). Previews do not
-offer a continuation. A request with an existing cursor or nonzero offset returns its page
-once ranking is complete.
+A ranked query (`sort=risk`, `intel=`, `advisory_status=`) computes a few stale rank summaries
+itself (up to 250 targets, within about 2 s) and answers complete. A larger unranked scope is
+ranked by a background job, and the answer reports `ranking.state=warming`: retry the same
+query after a delay. Its first page can preview inventory order or the matches ranked so far. A
+filtered preview's count is a lower bound (`total_kind=at_least` when a list/v1 count was
+requested). Previews do not offer a continuation. A request with an existing cursor or nonzero
+offset returns no rows while warming, with `has_more` still true (list/v1 returns the request's
+own cursor as `next_cursor`); repeat it once `ranking.state` is `complete`.
 
 Additional threat-intelligence routes:
 - `GET /exposure/briefings` — lists curated Zero Wire briefings from the loaded intelligence snapshot.

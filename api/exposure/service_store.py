@@ -265,8 +265,9 @@ async def _ranked_scope(
 
     No scope cap: the evidence is read in a few batched statements per chunk of targets, each
     target's summary is cached, and only the page's own rows are read in full afterwards. With
-    ``pool`` (the API route) missing summaries are scheduled in the background; without it
-    (direct callers) every one is computed now.
+    ``pool`` (the API route) a few missing summaries are computed now and a larger cold set is
+    ranked in the background (``ranking`` then says ``warming``); without it (direct callers)
+    every one is computed now.
     Returns ``(position, row)`` pairs of the ranked targets in ascending order, the advisory rollup
     over them (before ``advisory_status`` filters it), the operator's intelligence sources, the
     ``ranking`` state (``complete`` or ``warming``, ranked of total) and every row in scope in
@@ -389,8 +390,10 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
         if plan.descending:
             entries.reverse()
         total_kind = "exact"
-        if ranking["state"] == "warming":
-            # A preview cannot start or continue a traversal of the eventual ranked list.
+        warming = ranking["state"] == "warming"
+        if warming:
+            # A preview cannot start or continue a traversal of the eventual ranked list: the first
+            # page previews without a cursor, a continuation waits (see below).
             preview = [row for _position, row in entries] if intel or advisory_status else rows
             total = len(preview)
             total_kind = "at_least" if intel or advisory_status else "exact"
@@ -407,6 +410,9 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
         body = plan.envelope(cursor_rows, total=total,
                              total_kind=total_kind if page.count != "none" else "none",
                              generated_at=generated_at)
+        if warming and plan.position is not None:
+            # Never the end of the list: the same cursor, to be asked again once ranking completes.
+            body["has_more"], body["next_cursor"] = True, page.cursor
         body["items"] = await _page_inventories(
             conn, page_rows, snapshot, matcher, registry, sources,
             advisory_id=advisory_id, scan_id=scan_id, include_candidates=include_candidates,
@@ -474,7 +480,10 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
         fields = _intelligence_fields(snapshot)
         body = {
             "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,
-            "limit": limit, "offset": offset, "has_more": not warming and offset + len(targets) < total,
+            # While warming the first page is a preview without a continuation; a later offset is
+            # never the end of the list: no rows yet, ``has_more`` true, ask again when ranked.
+            "limit": limit, "offset": offset,
+            "has_more": bool(offset) if warming else offset + len(targets) < total,
             "intelligence": fields["intelligence"], "limitations": fields["limitations"],
             "ranking": ranking,
         }
