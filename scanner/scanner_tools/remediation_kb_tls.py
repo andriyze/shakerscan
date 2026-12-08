@@ -74,6 +74,11 @@ _CHECKS = {
         'Enable X25519MLKEM768 as the preferred TLS 1.3 group (or SecP256r1MLKEM768 for FIPS curves) and retire deprecated X25519Kyber768Draft00 draft groups.',
         'Verify with OpenSSL 3.5+ (openssl s_client -tls1_3 -groups X25519MLKEM768) or re-scan in ShakerScan to confirm Negotiated TLS1.3 group: X25519MLKEM768.',
     ]),
+    'tls_cleartext_http': ('Application served over unencrypted HTTP', [
+        'Provision a publicly trusted TLS certificate covering this hostname and enable HTTPS with TLS 1.2 and TLS 1.3 (preferring X25519MLKEM768).',
+        'Configure port 80 to return a 301/308 redirect to https:// instead of serving application content in cleartext.',
+        'Enable Strict-Transport-Security (HSTS) on HTTPS responses after verifying HTTPS works across all endpoints.',
+    ]),
 }
 
 TLS_REMEDIATIONS = {

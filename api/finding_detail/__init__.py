@@ -16,6 +16,7 @@ from .severity import severity_section
 
 _CONFIRMED_NOTES = {
     "tls": "Read directly from the TLS handshake with this server; nothing is inferred.",
+    "transport": "Read directly from the scan's recorded unencrypted HTTP response.",
     "header": "Read from the scan's recorded response of this origin.",
     "cookie": "Read from the Set-Cookie header of the scan's recorded response.",
     "exposure": "The response matched a content signature for this class; the scanner did not rely on the status code alone.",
@@ -30,7 +31,7 @@ def _builder(finding: Mapping[str, Any], evidence: Mapping[str, Any]):
     check = text(evidence.get("check"), 120)
     if finding.get("source") == "ai_gate" or finding.get("ai_target_id"):
         return other.build_ai
-    if tool == "tls.inspect":
+    if tool == "tls.inspect" or check == "tls_cleartext_http":
         return tls.build
     if check.startswith("missing_header_") or (evidence.get("template_id") == "http-missing-security-headers" and evidence.get("header_name")):
         return http.build_missing_header

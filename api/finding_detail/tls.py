@@ -21,6 +21,7 @@ _LABELS = {
     "tls_cbc_cipher": "Deprecated CBC/SHA-1 cipher suites",
     "tls_13_not_supported": "TLS 1.3 not supported",
     "tls_pqc_not_supported": "Post-quantum key exchange not negotiated",
+    "tls_cleartext_http": "Unencrypted HTTP transport",
 }
 
 _TRUST_REASONS = {
@@ -491,6 +492,42 @@ def build(finding: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, 
                                    note="Requires OpenSSL 3.5+ locally; ShakerScan probes X25519MLKEM768 directly on the wire without requiring OpenSSL 3.5.")
         out["verify"] = command(_s_client(host or address, host, port, " -tls1_3 -groups X25519MLKEM768") + " 2>&1 | grep -E 'Negotiated TLS1.3 group|Server Temp Key'",
                                 expect="Negotiated TLS1.3 group: X25519MLKEM768")
+    elif check == "tls_cleartext_http":
+        status_code = integer(evidence.get("status"))
+        final_url = text(evidence.get("final_url") or origin or finding.get("url"))
+        scope = text(evidence.get("network_scope")) or "public"
+        out["class"] = "transport.cleartext_http"
+        out["summary"] = (
+            f"{origin or final_url} answered HTTP {status_code or '2xx'} directly over unencrypted http:// without redirecting to HTTPS. "
+            + (
+                "Because this address is publicly routable, credentials, cookies, and page content travel in cleartext across untrusted networks."
+                if scope == "public"
+                else "This address is private or local; acceptable only if TLS is terminated by an upstream reverse proxy or confined to an isolated lab."
+            )
+        )
+        out["observed"] = facts(
+            fact("Origin requested", origin or final_url, mono=True),
+            fact("Final URL", final_url, mono=True),
+            fact("HTTP status", str(status_code) if status_code is not None else "2xx", mono=True),
+            fact("Network scope", "Publicly routable" if scope == "public" else "Private / loopback"),
+            fact("TLS encryption", "None (cleartext HTTP)"),
+        )
+        out["expected"] = [
+            "HTTP requests on port 80 return a permanent redirect (301/308) to https://, with TLS 1.2 + TLS 1.3 (preferring X25519MLKEM768) and HSTS enabled.",
+        ]
+        out["fix"] = [
+            "Provision a publicly trusted TLS certificate (e.g., Let's Encrypt / ACME) covering this hostname.",
+            "Enable HTTPS on port 443 with TLS 1.2 and TLS 1.3 (and X25519MLKEM768 on OpenSSL 3.5+ / Go 1.24+ / Cloudflare).",
+            "nginx: server { listen 80; server_name _; return 301 https://$host$request_uri; }",
+            "Apache httpd: Redirect permanent / https://example.com/",
+            "Add Strict-Transport-Security: max-age=31536000; includeSubDomains on HTTPS responses once verified.",
+        ]
+        target_http = origin or final_url
+        out["reproduce"] = command(f"curl -sSI {q(target_http)} | head -n 10")
+        out["verify"] = command(
+            f"curl -sSI {q(target_http)} | grep -iE '^(HTTP/|location:)'",
+            expect="HTTP/1.1 301 Moved Permanently + Location: https://...",
+        )
     else:
         out["summary"] = text(finding.get("title"))
     out["context"] = context

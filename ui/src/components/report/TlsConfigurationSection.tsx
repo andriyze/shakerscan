@@ -116,10 +116,15 @@ export default function TlsConfigurationSection({ tls, targetUrl }: { tls: any; 
             <span className="font-medium text-gray-200">Why it matters: </span>
             All requests, responses, session cookies, and credentials sent to a plain HTTP origin travel in cleartext and can be intercepted or modified on the network. Post-quantum key exchange (NIST FIPS 203 ML-KEM) and HSTS also require HTTPS.
           </p>
-          <p className="text-gray-300 leading-relaxed">
-            <span className="font-medium text-gray-200">What to do: </span>
-            Provision a publicly trusted TLS certificate, enable TLS 1.2 and TLS 1.3 with <span className="font-mono text-gray-200">X25519MLKEM768</span>, redirect <span className="font-mono text-gray-200">http://</span> to <span className="font-mono text-gray-200">https://</span>, and enable HSTS.
-          </p>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-gray-300 leading-relaxed">
+            <span>
+              <span className="font-medium text-gray-200">What to do: </span>
+              Provision a publicly trusted TLS certificate, enable TLS 1.2 and TLS 1.3 with <span className="font-mono text-gray-200">X25519MLKEM768</span>, redirect <span className="font-mono text-gray-200">http://</span> to <span className="font-mono text-gray-200">https://</span>, and enable HSTS.
+            </span>
+            <span className="rounded-sm bg-gray-800 border border-gray-700 px-1.5 py-0.5 text-[11px] text-gray-300">
+              Config fix in Findings tab
+            </span>
+          </div>
         </div>
       </div>
     )

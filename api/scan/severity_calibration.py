@@ -126,6 +126,18 @@ CLASS_RULES: Mapping[str, tuple[str, str]] = {
         "RFC 10024 hybrid post-quantum protection (X25519MLKEM768 / SecP256r1MLKEM768), "
         "leaving captured sessions exposed to harvest-now, decrypt-later threats.",
     ),
+    "tls_cleartext_http": (
+        "medium",
+        "A publicly routable origin serves application responses over unencrypted HTTP "
+        "without redirecting to HTTPS, exposing credentials, cookies, and content to "
+        "on-path eavesdropping and modification (CWE-319).",
+    ),
+    "tls_cleartext_http_private": (
+        "info",
+        "An internal, loopback, or private-network origin responds over plain HTTP without "
+        "TLS; acceptable only when terminated by a trusted upstream TLS proxy or confined "
+        "to an isolated lab network.",
+    ),
     "missing_header_content-security-policy": (
         "low",
         "Without a Content-Security-Policy an injected script runs with the page's full "
@@ -270,6 +282,12 @@ def rule_for(finding: Mapping[str, Any]) -> str | None:
             if isinstance(dh_bits, int) and dh_bits < 1024:
                 return "tls_weak_dh_params_broken"
         return check if check in CLASS_RULES else None
+    if tool == "http_baseline" and check == "tls_cleartext_http":
+        return (
+            "tls_cleartext_http_private"
+            if str(evidence.get("network_scope") or "").lower() == "private_or_local"
+            else "tls_cleartext_http"
+        )
     if tool == "http_baseline" and check.startswith(("missing_header_", "session_cookie_missing_")):
         return check if check in CLASS_RULES else None
     if tool == "shakerscan_exposure_probe":

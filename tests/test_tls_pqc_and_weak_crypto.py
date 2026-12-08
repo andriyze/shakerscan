@@ -348,3 +348,61 @@ def test_probe_legacy_tls_collects_weak_dh_bits_from_any_accepting_probe(monkeyp
     assert result["cbc_ciphers_supported"] == ["DHE-RSA-AES128-SHA"]
     assert result["best"]["protocol"] == "TLSv1.2"
 
+
+def test_cleartext_http_finding_is_scope_aware_and_skips_https_redirects() -> None:
+    """Public http:// 2xx origins emit verified medium CWE-319; private/loopback emit info;
+    redirects (301 -> https://) and https:// origins emit nothing."""
+    from api.finding_detail import build_finding_detail
+    from api.scan.finalizer import _baseline_cleartext_http_finding
+    from api.scan.severity_calibration import calibrate_finding
+
+    public_finding = _baseline_cleartext_http_finding(
+        {"origin": "http://http.badssl.com", "pinned_address": "104.154.89.105"},
+        {"status": 200, "final_url": "http://http.badssl.com/"},
+        observed_response={"status": 200},
+        receipt={"capability": "http.request"},
+        capability_name="http.request",
+        kind="http_observation",
+    )
+    assert public_finding is not None
+    calibrate_finding(public_finding)
+    assert public_finding["severity"] == "medium"
+    assert public_finding["cwe"] == "CWE-319"
+    assert public_finding["proof_state"] == "verified"
+    assert public_finding["evidence"]["network_scope"] == "public"
+    detail = build_finding_detail(public_finding)
+    assert detail["class"] == "transport.cleartext_http"
+    assert detail["fix"] and detail["reproduce"] and detail["verify"]
+
+    private_finding = _baseline_cleartext_http_finding(
+        {"origin": "http://127.0.0.1:3000", "pinned_address": "127.0.0.1"},
+        {"status": 200, "final_url": "http://127.0.0.1:3000/"},
+        observed_response={"status": 200},
+        receipt={"capability": "http.request"},
+        capability_name="http.request",
+        kind="http_observation",
+    )
+    assert private_finding is not None
+    calibrate_finding(private_finding)
+    assert private_finding["severity"] == "info"
+    assert private_finding["evidence"]["network_scope"] == "private_or_local"
+
+    # Redirects to HTTPS or HTTPS origins must never emit tls_cleartext_http.
+    assert _baseline_cleartext_http_finding(
+        {"origin": "http://example.com", "pinned_address": "93.184.216.34"},
+        {"status": 301, "final_url": "https://example.com/"},
+        observed_response={"status": 301},
+        receipt={},
+        capability_name="http.request",
+        kind="http_observation",
+    ) is None
+    assert _baseline_cleartext_http_finding(
+        {"origin": "https://example.com", "pinned_address": "93.184.216.34"},
+        {"status": 200, "final_url": "https://example.com/"},
+        observed_response={"status": 200},
+        receipt={},
+        capability_name="http.request",
+        kind="http_observation",
+    ) is None
+
+

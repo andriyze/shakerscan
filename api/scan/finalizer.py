@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 import urllib.parse
@@ -743,6 +744,80 @@ _SESSION_COOKIE_NAME_RE = re.compile(
 )
 
 
+_NON_PUBLIC_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".test", ".example", ".invalid")
+
+
+def _is_public_network_origin(origin: str, pinned_address: Any) -> bool:
+    """True when the pinned address (or hostname if unpinned) is publicly internet-routable."""
+    raw_ip = str(pinned_address or "").strip()
+    if raw_ip:
+        try:
+            return bool(ipaddress.ip_address(raw_ip).is_global)
+        except ValueError:
+            pass
+    host = (urllib.parse.urlsplit(str(origin or "")).hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(_NON_PUBLIC_HOST_SUFFIXES):
+        return False
+    try:
+        return bool(ipaddress.ip_address(host).is_global)
+    except ValueError:
+        return True
+
+
+def _baseline_cleartext_http_finding(
+    request: Mapping[str, Any], response: Mapping[str, Any], *, observed_response: Mapping[str, Any],
+    receipt: Any, capability_name: str, kind: str,
+) -> dict[str, Any] | None:
+    """Verified CWE-319 finding when a plain http:// origin serves 2xx content without HTTPS redirect."""
+    status = response.get("status")
+    if not isinstance(status, int) or not 200 <= status < 300:
+        return None
+    origin = str(request.get("origin") or response.get("final_url") or "").strip()
+    final_url = str(response.get("final_url") or origin).strip()
+    if urllib.parse.urlsplit(origin).scheme.lower() != "http":
+        return None
+    if urllib.parse.urlsplit(final_url).scheme.lower() != "http":
+        return None
+    pinned = request.get("pinned_address")
+    is_public = _is_public_network_origin(origin, pinned)
+    finding = _base_finding(
+        tool="http_baseline",
+        title=(
+            "Application served over unencrypted HTTP"
+            if is_public
+            else "Application served over unencrypted HTTP (private/local address)"
+        ),
+        severity="medium" if is_public else "info",
+        cwe="CWE-319",
+        url=origin,
+        evidence={
+            "check": "tls_cleartext_http",
+            "url": origin,
+            "origin": origin,
+            "final_url": final_url,
+            "status": status,
+            "pinned_address": pinned,
+            "network_scope": "public" if is_public else "private_or_local",
+            "observed_response": dict(observed_response),
+            "canonical_capability": "http.request",
+            "capability_receipt": receipt,
+        },
+    )
+    finding.update({
+        "verified": True,
+        "suspected": False,
+        "needs_verification": False,
+        "proof_state": "verified",
+        "proof_contract_v2": _canonical_proof_contract_v2(
+            capability_name=capability_name, kind=kind, receipt=receipt,
+        ),
+        "verification_reason": (
+            f"Pinned baseline HTTP request returned HTTP {status} over cleartext http:// without redirecting to HTTPS"
+        ),
+    })
+    return finding
+
+
 def _baseline_cookie_findings(
     request: Mapping[str, Any], response: Mapping[str, Any], *, receipt: Any,
     capability_name: str, kind: str,
@@ -1290,6 +1365,12 @@ def _findings_for_action(
             ):
                 cookie_finding["evidence"]["observed_response"] = observed_response
                 findings.append(cookie_finding)
+            cleartext_finding = _baseline_cleartext_http_finding(
+                request, response, observed_response=observed_response,
+                receipt=receipt, capability_name=result.capability_name, kind=str(kind),
+            )
+            if cleartext_finding is not None:
+                findings.append(cleartext_finding)
             if posture_recorded and isinstance(status, int) and 200 <= status < 400:
                 # Present headers whose VALUE leaves the protection open (CSP *, short HSTS...).
                 findings.extend(weak_header_findings(
