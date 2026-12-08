@@ -1,6 +1,6 @@
 # ShakerScan documentation
 
-**Status:** maintained documentation index; reviewed 2026-09-23.
+**Status:** maintained documentation index; reviewed 2026-12-07.
 
 The root [README](../README.md) is intentionally a short operator quick start. This directory is
 for maintained engineering, architecture, and advanced-operation references.
@@ -36,12 +36,15 @@ belong in Git history or immutable release notes rather than the active document
 - [Authenticated assurance](authenticated-assurance.md)
 - [Browser login QA](browser-login-qa.md)
 - [Browser session integrity](browser-session-integrity.md)
+- [Hunt instruction trust and scoped planner access](hunt-aisvs-boundaries.md) — learning, delegated changes, and boundary tests.
+- [Direct SSH in Hunt](hunt-ssh.md) — delegated commands, reusable connections, live output and verification.
 
-## Devices, AI, and model security
+## Devices and AI security
 
 - [Connected-device security](connected-device-security.md)
 - [AI test workflows](AI_TEST_WORKFLOWS.md)
 - [AI Boundary regression handoff](ai-boundary-regression-handoff.md) — versioned artifact and offline legitimate-control comparison.
+- [Model Intake (standalone repository)](https://github.com/andriyze/shakerscan-model-intake) — model-artifact review pipeline extracted from core ShakerScan in v2.18.0.
 
 ## Design notes and proposals
 
@@ -51,7 +54,6 @@ contracts and release notes describe what ships.
 - [AI-native architecture](ai-native-architecture-rfc.md) — Scan/Hunt architecture direction.
 - [Agent authorization direction](agent-authorization-workflow-direction.md) — proposed AI Gate/Hunt direction.
 - [Agent boundary discovery](agent-boundary-discovery.md) — evidence-driven topology and hypothesis phase.
-- [Model Intake standalone repository](https://github.com/andriyze/shakerscan-model-intake) — Model Intake sandbox & deployment enforcement (extracted to standalone repo).
 - [Hunt permission requests](hunt-permission-requests.md) — live permission requests, pre-authorization and terminal approval (`shakerscan approve|deny`).
 - [Hunt saved logins](hunt-saved-logins.md) — sign in by reference with a login a person attached (`login.use`); the agent never sees the values.
 
@@ -84,7 +86,3 @@ contracts and release notes describe what ships.
 
 Historical release plans and superseded operating documents are intentionally not maintained here.
 Use Git history or immutable release notes when investigating an older release.
-
-- [Hunt instruction trust and scoped planner access](hunt-aisvs-boundaries.md) — learning, delegated changes, and boundary tests.
-
-- [Direct SSH in Hunt](hunt-ssh.md) — delegated commands, reusable connections, live output and verification.

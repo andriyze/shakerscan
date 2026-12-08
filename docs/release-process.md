@@ -16,7 +16,7 @@ report on every pull request:
 | --- | --- | --- |
 | `commit-policy` | `commit-policy.yml` | A `release:` commit carries only metadata (`VERSION`, notes, ledger, `install/STABLE_VERSION`). |
 | `python-suite` | `python-suite.yml` | Backend, release, and shared-contract changes run the complete partitioned Python suite and static gates from the locked dependency set. UI source-only changes run focused UI-facing Python contracts. The suite runs as four parallel shards; this job passes only when every shard and the static gates passed and the shard manifests cover every test file exactly once, and it publishes the single merged report. |
-| `smoke` | `e2e-pr.yml` | Backend pull requests run the relevant E2E area when its ownership is isolated, or all five for shared and mixed changes, plus real-stack browser acceptance and the five-image vulnerability gate. UI source-only pull requests run UI unit/build and mocked browser contracts without building the scanner stack. UI image or dependency changes keep the stack and image gate. The merge queue checks combined source with UI unit/build and mocked browser contracts. The work runs as four parallel shards (`dast`, `core`, `browser`, `images`), each on its own stack built by `./scanner.sh build` with layers restored from the Actions cache main keeps warm; this job passes only when every shard passed and the union of their E2E scorecards meets the same completeness requirements. |
+| `smoke` | `e2e-pr.yml` | Backend pull requests run the relevant E2E area when its ownership is isolated, or all four (`platform`, `ai_gate`, `dast`, `hunt`) for shared and mixed changes, plus real-stack browser acceptance and the three-image vulnerability gate. UI source-only pull requests run UI unit/build and mocked browser contracts without building the scanner stack. UI image or dependency changes keep the stack and image gate. The merge queue checks combined source with UI unit/build and mocked browser contracts. The work runs as four parallel shards (`dast`, `core`, `browser`, `images`), each on its own stack built by `./scanner.sh build` with layers restored from the Actions cache main keeps warm; this job passes only when every shard passed and the union of their E2E scorecards meets the same completeness requirements. |
 
 Pull requests and merge groups are scoped first by a `changes` job (`scripts/ci_smoke_scope.py`,
 `pr_scope`). A change limited to `docs/**` (outside `docs/generated/`) and top-level `*.md` that
@@ -67,7 +67,7 @@ gh run list --commit "$SHA" --json databaseId,workflowName,conclusion \
 ```
 
 Optional
-real-fleet Scan parity, Model Intake physical acceptance, and Connected Device physical acceptance
+real-fleet Scan parity and Connected Device physical acceptance
 run IDs may be supplied when those support boundaries are being qualified.
 
 The workflow verifies every supplied workflow identity, conclusion, and head SHA; checks that
@@ -76,10 +76,10 @@ and its database-backed (`postgres` job) report for the exact SHA (running them 
 UI-only or metadata-only merge skipped the full suite); runs
 the installer smoke, the external wire ceilings, and the native builds; bakes version plus source revision into `/opt/shakerscan/release-manifest.json`;
 pushes only `candidate-<sha>-<run-id>` multi-architecture manifests; and uploads
-`release-candidate-receipt.json`. The receipt binds the five final image digests (scanner, API, UI, Model Intake signer, Model Intake), the signed
+`release-candidate-receipt.json`. The receipt binds the three final image digests (scanner, API, UI), the signed
 provenance verification, and the digest of the installer manifest. Each platform build publishes
 BuildKit provenance and an SBOM; the final multi-architecture digests receive GitHub/Sigstore build
-attestations that are verified immediately. Vulnerability scans of the five final manifests run in
+attestations that are verified immediately. Vulnerability scans of the three final manifests run in
 parallel with certification; both must succeed for the run to be promotable.
 
 Certification runs the exact-manifest installed-stack E2E, the stateful previous-stable upgrade and
@@ -101,7 +101,7 @@ SHA and requires a new candidate build.
 
 ## 2. Optional physical support-boundary acceptance
 
-Operators may qualify Model Intake KVM, an authorized physical Connected Device, or a clean
+Operators may qualify an authorized physical Connected Device or a clean
 hosted-installer control plane with multiple broker VPS nodes on the exact candidate digest. These
 receipts exercise host-specific support boundaries; they are optional operational evidence, not a
 release-promotion requirement. An omitted receipt is recorded as not run, never passed.
@@ -115,7 +115,7 @@ every signed provenance attestation, downloads the candidate's SBOM export and b
 certified receipt, signs the SBOM index and the SBOM archive, creates version tags from those
 digests, and creates an **annotated** `v<version>` git tag on the candidate commit. It performs no
 build, no test, and no SBOM generation, so it takes minutes. The GitHub Release attaches
-`release-image-lock.env` (five image digests plus `RUNTIME_MANIFEST_SHA256`) and the certified
+`release-image-lock.env` (three image digests plus `RUNTIME_MANIFEST_SHA256`) and the certified
 `release-candidate-receipt.json` as loose files under those exact names, so the evidence outlives
 workflow-artifact retention, and `shakerscan-<version>-sbom.tar.gz` with its `.sha256` and
 `.sigstore.json`. The individual SPDX/CycloneDX catalogs and `sbom-*` files are inside that archive

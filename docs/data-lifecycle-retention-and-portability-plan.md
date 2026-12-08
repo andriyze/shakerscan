@@ -174,9 +174,10 @@ saved sessions, budget reservations, evidence and files; a later scan that used 
 loses only that link. Hunt deletion removes the Hunt with its actions, traffic, saved sessions,
 candidates, budget reservations and the findings only it produced. AI target deletion removes its
 surfaces, principals, credentials (with their copies in the credential store), findings and AI Gate
-scans. Model Intake submission deletion removes its evidence, runner jobs, reviews, admissions and
-evidence scan; quarantined model files are removed by the Model Intake quarantine cleanup once no
-admission protects them. Only the selected record's own running work blocks these deletions;
+scans. Historical Model Intake submission deletion (`kind: "model_intake_submission"`, retained for
+compatibility with records created before Model Intake moved to `andriyze/shakerscan-model-intake`
+in v2.18.0) removes the stored submission database rows and any linked evidence scan. Only the
+selected record's own running work blocks these deletions;
 work on it that was never started, or that nothing has touched for 15 minutes, is cancelled.
 
 Permanent credential deletion removes the profile, every encrypted version, every grant, its

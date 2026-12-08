@@ -13,11 +13,13 @@ that every statically linked/minified library has been attributed.
 
 ## What is published
 
-Engine releases describe ten first-party platform manifests: scanner, API, UI, Model Intake
-signer and Model Intake, each for linux/amd64 and linux/arm64. The certified receipt and
-`install/release-images.json` select immutable image subjects, not `latest`.
+Engine releases (from 2.18.0 on) describe six first-party platform manifests across three images:
+scanner, API, and UI, each for `linux/amd64` and `linux/arm64` (releases up to 2.17.0 also included
+Model Intake signer and Model Intake before Model Intake was extracted to
+`andriyze/shakerscan-model-intake`). The certified receipt and `install/release-images.json` select
+immutable image subjects, not `latest`.
 
-Stage one exports the original BuildKit SPDX catalog of each of those ten platform manifests.
+Stage one exports the original BuildKit SPDX catalog of each of those six platform manifests.
 Stage two independently catalogs each of them with pinned Syft and publishes that runtime
 catalog as SPDX and CycloneDX. Since 2.15.1 the BuildKit catalog itself is not republished next
 to it: it stays in the image index's SBOM attestation in the registry
@@ -27,13 +29,12 @@ and `sbom-coverage.json` keeps the package differences between the two catalogs.
 2.15.0 attach both. Stage two also catalogs the checked-in default supporting-service images on
 both architectures.
 The current release Compose has five distinct supporting images: PostgreSQL, Redis,
-MinIO, MinIO client and Caddy. The signer database shares the PostgreSQL image, so its
-service use is retained without duplicating the catalog. Optional profile names and
+MinIO, MinIO client and Caddy. Optional profile names and
 image override variables are recorded. Customer environment overrides are never read.
 
 Each independent runtime catalog has SPDX 2.3 and CycloneDX 1.6 representations.
-A separate pair describes the exact resolutions in UI, scanner, signer, Model Intake
-and guest dependency locks. These are **source/build inputs, not an assertion that all
+A separate pair describes the exact resolutions in UI and scanner/API dependency locks.
+These are **source/build inputs, not an assertion that all
 listed packages execute or ship in the final application**. A lock-file hash identifies
 the input file; it is never substituted for a package distribution's hash.
 
@@ -105,10 +106,10 @@ BuildKit and independent inventories are preserved separately (the BuildKit one 
 registry attestation, hash-bound by the index); their package-identity differences are
 recorded in `sbom-coverage.json` as evidence, not automatically suppressed false positives.
 
-Checks require OS package metadata, scanner/API/signer installed Python versions,
-isolated Model Intake tool environments, compiled Go metadata at expected shipped
-binary paths, and Next.js/React/React DOM metadata matching the source lock. Source
-requirements files inside an image cannot substitute for installed Python metadata.
+Checks require OS package metadata, scanner/API installed Python versions,
+compiled Go metadata at expected shipped binary paths, and Next.js/React/React DOM metadata matching
+the source lock. Source requirements files inside an image cannot substitute for installed Python
+metadata.
 Universal-lock markers are evaluated against the target Linux/CPython image, not the CI
 host. Inapplicable Windows dependencies remain in source-input catalogs and are recorded
 as conditional inputs, not required installed packages. Python patch-dependent markers
@@ -144,14 +145,12 @@ index. Release-only jsonschema/PyYAML tooling is version-pinned in the composite
 packaging is pinned for target-environment marker evaluation; its full transitive Python environment is not currently hash-locked or claimed reproducible.
 No cataloger is added to normal product runtime images for this release work.
 
-## Locally built Firecracker guest: remaining runtime scope
+## Historical note: Firecracker guest (pre-2.18.0)
 
-The guest root filesystem is built locally rather than distributed as a single global
-release artifact. Stage two includes its dependency lock as a **source input only**.
-It does not publish a runtime guest SBOM or change guest installation. A future guest
-inventory must be generated from the actual built filesystem and bound to its ext4
-hash, architecture, Docker image ID and kernel/VMM context; rebuilding a similarly named
-image is not a valid substitute. This remains an explicit runtime coverage gap.
+In releases up to 2.17.0, the locally built Model Intake Firecracker guest root filesystem was
+inventoried as a source input only. Model Intake and its Firecracker runner were extracted in 2.18.0
+to the standalone `andriyze/shakerscan-model-intake` repository and are no longer part of core
+ShakerScan SBOMs.
 
 ## Verification
 

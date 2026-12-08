@@ -113,7 +113,7 @@ server contracts, or `./scanner.sh help` before declaring an operation unavailab
 
 ### Submission-only requests and end-to-end investigations
 
-For a submission-only Scan, device, AI Gate, Model Intake, discovery, or ASM request, report the ID
+For a submission-only Scan, device, AI Gate, discovery, or ASM request, report the ID
 and UI link, then stop. An explicit end-to-end Hunt is different: use bounded status checks for its
 queued child actions, collect evidence, and continue toward the objective without requesting a new
 command at every queue boundary. Respect cancellation and deadlines; checkpoint incomplete work if
@@ -396,19 +396,11 @@ smoke exists, while planned policy/exception and deterministic-judge seams are n
 release-gated. Production targets require explicit confirmation. AI judgment enriches but cannot
 replace proof.
 
-### Model Intake
+### Model Intake (extracted)
 
-Model Intake owns model repositories/artifacts; never create web Targets for them or mix them into
-DAST/ASM. Core API/workers must not import publisher code. Strict profiles fail closed without
-authoritative acquisition, trust, required scanners, or runtime evidence.
-
-The Firecracker runner is opt-in host infrastructure requiring possible root mutation and large
-downloads. Agents must not install it or route installation through API/Docker. `UNSUPPORTED_HOST`
-and `NOT_READY` differ and both fail closed.
-
-Use `make e2e-model-intake` for the real path and `make e2e-model-intake-fixture` only when external
-network is intentionally unavailable. Truncation is `known_unverified_truncated`, never verified or
-a false hash mismatch.
+Model Intake was extracted in v2.18.0 to the standalone `andriyze/shakerscan-model-intake`
+repository. Core ShakerScan no longer ships Model Intake workers, UI routes, or E2E suites; only
+historical database-row read/delete compatibility remains for upgraded installs.
 
 ## Compatibility boundaries
 
@@ -492,7 +484,7 @@ shakerscan api GET "/scans?limit=10"
 shakerscan api GET "/findings?status=active&limit=50"
 ```
 
-The normal scan list hides shards, internal ASM rows, and Model Intake evidence scans. Include them
+The normal scan list hides shards, internal ASM rows, and historical Model Intake rows. Include them
 only for debugging/evidence selection via OpenAPI flags. Use `/scans/{id}` and `/result` for current
 results, bounded logs for raw activity, and canonical cancel routes only for pending/running work.
 

@@ -19,15 +19,16 @@ API with no standalone 2.0 UI; prefer Hunt for new adaptive investigations.
 
 Specialized scanners remain first-class:
 
+- **Exposure (Service Intelligence)** tracks observed listeners, software fingerprints, CVE candidates,
+  CISA KEV, EPSS, curated Zero Wire briefings, and signed offline threat-intel bundles.
 - **Continuous ASM** keeps a target’s endpoint inventory and coverage current.
 - **AI Gate** tests chat, RAG, agent, and MCP systems.
-- **Model Intake** checks model artifacts, provenance, signatures, and policy.
 - Connected devices use the same **Hunt** runtime with stricter capability, credential, fragility,
   health-circuit-breaker, and exact-confirmation policy.
 
-The web **Targets** inventory contains HTTP(S) applications only. Model repositories and artifacts stay in
-Model Intake, where their exact revision and content digests are the identity. They may still appear in
-Exposure as model-artifact nodes, but never as DAST/ASM targets or domain-filter entries.
+Model artifact scanning (**Model Intake**) was extracted in v2.18.0 to the standalone
+`andriyze/shakerscan-model-intake` repository; historical `model_intake` finding/submission rows
+from earlier installs remain readable and deletable for compatibility.
 
 ## Natural-language routing
 
@@ -98,7 +99,7 @@ The primary source labels are:
 - Hunt
 - Interactive (compatibility/manual provenance)
 - AI Gate
-- Model Intake
+- Model Intake (historical records from pre-2.18 installs)
 - ASM
 - Manual
 

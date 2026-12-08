@@ -1967,28 +1967,27 @@ concurrency-limited with per-tool timeouts and a global deadline.
 | `/docs` | Safe in-app rendering of the installed README, including GitHub-flavored tables and code blocks |
 | `/scan/new` | One deterministic Scan with budget and policy controls, exact-target opaque primary/secondary credential-profile references, known endpoints, custom ceilings, and bounded batch submission with partial-failure receipts |
 | `/scans` | Filter, inspect, cancel, and rescan logical scans without exposing internal rows by default |
-| `/scans/{id}` | Live progress/logs, durable Model Intake activity, report, proof/coverage, deployment decision, AI/Model Intake panels, replay, history, and PDF |
+| `/scans/{id}` | Live progress/logs, report, Posture (including NIST FIPS 203 post-quantum hybrid TLS and weak-crypto checks), Coverage, Release gate, Activity, AI Gate panels, replay, history, and PDF |
 | `/targets` | Hierarchical target inventory, search/filter/sort, scanning, discovery, duplicate merge, and schedule entry points |
 | `/devices` | Network view of the same target inventory (a device is a host target; its ID is the target ID): readiness, all-port posture submission, policy assignment, and service/finding summaries |
 | `/devices/{id}` | Device identity, interfaces, listening services, policy decisions, discovered web origins, and scan history |
 | `/devices/policies` | Built-in and custom service allowlists with allow/deny/review/required-control rules and activation lifecycle |
 | `/targets/{id}/graph` | Route/object/principal graph, producer/consumer/auth edges, and graph-derived hypotheses |
 | `/asm` | Coverage, scheduler state, proof-family gaps, recommendations, endpoint inventory, inventory prune, and campaign timeline |
-| `/timeline` | Cross-product mission feed of command results, scans, schedules, evidence bindings, refuters, and exports |
+| `/timeline` | Cross-product mission feed of command results, scans, schedules, evidence bindings, refuters, and exports (reached from Dashboard → Recent activity) |
 | `/campaigns` | Read-only mission campaign records with lifecycle status and live linked-finding impact |
 | `/campaigns/{id}` | Campaign detail: live default-policy impact estimate, all-action status rollup, and the bounded action ledger |
-| `/exposure` | Cross-product graph, asset inventory, deltas, and attack paths |
-| `/findings` | Granular source/severity/status/domain/date filters, sorting, bulk triage, cleanup, and retest entry points |
+| `/exposure` | Service Intelligence listener inventory with slide-over Inspector drawer (`Overview`, `Weaknesses`, `Components`, `Evidence / history`), CVE candidates, CISA KEV, EPSS, Zero Wire briefings, signed offline intel bundles, and attack-surface graph |
+| `/findings` | Granular source/severity/status/domain/recency filters, active filter chips, sortable `Severity` and `Last seen` columns, bulk triage, cleanup, and retest entry points |
 | `/findings/{id}` | Evidence, raw request/response, proof/retest history, notes, status, deletion, and remediation |
-| `/evidence` | Evidence-instance inventory, single-object inspection, content-free export manifests/bundles, and immutable-preview, exact-approval retention cleanup |
+| `/evidence` | Evidence-instance inventory, single-object inspection, content-free export manifests/bundles, and immutable-preview, exact-approval retention cleanup (linked from Settings → Evidence & retention) |
 | `/credentials` | Metadata-only management for encrypted, exact-target-bound Web, API, network, and device credential profiles, including principal slots, rotation, expiry, capability bounds, and deactivation |
 | `/schedules` | Recurring normal scans and target-scoped ASM waves; evidence cleanup is interactive-only and legacy retention schedules are disabled |
-| `/settings` | AI provider, scan execution, and automation policy settings |
+| `/settings` | Five-tab workspace consolidating Automation, AI & calibration, Release policies, Worker pools, and Evidence & retention |
 | `/ai-gate` | AI target/principal lifecycle, inventory, readiness, probe packs, scans, longitudinal history, and durable AI surface inventory |
-| `/model-intake` | Reference resolution, trust preview/anchors, presets, policy selection, and intake submission |
-| `/settings/policy-profiles` | Deployment policy profile lifecycle across DAST, AI Gate, and Model Intake |
-| `/settings/arsenal` | Command contracts, receipts, plans, actions, hypotheses (claim/signal/plan-campaign, from-plan/from-benchmark generators), refuters, tools, local agents, context packs, and traces |
-| `/hunt` | Launch and inspect the canonical target-kind-aware Hunt runtime through `/hunts/*`, with exact-target generic primary, secondary, service, and SSH credential-profile selection |
+| `/settings/policy-profiles` | Deployment policy profile lifecycle across DAST and AI Gate (linked from Settings → Release policies) |
+| `/settings/arsenal` | Command contracts, receipts, plans, actions, hypotheses (claim/signal/plan-campaign, from-plan/from-benchmark generators), refuters, tools, local agents, context packs, and traces (linked from Settings) |
+| `/hunt` | Launch and inspect the canonical target-kind-aware Hunt runtime through `/hunts/*`, including seeded Hunts (`--seed-advisory` / `--seed-finding`), Saved Hunt actions, Live SSH, and exact-target primary, secondary, service, and SSH credential-profile selection |
 | `/deep-hunt` | Compatibility redirect to `/hunt` |
 | `/deep-hunt/experiment` | Create bounded HTTP-differential or managed-principal workflow experiments |
 | `/deep-hunt/leads` | Review durable research leads and route them to the appropriate product workflow |
@@ -2024,14 +2023,15 @@ surface. They remain generated in §17 so maintainers can audit migration risk, 
 must not treat those flags as separate V2 engines or trusted capability input.
 
 The remaining `scanner.sh` commands operate service lifecycle, status/doctor, scaling, logs, builds,
-offline report rebuild, agent/MCP launch, Fleet, Model Intake runner, Gungnir, environment inspection,
-backup, and containers. §17 inventories the canonical wrapper commands.
+offline report rebuild, agent/MCP launch, Fleet, Gungnir, environment inspection,
+backup, and containers (Model Intake moved to `andriyze/shakerscan-model-intake` in v2.18.0). §17
+inventories the canonical wrapper commands.
 
 ### Skills, slash commands, and specialized agents
 
 - `ai-security-session`: drives authorized interactive Playwright testing with explicit evidence and
   finding-save boundaries.
-- `shakerscan`: routes general scans, targets, findings, Continuous ASM, AI Gate, Model Intake,
+- `shakerscan`: routes general scans, targets, findings, Continuous ASM, AI Gate,
   operations, and bounded research while enforcing authorization and asynchronous handoff rules.
 - `js-analyze`: converts bundles and browser evidence into routes, APIs, libraries, secret leads,
   `custom_endpoints`, and content-discovery seeds.

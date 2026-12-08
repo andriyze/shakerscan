@@ -253,8 +253,12 @@ function ServiceDetails({
       <div className="shrink-0 border-b border-gray-800 bg-gray-900/95 px-5 py-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <p className="break-all text-xs text-gray-400">
-              {target.root_domain || 'Device inventory'} → {target.locator || target.label} → {listenerWithAddress(service)}
+            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-gray-400">
+              <span className="break-words">{target.root_domain || 'Device inventory'}</span>
+              <span aria-hidden="true">→</span>
+              <span className="break-words">{target.locator || target.label}</span>
+              <span aria-hidden="true">→</span>
+              <span className="whitespace-nowrap">{listenerWithAddress(service)}</span>
             </p>
             <h3 className="mt-1.5 text-lg font-semibold text-white">
               {service.product || service.service} {service.version || '· version unknown'}
