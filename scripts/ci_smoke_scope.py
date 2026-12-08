@@ -32,6 +32,7 @@ import argparse
 import ast
 from collections import defaultdict, deque
 import fnmatch
+import math
 import json
 import shlex
 import subprocess
@@ -453,21 +454,109 @@ def _impact_tokens(paths: Iterable[str]) -> set[str]:
     return {token for token in tokens if token}
 
 
+# Calls that load a module by a string name or a file path rather than an import statement.
+_NAME_LOADERS = frozenset({"import_module", "_sibling"})
+_PATH_LOADERS = frozenset({"spec_from_file_location", "run_path", "SourceFileLoader"})
+_SOURCE_ROOTS = ("api", "scanner", "scripts", "client", "tests")
+
+
+def _call_name(node: ast.Call) -> str:
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return func.id if isinstance(func, ast.Name) else ""
+
+
+def _path_literal(node: ast.AST) -> str | None:
+    """The repository-relative tail a path expression spells with string literals.
+
+    ``ROOT / "scripts" / "x.py"`` gives ``scripts/x.py``; ``"scripts/x.py"`` gives itself; a
+    ``.with_name("x.py")`` call gives ``x.py``. Anything else gives None.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        right = _path_literal(node.right)
+        if right is None:
+            return None
+        left = _path_literal(node.left)
+        return f"{left}/{right}" if left else right
+    if isinstance(node, ast.Call):
+        if _call_name(node) in {"with_name", "joinpath", "join"} and node.args:
+            tails = [_path_literal(arg) for arg in node.args]
+            literal = [tail for tail in tails if tail]
+            return "/".join(literal) if literal else None
+        if _call_name(node) in {"str", "Path", "fspath"} and node.args:
+            return _path_literal(node.args[0])
+    return None
+
+
+def _dynamic_loads(tree: ast.AST, name: str) -> tuple[set[str], set[str]]:
+    """Module names and ``.py`` path tails that ``name`` loads without an import statement.
+
+    Covers ``importlib.import_module("m")`` and the MCP adapter's ``_sibling("m")`` (module
+    names), and ``spec_from_file_location``/``runpy.run_path``/``SourceFileLoader`` with a path
+    built from literals, directly or through a module-level ``NAME = ROOT / "dir" / "x.py"``.
+    """
+    assigned: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            tail = _path_literal(node.value)
+            if tail and tail.endswith(".py"):
+                assigned[node.targets[0].id] = tail
+    modules: set[str] = set()
+    files: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        call = _call_name(node)
+        if call in _NAME_LOADERS and node.args:
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                modules.add(first.value)
+        elif call in _PATH_LOADERS:
+            for arg in [*node.args, *(keyword.value for keyword in node.keywords)]:
+                tail = assigned.get(arg.id) if isinstance(arg, ast.Name) else _path_literal(arg)
+                if tail and tail.endswith(".py"):
+                    files.add(tail)
+    return modules, files
+
+
+def _resolve_path_tail(tail: str, importer: str, known: set[str], by_name: dict[str, set[str]]) -> set[str]:
+    """Repository files a loader's literal path tail can name, relative to the importer's
+    directory and its parents (``Path(__file__).parents[n]``), else by a unique file name."""
+    tail = tail.lstrip("./")
+    directory = Path(importer).parent
+    for base in (directory, *directory.parents):
+        candidate = (base / tail).as_posix().removeprefix("./")
+        if candidate in known:
+            return {candidate}
+    suffix_matches = {path for path in by_name.get(Path(tail).name, ()) if path.endswith(f"/{tail}") or path == tail}
+    return suffix_matches if len(suffix_matches) == 1 else set()
+
+
 def _import_dependents(repo_root: Path, changed: set[str]) -> dict[str, int]:
-    """Find local Python files that import a changed file, directly or through helpers."""
+    """Import distance from a changed file to every local Python file that uses it.
+
+    Distance 1 is a file that imports (or loads by name or path) a changed file; each further
+    step goes through one more importer. Changed files are at distance 0.
+    """
     changed = {
-        name for name in changed if Path(name).parts[0] in {"api", "scanner", "scripts", "client", "tests"}
+        name for name in changed if Path(name).parts[0] in _SOURCE_ROOTS
         and not Path(name).name.startswith("test_")
     }
     if not changed:
         return {}
     paths = [
         path.relative_to(repo_root).as_posix()
-        for directory in ("api", "scanner", "scripts", "client", "tests")
+        for directory in _SOURCE_ROOTS
         for path in (repo_root / directory).rglob("*.py")
     ]
+    known = set(paths) | changed
+    by_name: dict[str, set[str]] = defaultdict(set)
     modules: dict[str, set[str]] = defaultdict(set)
-    for name in set(paths) | changed:
+    for name in known:
+        by_name[Path(name).name].add(name)
         parts = Path(name).with_suffix("").parts
         if parts[-1] == "__init__":
             parts = parts[:-1]
@@ -485,22 +574,29 @@ def _import_dependents(repo_root: Path, changed: set[str]) -> dict[str, int]:
             tree = ast.parse(source, filename=name)
         except SyntaxError:
             continue  # the syntax check and textual matcher still see this file
+        imports: list[str] = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                imports = [alias.name for alias in node.names]
+                imports.extend(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 if node.level > len(package):
                     continue
                 prefix = package[:len(package) - node.level + 1] if node.level else ()
                 module = ".".join(p for p in (*prefix, node.module) if p)
-                imports = [module, *(f"{module}.{alias.name}".lstrip(".") for alias in node.names)]
-            else:
-                continue
-            for module in imports:
-                parts = module.split(".")
-                for index in range(1, len(parts) + 1):
-                    for dependency in modules.get(".".join(parts[:index]), ()):
-                        dependents[dependency].add(name)
+                imports.extend([module, *(f"{module}.{alias.name}".lstrip(".") for alias in node.names)])
+        if any(loader in source for loader in (*_NAME_LOADERS, *_PATH_LOADERS)):
+            named, files = _dynamic_loads(tree, name)
+            for module in named:
+                # A sibling or package-relative name first, then the name as written.
+                imports.extend([".".join((*package, module)), module])
+            for tail in files:
+                for dependency in _resolve_path_tail(tail, name, known, by_name):
+                    dependents[dependency].add(name)
+        for module in imports:
+            parts = module.split(".")
+            for index in range(1, len(parts) + 1):
+                for dependency in modules.get(".".join(parts[:index]), ()):
+                    dependents[dependency].add(name)
 
     distance = dict.fromkeys(changed, 0)
     pending = deque(changed)
@@ -513,12 +609,29 @@ def _import_dependents(repo_root: Path, changed: set[str]) -> dict[str, int]:
     return distance
 
 
+def _name_matched_tests(paths: Iterable[str], tests: Iterable[str]) -> set[str]:
+    """Tests named after a changed module: ``test_<stem>.py`` or ``test_<stem>_*.py``."""
+    stems = {
+        Path(path).stem for path in paths
+        if path.endswith(".py") and not Path(path).name.startswith("test_")
+        and Path(path).stem not in _GENERIC_STEMS and len(Path(path).stem) >= 4
+    }
+    return {
+        test for test in tests
+        if any(Path(test).stem == f"test_{stem}" or Path(test).stem.startswith(f"test_{stem}_")
+               for stem in stems)
+    }
+
+
 def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, list[str]]:
     """Select the Python unit and PostgreSQL test files impacted by ``paths`` for fast PR runs.
 
-    Includes directly changed test files, fast core invariants, and every test file referencing a
-    changed module, path, or helper. Splits results into ``unit`` (non-DB) and ``postgres`` (DB)
-    using ``scripts/run_postgres_suite.py`` discovery.
+    Always selected: directly changed test files, the fast core invariants, and the tests that
+    use a changed module directly (import it, load it by name or path, or are named after it).
+    The rest of the import closure and the tests whose source names a changed module or path fill
+    the remaining budget nearest first (import distance, then recorded duration). Results are
+    split into ``unit`` (non-DB) and ``postgres`` (DB) using ``scripts/run_postgres_suite.py``
+    discovery. What the caps leave out runs in the full suite on main.
     """
     import importlib.util
 
@@ -541,48 +654,68 @@ def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, li
     }
     core = {path for path in IMPACTED_CORE_TESTS if (repo_root / path).is_file()}
     tokens = _impact_tokens(changed)
+    all_tests = {
+        test.relative_to(repo_root).as_posix() for test in (repo_root / "tests").rglob("test_*.py")
+    }
 
     imported = _import_dependents(repo_root, {path for path in changed if path.endswith(".py")})
-    matched = {
-        path for path in imported
-        if path.startswith("tests/") and Path(path).name.startswith("test_") and (repo_root / path).is_file()
-    } - direct - core
+    matched = {path for path in imported if path in all_tests} - direct - core
+    # Tests that use a changed module directly or are named after it are never capped away.
+    first_hand = (
+        {path for path in matched if imported[path] == 1}
+        | _name_matched_tests(changed, all_tests)
+    ) - direct - core
+    matched |= first_hand
     literal_matches = set()
     if tokens:
-        for test in sorted((repo_root / "tests").rglob("test_*.py")):
-            rel = test.relative_to(repo_root).as_posix()
-            if rel in direct or rel in core:
-                continue
-            source = test.read_text(encoding="utf-8", errors="replace")
+        for rel in sorted(all_tests - direct - core):
+            source = (repo_root / rel).read_text(encoding="utf-8", errors="replace")
             if any(token in source for token in tokens):
                 matched.add(rel)
                 literal_matches.add(rel)
 
-    # Always keep direct + core tests; fill remaining budget with matched tests (shortest/fastest
-    # recorded durations first when available so PRs stay under the ~3-4 min budget).
     durations_path = repo_root / "scripts" / "python_suite_durations.json"
     recorded = json.loads(durations_path.read_text(encoding="utf-8")) if durations_path.is_file() else {}
     py_dur = recorded.get("python", {})
     pg_dur = recorded.get("postgres", {})
 
-    unit_fixed = sorted((direct | core) - db_files)
-    pg_fixed = sorted((direct | core) & db_files)
+    def distance(name: str) -> float:
+        value = imported.get(name, float("inf"))
+        if name in first_hand:
+            return 1
+        # A source that names the module (a patch target, a path) ranks after the tests that
+        # import it and before those that reach it through another module.
+        return min(value, 1.5) if name in literal_matches else value
+
     def priority(name, durations, default):
-        distance = imported.get(name, float("inf"))
-        if name in literal_matches:
-            distance = min(distance, 1)
-        return distance, float(durations.get(name, default)), name
+        return distance(name), float(durations.get(name, default)), name
 
-    unit_extra = sorted(matched - db_files, key=lambda name: priority(name, py_dur, 10.0))
-    pg_extra = sorted(matched & db_files, key=lambda name: priority(name, pg_dur, 20.0))
+    def select(pool: set[str], fixed: set[str], cap: int, durations, default) -> set[str]:
+        ranked = sorted(pool - fixed, key=lambda name: priority(name, durations, default))
+        return fixed | set(ranked[:max(0, cap - len(fixed))])
 
-    unit = sorted(set(unit_fixed) | set(unit_extra[:max(0, MAX_IMPACTED_UNIT_FILES - len(unit_fixed))]))
-    postgres = sorted(set(pg_fixed) | set(pg_extra[:max(0, MAX_IMPACTED_POSTGRES_FILES - len(pg_fixed))]))
-    dropped = sorted(matched - set(unit) - set(postgres))
+    unit = select(matched - db_files, ((direct | core) - db_files) | (first_hand - db_files),
+                  MAX_IMPACTED_UNIT_FILES, py_dur, 10.0)
+    postgres = select(matched & db_files, ((direct | core) & db_files) | (first_hand & db_files),
+                      MAX_IMPACTED_POSTGRES_FILES, pg_dur, 20.0)
+    dropped = sorted(matched - unit - postgres, key=lambda name: (distance(name), name))
     if dropped:
-        print(f"::warning::{len(dropped)} impacted Python files exceeded the PR job caps: "
-              + ", ".join(dropped[:8]), file=sys.stderr)
-    return {"unit": unit, "postgres": postgres}
+        by_distance: dict[int, int] = defaultdict(int)
+        for name in dropped:
+            by_distance[math.ceil(distance(name))] += 1
+        summary = ", ".join(f"{count} at distance {step}" for step, count in sorted(by_distance.items()))
+        nearest = distance(dropped[0])
+        # Every first-hand test was kept; only transitive importers were left to the full suite.
+        level = "warning" if nearest <= 2 else "notice"
+        print(
+            f"::{level}::PR caps ({MAX_IMPACTED_UNIT_FILES} unit, {MAX_IMPACTED_POSTGRES_FILES} "
+            f"PostgreSQL) kept {len(unit)} unit and {len(postgres)} PostgreSQL files, including all "
+            f"{len(first_hand)} that use a changed module directly; {len(dropped)} more distant "
+            f"impacted files ({summary}) run in the full suite on main: "
+            + ", ".join(dropped[:8]),
+            file=sys.stderr,
+        )
+    return {"unit": sorted(unit), "postgres": sorted(postgres)}
 
 
 def changed_paths(base: str, head: str) -> list[str]:
