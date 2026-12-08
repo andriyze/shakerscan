@@ -316,9 +316,13 @@ function EvidenceContent() {
                             </div>
                             {objective ? (
                               <p className="mt-0.5 max-w-md truncate text-xs text-gray-500" title={objective}>{objective}</p>
+                            ) : inst.proof_state === 'verified' ? (
+                              <p className="mt-0.5 max-w-md truncate text-xs text-gray-500" title={inst.concrete_url || undefined}>
+                                {inst.concrete_url || 'Verified deterministic scan evidence'}
+                              </p>
                             ) : (
                               <p className="mt-0.5 max-w-md truncate text-xs text-gray-500">
-                                No objective recorded — open details to see what is missing.
+                                No objective recorded — open details for metadata.
                               </p>
                             )}
                           </td>
@@ -427,8 +431,9 @@ function EvidenceDetail({ inst, onViewObject }: { inst: EvidenceInstance; onView
     && reexecution.performed === true
     && Boolean(text(reexecution.verifier_build))
   const hasRequestComparisonProof = inst.proof_state === 'verified' && hasDecisionRule && comparisons.length > 0
-  const isUsableProof = hasValidProofContract || hasRequestComparisonProof
-  const proofHeading = hasValidProofContract ? 'Deterministic proof' : hasRequestComparisonProof ? 'Reproducible proof' : 'Incomplete evidence'
+  const hasVerifiedRecord = inst.proof_state === 'verified' && !isProofContract
+  const isUsableProof = hasValidProofContract || hasRequestComparisonProof || hasVerifiedRecord
+  const proofHeading = hasValidProofContract ? 'Deterministic proof' : hasRequestComparisonProof ? 'Reproducible proof' : hasVerifiedRecord ? 'Verified evidence record' : 'Incomplete evidence'
 
   return (
     <div className="grid gap-4 text-sm md:grid-cols-2">
@@ -446,6 +451,8 @@ function EvidenceDetail({ inst, onViewObject }: { inst: EvidenceInstance; onView
               ? 'A canonical proof contract, live re-execution, and verifier build are recorded.'
               : hasRequestComparisonProof
               ? 'The decision rule and request comparison are recorded.'
+              : hasVerifiedRecord
+              ? 'Recorded from a deterministic scan verification check. Open the linked Finding for full remediation and reproduction steps.'
               : isProofContract
                 ? 'Do not treat this record as proof until its proof contract and live re-execution are complete.'
                 : 'Do not treat this record as proof until its decision rule and request comparison are complete.'}

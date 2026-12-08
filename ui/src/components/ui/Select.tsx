@@ -18,7 +18,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
   ref
 ) {
   return (
-    <span className={cn('relative', fullWidth ? 'block' : 'inline-block')}>
+    <span className={cn('relative', fullWidth ? 'block w-full' : 'inline-block w-fit shrink-0')}>
       <select
         ref={ref}
         aria-invalid={error || undefined}

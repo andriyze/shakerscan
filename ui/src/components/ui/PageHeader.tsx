@@ -38,8 +38,8 @@ export function PageHeader({
           {backLabel}
         </Link>
       )}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 items-start gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-[min(100%,18rem)] flex-1 items-start gap-3">
           {icon && <span className="mt-0.5 shrink-0 text-blue-400">{icon}</span>}
           <div className="min-w-0">
             {eyebrow && (

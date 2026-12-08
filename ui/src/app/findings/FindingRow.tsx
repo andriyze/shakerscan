@@ -151,24 +151,24 @@ export function FindingRow({
       <Link
         href={href}
         className={cn(
-          'flex min-w-0 flex-1 flex-col gap-1 py-2 pr-4 transition-colors hover:bg-gray-800/50 sm:flex-row sm:items-center sm:gap-3',
+          'flex min-w-0 flex-1 flex-col gap-1 py-2.5 pr-4 transition-colors hover:bg-gray-800/50 lg:flex-row lg:items-center lg:gap-3',
           'focus:outline-hidden focus-visible:bg-gray-800/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500',
           selecting ? 'pl-1' : 'pl-3'
         )}
       >
-        <span className="flex shrink-0 items-center gap-1.5 sm:w-44">
+        <span className="flex shrink-0 items-center gap-1.5 lg:w-44">
           <SeverityBadge severity={finding.severity} />
           <ProofStateBadge proofState={finding.proof_state} />
         </span>
         {/* Same width as a group row's chevron, so every title starts in one column. */}
         <span className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="hidden w-3.5 shrink-0 sm:block" aria-hidden="true" />
-          <span className="line-clamp-2 text-sm font-medium text-gray-100 sm:truncate" title={facts || undefined}>
+          <span className="hidden w-3.5 shrink-0 lg:block" aria-hidden="true" />
+          <span className="line-clamp-2 text-sm font-medium text-gray-100 lg:truncate" title={facts || finding.title}>
             {finding.title}
           </span>
           <IntelBadges finding={finding} />
         </span>
-        <span className="flex min-w-0 items-center gap-3 sm:max-w-[48%]">
+        <span className="flex min-w-0 items-center gap-3 lg:max-w-[38%]">
           <FindingWhere finding={finding} sourceType={sourceType} />
           <RetestNote finding={finding} />
           {/* Retired by a release is not a fix: said even where the status column is hidden. */}

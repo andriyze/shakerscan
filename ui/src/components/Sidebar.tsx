@@ -356,13 +356,14 @@ function NavContent({
   }))
   type NavItem = (typeof groups)[number]['items'][number]
   // A managed workspace shows every page its navigation list allows, each in its own section.
-  // Standalone, the advanced pages wait behind the "More" row that ends the menu.
+  // Standalone, advanced/admin pages (Evidence, Policy Profiles, Command Arsenal) live inside
+  // Settings and Timeline is linked from Dashboard's Recent activity, keeping the sidebar focused.
   const inMore = (group: (typeof groups)[number], item: NavItem) =>
     !managed && (group.advanced === true || (!('extension' in item) && item.advanced === true))
   const visibleGroups = groups
     .map((group) => ({ ...group, items: group.items.filter((item) => !inMore(group, item)) }))
     .filter((group) => group.items.length > 0)
-  const moreItems = managed ? [] : groups.flatMap((group) => group.items.filter((item) => inMore(group, item)))
+  const moreItems = managed ? [] : ([] as NavItem[])
   const moreId = useId()
   const moreRef = useRef<HTMLDivElement>(null)
   const moreRowRef = useRef<HTMLDivElement>(null)
@@ -389,9 +390,8 @@ function NavContent({
       New Scan
     </Link>
   ) : null
-  // Only the Settings landing lights the Settings row. The /settings/* sub-routes
-  // (research-agent, arsenal) belong to their own nav groups.
-  const settingsActive = pathname === '/settings'
+  // Settings highlights for /settings and its consolidated sub-routes (/settings/policy-profiles, /settings/arsenal).
+  const settingsActive = pathname === '/settings' || (!managed && pathname.startsWith('/settings/'))
 
   // In a window shorter than the menu only the list of pages scrolls; the brand and New Scan
   // above it and the foot below it stay in view. Keep the current page, which may sit below the
