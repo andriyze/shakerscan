@@ -91,6 +91,14 @@ above. `SHAKERSCAN_UPGRADE_BACKUP=full` takes the complete backup without asking
 database and no separate pre-upgrade dump is made. A failed backup stops the upgrade with nothing
 changed.
 
+### Signed intelligence bundles
+
+An upgrade keeps an installed intelligence bundle (`results/intel`) and the recorded high-water
+version; a bundle older than the new release's built-in snapshot is not used. Releases bundle no
+vendor signing key and the project does not publish bundles yet, so without a key pinned in
+`SHAKERSCAN_INTEL_TRUSTED_KEYS` every bundle is refused and the built-in snapshot is used
+(`docs/service-intelligence.md`).
+
 ## Disk space, images and Redis
 
 The launcher manages its own Docker images and Redis; you never need to remove Docker volumes, and

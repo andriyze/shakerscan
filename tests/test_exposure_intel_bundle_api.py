@@ -308,7 +308,7 @@ def test_publish_intel_bundle_workflow_is_valid_and_pinned():
 
 def test_publisher_dry_run_verifies_an_archive_without_exporting_it(tmp_path):
     path = ROOT / ".github" / "workflows" / "publish-intel-bundle.yml"
-    steps = yaml.safe_load(path.read_text())["jobs"]["build-and-publish"]["steps"]
+    steps = yaml.safe_load(path.read_text())["jobs"]["build"]["steps"]
     signing = next(step for step in steps if step.get("name") == "Sign and verify intelligence bundle")
     output = tmp_path / "release"
     result = subprocess.run(
@@ -333,3 +333,78 @@ def test_publisher_dry_run_verifies_an_archive_without_exporting_it(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert '"status": "verified"' in result.stdout
     assert not list(tmp_path.iterdir())
+
+
+def test_publisher_signs_only_on_main_in_the_protected_environment():
+    path = ROOT / ".github" / "workflows" / "publish-intel-bundle.yml"
+    raw = path.read_text(encoding="utf-8")
+    jobs = yaml.safe_load(raw)["jobs"]
+    # The build job runs from any ref; it reads no secret and signs only with a throwaway key.
+    assert "secrets." not in yaml.safe_dump(jobs["build"])
+    publish = jobs["publish"]
+    assert publish["environment"] == "intel-publish"
+    assert "github.ref == 'refs/heads/main'" in publish["if"]
+    assert publish["needs"] == "build"
+    release = next(step for step in publish["steps"] if step.get("name") == "Publish signed bundle to GitHub Releases")
+    # The versioned release is only ever created, never re-uploaded over.
+    versioned = release["run"].split("intel-latest is a moving pointer")[0]
+    assert "--clobber" not in versioned and 'gh release create "$TAG"' in versioned
+
+
+def _resolve_version(tmp_path, published, input_version=""):
+    path = ROOT / ".github" / "workflows" / "publish-intel-bundle.yml"
+    steps = yaml.safe_load(path.read_text())["jobs"]["publish"]["steps"]
+    resolve = next(step for step in steps if step.get("name") == "Resolve the next immutable bundle version")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake_gh = bin_dir / "gh"
+    # A provider fixture standing in for the GitHub CLI: the tags exist, intel-latest does not.
+    fake_gh.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = api ]; then printf "%s\\n" $FAKE_TAGS; exit 0; fi\n'
+        'if [ "$1 $2" = "release view" ]; then\n'
+        '  for tag in $FAKE_TAGS; do [ "$3" = "intel-$tag" ] && exit 0; done; exit 1\n'
+        "fi\n"
+        "exit 2\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+    output = tmp_path / "output"
+    output.write_text("", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", resolve["run"]],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{Path(sys.executable).parent}:{os.environ['PATH']}",
+            "FAKE_TAGS": " ".join(published),
+            "INPUT_VERSION": input_version,
+            "HAS_SIGNING_KEY": "true",
+            "TRUSTED_KEY": "0123456789abcdef=unused",
+            "GITHUB_REPOSITORY": "example/repo",
+            "GITHUB_OUTPUT": str(output),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return result, output.read_text(encoding="utf-8")
+
+
+def test_publisher_takes_the_next_free_serial_and_never_reuses_a_version(tmp_path):
+    today = subprocess.check_output(["date", "-u", "+%Y%m%d"], text=True).strip()
+    result, output = _resolve_version(tmp_path, [f"{today}01", f"{today}02"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert output.strip() == f"bundle_version={today}03"
+
+    result, output = _resolve_version(tmp_path, [], "")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert output.strip() == f"bundle_version={today}01"
+
+    result, output = _resolve_version(tmp_path, [f"{today}01", f"{today}02"], f"{today}02")
+    assert result.returncode == 1 and "immutable" in result.stderr
+    assert output == ""
+
+    result, output = _resolve_version(tmp_path, [f"{today}05"], f"{today}04")
+    assert result.returncode == 1 and "not higher" in result.stderr
+    assert output == ""
