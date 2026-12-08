@@ -948,12 +948,11 @@ def _cred_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
 
 CREDENTIALS = Tool(
     "shakerscan_credentials",
-    "Credential profiles and saved logins, metadata only (never values): profiles, profile, grants, saved_logins, "
-    "saved_login, saved_login_history. For action=profiles, pass target_id and target_kind together to filter to one "
-    "target, or omit both to list the library. Creating or rotating one carries a secret: the person does it in the UI "
-    "or CLI. A Hunt asks to use one with a credential.use permission request.",
+    "Credential metadata only: profiles, profile, grants, saved_logins, saved_login, saved_login_history. "
+    "UI/CLI manages secrets; Hunts use credential.use.",
     {"profile_id": UUID, "target_id": UUID,
-     "target_kind": {"type": "string", "enum": ["web", "api", "network", "device"]}, "limit": LIMIT},
+     "target_kind": {"type": "string", "enum": ["web", "api", "network", "device"],
+                     "description": "Kind with target_id."}, "limit": LIMIT},
     {"profiles": (("target_id", "target_kind", "limit"), _cred_read("profiles")),
      "profile": (("profile_id",), _cred_read("profile")),
      "grants": (("profile_id",), _cred_read("grants")),
