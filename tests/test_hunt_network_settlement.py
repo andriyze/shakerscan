@@ -143,7 +143,7 @@ def test_a_device_tls_inspect_charges_fragility_for_every_handshake():
     charges = {key: int(value) for key, value in spec.budget_cost.items()}
     store = DeviceStore()
     reserve_device_traffic(store.run, spec, charges)
-    assert charges["device_fragility_points"] == 10
+    assert charges["device_fragility_points"] == int(spec.budget_cost["tcp_ports_attempted"])
     for port_hold in ({"tcp_ports_attempted": 1}, {}):
         reserved = {**{key: value for key, value in charges.items() if key != "tcp_ports_attempted"}, **port_hold}
 
