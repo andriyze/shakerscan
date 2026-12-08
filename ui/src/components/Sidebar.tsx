@@ -136,7 +136,7 @@ const navGroups: {
   {
     heading: 'Operations',
     items: [
-      { href: '/workers', label: 'Worker Pools', icon: <Server className="w-5 h-5" /> },
+      { href: '/workers', label: 'Worker Pools', icon: <Server className="w-5 h-5" />, advanced: true },
       { href: '/fleet', label: 'Fleet', icon: <ServerCog className="w-5 h-5" />, fleetOnly: true },
     ],
   },
@@ -390,8 +390,8 @@ function NavContent({
       New Scan
     </Link>
   ) : null
-  // Settings highlights for /settings and its consolidated sub-routes (/settings/policy-profiles, /settings/arsenal).
-  const settingsActive = pathname === '/settings' || (!managed && pathname.startsWith('/settings/'))
+  // Settings highlights for /settings and its consolidated sub-routes (/settings/*, /workers).
+  const settingsActive = pathname === '/settings' || (!managed && (pathname.startsWith('/settings/') || pathname === '/workers'))
 
   // In a window shorter than the menu only the list of pages scrolls; the brand and New Scan
   // above it and the foot below it stay in view. Keep the current page, which may sit below the

@@ -116,7 +116,7 @@ test('BRAND-002 the sidebar lockup, the foot and the More row', async ({ page })
   // Timeline is linked from Dashboard's Recent activity, so OSS shows no "More" clutter row.
   await expect(nav.getByRole('switch')).toHaveCount(0)
   await expect(nav.getByRole('navigation').getByRole('button', { name: /^More/ })).toHaveCount(0)
-  for (const hiddenLabel of ['Evidence', 'Timeline', 'Policy Profiles', 'Command Arsenal']) {
+  for (const hiddenLabel of ['Evidence', 'Timeline', 'Policy Profiles', 'Command Arsenal', 'Worker Pools']) {
     await expect(nav.getByRole('link', { name: hiddenLabel, exact: true })).toHaveCount(0)
   }
 })

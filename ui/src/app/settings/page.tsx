@@ -2,16 +2,18 @@ import AISettingsPanel from '@/components/AISettingsPanel'
 import EvidenceRetentionPanel from '@/components/EvidenceRetentionPanel'
 import PolicyProfilesPanel from '@/components/PolicyProfilesPanel'
 import ScanExecutionSettingsPanel from '@/components/ScanExecutionSettingsPanel'
+import WorkerPoolsPanel from '@/components/WorkerPoolsPanel'
 import Link from '@/components/WorkspaceLink'
-import { Boxes, Cpu, FileArchive, ShieldCheck, Sparkles } from 'lucide-react'
+import { Boxes, Cpu, FileArchive, Server, ShieldCheck, Sparkles } from 'lucide-react'
 import { PageHeader, Tabs } from '@/components/ui'
 
-type SettingsSection = 'automation' | 'ai' | 'policies' | 'evidence'
+type SettingsSection = 'automation' | 'ai' | 'policies' | 'workers' | 'evidence'
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'automation', label: 'Automation' },
   { id: 'ai', label: 'AI & verification' },
   { id: 'policies', label: 'Release policies' },
+  { id: 'workers', label: 'Worker pools' },
   { id: 'evidence', label: 'Evidence & retention' },
 ]
 
@@ -42,7 +44,7 @@ export default async function SettingsPage({
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Organization-wide defaults, AI verification, release policies, and evidence administration."
+        description="Organization-wide defaults, AI verification, release policies, worker readiness, and evidence administration."
       />
 
       {/* Tabs is inline-flex: Tailwind v4's space-y puts the gap on the preceding sibling,
@@ -84,6 +86,15 @@ export default async function SettingsPage({
             text="Define severity blocking thresholds and exception expiry windows used by CI/CD gates and AI Gate decisions."
           />
           <PolicyProfilesPanel />
+        </section>
+      ) : activeSection === 'workers' ? (
+        <section aria-label="Worker pool readiness" className="space-y-4">
+          <IntroBanner
+            icon={<Server className="h-5 w-5 text-sky-400" />}
+            title="Worker pools"
+            text="Readiness is tracked independently for every release image and execution boundary."
+          />
+          <WorkerPoolsPanel />
         </section>
       ) : (
         <section aria-label="Evidence and retention administration" className="space-y-4">
