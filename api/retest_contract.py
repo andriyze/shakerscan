@@ -4055,22 +4055,8 @@ async def _run_schema_migrations_once(pool) -> None:
                     )
                 )
             """)
-            await conn.execute("""
-                DO $private_http_result$
-                BEGIN
-                    -- Checked in the catalog first: ADD COLUMN IF NOT EXISTS takes the table lock even when the
-                    -- column exists, so a restart would queue behind a background index build on hunt_actions.
-                    IF NOT EXISTS (
-                        SELECT 1 FROM pg_attribute
-                        WHERE attrelid = 'hunt_actions'::regclass AND attname = 'private_http_result'
-                          AND NOT attisdropped
-                    ) THEN
-                        ALTER TABLE hunt_actions ADD COLUMN private_http_result TEXT
-                            CHECK (private_http_result IS NULL OR private_http_result LIKE 'enc:fernet:%');
-                    END IF;
-                END
-                $private_http_result$
-            """)
+            await conn.execute("""ALTER TABLE hunt_actions ADD COLUMN IF NOT EXISTS
+                private_http_result TEXT CHECK (private_http_result IS NULL OR private_http_result LIKE 'enc:fernet:%')""")
             from hunt.budget_amendments import BUDGET_AMENDMENT_SCHEMA_SQL
             await conn.execute(BUDGET_AMENDMENT_SCHEMA_SQL)
             await conn.execute("""
