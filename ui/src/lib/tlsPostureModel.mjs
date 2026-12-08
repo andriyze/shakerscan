@@ -1,7 +1,8 @@
 // Pure presentation model for the Posture tab's TLS/SSL Configuration panel:
 // - Resolves the highest negotiated protocol (fixing historical scans that stored TLSv1.2 first)
 // - Classifies NIST FIPS 203 / RFC 10024 Post-Quantum Cryptography (PQC) hybrid key exchange
-// - Builds the structured weak/deprecated algorithm check matrix and headline posture alerts.
+// - Formats raw cryptographic names into plain, self-explanatory operator copy
+// - Builds an action-first weak/deprecated algorithm check matrix with risk & remediation guidance.
 
 const PROTOCOL_RANK = {
   SSLv2: 0,
@@ -11,6 +12,13 @@ const PROTOCOL_RANK = {
   'TLSv1.1': 3,
   'TLSv1.2': 4,
   'TLSv1.3': 5,
+}
+
+const CHECK_STATUS_ORDER = {
+  fail: 0,
+  warn: 1,
+  pass: 2,
+  unknown: 3,
 }
 
 export function normalizeProtocolName(raw) {
@@ -29,6 +37,43 @@ export function normalizeProtocolName(raw) {
 export function isLegacyProtocol(version) {
   const norm = normalizeProtocolName(version)
   return norm === 'SSLv2' || norm === 'SSLv3' || norm === 'TLSv1.0' || norm === 'TLSv1.1'
+}
+
+/** Turn raw OpenSSL / Python cryptography key names (e.g. ECPublicKey) into readable labels. */
+export function formatKeyAlgorithmLabel(keyAlgo, keySize) {
+  const raw = String(keyAlgo || '').trim()
+  const lower = raw.toLowerCase()
+  let label = raw
+  if (lower.includes('ed25519')) label = 'Ed25519'
+  else if (lower.includes('ed448')) label = 'Ed448'
+  else if (lower.includes('ecdsa') || lower.includes('elliptic') || lower.startsWith('ecpublic') || lower === 'ec') label = 'ECDSA'
+  else if (lower.includes('rsa')) label = 'RSA'
+  else if (lower.includes('dsa')) label = 'DSA'
+  else label = raw.replace(/PublicKey$/i, '').replace(/Encryption$/i, '').trim()
+
+  const bits = typeof keySize === 'number' && keySize > 0 ? `${keySize}-bit` : ''
+  return [label, bits].filter(Boolean).join(' ') || '—'
+}
+
+/** Turn raw hash names (sha384, sha256) into readable labels (SHA-384, SHA-256). */
+export function formatHashLabel(raw) {
+  const text = String(raw || '').trim()
+  if (!text) return ''
+  const match = text.match(/^sha[-_]?(\d+)$/i)
+  if (match) return `SHA-${match[1]}`
+  if (/^md5$/i.test(text)) return 'MD5'
+  return text.toUpperCase()
+}
+
+/** Human-readable ALPN protocol label (e.g. h2 -> HTTP/2 (h2)). */
+export function formatAlpnLabel(alpn) {
+  const raw = String(alpn || '').trim()
+  if (!raw) return ''
+  const lower = raw.toLowerCase()
+  if (lower === 'h2') return 'HTTP/2 (h2)'
+  if (lower === 'h3') return 'HTTP/3 (h3)'
+  if (lower === 'http/1.1') return 'HTTP/1.1'
+  return raw
 }
 
 /** Highest supported protocol & cipher negotiated by the server (prefers TLSv1.3 over TLSv1.2). */
@@ -110,11 +155,21 @@ export function protocolSupportRows(tls) {
   const all = new Set([...accepted, ...refused])
   return [...all]
     .sort((a, b) => (PROTOCOL_RANK[a] ?? 99) - (PROTOCOL_RANK[b] ?? 99) || a.localeCompare(b))
-    .map((protocol) => ({
-      protocol,
-      supported: accepted.has(protocol),
-      legacy: isLegacyProtocol(protocol),
-    }))
+    .map((protocol) => {
+      const supported = accepted.has(protocol)
+      const legacy = isLegacyProtocol(protocol)
+      let statusLabel = supported ? 'Accepted' : 'Refused'
+      if (legacy && supported) statusLabel = 'Accepted (Weak)'
+      else if (legacy && !supported) statusLabel = 'Refused'
+      else if (protocol === 'TLSv1.3' && supported) statusLabel = 'Accepted (Best)'
+      else if (protocol === 'TLSv1.3' && !supported) statusLabel = 'Not Supported'
+      return {
+        protocol,
+        supported,
+        legacy,
+        statusLabel,
+      }
+    })
 }
 
 /** Classify NIST FIPS 203 / RFC 10024 Post-Quantum Cryptography hybrid key-exchange posture. */
@@ -131,9 +186,12 @@ export function pqcStatusSummary(tls) {
     return {
       status,
       tone: 'good',
-      label: `PQC Hybrid Negotiated (${group})`,
+      label: `Quantum-Safe Ready (${group})`,
+      headline: `Ready · ${group}`,
       shortLabel: group,
-      detail: `Negotiates ${group} (${standard}) by default, protecting TLS 1.3 sessions against harvest-now, decrypt-later threats.`,
+      cardSubtext: `Uses ${standard} hybrid key exchange by default.`,
+      detail: `Server negotiates ${group} (${standard}) by default, protecting TLS 1.3 sessions against future quantum decryption ("harvest now, decrypt later").`,
+      action: null,
       preferredGroup,
       supportedGroups,
       draftGroups,
@@ -145,9 +203,12 @@ export function pqcStatusSummary(tls) {
     return {
       status,
       tone: 'warn',
-      label: `PQC Supported, Not Preferred`,
+      label: 'Quantum-Safe Supported, Not Default',
+      headline: 'Supported, Not Default',
       shortLabel: `${preferredGroup || 'Classical'} (supports ${group})`,
-      detail: `Server supports ${group} (${standard}) but prefers classical ${preferredGroup || 'ECDHE'}. Reorder server TLS 1.3 groups to prefer ${group}.`,
+      cardSubtext: `Supports ${group}, but defaults to classical ${preferredGroup || 'ECDHE'}.`,
+      detail: `Server supports ${group} (${standard}) when forced, but prefers classical ${preferredGroup || 'ECDHE'} for normal clients.`,
+      action: `Move ${group} ahead of classical groups in your TLS 1.3 key-exchange order (e.g., ssl_ecdh_curve / Groups).`,
       preferredGroup,
       supportedGroups,
       draftGroups,
@@ -159,9 +220,12 @@ export function pqcStatusSummary(tls) {
     return {
       status,
       tone: 'warn',
-      label: 'Deprecated Kyber Draft Only',
+      label: 'Outdated Kyber Draft Only',
+      headline: 'Outdated Draft Only',
       shortLabel: draft,
-      detail: `Uses deprecated pre-FIPS draft (${draft}) instead of standardized ${standard} (X25519MLKEM768). Upgrade to OpenSSL 3.5+ / RFC 10024 ML-KEM.`,
+      cardSubtext: `Uses deprecated ${draft}; modern browsers expect FIPS 203 ML-KEM.`,
+      detail: `Server only accepts pre-standard draft ${draft} and does not accept finalized ${standard} (X25519MLKEM768). Modern clients have deprecated Kyber drafts.`,
+      action: 'Upgrade TLS stack to OpenSSL 3.5+ / BoringSSL / Go 1.24+ and enable X25519MLKEM768.',
       preferredGroup,
       supportedGroups,
       draftGroups,
@@ -172,9 +236,12 @@ export function pqcStatusSummary(tls) {
     return {
       status,
       tone: 'warn',
-      label: 'Classical Only — No PQC',
+      label: 'Not Quantum-Safe (Classical Only)',
+      headline: 'Not Quantum-Safe',
       shortLabel: preferredGroup ? `${preferredGroup} (no ML-KEM)` : 'Classical only',
-      detail: `Negotiates classical ${preferredGroup || 'ECDHE'} without ${standard} hybrid ML-KEM. Exposed to harvest-now, decrypt-later; accelerate migration per NIST IR 8547 and Dec 2026 industry guidance.`,
+      cardSubtext: `Classical ${preferredGroup || 'ECDHE'} only — no NIST FIPS 203 ML-KEM.`,
+      detail: `Server uses classical ${preferredGroup || 'ECDHE'} key exchange only. Recorded traffic can be stored today and decrypted once quantum computers mature ("harvest now, decrypt later").`,
+      action: 'Enable X25519MLKEM768 in TLS 1.3 (OpenSSL 3.5+, nginx 1.27.5+, Cloudflare, or Go 1.24+) per NIST IR 8547 and Dec 2026 industry guidance.',
       preferredGroup,
       supportedGroups,
       draftGroups,
@@ -185,9 +252,12 @@ export function pqcStatusSummary(tls) {
     return {
       status,
       tone: 'bad',
-      label: 'TLS 1.3 Required for PQC',
+      label: 'Blocked — Needs TLS 1.3',
+      headline: 'Needs TLS 1.3 First',
       shortLabel: 'TLS 1.3 missing',
-      detail: `TLS 1.3 is not enabled on this endpoint. ${standard} hybrid post-quantum key exchange requires TLS 1.3.`,
+      cardSubtext: 'Post-quantum hybrid key exchange requires TLS 1.3.',
+      detail: `TLS 1.3 is disabled on this endpoint. ${standard} hybrid post-quantum key exchange cannot be negotiated over TLS 1.2.`,
+      action: 'Enable TLS 1.3 on your server or load balancer first, then enable X25519MLKEM768.',
       preferredGroup: null,
       supportedGroups: [],
       draftGroups: [],
@@ -197,11 +267,16 @@ export function pqcStatusSummary(tls) {
   return {
     status: status === 'inconclusive' ? 'inconclusive' : 'not_measured',
     tone: 'neutral',
-    label: status === 'inconclusive' ? 'PQC Probe Inconclusive' : 'PQC Not Measured',
+    label: status === 'inconclusive' ? 'Quantum-Safe Probe Inconclusive' : 'Quantum-Safe Not Measured',
+    headline: status === 'inconclusive' ? 'Probe Inconclusive' : 'Not Measured Yet',
     shortLabel: preferredGroup || 'Not measured',
+    cardSubtext: status === 'inconclusive'
+      ? 'Server did not return a clear TLS 1.3 group selection.'
+      : 'Run a new scan to test NIST FIPS 203 ML-KEM readiness.',
     detail: status === 'inconclusive'
-      ? 'The TLS 1.3 key-exchange group probe did not receive a conclusive HelloRetryRequest or alert.'
-      : 'This scan did not run raw TLS 1.3 post-quantum key-exchange probes (re-scan to measure FIPS 203 ML-KEM support).',
+      ? 'The TLS 1.3 key-exchange probe did not receive a conclusive HelloRetryRequest or alert from the server.'
+      : 'This scan predates raw TLS 1.3 post-quantum key-exchange probing. Re-scan this target to measure FIPS 203 ML-KEM support.',
+    action: null,
     preferredGroup,
     supportedGroups,
     draftGroups,
@@ -213,7 +288,7 @@ function findProbe(probes, groupName) {
   return Array.isArray(probes) ? probes.find((row) => row && row.group === groupName) || null : null
 }
 
-/** Structured cryptographic & weak-algorithm inspection rows for the TLS/SSL tab. */
+/** Structured, self-explanatory cryptographic & weak-algorithm inspection rows (issues first). */
 export function algorithmChecks(tls) {
   if (!tls || typeof tls !== 'object') return []
   const rows = []
@@ -224,141 +299,184 @@ export function algorithmChecks(tls) {
   const tls13Supported = tls.tls_13_supported === true || Boolean(tls13Row?.supported)
   const tls13Refused = tls.tls_13_supported === false || (tls13Row && !tls13Row.supported)
 
-  // 1. Post-Quantum Key Exchange (FIPS 203 / RFC 10024)
+  // 1. Quantum-Safe Key Exchange (FIPS 203 / RFC 10024)
   rows.push({
     id: 'pqc_kex',
-    label: 'Post-Quantum Key Exchange (FIPS 203)',
+    label: 'Quantum-Safe Key Exchange',
+    standard: 'NIST FIPS 203 · RFC 10024',
     status: pqc.tone === 'good' ? 'pass' : pqc.tone === 'bad' ? 'fail' : pqc.tone === 'warn' ? 'warn' : 'unknown',
-    summary: pqc.label,
+    summary: pqc.status === 'negotiated'
+      ? `Negotiates ${pqc.preferredGroup || pqc.supportedGroups[0] || 'ML-KEM hybrid'} by default`
+      : pqc.status === 'not_supported'
+      ? `Server selected classical ${pqc.preferredGroup || 'ECDHE'}; no ML-KEM hybrid group accepted`
+      : pqc.label,
     detail: pqc.detail,
+    action: pqc.action,
+    loggedInFindings: pqc.status === 'not_supported' || pqc.status === 'draft_only',
     ciphers: pqc.supportedGroups.length ? pqc.supportedGroups : pqc.draftGroups,
   })
 
-  // 2. Protocol Versions
+  // 2. TLS Protocol Versions
   if (acceptedLegacy.length > 0 || tls.legacy_protocol_negotiated === true) {
     rows.push({
       id: 'protocols',
-      label: 'Protocol Versions',
+      label: 'TLS Protocol Versions',
+      standard: 'RFC 8996',
       status: 'fail',
-      summary: `Legacy protocol accepted (${acceptedLegacy.join(', ') || 'pre-TLS 1.2'})`,
-      detail: 'Disable SSLv3, TLSv1.0, and TLSv1.1 (RFC 8996). Enable TLSv1.2 and TLSv1.3 only.',
+      summary: `Accepts deprecated protocol: ${acceptedLegacy.join(', ') || 'pre-TLS 1.2'}`,
+      detail: 'SSLv3, TLSv1.0, and TLSv1.1 have known cryptographic attacks and were formally deprecated in RFC 8996.',
+      action: 'Disable SSLv3, TLSv1.0, and TLSv1.1; allow TLSv1.2 and TLSv1.3 only.',
+      loggedInFindings: true,
       ciphers: acceptedLegacy,
     })
   } else if (tls13Refused) {
     rows.push({
       id: 'protocols',
-      label: 'Protocol Versions',
+      label: 'TLS Protocol Versions',
+      standard: 'RFC 8446',
       status: 'warn',
-      summary: 'TLSv1.2 only (TLSv1.3 not supported)',
-      detail: 'Legacy protocols were refused, but TLS 1.3 is missing and required for RFC 10024 post-quantum hybrid key exchange.',
+      summary: 'TLSv1.2 only — TLSv1.3 is not enabled',
+      detail: 'Legacy protocols are safely refused, but without TLS 1.3 the endpoint cannot negotiate modern 1-RTT handshakes or post-quantum ML-KEM key exchange.',
+      action: 'Enable TLSv1.3 alongside TLSv1.2 on your web server or TLS terminator.',
+      loggedInFindings: true,
       ciphers: [],
     })
   } else if (tls13Supported) {
     rows.push({
       id: 'protocols',
-      label: 'Protocol Versions',
+      label: 'TLS Protocol Versions',
+      standard: 'RFC 8996 · RFC 8446',
       status: 'pass',
-      summary: 'Modern protocols only (TLSv1.3 enabled)',
-      detail: Array.isArray(tls.legacy_protocol_probes) && tls.legacy_protocol_probes.length > 0
-        ? 'SSLv3, TLSv1.0, and TLSv1.1 were explicitly probed and refused.'
-        : 'TLSv1.3 negotiated cleanly.',
+      summary: Array.isArray(tls.legacy_protocol_probes) && tls.legacy_protocol_probes.length > 0
+        ? 'Modern protocols only (TLSv1.3 active; SSLv3, TLSv1.0, and TLSv1.1 refused)'
+        : 'TLSv1.3 enabled',
+      detail: undefined,
+      action: null,
+      loggedInFindings: false,
       ciphers: [],
     })
   }
 
-  // 3. Broken / Legacy Ciphers (RC4, DES/3DES, NULL, EXPORT, Anonymous)
+  // 3. Broken & Legacy Ciphers (RC4, DES/3DES, NULL, EXPORT, Anonymous)
   const weakSuites = Array.isArray(tls.weak_ciphers_supported) ? tls.weak_ciphers_supported : []
   const weakProbes = Array.isArray(tls.weak_cipher_probes) ? tls.weak_cipher_probes : []
   if (tls.weak_cipher === true || weakSuites.length > 0) {
     rows.push({
       id: 'broken_ciphers',
-      label: 'Broken / Legacy Ciphers (RC4, 3DES, NULL, EXPORT)',
+      label: 'Broken & Legacy Ciphers',
+      standard: 'RC4 · 3DES · NULL · EXPORT',
       status: 'fail',
       summary: weakSuites.length > 0
-        ? `Accepted: ${weakSuites.slice(0, 3).join(', ')}${weakSuites.length > 3 ? ` +${weakSuites.length - 3}` : ''}`
-        : 'Weak cipher negotiated',
-      detail: 'Remove RC4, DES/3DES, NULL, EXPORT, and anonymous suites immediately (CWE-327).',
+        ? `Server accepted ${weakSuites.length} broken cipher suite${weakSuites.length === 1 ? '' : 's'}`
+        : 'Broken or weak cipher negotiated',
+      detail: 'RC4, DES/3DES (Sweet32), NULL, EXPORT, and anonymous ciphers can be broken or decrypted by network attackers.',
+      action: 'Remove all RC4, DES, 3DES, NULL, EXPORT, and aNULL suites from your TLS cipher list immediately.',
+      loggedInFindings: true,
       ciphers: weakSuites,
     })
   } else if (weakProbes.length > 0 || tls.weak_cipher === false) {
     rows.push({
       id: 'broken_ciphers',
-      label: 'Broken / Legacy Ciphers (RC4, 3DES, NULL, EXPORT)',
+      label: 'Broken & Legacy Ciphers',
+      standard: 'RC4 · 3DES · NULL · EXPORT',
       status: 'pass',
-      summary: 'Refused (no RC4, DES/3DES, NULL, EXPORT, or anonymous suites)',
-      detail: weakProbes.length > 0 ? 'All broken cipher groups were probed and rejected.' : undefined,
+      summary: 'Refused all probed RC4, DES/3DES, NULL, EXPORT, and anonymous suites',
+      detail: undefined,
+      action: null,
+      loggedInFindings: false,
       ciphers: [],
     })
   }
 
-  // 4. Forward Secrecy (Static RSA key exchange)
+  // 4. Past-Traffic Protection (Forward Secrecy / Static RSA)
   const postureProbes = Array.isArray(tls.cipher_posture_probes) ? tls.cipher_posture_probes : []
   const rsaProbe = findProbe(postureProbes, 'rsa_no_pfs')
   const noPfsSuites = Array.isArray(tls.no_pfs_ciphers_supported) ? tls.no_pfs_ciphers_supported : []
   if (tls.no_forward_secrecy_supported === true || noPfsSuites.length > 0) {
     rows.push({
       id: 'forward_secrecy',
-      label: 'Perfect Forward Secrecy (Static RSA)',
+      label: 'Past-Traffic Protection (Forward Secrecy)',
+      standard: 'Static RSA',
       status: 'fail',
-      summary: `Static RSA accepted (${noPfsSuites[0] || 'no PFS'})`,
-      detail: 'Without forward secrecy, future compromise or cryptanalysis of the RSA private key decrypts all recorded past traffic.',
+      summary: `Accepts static RSA key exchange (${noPfsSuites[0] || 'no PFS'})`,
+      detail: 'Without Perfect Forward Secrecy, anyone who records traffic today and later obtains or breaks the server private key can decrypt every past session.',
+      action: 'Disable TLS_RSA_* (kRSA) suites so every TLS 1.2 session uses ephemeral ECDHE.',
+      loggedInFindings: true,
       ciphers: noPfsSuites,
     })
   } else if (rsaProbe) {
     rows.push({
       id: 'forward_secrecy',
-      label: 'Perfect Forward Secrecy (Static RSA)',
+      label: 'Past-Traffic Protection (Forward Secrecy)',
+      standard: 'Static RSA',
       status: 'pass',
-      summary: 'Enforced (static RSA suites refused)',
-      detail: 'All accepted suites use ephemeral key exchange.',
+      summary: 'Enforced — static RSA key exchange refused',
+      detail: undefined,
+      action: null,
+      loggedInFindings: false,
       ciphers: [],
     })
   }
 
-  // 5. AEAD vs Deprecated CBC / SHA-1 MAC Suites
+  // 5. Modern AEAD Encryption (CBC / SHA-1)
   const cbcProbe = findProbe(postureProbes, 'cbc_sha1')
   const cbcSuites = Array.isArray(tls.cbc_ciphers_supported) ? tls.cbc_ciphers_supported : []
   if (tls.cbc_cipher_supported === true || cbcSuites.length > 0) {
     rows.push({
       id: 'cbc_sha1',
-      label: 'AEAD vs Deprecated CBC / SHA-1 Ciphers',
+      label: 'Modern AEAD Encryption',
+      standard: 'CBC / SHA-1',
       status: 'warn',
-      summary: `CBC/SHA-1 accepted (${cbcSuites[0] || 'CBC suite'})`,
-      detail: 'Prefer AEAD-only suites (AES-GCM, ChaCha20-Poly1305) to eliminate CBC padding-oracle exposure and SHA-1 MACs.',
+      summary: `Accepts deprecated CBC / SHA-1 suite (${cbcSuites[0] || 'CBC'})`,
+      detail: 'CBC-mode suites and SHA-1 MACs carry historical padding-oracle risks (Lucky13 / GoldenDoodle) and are superseded by authenticated encryption.',
+      action: 'Restrict TLS 1.2 ciphers to AEAD suites only (ECDHE with AES-GCM or ChaCha20-Poly1305).',
+      loggedInFindings: true,
       ciphers: cbcSuites,
     })
   } else if (cbcProbe) {
     rows.push({
       id: 'cbc_sha1',
-      label: 'AEAD vs Deprecated CBC / SHA-1 Ciphers',
+      label: 'Modern AEAD Encryption',
+      standard: 'CBC / SHA-1',
       status: 'pass',
-      summary: 'AEAD-only (CBC & SHA-1 suites refused)',
+      summary: 'AEAD-only — deprecated CBC and SHA-1 suites refused',
       detail: undefined,
+      action: null,
+      loggedInFindings: false,
       ciphers: [],
     })
   }
 
-  // 6. Ephemeral DH Parameters (Logjam)
+  // 6. Diffie-Hellman Key Strength (Logjam)
   const dheProbe = findProbe(postureProbes, 'dhe_params')
   const dhBits = typeof tls.dh_param_bits === 'number' ? tls.dh_param_bits : null
   if (tls.weak_dh_params === true || (dhBits !== null && dhBits < 2048)) {
+    const broken = dhBits !== null && dhBits < 1024
     rows.push({
       id: 'dh_params',
-      label: 'Diffie-Hellman Parameters (Logjam)',
-      status: dhBits !== null && dhBits < 1024 ? 'fail' : 'warn',
-      summary: `Weak DHE group (${dhBits ? `${dhBits}-bit` : '<2048-bit'})`,
-      detail: 'Use ECDHE-only suites or RFC 7919 2048-bit+ DH parameters.',
+      label: 'Diffie-Hellman Key Strength',
+      standard: 'Logjam · RFC 7919',
+      status: broken ? 'fail' : 'warn',
+      summary: `Negotiated weak ${dhBits ? `${dhBits}-bit` : '<2048-bit'} DHE group`,
+      detail: broken
+        ? 'Diffie-Hellman groups below 1024 bits are practically breakable (Logjam attack).'
+        : 'Diffie-Hellman groups below 2048 bits no longer meet NIST security margins.',
+      action: 'Prefer ECDHE-only cipher suites or configure RFC 7919 2048-bit+ DH parameters.',
+      loggedInFindings: true,
       ciphers: [],
     })
   } else if (dheProbe) {
     rows.push({
       id: 'dh_params',
-      label: 'Diffie-Hellman Parameters (Logjam)',
+      label: 'Diffie-Hellman Key Strength',
+      standard: 'Logjam · RFC 7919',
       status: 'pass',
       summary: dheProbe.supported
-        ? (dhBits ? `Strong DHE (${dhBits}-bit)` : 'DHE accepted (size not exposed)')
-        : 'ECDHE-only (DHE refused)',
+        ? (dhBits ? `Strong DHE parameters (${dhBits}-bit)` : 'DHE accepted (parameter size not exposed)')
+        : 'ECDHE-only (legacy finite-field DHE refused)',
       detail: undefined,
+      action: null,
+      loggedInFindings: false,
       ciphers: [],
     })
   }
@@ -368,42 +486,56 @@ export function algorithmChecks(tls) {
   if (cert) {
     const weakSig = cert.weak_signature === true
     const weakKey = cert.weak_public_key === true
-    const keyDesc = [
-      cert.key_algo ? String(cert.key_algo).replace('PublicKey', '').replace('Encryption', '') : '',
-      cert.key_size ? `${cert.key_size}-bit` : '',
-    ].filter(Boolean).join(' ')
-    const sigDesc = cert.signature_hash ? String(cert.signature_hash).toUpperCase() : (cert.sig_algo || '')
+    const keyDesc = formatKeyAlgorithmLabel(cert.key_algo, cert.key_size)
+    const hashDesc = formatHashLabel(cert.signature_hash || '')
+    const hasKey = keyDesc && keyDesc !== '—'
     if (weakSig || weakKey) {
       rows.push({
         id: 'cert_crypto',
         label: 'Certificate Key & Signature',
+        standard: 'X.509',
         status: 'fail',
-        summary: [weakKey ? `Weak key (${keyDesc || 'small'})` : '', weakSig ? `Weak signature (${sigDesc || 'MD5/SHA-1'})` : ''].filter(Boolean).join(' · '),
-        detail: 'Reissue with RSA 2048+ or ECDSA P-256+ and SHA-256 or stronger signature.',
+        summary: [
+          weakKey ? `Weak public key (${hasKey ? keyDesc : 'too small'})` : '',
+          weakSig ? `Weak signature hash (${hashDesc || 'MD5/SHA-1'})` : '',
+        ].filter(Boolean).join(' · '),
+        detail: 'Small public keys (<2048-bit RSA / <224-bit ECDSA) and MD5/SHA-1 certificate signatures can be forged or factored.',
+        action: 'Reissue the certificate with RSA 2048+ or ECDSA P-256+ and SHA-256 or stronger.',
+        loggedInFindings: true,
         ciphers: [],
       })
-    } else if (keyDesc || sigDesc) {
+    } else if (hasKey || hashDesc) {
       rows.push({
         id: 'cert_crypto',
         label: 'Certificate Key & Signature',
+        standard: 'X.509',
         status: 'pass',
-        summary: [keyDesc, sigDesc].filter(Boolean).join(' · '),
-        detail: 'Strong classical certificate (public CA transition to NIST FIPS 204 ML-DSA certificates is tracked separately from key exchange).',
+        summary: [hasKey ? keyDesc : '', hashDesc ? `${hashDesc} signature` : ''].filter(Boolean).join(' · '),
+        detail: 'Strong classical certificate (public CA migration to NIST FIPS 204 ML-DSA certificates is tracked separately from key exchange).',
+        action: null,
+        loggedInFindings: false,
         ciphers: [],
       })
     }
   }
 
   return rows
+    .map((row, idx) => ({ row, idx }))
+    .sort((a, b) => (CHECK_STATUS_ORDER[a.row.status] ?? 9) - (CHECK_STATUS_ORDER[b.row.status] ?? 9) || a.idx - b.idx)
+    .map(({ row }) => row)
 }
 
-/** Count active cryptographic issues (fail = high/medium weakness, warn = deprecated/PQC gap). */
+/** Count active cryptographic issues (fail = weak crypto, warn = modernization advisory, pass = passed). */
 export function algorithmIssueCounts(checks) {
   let fail = 0
   let warn = 0
+  let pass = 0
+  let unknown = 0
   for (const row of checks || []) {
     if (row.status === 'fail') fail += 1
     else if (row.status === 'warn') warn += 1
+    else if (row.status === 'pass') pass += 1
+    else unknown += 1
   }
-  return { fail, warn, total: fail + warn }
+  return { fail, warn, pass, unknown, total: fail + warn }
 }
