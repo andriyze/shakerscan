@@ -60,6 +60,10 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
     # Keyset lists newest first (list/v1 orders both columns one way).
     ("idx_targets_updated_id", "targets", "targets (updated_at DESC, id DESC)"),
     ("idx_hunt_runs_updated_id", "hunt_runs", "hunt_runs (updated_at DESC, id DESC)"),
+    (
+        "idx_hunt_actions_timeline", "hunt_actions",
+        "hunt_actions (hunt_run_id, (COALESCE(timeline_at, started_at)), id)",
+    ),
     # The grouped Targets order (root domain, root first, then URL).
     ("idx_targets_root_domain_root_url", "targets", "targets (root_domain, is_root DESC, url)"),
     # Scans of one target newest first; scans in a status newest first (dashboard recent/failed).

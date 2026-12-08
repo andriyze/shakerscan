@@ -215,6 +215,24 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                 await migrate_asset_inputs(conn)
                 # The frozen baseline is skipped after conversion. New Hunt schema
                 # must also be installed on already-converted instances under this lock.
+                # Leave existing rows virtual rather than rewriting the action ledger.
+                # Marking a legacy action running freezes its old sort key before changing started_at.
+                await conn.execute("""
+                    DO $$
+                    BEGIN
+                        IF NOT EXISTS (
+                            SELECT 1 FROM pg_attribute
+                            WHERE attrelid = 'hunt_actions'::regclass AND attname = 'timeline_at'
+                              AND NOT attisdropped
+                        ) THEN
+                            ALTER TABLE hunt_actions ADD COLUMN timeline_at TIMESTAMPTZ;
+                            ALTER TABLE hunt_actions ALTER COLUMN timeline_at SET DEFAULT clock_timestamp();
+                        END IF;
+                    END
+                    $$
+                """)
+                await conn.execute("""ALTER TABLE hunt_actions ADD COLUMN IF NOT EXISTS
+                    private_http_result TEXT CHECK (private_http_result IS NULL OR private_http_result LIKE 'enc:fernet:%')""")
                 try:
                     from hunt.coverage_ledger import COVERAGE_LEDGER_SCHEMA_STATEMENTS
                 except ModuleNotFoundError:

@@ -1031,6 +1031,7 @@ CREATE TABLE hunt_actions (
     private_http_result TEXT CHECK (private_http_result IS NULL OR private_http_result LIKE 'enc:fernet:%'),
     receipt_id UUID,
     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    timeline_at TIMESTAMPTZ DEFAULT clock_timestamp(),
     completed_at TIMESTAMPTZ
 );
 CREATE INDEX idx_hunt_actions_run ON hunt_actions(hunt_run_id, started_at);

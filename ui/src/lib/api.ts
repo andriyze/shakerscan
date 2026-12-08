@@ -3789,11 +3789,13 @@ export async function testLocalAgentCapability(payload: LocalAgentTestRequest): 
   return res.json()
 }
 
+export type ExposureReview = 'stale_scan' | 'failed_scan' | 'needs_verification' | 'severe_findings'
+
 export async function getExposureAssets(params?: {
   root_domain?: string
   kind?: ExposureAssetKind
   cohort?: 'operational' | 'non_operational' | TargetCohort | 'all'
-  action_reason?: 'stale_scan' | 'failed_scan'
+  action_reason?: ExposureReview
   limit?: number
   offset?: number
 }, signal?: AbortSignal): Promise<ExposureAssetsResponse> {

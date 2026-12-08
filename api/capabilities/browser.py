@@ -1455,8 +1455,6 @@ async def _execute_browser_action_in_context(
 def _validate_read_only_interaction(
     prepared: PreparedBrowserInteraction,
     element: Any,
-    *,
-    allow_state_changing: bool = False,
 ) -> str:
     if not isinstance(element, Mapping):
         raise BrowserCapabilityInputError("browser interaction element is invalid")
@@ -1468,7 +1466,7 @@ def _validate_read_only_interaction(
     semantics = str(element.get("semantics") or "")[:500]
     if bool(element.get("download")) or target not in {"", "_self"}:
         raise BrowserCapabilityInputError("browser interaction is not read-only")
-    if not allow_state_changing and _DANGEROUS_INTERACTION.search(" ".join((semantics, href))):
+    if _DANGEROUS_INTERACTION.search(" ".join((semantics, href))):
         raise BrowserCapabilityInputError("browser interaction has unsafe semantics")
     if tag in {"a", "area"}:
         if not href:
@@ -1492,15 +1490,9 @@ def _validate_read_only_interaction(
     if tag == "button" and element_type == "button" and element.get("expanded"):
         return "disclosure_button"
     if role == "tab" and tag in {"button", "div", "li", "span"}:
-        if not allow_state_changing and tag == "button" and element_type not in {"", "button"}:
+        if tag == "button" and element_type not in {"", "button"}:
             raise BrowserCapabilityInputError("browser tab button can submit a form")
         return "tab"
-    if allow_state_changing and (
-        tag == "button"
-        or (tag == "input" and element_type in {"submit", "button"})
-        or role == "button"
-    ):
-        return "authorized_action_control"
     raise BrowserCapabilityInputError(
         "browser interaction must select one same-origin link, disclosure, or tab"
     )

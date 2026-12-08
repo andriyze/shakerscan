@@ -138,6 +138,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   expectedTotalRef.current = expectedTotal
   // One refresh at a time; a re-read of the run that lands meanwhile queues one more pass.
   const syncRef = useRef<{ running: boolean; again: boolean }>({ running: false, again: false })
+  const supportsActionCursor = useRef(false)
 
   // Non-lazy Hunt reads carry all actions inline; reflect updates directly.
   useEffect(() => {
@@ -161,6 +162,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
       loadedHuntIdRef.current = huntId
       loadedActionsRef.current = []
       actionsTotalRef.current = 0
+      supportsActionCursor.current = false
       setLoadedActions([])
       setActionsTotal(expectedTotalRef.current)
       setLoadingActions(expectedTotalRef.current > 0)
@@ -179,7 +181,13 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
           const total = expectedTotalRef.current
           try {
             const result = await refreshLoadedActions(loaded, {
-              fetchPage: (offset) => getHuntV2(readHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset }),
+              fetchPage: async (offset) => {
+                const page = await getHuntV2(readHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset })
+                if (loadedHuntIdRef.current === readHuntId) {
+                  supportsActionCursor.current = 'actions_next_after' in page
+                }
+                return page
+              },
               pageSize: ACTIONS_PAGE_SIZE,
               hasMore: loaded.length < actionsTotalRef.current,
               total,
@@ -212,7 +220,10 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
     setLoadingActions(true)
     setActionsError(null)
     try {
-      const page = await getHuntV2(requestHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset })
+      const actionId = supportsActionCursor.current ? loadedActionsRef.current.at(-1)?.action_id : undefined
+      const page = await getHuntV2(requestHuntId, {
+        actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset, actionsAfter: actionId,
+      })
       if (loadedHuntIdRef.current !== requestHuntId) return
       const next = mergeActionRows(loadedActionsRef.current, page.actions || [])
       loadedActionsRef.current = next

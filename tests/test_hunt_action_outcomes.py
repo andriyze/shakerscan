@@ -328,7 +328,7 @@ def test_postgres_bounded_hunt_action_reads_match_the_full_ledger():
     the latest and in-flight rows, and an outcome summary equal to the full record's."""
     from api.hunt.activity import IN_FLIGHT_STATES
     from api.hunt.run_service import (
-        HUNT_ACTION_COLUMNS, HUNT_ACTION_IN_FLIGHT_QUERY, HUNT_ACTION_LATEST_QUERY,
+        HUNT_ACTION_AFTER_QUERY, HUNT_ACTION_COLUMNS, HUNT_ACTION_IN_FLIGHT_QUERY, HUNT_ACTION_LATEST_QUERY,
         HUNT_ACTION_PAGE_QUERY, HUNT_ACTION_SUMMARY_QUERY,
     )
 
@@ -345,7 +345,8 @@ def test_postgres_bounded_hunt_action_reads_match_the_full_ledger():
                 id UUID PRIMARY KEY, hunt_run_id UUID NOT NULL, capability_name TEXT NOT NULL,
                 status TEXT NOT NULL, input_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
                 result_summary JSONB NOT NULL DEFAULT '{}'::jsonb, receipt_id UUID,
-                started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), completed_at TIMESTAMPTZ)""")
+                started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), timeline_at TIMESTAMPTZ,
+                completed_at TIMESTAMPTZ)""")
             hunt, other = uuid.uuid4(), uuid.uuid4()
             statuses = ["completed", "failed", "reserved", "running", "blocked", "partial",
                         "awaiting_permission", "cancelled"]
@@ -382,6 +383,20 @@ def test_postgres_bounded_hunt_action_reads_match_the_full_ledger():
             assert [row["id"] for row in reversed(in_flight)] == [
                 row["id"] for row in full if row["status"] in {"reserved", "running"}
             ]
+            # A queued action on the first page starts after the operator has read it.
+            # Freeze its legacy order timestamp before replacing started_at, as dispatch does.
+            await conn.execute(
+                """UPDATE hunt_actions SET timeline_at=COALESCE(timeline_at, started_at),
+                   started_at=NOW() WHERE id=$1""",
+                ids[0],
+            )
+            anchor = await conn.fetchval(
+                "SELECT COALESCE(timeline_at, started_at) FROM hunt_actions WHERE id=$1", ids[6],
+            )
+            next_rows = await conn.fetch(HUNT_ACTION_AFTER_QUERY, hunt, 7, anchor, ids[6])
+            assert [row["id"] for row in next_rows] == ids[7:14]
+            offset_rows = await conn.fetch(HUNT_ACTION_PAGE_QUERY, hunt, 7, 7)
+            assert [row["id"] for row in offset_rows] == ids[7:14]
             narrow = await conn.fetch(HUNT_ACTION_SUMMARY_QUERY, hunt)
             assert len(narrow) == len(full) == 40
             assert hunt_action_outcome_summary([public_hunt_action(row) for row in narrow]) == (

@@ -313,7 +313,7 @@ def test_wave2_open_coverage_compaction_and_targeted_finish_guard() -> None:
     assert finish_guard(skip_run, report, force=False, force_reason=None) is not None
 
 
-def test_wave2_browser_active_interaction_and_http_raw_body_schema() -> None:
+def test_browser_rejects_write_controls_and_http_has_raw_body_schema() -> None:
     from api.capabilities.browser import (
         BrowserCapabilityInputError,
         _validate_read_only_interaction,
@@ -327,8 +327,7 @@ def test_wave2_browser_active_interaction_and_http_raw_body_schema() -> None:
     prepared = types.SimpleNamespace(origin="https://app.example.test")
     submit_btn = {"tag": "button", "type": "submit", "semantics": "Submit Order"}
     with pytest.raises(BrowserCapabilityInputError):
-        _validate_read_only_interaction(prepared, submit_btn, allow_state_changing=False)
-    assert _validate_read_only_interaction(prepared, submit_btn, allow_state_changing=True) == "authorized_action_control"
+        _validate_read_only_interaction(prepared, submit_btn)
 
 
 def test_hunt_and_dast_limits_and_guardrails_cleanup() -> None:
@@ -340,9 +339,13 @@ def test_hunt_and_dast_limits_and_guardrails_cleanup() -> None:
     assert server_sweep.MAX_HEADER_CHECK_ROUTES == 20
     assert server_sweep.LONG_SLOT_RETRY_SECONDS >= 30.0
 
-    sqlmap_lab = agent_tools._tmpl_sqlmap("https://lab.example/items?id=1", {"lab_environment": True})
-    assert "--threads" in sqlmap_lab and sqlmap_lab[sqlmap_lab.index("--threads") + 1] == "4"
-    assert "--delay" in sqlmap_lab and sqlmap_lab[sqlmap_lab.index("--delay") + 1] == "0"
+    fixture_url = "https://fixture.invalid/items?id=1"
+    assert agent_tools._tmpl_sqlmap(fixture_url, {"lab_environment": True}) == (
+        agent_tools._tmpl_sqlmap(fixture_url, {})
+    )
+    assert agent_tools._tmpl_dalfox(fixture_url, {"lab_environment": True}) == (
+        agent_tools._tmpl_dalfox(fixture_url, {})
+    )
 
     target = types.SimpleNamespace(
         allowed_origins=("https://app.example.test",),

@@ -202,7 +202,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "b32bf90d9cd598c078535dfe3ee1b405b60aa217387c7b5531fe0624d4b2a2fd",
+  "contract_sha256": "cfd00965c51314ddc449905b321955642ce6e0430b221c77e7085bd0fbed240b",
   "openapi": "3.1.0",
   "operation_count": 434,
   "operations": {
@@ -1552,7 +1552,7 @@
     "GET /exposure/assets": {
       "deprecated": false,
       "operation_id": "exposure_assets_exposure_assets_get",
-      "parameters_sha256": "b368629e7a72cce6c4dd6dda3f4122b6baba98abaec07fd7f94d6193297444ff",
+      "parameters_sha256": "9db149d5bd5577fe2f6cd28b3c069e9c9ba1e79687a04799bacea14fd7e65315",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -1855,7 +1855,7 @@
     "GET /hunts/{hunt_id}": {
       "deprecated": false,
       "operation_id": "get_hunt_hunts__hunt_id__get",
-      "parameters_sha256": "22a45696a2e4468861f82c19dc00dfcbebac98df11f6a921468532016491ba5e",
+      "parameters_sha256": "93d8212109abcde16e900da2e8a76b58710bae5d4ed2afaf10306bc11fb67fa3",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",

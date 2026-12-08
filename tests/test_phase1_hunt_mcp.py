@@ -125,16 +125,18 @@ def test_target_traffic_body_offset_paging_and_redacted_request():
     assert page2["truncated"] is False
 
 
-def test_http_request_accepts_json_array_body():
+def test_http_request_refuses_unrepresentable_json_array_body():
     payload = {
         "method": "POST",
         "path": "/graphql",
         "json_body": [{"query": "{ __typename }"}],
     }
-    validate_http_request_input(payload)
-    CAPABILITY_REGISTRY.validate_input("http.request", payload)
+    with pytest.raises(ValueError, match="json_body must be a JSON object"):
+        validate_http_request_input(payload)
+    with pytest.raises(ValueError):
+        CAPABILITY_REGISTRY.validate_input("http.request", payload)
 
-    with pytest.raises(ValueError, match="json_body must be a JSON object or array"):
+    with pytest.raises(ValueError, match="json_body must be a JSON object"):
         validate_http_request_input({"method": "POST", "path": "/graphql", "json_body": "nope"})
 
     with pytest.raises(ValueError, match="form_body must be an object"):

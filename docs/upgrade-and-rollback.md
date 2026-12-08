@@ -63,6 +63,14 @@ Compatibility views do not support booting an older engine against the converted
 Downgrade by restoring the pre-upgrade dump and artifacts with the previous release and its saved
 configuration; simply switching images back is insufficient.
 
+### Model Intake installs from before 2.18
+
+Model Intake moved to a separate deployment. A core upgrade does not delete the old signer database
+role, retained result files, or unused Docker networks. Keep these resources until you have verified
+the standalone migration or a restorable backup. In particular, retain
+`results/model-intake-sandbox` if you still need its artifacts, and check for attached containers
+before retiring a network. The core rollback uses its original images and the pre-upgrade data.
+
 For a managed-HTTPS Fleet control plane, also preserve the existing Compose `caddy-data` and
 `caddy-config` volumes. The ordinary installer and upgrade flow below leave them intact. Do not use
 `docker compose down -v`, `shakerscan reset`, or manual volume deletion during an upgrade: those

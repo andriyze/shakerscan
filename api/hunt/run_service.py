@@ -834,7 +834,10 @@ HUNT_ACTION_COLUMNS = """id, capability_name, status, input_summary,
                           result_summary, receipt_id, started_at, completed_at"""
 HUNT_ACTION_SUMMARY_QUERY = "SELECT status, receipt_id, result_summary FROM hunt_actions WHERE hunt_run_id=$1"
 HUNT_ACTION_PAGE_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1
-   ORDER BY started_at ASC, id ASC LIMIT $2 OFFSET $3"""
+   ORDER BY COALESCE(timeline_at, started_at) ASC, id ASC LIMIT $2 OFFSET $3"""
+HUNT_ACTION_AFTER_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1
+   AND (COALESCE(timeline_at, started_at), id) > ($3::timestamptz, $4::uuid)
+   ORDER BY COALESCE(timeline_at, started_at) ASC, id ASC LIMIT $2"""
 HUNT_ACTION_LATEST_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1
    ORDER BY started_at DESC, id DESC LIMIT $2"""
 # In flight means what ``finish`` waits for and the activity query counts (IN_FLIGHT_STATES).
@@ -1080,6 +1083,7 @@ class HuntRunService:
         include_actions: bool = True,
         actions_limit: int | None = None,
         actions_offset: int = 0,
+        actions_after: uuid.UUID | None = None,
     ) -> dict[str, Any]:
         """The Hunt record. By default with every action; ``include_actions=False`` answers the
         state without the action history (its count, the latest actions and those in flight),
@@ -1088,6 +1092,8 @@ class HuntRunService:
         bound ``credential_uses`` and ``discovered_secret_uses`` to keep each response small."""
         hunt_uuid = _uuid_or_400(hunt_id, "hunt id")
         paged = actions_limit is not None
+        if actions_after is not None and (not actions_limit or actions_offset):
+            raise HTTPException(status_code=422, detail="actions_after requires a positive limit without an offset")
         slim = (not include_actions) and not paged
         use_limit = HUNT_SLIM_USE_LIMIT if (slim or paged) else HUNT_FULL_USE_LIMIT
         page_start = max(0, int(actions_offset))
@@ -1098,7 +1104,18 @@ class HuntRunService:
                 # The summary needs each action's status, receipt and result, never its input;
                 # the rows sent are bounded queries in ledger order.
                 summary_rows = await connection.fetch(HUNT_ACTION_SUMMARY_QUERY, hunt_uuid)
-                if paged:
+                if actions_after is not None:
+                    anchor = await connection.fetchval(
+                        """SELECT COALESCE(timeline_at, started_at) FROM hunt_actions
+                           WHERE hunt_run_id=$1 AND id=$2""",
+                        hunt_uuid, actions_after,
+                    )
+                    if anchor is None:
+                        raise HTTPException(status_code=404, detail="Timeline position expired. Reload the action history.")
+                    actions = await connection.fetch(
+                        HUNT_ACTION_AFTER_QUERY, hunt_uuid, page_size + 1, anchor, actions_after,
+                    )
+                elif paged:
                     actions = await connection.fetch(
                         HUNT_ACTION_PAGE_QUERY, hunt_uuid, page_size, page_start,
                     )
@@ -1144,12 +1161,18 @@ class HuntRunService:
             )
             del summary_rows
             if paged:
-                page = [public_hunt_action(action) for action in actions]
+                page = [public_hunt_action(action) for action in actions[:page_size]]
                 result["actions"] = page
                 result["actions_total"] = total_actions
                 result["actions_offset"] = page_start
                 result["actions_limit"] = page_size
-                result["actions_has_more"] = page_start + len(page) < total_actions
+                result["actions_has_more"] = (
+                    len(actions) > page_size if actions_after is not None
+                    else page_start + len(page) < total_actions
+                )
+                result["actions_next_after"] = (
+                    page[-1]["action_id"] if page and result["actions_has_more"] else None
+                )
                 if len(page) < total_actions:
                     result["actions_omitted"] = True
             else:

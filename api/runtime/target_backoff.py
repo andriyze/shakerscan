@@ -782,10 +782,20 @@ class ToolPause:
 
     def poll(self) -> bool:
         """Pause or resume for the hold as it stands now; returns whether the tool is paused."""
+        return self._apply_hold(self._is_held())
+
+    async def poll_async(self) -> bool:
+        # The hold source can read Redis. Only the owning event loop may signal
+        # the process, so cancellation cannot race a background pause signal.
+        return self._apply_hold(await asyncio.to_thread(self._is_held))
+
+    def _is_held(self) -> bool:
         try:
-            held = float(self._held() or 0.0) > 0.0
+            return float(self._held() or 0.0) > 0.0
         except Exception:  # noqa: BLE001 - the hold is advisory: no answer, no pause
-            held = False
+            return False
+
+    def _apply_hold(self, held: bool) -> bool:
         if self._since is None:
             if held and self.paused_seconds < self._max:
                 self._pause()

@@ -661,8 +661,7 @@ def _tmpl_dalfox(url: str, opts: dict[str, Any]) -> list[str]:
     # request ceiling, while this measured profile lets the browser terminate
     # and return its verdict inside that reservation.
     headless = opts.get("deep_domxss") is True
-    lab_fast = opts.get("lab_environment") is True
-    if headless or lab_fast:
+    if headless:
         delay_ms, workers = "0", "10"
     else:
         delay_ms = str(max(0, _env_int("SHAKERSCAN_DALFOX_DELAY_MS", 1000)))
@@ -729,9 +728,8 @@ def _tmpl_sqlmap(url: str, opts: dict[str, Any]) -> list[str]:
         technique = "BEUT"
     # The credential profile's own sign-in endpoint keeps this ladder; only its pace and its
     # probe set differ (scan/auth_endpoint_probe.py, the delay floor in build_enforced_scanner_plan).
-    lab_fast = opts.get("lab_environment") is True
-    sqlmap_threads = "4" if lab_fast else str(max(1, _env_int("SHAKERSCAN_SQLMAP_THREADS", 1)))
-    sqlmap_delay = "0" if lab_fast else str(max(0, _env_int("SHAKERSCAN_SQLMAP_DELAY", 1)))
+    sqlmap_threads = str(max(1, _env_int("SHAKERSCAN_SQLMAP_THREADS", 1)))
+    sqlmap_delay = str(max(0, _env_int("SHAKERSCAN_SQLMAP_DELAY", 1)))
     args = ["-u", url, "--batch", "--technique", technique, "--level", "2", "--risk", "2",
             "--threads", sqlmap_threads, "--timeout", "8", "--retries", "0", "--delay", sqlmap_delay,
             "--flush-session", "--output-dir", "/tmp/shakerscan-sqlmap",

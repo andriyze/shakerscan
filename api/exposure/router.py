@@ -987,7 +987,7 @@ async def exposure_assets(
     fields: Optional[str] = Query(None, max_length=2048),
     count: Optional[Literal["none", "estimate", "exact"]] = None,
     since: Optional[datetime] = None,
-    action_reason: Literal["stale_scan", "failed_scan"] | None = None,
+    action_reason: Literal["stale_scan", "failed_scan", "needs_verification", "severe_findings"] | None = None,
 ):
     """Unified, risk-ranked asset inventory: web targets, AI surfaces and model artifacts with
     their active critical/high/total finding counts, proof counts, coverage and action priority.
