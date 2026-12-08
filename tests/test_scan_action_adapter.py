@@ -2729,8 +2729,9 @@ def test_tls_action_reserved_for_the_legacy_probes_runs_every_probe(monkeypatch)
 
     receipt = _dispatch_tls_action(action, target)
 
+    from api.capabilities.tls_pqc_probe import PQC_PROBE_COUNT
     assert action.requested_budget["tcp_ports_attempted"] == TLS_CONNECTIONS_PER_PAIR
-    assert sockets["raw"] == TLS_LEGACY_PROBE_COUNT
+    assert TLS_LEGACY_PROBE_COUNT <= sockets["raw"] <= TLS_LEGACY_PROBE_COUNT + PQC_PROBE_COUNT
     assert sockets["tls"] + sockets["raw"] <= TLS_CONNECTIONS_PER_PAIR
     assert receipt.status == "success", receipt.errors
     assert receipt.budget_consumed["tcp_ports_attempted"] == sockets["tls"] + sockets["raw"]

@@ -29,8 +29,28 @@ except ModuleNotFoundError:  # package imports in host-side tests
 
 try:
     from capabilities.tls_legacy_probe import PROBE_COUNT as LEGACY_PROBE_COUNT, probe_legacy_tls
+    from capabilities.tls_pqc_probe import (
+        PQC_PROBE_COUNT, PQC_STANDARD_LABEL, probe_tls13_key_exchange,
+    )
 except ModuleNotFoundError:  # package imports in host-side tests
     from .tls_legacy_probe import PROBE_COUNT as LEGACY_PROBE_COUNT, probe_legacy_tls
+    from .tls_pqc_probe import (
+        PQC_PROBE_COUNT, PQC_STANDARD_LABEL, probe_tls13_key_exchange,
+    )
+
+_PROTOCOL_PREFERENCE: Mapping[str, int] = {
+    "SSLv3": 1, "TLSv1": 2, "TLSv1.0": 2, "TLSv1.1": 3, "TLSv1.2": 4, "TLSv1.3": 5,
+}
+
+
+def _cipher_lacks_pfs(cipher_name: str | None, protocol: str | None) -> bool:
+    """True when a negotiated pre-TLS-1.3 suite uses static RSA / non-ephemeral key exchange."""
+    if not cipher_name or str(protocol or "") == "TLSv1.3":
+        return False
+    upper = str(cipher_name).upper()
+    if upper.startswith(("TLS_", "ECDHE-", "DHE-", "EDH-", "AECDH-", "ADH-")):
+        return False
+    return True
 
 
 def _origin(value: str) -> str | None:
@@ -321,6 +341,7 @@ async def inspect_tls_origin(
     # ClientHello messages (capabilities/tls_legacy_probe.py). A server that accepts only such
     # suites is still examined from the certificate its first flight carries.
     legacy: dict[str, Any] = {}
+    post_quantum: dict[str, Any] = {}
     legacy_only = False
     if route_gap is None and legacy_probes:
         attempts += LEGACY_PROBE_COUNT
@@ -328,10 +349,21 @@ async def inspect_tls_origin(
             # Plain TCP to the same frozen address the handshakes use; no TLS library.
             return await asyncio.open_connection(host=address, port=probe_port)
 
-        legacy = await probe_legacy_tls(
-            selected_address, port, parsed.hostname, timeout=float(attempt_timeout),
-            connect=plain_connection,
+        tls13_ok = any(
+            item.get("protocol") == "TLSv1.3" and item.get("supported") is True
+            for item in protocol_results
         )
+        legacy, post_quantum = await asyncio.gather(
+            probe_legacy_tls(
+                selected_address, port, parsed.hostname, timeout=float(attempt_timeout),
+                connect=plain_connection,
+            ),
+            probe_tls13_key_exchange(
+                selected_address, port, parsed.hostname, timeout=float(attempt_timeout),
+                connect=plain_connection, tls13_supported=tls13_ok,
+            ),
+        )
+        attempts += int(post_quantum.get("probe_connections") or 0)
         best = legacy.get("best")
         if not successful and isinstance(best, Mapping) and legacy.get("certificates"):
             chain = tuple(legacy["certificates"])
@@ -433,13 +465,55 @@ async def inspect_tls_origin(
             },
         }
 
-    snapshot, certificate = successful[0]
+    # Prefer the highest negotiated protocol (TLSv1.3 over TLSv1.2) so a modern server
+    # supporting both reports TLSv1.3 as its headline protocol instead of TLSv1.2.
+    snapshot, certificate = max(
+        successful,
+        key=lambda pair: _PROTOCOL_PREFERENCE.get(str(pair[0].get("protocol") or ""), 0),
+    )
     cipher = snapshot.get("cipher")
     certificate_details = _certificate_details(
         certificate,
         hostname=str(parsed.hostname),
         chain_certificates=tuple(snapshot.get("certificate_chain") or ()),
         chain_captured=snapshot.get("certificate_chain_captured") is True,
+    )
+    supported_protocols: list[str] = []
+    for proto_name in (
+        *(str(name) for name in legacy.get("legacy_protocols_supported") or ()),
+        *(
+            str(item["protocol"]) for item in protocol_results
+            if item.get("supported") is True
+            and item.get("protocol") != "default_negotiation"
+        ),
+        *(
+            [str(snapshot["protocol"])]
+            if snapshot.get("protocol")
+            else []
+        ),
+    ):
+        if proto_name and proto_name not in supported_protocols:
+            supported_protocols.append(proto_name)
+    supported_protocols.sort(key=lambda name: _PROTOCOL_PREFERENCE.get(name, 99))
+    no_pfs_ciphers = list(legacy.get("no_pfs_ciphers_supported") or ())
+    if cipher and _cipher_lacks_pfs(cipher[0], snapshot.get("protocol")) and cipher[0] not in no_pfs_ciphers:
+        no_pfs_ciphers.append(str(cipher[0]))
+    cbc_ciphers = list(legacy.get("cbc_ciphers_supported") or ())
+    dh_param_bits = legacy.get("dh_param_bits")
+    pqc_summary = (
+        {k: v for k, v in post_quantum.items() if k != "probe_connections"}
+        if legacy_probes and post_quantum
+        else {
+            "status": "not_measured",
+            "pqc_supported": None,
+            "preferred_group": None,
+            "preferred_group_code": None,
+            "preferred_group_category": None,
+            "pqc_groups_supported": [],
+            "draft_pqc_groups_supported": [],
+            "standard": PQC_STANDARD_LABEL,
+            "probes": [],
+        }
     )
     observation = {
         "kind": "tls_protocol",
@@ -455,14 +529,8 @@ async def inspect_tls_origin(
         # Every version the server accepted, oldest first: the raw probes' legacy versions and the
         # stdlib handshakes' modern ones. Listing only the latter showed a server that accepts
         # TLS 1.0 as offering TLS 1.2 alone, next to a finding that says it accepts TLS 1.0.
-        "supported_protocols": [
-            *(str(name) for name in legacy.get("legacy_protocols_supported") or ()),
-            *(
-                item["protocol"] for item in protocol_results
-                if item.get("supported") is True
-                and item.get("protocol") != "default_negotiation"
-            ),
-        ],
+        "supported_protocols": supported_protocols,
+        "tls_13_supported": "TLSv1.3" in supported_protocols,
         "protocol_attempts": protocol_results,
         "cipher": cipher[0] if cipher else None,
         "cipher_protocol": cipher[1] if cipher else None,
@@ -481,8 +549,17 @@ async def inspect_tls_origin(
         ) or bool(legacy.get("legacy_protocols_supported")),
         "legacy_protocol_probes": list(legacy.get("legacy_protocol_probes") or ()),
         "weak_cipher_probes": list(legacy.get("weak_cipher_probes") or ()),
+        "cipher_posture_probes": list(legacy.get("cipher_posture_probes") or ()),
         "legacy_protocols_supported": list(legacy.get("legacy_protocols_supported") or ()),
         "weak_ciphers_supported": list(legacy.get("weak_ciphers_supported") or ()),
+        "no_forward_secrecy_supported": bool(no_pfs_ciphers),
+        "no_pfs_ciphers_supported": no_pfs_ciphers,
+        "cbc_cipher_supported": bool(cbc_ciphers),
+        "cbc_ciphers_supported": cbc_ciphers,
+        "dh_param_bits": dh_param_bits,
+        "weak_dh_params": bool(legacy.get("weak_dh_params")),
+        "key_exchange_group": pqc_summary.get("preferred_group"),
+        "post_quantum": pqc_summary,
         **({"examined_by": "raw_client_hello"} if legacy_only else {}),
         **({} if legacy_probes else {"legacy_probes_skipped": "insufficient_tcp_budget"}),
         "alpn_protocol": snapshot.get("alpn_protocol"),

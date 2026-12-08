@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 import urllib.parse
@@ -743,6 +744,80 @@ _SESSION_COOKIE_NAME_RE = re.compile(
 )
 
 
+_NON_PUBLIC_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".test", ".example", ".invalid")
+
+
+def _is_public_network_origin(origin: str, pinned_address: Any) -> bool:
+    """True when the pinned address (or hostname if unpinned) is publicly internet-routable."""
+    raw_ip = str(pinned_address or "").strip()
+    if raw_ip:
+        try:
+            return bool(ipaddress.ip_address(raw_ip).is_global)
+        except ValueError:
+            pass
+    host = (urllib.parse.urlsplit(str(origin or "")).hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(_NON_PUBLIC_HOST_SUFFIXES):
+        return False
+    try:
+        return bool(ipaddress.ip_address(host).is_global)
+    except ValueError:
+        return True
+
+
+def _baseline_cleartext_http_finding(
+    request: Mapping[str, Any], response: Mapping[str, Any], *, observed_response: Mapping[str, Any],
+    receipt: Any, capability_name: str, kind: str,
+) -> dict[str, Any] | None:
+    """Verified CWE-319 finding when a plain http:// origin serves 2xx content without HTTPS redirect."""
+    status = response.get("status")
+    if not isinstance(status, int) or not 200 <= status < 300:
+        return None
+    origin = str(request.get("origin") or response.get("final_url") or "").strip()
+    final_url = str(response.get("final_url") or origin).strip()
+    if urllib.parse.urlsplit(origin).scheme.lower() != "http":
+        return None
+    if urllib.parse.urlsplit(final_url).scheme.lower() != "http":
+        return None
+    pinned = request.get("pinned_address")
+    is_public = _is_public_network_origin(origin, pinned)
+    finding = _base_finding(
+        tool="http_baseline",
+        title=(
+            "Application served over unencrypted HTTP"
+            if is_public
+            else "Application served over unencrypted HTTP (private/local address)"
+        ),
+        severity="medium" if is_public else "info",
+        cwe="CWE-319",
+        url=origin,
+        evidence={
+            "check": "tls_cleartext_http",
+            "url": origin,
+            "origin": origin,
+            "final_url": final_url,
+            "status": status,
+            "pinned_address": pinned,
+            "network_scope": "public" if is_public else "private_or_local",
+            "observed_response": dict(observed_response),
+            "canonical_capability": "http.request",
+            "capability_receipt": receipt,
+        },
+    )
+    finding.update({
+        "verified": True,
+        "suspected": False,
+        "needs_verification": False,
+        "proof_state": "verified",
+        "proof_contract_v2": _canonical_proof_contract_v2(
+            capability_name=capability_name, kind=kind, receipt=receipt,
+        ),
+        "verification_reason": (
+            f"Pinned baseline HTTP request returned HTTP {status} over cleartext http:// without redirecting to HTTPS"
+        ),
+    })
+    return finding
+
+
 def _baseline_cookie_findings(
     request: Mapping[str, Any], response: Mapping[str, Any], *, receipt: Any,
     capability_name: str, kind: str,
@@ -1290,6 +1365,12 @@ def _findings_for_action(
             ):
                 cookie_finding["evidence"]["observed_response"] = observed_response
                 findings.append(cookie_finding)
+            cleartext_finding = _baseline_cleartext_http_finding(
+                request, response, observed_response=observed_response,
+                receipt=receipt, capability_name=result.capability_name, kind=str(kind),
+            )
+            if cleartext_finding is not None:
+                findings.append(cleartext_finding)
             if posture_recorded and isinstance(status, int) and 200 <= status < 400:
                 # Present headers whose VALUE leaves the protection open (CSP *, short HSTS...).
                 findings.extend(weak_header_findings(
@@ -2009,6 +2090,8 @@ def _findings_for_action(
             if finding is not None:
                 findings.append(finding)
         elif kind == "tls_protocol":
+            pqc_info = item.get("post_quantum") if isinstance(item.get("post_quantum"), Mapping) else {}
+            pqc_status = str(pqc_info.get("status") or "")
             # Each issue names its check: several share a CWE, and the finding identity
             # keeps them apart only by the check.
             tls_issues = (
@@ -2030,6 +2113,21 @@ def _findings_for_action(
                  "TLS certificate uses a weak signature", "high", "CWE-327", "tls_certificate_weak_signature"),
                 (item.get("certificate_weak_public_key") is True,
                  "TLS certificate uses a weak public key", "high", "CWE-326", "tls_certificate_weak_public_key"),
+                (item.get("no_forward_secrecy_supported") is True,
+                 "TLS accepts ciphers without forward secrecy (static RSA)", "medium", "CWE-326", "tls_no_forward_secrecy"),
+                (item.get("weak_dh_params") is True,
+                 "TLS uses weak Diffie-Hellman parameters", "medium", "CWE-326", "tls_weak_dh_params"),
+                (bool(item.get("cbc_ciphers_supported")),
+                 "TLS accepts deprecated CBC/SHA-1 cipher suites", "low", "CWE-327", "tls_cbc_cipher"),
+                (item.get("tls_13_supported") is False,
+                 "TLS 1.3 is not supported", "low", "CWE-326", "tls_13_not_supported"),
+                (pqc_status in {"not_supported", "draft_only"},
+                 (
+                     "TLS 1.3 uses deprecated Kyber draft instead of NIST ML-KEM"
+                     if pqc_status == "draft_only"
+                     else "TLS 1.3 lacks post-quantum hybrid key exchange (NIST FIPS 203)"
+                 ),
+                 "info", "CWE-326", "tls_pqc_not_supported"),
                 (item.get("certificate_expiring_within_30_days") is True,
                  "TLS certificate expires within 30 days", "low", "CWE-295", "tls_certificate_expiring"),
             )
@@ -2754,8 +2852,13 @@ def _posture_sections(
                         # one handshake it happened to report first threw that
                         # away, so a report could not say whether a deprecated
                         # version was still enabled.
-                        "supported_protocols", "protocol_attempts",
-                        "legacy_protocol_negotiated",
+                        "supported_protocols", "tls_13_supported", "protocol_attempts",
+                        "legacy_protocol_negotiated", "legacy_protocols_supported",
+                        "legacy_protocol_probes", "weak_ciphers_supported", "weak_cipher_probes",
+                        "cipher_posture_probes", "no_forward_secrecy_supported",
+                        "no_pfs_ciphers_supported", "cbc_cipher_supported",
+                        "cbc_ciphers_supported", "dh_param_bits", "weak_dh_params",
+                        "key_exchange_group", "post_quantum", "legacy_probes_skipped",
                     ) if row.get(key) is not None
                 }
                 certificate = _certificate_section(row)

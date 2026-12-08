@@ -49,6 +49,36 @@ _CHECKS = {
         'Generate a new key using the issuing CA and server current requirements, then reissue the certificate; renewing with the same weak key is insufficient.',
         'Deploy the new key/certificate securely, reload the terminator, and confirm the served key size and fingerprint.',
     ]),
+    'tls_no_forward_secrecy': ('TLS accepts ciphers without forward secrecy (static RSA)', [
+        'Disable all static RSA (TLS_RSA_*) cipher suites on the TLS terminator so every connection uses ephemeral key exchange (ECDHE or TLS 1.3).',
+        'Enable TLS 1.3 and restrict TLS 1.2 to ECDHE AEAD suites (AES-GCM and ChaCha20-Poly1305).',
+        'Re-test with a static-RSA-only ClientHello and verify the server refuses it with a handshake alert.',
+    ]),
+    'tls_weak_dh_params': ('TLS uses weak Diffie-Hellman parameters', [
+        'Prefer ECDHE-only cipher suites and disable DHE suites where legacy compatibility is not required.',
+        'If DHE must remain enabled, replace custom or 1024-bit DH parameters with RFC 7919 2048-bit or 3072-bit parameters.',
+        'Reload the TLS terminator and confirm Server Temp Key reports at least 2048 bits (or DHE is refused).',
+    ]),
+    'tls_cbc_cipher': ('TLS accepts deprecated CBC/SHA-1 cipher suites', [
+        'Remove CBC-mode and SHA-1 HMAC cipher suites from the TLS 1.2 cipher list.',
+        'Restrict TLS 1.2 to AEAD ECDHE suites (ECDHE-ECDSA/RSA with AES-GCM or ChaCha20-Poly1305) and enable TLS 1.3.',
+        'Verify that a CBC/SHA-1-only ClientHello is refused.',
+    ]),
+    'tls_13_not_supported': ('TLS 1.3 is not supported', [
+        'Enable TLS 1.3 alongside TLS 1.2 on the TLS terminator (nginx, Apache, HAProxy, CDN, or load balancer).',
+        'Upgrade the underlying TLS library (OpenSSL 3.5+, BoringSSL, AWS-LC, or Go 1.24+) so the endpoint can also negotiate RFC 10024 post-quantum hybrid key exchange.',
+        'Verify with openssl s_client -tls1_3 that TLSv1.3 negotiates cleanly.',
+    ]),
+    'tls_pqc_not_supported': ('TLS 1.3 lacks post-quantum hybrid key exchange (NIST FIPS 203)', [
+        'Upgrade the TLS terminator or edge proxy to a library supporting NIST FIPS 203 / RFC 10024 hybrid ML-KEM key exchange (OpenSSL 3.5+, BoringSSL, AWS-LC, Go 1.24+).',
+        'Enable X25519MLKEM768 as the preferred TLS 1.3 group (or SecP256r1MLKEM768 for FIPS curves) and retire deprecated X25519Kyber768Draft00 draft groups.',
+        'Verify with OpenSSL 3.5+ (openssl s_client -tls1_3 -groups X25519MLKEM768) or re-scan in ShakerScan to confirm Negotiated TLS1.3 group: X25519MLKEM768.',
+    ]),
+    'tls_cleartext_http': ('Application served over unencrypted HTTP', [
+        'Provision a publicly trusted TLS certificate covering this hostname and enable HTTPS with TLS 1.2 and TLS 1.3 (preferring X25519MLKEM768).',
+        'Configure port 80 to return a 301/308 redirect to https:// instead of serving application content in cleartext.',
+        'Enable Strict-Transport-Security (HSTS) on HTTPS responses after verifying HTTPS works across all endpoints.',
+    ]),
 }
 
 TLS_REMEDIATIONS = {

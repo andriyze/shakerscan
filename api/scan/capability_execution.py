@@ -293,9 +293,10 @@ def scan_content_discovery_capability_allocation(
 
 
 # TCP connections one TLS origin/address pair may open: four stdlib handshakes (TLS 1.2, TLS 1.3,
-# default negotiation, trust) and the raw legacy-protocol/weak-suite probes
-# (capabilities/tls_legacy_probe.PROBE_COUNT; a test pins the two together).
-TLS_CONNECTIONS_PER_PAIR = 10
+# default negotiation, trust), the raw legacy-protocol/weak-suite/posture probes
+# (capabilities/tls_legacy_probe.PROBE_COUNT = 9), and the TLS 1.3 PQC/key-exchange probes
+# (capabilities/tls_pqc_probe.PQC_PROBE_COUNT = 2); a test pins these together.
+TLS_CONNECTIONS_PER_PAIR = 15
 # The four stdlib handshakes alone. A Scan whose TCP authority cannot pay for the legacy probes on
 # every pair still inspects the certificate and modern protocols; the probes are skipped and the
 # observation says so (``legacy_probes_skipped``), rather than the whole TLS action being skipped.
