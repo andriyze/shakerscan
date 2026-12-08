@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from capabilities.tls_legacy_probe import PROBE_COUNT
+from capabilities.tls_pqc_probe import PQC_PROBE_COUNT
 from runtime.capability_registry import CAPABILITY_REGISTRY
 from scan.action_plan import ScanActionPlanCompiler
 from scan.capability_execution import TLS_CONNECTIONS_PER_PAIR, scan_tls_capability_allocation
@@ -43,7 +44,7 @@ def test_the_redirect_batch_runs_only_under_the_active_xss_family():
 
 
 def test_the_tls_reservation_pays_for_the_legacy_probes():
-    assert TLS_CONNECTIONS_PER_PAIR == 4 + PROBE_COUNT
+    assert TLS_CONNECTIONS_PER_PAIR == 4 + PROBE_COUNT + PQC_PROBE_COUNT
     assert CAPABILITY_REGISTRY.require("tls.inspect").budget_cost["tcp_ports_attempted"] == TLS_CONNECTIONS_PER_PAIR
     allocation = scan_tls_capability_allocation({"max_tcp_ports": 100, "max_tool_wall_seconds": 100}, origin_count=2)
     assert allocation["tcp_ports_attempted"] == 2 * TLS_CONNECTIONS_PER_PAIR

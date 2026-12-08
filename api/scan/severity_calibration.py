@@ -94,6 +94,38 @@ CLASS_RULES: Mapping[str, tuple[str, str]] = {
         "high",
         "The certificate's RSA key is under 1024 bits, within reach of public factoring work.",
     ),
+    "tls_no_forward_secrecy": (
+        "medium",
+        "The server accepts static RSA key-exchange suites without Perfect Forward Secrecy: "
+        "compromise or future cryptanalysis of the server's RSA private key decrypts all "
+        "previously captured traffic.",
+    ),
+    "tls_weak_dh_params": (
+        "medium",
+        "The server negotiates ephemeral Diffie-Hellman parameters shorter than 2048 bits "
+        "(Logjam / NIST SP 800-52r2 minimum).",
+    ),
+    "tls_weak_dh_params_broken": (
+        "high",
+        "The server negotiates ephemeral Diffie-Hellman parameters under 1024 bits, within "
+        "practical discrete-logarithm precomputation reach (Logjam).",
+    ),
+    "tls_cbc_cipher": (
+        "low",
+        "The server accepts TLS 1.2 CBC-mode or SHA-1 MAC cipher suites, deprecated in favor "
+        "of AEAD suites (AES-GCM / ChaCha20-Poly1305) due to padding-oracle history.",
+    ),
+    "tls_13_not_supported": (
+        "low",
+        "The server does not support TLS 1.3 (RFC 8446), which removes static RSA and CBC "
+        "modes and is required for NIST FIPS 203 / RFC 10024 post-quantum hybrid key exchange.",
+    ),
+    "tls_pqc_not_supported": (
+        "info",
+        "The server negotiates classical-only TLS 1.3 key exchange without NIST FIPS 203 / "
+        "RFC 10024 hybrid post-quantum protection (X25519MLKEM768 / SecP256r1MLKEM768), "
+        "leaving captured sessions exposed to harvest-now, decrypt-later threats.",
+    ),
     "missing_header_content-security-policy": (
         "low",
         "Without a Content-Security-Policy an injected script runs with the page's full "
@@ -233,6 +265,10 @@ def rule_for(finding: Mapping[str, Any]) -> str | None:
             bits = certificate.get("public_key_bits")
             if "RSA" in str(certificate.get("public_key_type") or "").upper() and isinstance(bits, int) and bits < 1024:
                 return "tls_certificate_weak_public_key_broken"
+        if check == "tls_weak_dh_params":
+            dh_bits = evidence.get("dh_param_bits")
+            if isinstance(dh_bits, int) and dh_bits < 1024:
+                return "tls_weak_dh_params_broken"
         return check if check in CLASS_RULES else None
     if tool == "http_baseline" and check.startswith(("missing_header_", "session_cookie_missing_")):
         return check if check in CLASS_RULES else None

@@ -160,6 +160,37 @@ def tls_finding_evidence(
             evidence["cipher"] = weak[0]
             evidence["cipher_bits"] = accepted.get("cipher_bits")
             evidence["cipher_protocol"] = accepted.get("negotiated_protocol")
+    if check == "tls_no_forward_secrecy":
+        evidence["no_pfs_ciphers_supported"] = [
+            str(name)[:80] for name in list(item.get("no_pfs_ciphers_supported") or ())[:12]
+        ]
+        evidence["cipher_posture_probes"] = _probe_rows(item.get("cipher_posture_probes"), "group")
+    if check == "tls_cbc_cipher":
+        evidence["cbc_ciphers_supported"] = [
+            str(name)[:80] for name in list(item.get("cbc_ciphers_supported") or ())[:12]
+        ]
+        evidence["cipher_posture_probes"] = _probe_rows(item.get("cipher_posture_probes"), "group")
+    if check == "tls_weak_dh_params":
+        evidence["dh_param_bits"] = item.get("dh_param_bits")
+        evidence["cipher_posture_probes"] = _probe_rows(item.get("cipher_posture_probes"), "group")
+    if check == "tls_13_not_supported":
+        evidence["tls_13_supported"] = False
+        evidence["protocol_attempts"] = [
+            {key: attempt.get(key) for key in ("protocol", "supported", "negotiated_protocol", "cipher", "error_type")
+             if attempt.get(key) is not None}
+            for attempt in list(item.get("protocol_attempts") or ())[:6]
+            if isinstance(attempt, Mapping)
+        ]
+    if check == "tls_pqc_not_supported":
+        pqc = item.get("post_quantum") if isinstance(item.get("post_quantum"), Mapping) else {}
+        evidence["key_exchange_group"] = item.get("key_exchange_group") or pqc.get("preferred_group")
+        evidence["post_quantum"] = {
+            key: pqc.get(key) for key in (
+                "status", "pqc_supported", "preferred_group", "preferred_group_code",
+                "preferred_group_category", "pqc_groups_supported", "draft_pqc_groups_supported",
+                "standard", "probes",
+            ) if pqc.get(key) is not None
+        }
     if item.get("examined_by"):
         evidence["examined_by"] = str(item["examined_by"])[:40]
     sha = item.get("certificate_sha256")

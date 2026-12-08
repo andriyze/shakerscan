@@ -2009,6 +2009,8 @@ def _findings_for_action(
             if finding is not None:
                 findings.append(finding)
         elif kind == "tls_protocol":
+            pqc_info = item.get("post_quantum") if isinstance(item.get("post_quantum"), Mapping) else {}
+            pqc_status = str(pqc_info.get("status") or "")
             # Each issue names its check: several share a CWE, and the finding identity
             # keeps them apart only by the check.
             tls_issues = (
@@ -2030,6 +2032,21 @@ def _findings_for_action(
                  "TLS certificate uses a weak signature", "high", "CWE-327", "tls_certificate_weak_signature"),
                 (item.get("certificate_weak_public_key") is True,
                  "TLS certificate uses a weak public key", "high", "CWE-326", "tls_certificate_weak_public_key"),
+                (item.get("no_forward_secrecy_supported") is True,
+                 "TLS accepts ciphers without forward secrecy (static RSA)", "medium", "CWE-326", "tls_no_forward_secrecy"),
+                (item.get("weak_dh_params") is True,
+                 "TLS uses weak Diffie-Hellman parameters", "medium", "CWE-326", "tls_weak_dh_params"),
+                (bool(item.get("cbc_ciphers_supported")),
+                 "TLS accepts deprecated CBC/SHA-1 cipher suites", "low", "CWE-327", "tls_cbc_cipher"),
+                (item.get("tls_13_supported") is False,
+                 "TLS 1.3 is not supported", "low", "CWE-326", "tls_13_not_supported"),
+                (pqc_status in {"not_supported", "draft_only"},
+                 (
+                     "TLS 1.3 uses deprecated Kyber draft instead of NIST ML-KEM"
+                     if pqc_status == "draft_only"
+                     else "TLS 1.3 lacks post-quantum hybrid key exchange (NIST FIPS 203)"
+                 ),
+                 "info", "CWE-326", "tls_pqc_not_supported"),
                 (item.get("certificate_expiring_within_30_days") is True,
                  "TLS certificate expires within 30 days", "low", "CWE-295", "tls_certificate_expiring"),
             )
@@ -2754,8 +2771,13 @@ def _posture_sections(
                         # one handshake it happened to report first threw that
                         # away, so a report could not say whether a deprecated
                         # version was still enabled.
-                        "supported_protocols", "protocol_attempts",
-                        "legacy_protocol_negotiated",
+                        "supported_protocols", "tls_13_supported", "protocol_attempts",
+                        "legacy_protocol_negotiated", "legacy_protocols_supported",
+                        "legacy_protocol_probes", "weak_ciphers_supported", "weak_cipher_probes",
+                        "cipher_posture_probes", "no_forward_secrecy_supported",
+                        "no_pfs_ciphers_supported", "cbc_cipher_supported",
+                        "cbc_ciphers_supported", "dh_param_bits", "weak_dh_params",
+                        "key_exchange_group", "post_quantum", "legacy_probes_skipped",
                     ) if row.get(key) is not None
                 }
                 certificate = _certificate_section(row)

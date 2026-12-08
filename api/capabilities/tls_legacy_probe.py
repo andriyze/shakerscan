@@ -88,6 +88,8 @@ SUITES: Mapping[int, tuple[str, int, str]] = {
 # Worst first: the order a finding names the weakest suite the server accepts.
 WEAKNESS_ORDER = ("null", "anonymous", "export", "des", "rc4", "3des")
 
+_DHE_SUITES: frozenset[int] = frozenset({0x009E, 0x009F, 0x0033, 0x0039, 0x0016, 0x0015, 0x0014})
+
 _STRONG = tuple(code for code, (_n, _b, weak) in SUITES.items() if not weak)
 _ALL = tuple(SUITES)
 
@@ -100,12 +102,19 @@ CIPHER_GROUP_PROBES: tuple[tuple[str, tuple[int, ...]], ...] = (
     ("des_3des", tuple(code for code, row in SUITES.items() if row[2] in {"3des", "des"})),
     ("null_export_anonymous", tuple(code for code, row in SUITES.items() if row[2] in {"null", "export", "anonymous"})),
 )
-PROBE_COUNT = len(PROTOCOL_PROBES) + len(CIPHER_GROUP_PROBES)
+# Deeper TLS 1.2 cryptographic posture probes: static RSA (no forward secrecy), CBC/SHA-1 MAC
+# suites, and ephemeral DH parameter bit-length (Logjam <2048 bits).
+POSTURE_CIPHER_PROBES: tuple[tuple[str, tuple[int, ...]], ...] = (
+    ("rsa_no_pfs", (0x009C, 0x009D, 0x003C, 0x003D, 0x002F, 0x0035)),
+    ("cbc_sha1", (0xC013, 0xC014, 0xC009, 0xC00A, 0x0033, 0x0039, 0x003C, 0x003D, 0x002F, 0x0035)),
+    ("dhe_params", (0x009E, 0x009F, 0x0033, 0x0039)),
+)
+PROBE_COUNT = len(PROTOCOL_PROBES) + len(CIPHER_GROUP_PROBES) + len(POSTURE_CIPHER_PROBES)
 
 _MAX_RESPONSE_BYTES = 96 * 1024
 _MAX_CERTIFICATES = 8
 _HANDSHAKE, _ALERT = 0x16, 0x15
-_SERVER_HELLO, _CERTIFICATE, _SERVER_HELLO_DONE = 2, 11, 14
+_SERVER_HELLO, _CERTIFICATE, _SERVER_KEY_EXCHANGE, _SERVER_HELLO_DONE = 2, 11, 12, 14
 
 
 def _extension(kind: int, body: bytes) -> bytes:
@@ -164,6 +173,7 @@ class ServerFlight:
     suite: int | None = None
     alert: int | None = None
     certificates: list[bytes] = field(default_factory=list)
+    dh_param_bits: int | None = None
     complete: bool = False
 
 
@@ -229,10 +239,23 @@ def _consume_handshake(buffer: bytearray, flight: ServerFlight, offered_version:
             flight.outcome = "accepted" if accepted and suite in offered_suites else "invalid"
         elif kind == _CERTIFICATE and flight.outcome == "accepted":
             flight.certificates = _certificates(body)
+        elif kind == _SERVER_KEY_EXCHANGE and flight.outcome == "accepted" and flight.suite in _DHE_SUITES:
+            flight.dh_param_bits = _dh_param_bits(body)
         elif kind == _SERVER_HELLO_DONE:
             flight.complete = True
             return True
     return False
+
+
+def _dh_param_bits(body: bytes) -> int | None:
+    """Extract the prime bit-length of ``ServerDHParams.dh_p`` from a DHE ServerKeyExchange."""
+    if len(body) < 2:
+        return None
+    p_len = struct.unpack("!H", body[0:2])[0]
+    if p_len <= 0 or len(body) < 2 + p_len:
+        return None
+    bits = int.from_bytes(body[2:2 + p_len], "big").bit_length()
+    return bits if 128 <= bits <= 16_384 else None
 
 
 def _certificates(body: bytes) -> list[bytes]:
@@ -302,6 +325,7 @@ def _row(flight: ServerFlight) -> dict[str, Any]:
             "negotiated_protocol": VERSION_NAMES.get(flight.version or 0),
             "cipher": name, "cipher_bits": bits,
             **({"weakness": weakness} if weakness else {}),
+            **({"dh_param_bits": flight.dh_param_bits} if flight.dh_param_bits is not None else {}),
         })
     if flight.alert is not None:
         row["alert"] = flight.alert
@@ -317,9 +341,11 @@ async def probe_legacy_tls(
     suites, and the certificates the first accepting server flight carried (DER), for a server
     the stdlib client cannot handshake with at all.
     """
-    jobs: list[tuple[str, str, int, tuple[int, ...]]] = [
-        ("protocol", label, version, _ALL) for label, version in PROTOCOL_PROBES
-    ] + [("cipher", label, TLS12, suites) for label, suites in CIPHER_GROUP_PROBES]
+    jobs: list[tuple[str, str, int, tuple[int, ...]]] = (
+        [("protocol", label, version, _ALL) for label, version in PROTOCOL_PROBES]
+        + [("cipher", label, TLS12, suites) for label, suites in CIPHER_GROUP_PROBES]
+        + [("posture", label, TLS12, suites) for label, suites in POSTURE_CIPHER_PROBES]
+    )
     flights = await asyncio.gather(*(
         send_probe(address, port, client_hello(version, suites, server_name),
                    offered_version=version, offered_suites=suites, timeout=timeout, connect=connect)
@@ -327,11 +353,17 @@ async def probe_legacy_tls(
     ))
     protocol_rows: list[dict[str, Any]] = []
     cipher_rows: list[dict[str, Any]] = []
+    posture_rows: list[dict[str, Any]] = []
     certificates: list[bytes] = []
     best: tuple[int, int] | None = None
     for (kind, label, _version, _suites), flight in zip(jobs, flights):
         row = {("protocol" if kind == "protocol" else "group"): label, **_row(flight)}
-        (protocol_rows if kind == "protocol" else cipher_rows).append(row)
+        if kind == "protocol":
+            protocol_rows.append(row)
+        elif kind == "cipher":
+            cipher_rows.append(row)
+        else:
+            posture_rows.append(row)
         if flight.outcome == "accepted":
             if flight.certificates and not certificates:
                 certificates = list(flight.certificates)
@@ -341,11 +373,29 @@ async def probe_legacy_tls(
         {row["cipher"]: row.get("weakness") for row in cipher_rows if row.get("supported") and row.get("weakness")}.items(),
         key=lambda item: WEAKNESS_ORDER.index(item[1]) if item[1] in WEAKNESS_ORDER else 99,
     )
+    no_pfs_ciphers = [
+        str(row["cipher"]) for row in posture_rows
+        if row.get("group") == "rsa_no_pfs" and row.get("supported") and row.get("cipher")
+    ]
+    cbc_ciphers = [
+        str(row["cipher"]) for row in posture_rows
+        if row.get("group") == "cbc_sha1" and row.get("supported") and row.get("cipher")
+    ]
+    dh_param_bits = next(
+        (int(row["dh_param_bits"]) for row in posture_rows
+         if row.get("group") == "dhe_params" and row.get("supported") and row.get("dh_param_bits") is not None),
+        None,
+    )
     return {
         "legacy_protocol_probes": protocol_rows,
         "weak_cipher_probes": cipher_rows,
+        "cipher_posture_probes": posture_rows,
         "legacy_protocols_supported": [row["protocol"] for row in protocol_rows if row["supported"]],
         "weak_ciphers_supported": [name for name, _weakness in weak],
+        "no_pfs_ciphers_supported": no_pfs_ciphers,
+        "cbc_ciphers_supported": cbc_ciphers,
+        "dh_param_bits": dh_param_bits,
+        "weak_dh_params": bool(dh_param_bits is not None and dh_param_bits < 2048),
         "probe_connections": len(jobs),
         "best": (
             {"protocol": VERSION_NAMES.get(best[0]), "cipher": SUITES.get(best[1], (None,))[0],
@@ -357,6 +407,7 @@ async def probe_legacy_tls(
 
 
 __all__ = [
-    "CIPHER_GROUP_PROBES", "PROBE_COUNT", "PROTOCOL_PROBES", "SUITES", "ServerFlight", "VERSION_NAMES",
-    "WEAKNESS_ORDER", "client_hello", "parse_server_flight", "probe_legacy_tls", "send_probe",
+    "CIPHER_GROUP_PROBES", "POSTURE_CIPHER_PROBES", "PROBE_COUNT", "PROTOCOL_PROBES", "SUITES",
+    "ServerFlight", "VERSION_NAMES", "WEAKNESS_ORDER", "client_hello", "parse_server_flight",
+    "probe_legacy_tls", "send_probe",
 ]

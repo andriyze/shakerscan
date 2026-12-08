@@ -16,6 +16,11 @@ _LABELS = {
     "tls_weak_cipher": "Weak TLS cipher",
     "tls_certificate_weak_signature": "Weak certificate signature",
     "tls_certificate_weak_public_key": "Weak certificate key",
+    "tls_no_forward_secrecy": "Missing forward secrecy (static RSA)",
+    "tls_weak_dh_params": "Weak Diffie-Hellman parameters",
+    "tls_cbc_cipher": "Deprecated CBC/SHA-1 cipher suites",
+    "tls_13_not_supported": "TLS 1.3 not supported",
+    "tls_pqc_not_supported": "Post-quantum key exchange not negotiated",
 }
 
 _TRUST_REASONS = {
@@ -384,6 +389,108 @@ def build(finding: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, 
                 "Generate a NEW key (renewing with the same key keeps it weak), e.g. openssl req -new -newkey rsa:3072 -nodes -keyout server.key -out server.csr, or an EC P-256 key.",
                 "Have the CSR signed, install the new certificate and key, and reload the terminator.",
             ]
+    elif check == "tls_no_forward_secrecy":
+        suites = strings(evidence.get("no_pfs_ciphers_supported"), 12, 80)
+        out["summary"] = (
+            f"{origin or host} accepts static RSA key-exchange suite{'s' if len(suites) > 1 else ''} "
+            f"{join_limited(suites, 4) or 'without forward secrecy'}. Any future compromise or cryptanalysis "
+            "of the server's RSA private key can decrypt previously recorded traffic."
+        )
+        out["observed"] = facts(
+            fact("Static RSA suites accepted", join_limited(suites, 6), mono=True),
+            fact("Best protocol negotiated", evidence.get("protocol"), mono=True),
+            fact("How it was tested", "One TLS 1.2 ClientHello offering only static RSA suites; the ServerHello selected one."),
+        )
+        out["expected"] = ["Only ephemeral key-exchange suites (ECDHE or TLS 1.3 with hybrid ML-KEM) so every session has Perfect Forward Secrecy."]
+        out["fix"] = ["Remove all TLS_RSA_* (non-ECDHE) suites from the server cipher configuration and enable TLS 1.3:"] + _SERVER_FIXES["cipher"]
+        out["reproduce"] = command(_s_client(address, host, port, " -tls1_2 -cipher 'AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA256:AES128-SHA'") + " 2>&1 | grep -E 'Protocol|Cipher|alert'")
+        out["verify"] = command(_s_client(host or address, host, port, " -tls1_2 -cipher 'AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA'") + " 2>&1 | grep -E 'Protocol|Cipher|alert'",
+                                expect="handshake failure alert (no static RSA suite accepted)")
+    elif check == "tls_weak_dh_params":
+        dh_bits = integer(evidence.get("dh_param_bits"))
+        out["summary"] = (
+            f"{origin or host} negotiates {f'{dh_bits}-bit' if dh_bits else 'weak'} ephemeral Diffie-Hellman (DHE) parameters, "
+            "below the 2048-bit minimum (Logjam / NIST SP 800-52r2)."
+        )
+        out["observed"] = facts(
+            fact("Observed DHE prime size", f"{dh_bits} bits" if dh_bits else "under 2048 bits", mono=True),
+            fact("How it was tested", "TLS 1.2 DHE ClientHello; bit-length parsed from ServerKeyExchange dh_p."),
+        )
+        out["expected"] = ["ECDHE key exchange (or DHE with RFC 7919 2048-bit+ parameters) and TLS 1.3."]
+        out["fix"] = [
+            "Prefer ECDHE-only cipher suites (removing DHE suites) or configure RFC 7919 ffdhe2048/3072 parameters (`openssl dhparam -out dhparam.pem 2048` / `ssl_dhparam`).",
+        ] + _SERVER_FIXES["cipher"]
+        out["reproduce"] = command(_s_client(address, host, port, " -tls1_2 -cipher 'DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384'") + " 2>&1 | grep -E 'Server Temp Key|Cipher|alert'")
+        out["verify"] = command(_s_client(host or address, host, port, " -tls1_2 -cipher 'DHE'") + " 2>&1 | grep -E 'Server Temp Key|alert'",
+                                expect="Server Temp Key: DH, 2048 bits (or DHE refused in favor of ECDHE)")
+    elif check == "tls_cbc_cipher":
+        suites = strings(evidence.get("cbc_ciphers_supported"), 12, 80)
+        out["summary"] = (
+            f"{origin or host} accepts deprecated TLS 1.2 CBC-mode / SHA-1 MAC suite{'s' if len(suites) > 1 else ''} "
+            f"{join_limited(suites, 4)}."
+        )
+        out["observed"] = facts(
+            fact("CBC/SHA-1 suites accepted", join_limited(suites, 6), mono=True),
+            fact("Best protocol negotiated", evidence.get("protocol"), mono=True),
+        )
+        out["expected"] = ["AEAD-only suites (AES-GCM and ChaCha20-Poly1305) on TLS 1.2 and TLS 1.3."]
+        out["fix"] = ["Remove CBC-mode and SHA-1 MAC cipher suites and restrict TLS 1.2 to AEAD ECDHE suites:"] + _SERVER_FIXES["cipher"]
+        out["reproduce"] = command(_s_client(address, host, port, " -tls1_2 -cipher 'ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES128-SHA:AES128-SHA'") + " 2>&1 | grep -E 'Cipher|alert'")
+        out["verify"] = command(_s_client(host or address, host, port, " -tls1_2 -cipher 'CBC:SHA1'") + " 2>&1 | grep -E 'Cipher|alert'",
+                                expect="handshake failure alert (only AEAD suites accepted)")
+    elif check == "tls_13_not_supported":
+        supported = strings(evidence.get("supported_protocols"), 6, 20)
+        out["summary"] = (
+            f"{origin or host} does not support TLS 1.3 (supported: {join_limited(supported, 4) or 'TLS 1.2 or older'}). "
+            "TLS 1.3 is required to adopt NIST FIPS 203 / RFC 10024 post-quantum hybrid key exchange."
+        )
+        out["observed"] = facts(
+            fact("Protocols accepted", join_limited(supported, 6), mono=True),
+            fact("TLS 1.3 probe", "Refused or failed"),
+        )
+        out["expected"] = ["TLS 1.3 enabled alongside TLS 1.2 (with X25519MLKEM768 hybrid post-quantum key exchange)."]
+        out["fix"] = [
+            "Enable TLS 1.3 on the TLS terminator (OpenSSL 3.5+ / BoringSSL / Go 1.24+ to also enable X25519MLKEM768):",
+        ] + _SERVER_FIXES["protocol"]
+        out["reproduce"] = command(_s_client(address, host, port, " -tls1_3") + " 2>&1 | grep -E 'Protocol|Cipher|alert|error'")
+        out["verify"] = command(_s_client(host or address, host, port, " -tls1_3") + " 2>&1 | grep -E 'Protocol|Cipher'",
+                                expect="Protocol: TLSv1.3")
+    elif check == "tls_pqc_not_supported":
+        pqc = record(evidence.get("post_quantum"))
+        pqc_status = text(pqc.get("status"))
+        preferred = text(pqc.get("preferred_group") or evidence.get("key_exchange_group"))
+        drafts = strings(pqc.get("draft_pqc_groups_supported"), 4, 40)
+        if pqc_status == "draft_only":
+            out["summary"] = (
+                f"{origin or host} supports only the deprecated pre-FIPS Kyber draft ({join_limited(drafts, 2) or 'X25519Kyber768Draft00'}) "
+                "and does not negotiate standardized NIST FIPS 203 / RFC 10024 ML-KEM hybrid key exchange."
+            )
+        else:
+            out["summary"] = (
+                f"{origin or host} negotiates classical-only TLS 1.3 key exchange ({preferred or 'ECDHE'}) without "
+                "NIST FIPS 203 / RFC 10024 post-quantum hybrid protection (X25519MLKEM768 / SecP256r1MLKEM768). "
+                "Traffic captured today can be decrypted later (harvest-now, decrypt-later)."
+            )
+        out["observed"] = facts(
+            fact("Preferred TLS 1.3 key exchange", preferred or "classical", mono=True),
+            fact("Post-quantum status", pqc_status.replace("_", " ") if pqc_status else "not supported"),
+            fact("Deprecated draft groups", join_limited(drafts, 4), mono=True),
+            fact("Target standard", text(pqc.get("standard")) or "NIST FIPS 203 / RFC 10024"),
+            fact("How it was tested", "Raw TLS 1.3 ClientHello (RFC 8446 §4.2.8 empty key_share) offering X25519MLKEM768 (0x11ec), SecP256r1MLKEM768 (0x11eb), and SecP384r1MLKEM1024 (0x11ed)."),
+        )
+        out["expected"] = [
+            "TLS 1.3 hybrid post-quantum key exchange per NIST FIPS 203 and RFC 10024 (preferring X25519MLKEM768; SecP256r1MLKEM768 for FIPS curves), aligned with NIST IR 8547 and the Dec 2026 industry/government PQC acceleration guidance.",
+        ]
+        out["fix"] = [
+            "Upgrade the TLS terminator to a stack supporting RFC 10024 ML-KEM hybrids (OpenSSL 3.5+, BoringSSL, AWS-LC, Go 1.24+, Cloudflare, Caddy/Envoy).",
+            "nginx (OpenSSL 3.5+): ssl_protocols TLSv1.2 TLSv1.3; ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;",
+            "Apache httpd (OpenSSL 3.5+): SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:P-256:P-384",
+            "HAProxy (OpenSSL 3.5+): ssl-default-bind-curves X25519MLKEM768:X25519:P-256:P-384",
+        ]
+        out["reproduce"] = command(_s_client(address, host, port, " -tls1_3 -groups X25519MLKEM768:X25519") + " 2>&1 | grep -E 'Negotiated TLS1.3 group|Server Temp Key|Protocol|Cipher'",
+                                   note="Requires OpenSSL 3.5+ locally; ShakerScan probes X25519MLKEM768 directly on the wire without requiring OpenSSL 3.5.")
+        out["verify"] = command(_s_client(host or address, host, port, " -tls1_3 -groups X25519MLKEM768") + " 2>&1 | grep -E 'Negotiated TLS1.3 group|Server Temp Key'",
+                                expect="Negotiated TLS1.3 group: X25519MLKEM768")
     else:
         out["summary"] = text(finding.get("title"))
     out["context"] = context
