@@ -833,9 +833,27 @@ HUNT_CANDIDATES_QUERY = """SELECT c.id, COUNT(*) OVER() AS total_count
 HUNT_ACTION_COLUMNS = """id, capability_name, status, input_summary,
                           result_summary, receipt_id, started_at, completed_at"""
 HUNT_ACTION_SUMMARY_QUERY = "SELECT status, receipt_id, result_summary FROM hunt_actions WHERE hunt_run_id=$1"
-HUNT_ACTION_PAGE_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1
+# Timeline pages are ordered by ``COALESCE(timeline_at, started_at)``, set when the row is inserted
+# (``clock_timestamp()``), not when it commits: with parallel lanes an action stamped earlier can
+# commit after a later one was already served. Each paged read therefore first takes a settled
+# horizon: the start of the oldest other transaction in this database that holds a transaction
+# id (any uncommitted insert is stamped at or after its transaction's start; a transaction that
+# has not written yet stamps after this moment), or now when there is none. A row stamped before
+# the horizon that this read does not see can never appear later, so ``actions_next_after`` is the
+# last such row in the page: resuming from it never skips a late commit, at the cost of re-reading
+# the newer, still-unsettled rows. The connection is in autocommit, so the horizon statement runs
+# before the page's own snapshot is taken.
+HUNT_ACTION_SETTLED_HORIZON_QUERY = """SELECT LEAST(clock_timestamp(), (
+       SELECT min(xact_start) FROM pg_stat_activity
+        WHERE datname = current_database() AND backend_xid IS NOT NULL
+          AND pid <> pg_backend_pid()))"""
+HUNT_ACTION_PAGE_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS},
+          COALESCE(timeline_at, started_at) < $4::timestamptz AS timeline_settled
+     FROM hunt_actions WHERE hunt_run_id=$1
    ORDER BY COALESCE(timeline_at, started_at) ASC, id ASC LIMIT $2 OFFSET $3"""
-HUNT_ACTION_AFTER_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1
+HUNT_ACTION_AFTER_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS},
+          COALESCE(timeline_at, started_at) < $5::timestamptz AS timeline_settled
+     FROM hunt_actions WHERE hunt_run_id=$1
    AND (COALESCE(timeline_at, started_at), id) > ($3::timestamptz, $4::uuid)
    ORDER BY COALESCE(timeline_at, started_at) ASC, id ASC LIMIT $2"""
 HUNT_ACTION_LATEST_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1
@@ -1104,6 +1122,9 @@ class HuntRunService:
                 # The summary needs each action's status, receipt and result, never its input;
                 # the rows sent are bounded queries in ledger order.
                 summary_rows = await connection.fetch(HUNT_ACTION_SUMMARY_QUERY, hunt_uuid)
+                horizon = (
+                    await connection.fetchval(HUNT_ACTION_SETTLED_HORIZON_QUERY) if paged else None
+                )
                 if actions_after is not None:
                     anchor = await connection.fetchval(
                         """SELECT COALESCE(timeline_at, started_at) FROM hunt_actions
@@ -1113,11 +1134,11 @@ class HuntRunService:
                     if anchor is None:
                         raise HTTPException(status_code=404, detail="Timeline position expired. Reload the action history.")
                     actions = await connection.fetch(
-                        HUNT_ACTION_AFTER_QUERY, hunt_uuid, page_size + 1, anchor, actions_after,
+                        HUNT_ACTION_AFTER_QUERY, hunt_uuid, page_size + 1, anchor, actions_after, horizon,
                     )
                 elif paged:
                     actions = await connection.fetch(
-                        HUNT_ACTION_PAGE_QUERY, hunt_uuid, page_size, page_start,
+                        HUNT_ACTION_PAGE_QUERY, hunt_uuid, page_size, page_start, horizon,
                     )
                 else:
                     recent = list(reversed(await connection.fetch(
@@ -1170,8 +1191,16 @@ class HuntRunService:
                     len(actions) > page_size if actions_after is not None
                     else page_start + len(page) < total_actions
                 )
+                # The resume point: the last row of this page before the settled horizon (rows are
+                # in order, so the settled rows are a prefix). Without one the position does not
+                # move. Resuming may re-read rows already sent; clients merge by action id.
+                settled = [
+                    str(action["id"]) for action in actions[:page_size] if action["timeline_settled"]
+                ]
                 result["actions_next_after"] = (
-                    page[-1]["action_id"] if page and result["actions_has_more"] else None
+                    settled[-1] if settled
+                    else str(actions_after) if actions_after is not None
+                    else None
                 )
                 if len(page) < total_actions:
                     result["actions_omitted"] = True

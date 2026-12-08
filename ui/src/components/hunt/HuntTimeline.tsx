@@ -9,7 +9,7 @@ import { API_URL } from '@/lib/api'
 import { fetchRetryingBusy } from '@/lib/busyRetry.mjs'
 import { getHuntV2, type HuntV2 } from '@/lib/huntV2'
 import { actionOutcomes, callArguments, requestsByAction, type ActionOutcome } from '@/lib/huntRunModel.mjs'
-import { mergeActionRows, refreshLoadedActions, timelineRecordKey } from '@/lib/huntTimelineModel.mjs'
+import { mergeActionRows, readActionsAfter, refreshActionsByCursor, refreshLoadedActions, timelineRecordKey } from '@/lib/huntTimelineModel.mjs'
 import { RequestRow, useExpandedSet, type HuntArchive, type HuntTransaction } from './HuntRequestsPanel'
 import { formatHuntDuration, huntActionStatusClass } from './huntFormat'
 
@@ -139,6 +139,17 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   // One refresh at a time; a re-read of the run that lands meanwhile queues one more pass.
   const syncRef = useRef<{ running: boolean; again: boolean }>({ running: false, again: false })
   const supportsActionCursor = useRef(false)
+  // The server's settled resume point: every action up to it is loaded and final.
+  const settledAfterRef = useRef<string | null>(null)
+
+  // One paged read after an action (null: the first page); notes whether the server answers cursors.
+  async function fetchActionsAfter(huntId: string, after: string | null) {
+    const page = await getHuntV2(huntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsAfter: after ?? undefined })
+    if (after === null && loadedHuntIdRef.current === huntId) {
+      supportsActionCursor.current = 'actions_next_after' in page
+    }
+    return page
+  }
 
   // Non-lazy Hunt reads carry all actions inline; reflect updates directly.
   useEffect(() => {
@@ -152,9 +163,10 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   }, [lazy, hunt.hunt_id, hunt.actions])
 
   // A slim Hunt read omits its actions: the Timeline reads them in pages. Every later read of the
-  // run (a live poll, a budget change) re-reads the loaded pages that still hold a reserved or
-  // running action and replaces those rows by id, and appends new actions once the operator has
-  // reached the end. Loaded pages are never dropped.
+  // run (a live poll, a budget change) re-reads the loaded rows that are still reserved or running
+  // and replaces them by id, and once the operator has reached the end re-reads the history from
+  // the server's settled resume point, so new actions and any that committed late appear.
+  // Loaded pages are never dropped.
   useEffect(() => {
     if (!lazy) return
     const huntId = hunt.hunt_id
@@ -163,6 +175,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
       loadedActionsRef.current = []
       actionsTotalRef.current = 0
       supportsActionCursor.current = false
+      settledAfterRef.current = null
       setLoadedActions([])
       setActionsTotal(expectedTotalRef.current)
       setLoadingActions(expectedTotalRef.current > 0)
@@ -180,20 +193,31 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
           const loaded = loadedActionsRef.current
           const total = expectedTotalRef.current
           try {
-            const result = await refreshLoadedActions(loaded, {
-              fetchPage: async (offset) => {
-                const page = await getHuntV2(readHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset })
-                if (loadedHuntIdRef.current === readHuntId) {
-                  supportsActionCursor.current = 'actions_next_after' in page
-                }
-                return page
-              },
-              pageSize: ACTIONS_PAGE_SIZE,
-              hasMore: loaded.length < actionsTotalRef.current,
-              total,
-            })
+            const fetchAfter = (after: string | null) => fetchActionsAfter(readHuntId, after)
+            const hasMoreLoaded = loaded.length < actionsTotalRef.current
+            // The first page, then each poll: by cursor from the settled resume point when the
+            // server answers one (late-committed actions are not skipped), else by offset.
+            const result = loaded.length === 0 && total === 0
+              ? { actions: loaded, total: 0, hasMore: false }
+              : loaded.length === 0
+              ? await readActionsAfter(loaded, { fetchAfter, settled: null, maxPages: 1 })
+              : supportsActionCursor.current
+                ? await refreshActionsByCursor(loaded, {
+                  fetchAfter, settled: settledAfterRef.current, hasMore: hasMoreLoaded, total,
+                })
+                : await refreshLoadedActions(loaded, {
+                  fetchPage: (offset) => getHuntV2(readHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset }),
+                  pageSize: ACTIONS_PAGE_SIZE,
+                  hasMore: hasMoreLoaded,
+                  total,
+                })
             if (loadedHuntIdRef.current !== readHuntId) continue
-            const merged = mergeActionRows(loadedActionsRef.current, result.actions)
+            if ('settled' in result && loadedActionsRef.current === loaded) {
+              settledAfterRef.current = (result as { settled: string | null }).settled
+            }
+            const merged = loadedActionsRef.current === loaded
+              ? result.actions
+              : mergeActionRows(loadedActionsRef.current, result.actions)
             loadedActionsRef.current = merged
             actionsTotalRef.current = Math.max(result.total, merged.length)
             setLoadedActions(merged)
@@ -220,10 +244,25 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
     setLoadingActions(true)
     setActionsError(null)
     try {
-      const actionId = supportsActionCursor.current ? loadedActionsRef.current.at(-1)?.action_id : undefined
-      const page = await getHuntV2(requestHuntId, {
-        actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset, actionsAfter: actionId,
-      })
+      if (supportsActionCursor.current) {
+        // From the settled resume point, chaining past unsettled rows until a page of new ones.
+        const loaded = loadedActionsRef.current
+        const result = await readActionsAfter(loaded, {
+          fetchAfter: (after) => fetchActionsAfter(requestHuntId, after),
+          settled: settledAfterRef.current,
+          minNew: ACTIONS_PAGE_SIZE,
+        })
+        if (loadedHuntIdRef.current !== requestHuntId) return
+        const same = loadedActionsRef.current === loaded
+        if (same) settledAfterRef.current = result.settled
+        const next = same ? result.actions : mergeActionRows(loadedActionsRef.current, result.actions)
+        loadedActionsRef.current = next
+        actionsTotalRef.current = Math.max(result.total, next.length)
+        setLoadedActions(next)
+        setActionsTotal(actionsTotalRef.current)
+        return
+      }
+      const page = await getHuntV2(requestHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset })
       if (loadedHuntIdRef.current !== requestHuntId) return
       const next = mergeActionRows(loadedActionsRef.current, page.actions || [])
       loadedActionsRef.current = next

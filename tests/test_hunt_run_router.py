@@ -472,9 +472,15 @@ class _ActionLedgerConnection:
         self.credential_uses = credential_uses
         self.secret_uses = secret_uses
         self.action_queries = []
+        # The settled horizon of a paged read; by default no other transaction is open.
+        self.horizon = datetime(2030, 1, 1, tzinfo=timezone.utc)
 
     async def fetchrow(self, query, *args):
         return _row(id=self.hunt_id)
+
+    async def fetchval(self, query, *args):
+        assert "FROM pg_stat_activity" in query, query
+        return self.horizon
 
     async def fetch(self, query, *args):
         if "FROM hunt_actions" in query and "GROUP BY" not in query:
@@ -493,6 +499,8 @@ class _ActionLedgerConnection:
             if query.startswith("SELECT status, receipt_id, result_summary "):
                 return [{key: item[key] for key in ("status", "receipt_id", "result_summary")}
                         for item in ordered]
+            if "AS timeline_settled" in query:
+                return [{**item, "timeline_settled": item["started_at"] < args[-1]} for item in ordered]
             return ordered
         when = datetime(2026, 8, 25, tzinfo=timezone.utc)
         if "FROM hunt_credential_uses" in query:
@@ -565,6 +573,15 @@ def test_hunt_run_service_get_supports_omitting_and_paging_actions():
 
     past = asyncio.run(service.get(hunt_id, actions_limit=3, actions_offset=50))
     assert past["actions"] == [] and past["actions_has_more"] is False and past["actions_total"] == 8
+    # The resume point is the page's last settled row; an open transaction that began at minute 1
+    # holds it before rows stamped at or after then, and a page with none settled does not move it.
+    assert page1["actions_next_after"] == str(action_rows[2]["id"])
+    assert page3["actions_next_after"] == str(action_rows[7]["id"])
+    connection.horizon = datetime(2026, 8, 25, 0, 1, tzinfo=timezone.utc)
+    held = asyncio.run(service.get(hunt_id, actions_limit=3, actions_offset=0))
+    assert held["actions_next_after"] == str(action_rows[0]["id"])
+    beyond = asyncio.run(service.get(hunt_id, actions_limit=3, actions_offset=3))
+    assert len(beyond["actions"]) == 3 and beyond["actions_next_after"] is None
 
 
 def test_slim_hunt_read_lists_every_action_finish_waits_for():

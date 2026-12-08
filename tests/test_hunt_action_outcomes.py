@@ -329,7 +329,7 @@ def test_postgres_bounded_hunt_action_reads_match_the_full_ledger():
     from api.hunt.activity import IN_FLIGHT_STATES
     from api.hunt.run_service import (
         HUNT_ACTION_AFTER_QUERY, HUNT_ACTION_COLUMNS, HUNT_ACTION_IN_FLIGHT_QUERY, HUNT_ACTION_LATEST_QUERY,
-        HUNT_ACTION_PAGE_QUERY, HUNT_ACTION_SUMMARY_QUERY,
+        HUNT_ACTION_PAGE_QUERY, HUNT_ACTION_SETTLED_HORIZON_QUERY, HUNT_ACTION_SUMMARY_QUERY,
     )
 
     async def scenario():
@@ -373,9 +373,13 @@ def test_postgres_bounded_hunt_action_reads_match_the_full_ledger():
                 f"SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1 "
                 "ORDER BY started_at ASC, id ASC", hunt)
             ids = [row["id"] for row in full]
+            # No other transaction is open: every row is settled.
+            horizon = await conn.fetchval(HUNT_ACTION_SETTLED_HORIZON_QUERY)
             pages = []
             for offset in range(0, 45, 7):
-                pages += [row["id"] for row in await conn.fetch(HUNT_ACTION_PAGE_QUERY, hunt, 7, offset)]
+                page = await conn.fetch(HUNT_ACTION_PAGE_QUERY, hunt, 7, offset, horizon)
+                assert all(row["timeline_settled"] for row in page)
+                pages += [row["id"] for row in page]
             assert pages == ids
             latest = await conn.fetch(HUNT_ACTION_LATEST_QUERY, hunt, 5)
             assert [row["id"] for row in reversed(latest)] == ids[-5:]
@@ -393,9 +397,9 @@ def test_postgres_bounded_hunt_action_reads_match_the_full_ledger():
             anchor = await conn.fetchval(
                 "SELECT COALESCE(timeline_at, started_at) FROM hunt_actions WHERE id=$1", ids[6],
             )
-            next_rows = await conn.fetch(HUNT_ACTION_AFTER_QUERY, hunt, 7, anchor, ids[6])
+            next_rows = await conn.fetch(HUNT_ACTION_AFTER_QUERY, hunt, 7, anchor, ids[6], horizon)
             assert [row["id"] for row in next_rows] == ids[7:14]
-            offset_rows = await conn.fetch(HUNT_ACTION_PAGE_QUERY, hunt, 7, 7)
+            offset_rows = await conn.fetch(HUNT_ACTION_PAGE_QUERY, hunt, 7, 7, horizon)
             assert [row["id"] for row in offset_rows] == ids[7:14]
             narrow = await conn.fetch(HUNT_ACTION_SUMMARY_QUERY, hunt)
             assert len(narrow) == len(full) == 40

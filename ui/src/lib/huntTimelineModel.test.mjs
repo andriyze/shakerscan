@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { mergeActionRows, refreshLoadedActions, refreshOffsets, timelineRecordKey } from './huntTimelineModel.mjs'
+import {
+  mergeActionRows, readActionsAfter, refreshActionsByCursor, refreshLoadedActions, refreshOffsets, timelineRecordKey,
+} from './huntTimelineModel.mjs'
 
 const PAGE = 100
 const row = (index, status = 'completed') => ({ action_id: `a${index}`, status })
@@ -79,4 +81,92 @@ test('the call-details record is re-read when an action status changes, not only
   assert.notEqual(timelineRecordKey(running), timelineRecordKey(settled))
   assert.equal(timelineRecordKey(settled), timelineRecordKey({ ...settled, outcome_summary: { action_statuses: { failed: 1, completed: 2 } } }))
   assert.notEqual(timelineRecordKey({ actions: [row(1, 'running')] }), timelineRecordKey({ actions: [row(1, 'completed')] }))
+})
+
+// A cursor-reading server over an ordered ledger. `committed` rows are visible; a row stamped
+// before `horizon` (an index into the order) is settled. Mirrors api/hunt/run_service.py: rows
+// after the cursor in order, `actions_next_after` the last settled row of the page (or the cursor).
+function cursorLedger(order, { pageSize = 2 } = {}) {
+  const server = { order, committed: new Set(order.map((item) => item.action_id)), horizon: order.length, reads: [] }
+  server.fetchAfter = async (after) => {
+    server.reads.push(after)
+    const visible = server.order.filter((item) => server.committed.has(item.action_id))
+    const start = after === null ? 0 : visible.findIndex((item) => item.action_id === after) + 1
+    const rows = visible.slice(start, start + pageSize + 1)
+    const page = rows.slice(0, pageSize)
+    const settled = page.filter((item) => server.order.indexOf(item) < server.horizon)
+    return {
+      actions: page.map((item) => ({ ...item })),
+      actions_total: visible.length,
+      actions_has_more: rows.length > pageSize,
+      actions_next_after: settled.length ? settled.at(-1).action_id : after,
+    }
+  }
+  return server
+}
+
+const ids = (rows) => rows.map((item) => item.action_id)
+
+test('an action stamped earlier that commits after a later one was served is not skipped', async () => {
+  const order = Array.from({ length: 6 }, (_, index) => row(index))
+  const server = cursorLedger(order)
+  // a3 is stamped before a4 and a5 but its transaction is still open: the horizon stops at a3.
+  server.committed.delete('a3')
+  server.horizon = 3
+  let view = await readActionsAfter([], { fetchAfter: server.fetchAfter, settled: null, maxPages: 1 })
+  assert.deepEqual(ids(view.actions), ['a0', 'a1'])
+  view = await readActionsAfter(view.actions, { fetchAfter: server.fetchAfter, settled: view.settled, minNew: 2 })
+  assert.deepEqual(ids(view.actions), ['a0', 'a1', 'a2', 'a4'])
+  assert.equal(view.settled, 'a2', 'the resume point never passes the unsettled stamp')
+  view = await readActionsAfter(view.actions, { fetchAfter: server.fetchAfter, settled: view.settled, minNew: 2 })
+  assert.deepEqual(ids(view.actions), ['a0', 'a1', 'a2', 'a4', 'a5'])
+  assert.equal(view.hasMore, false)
+  assert.equal(view.settled, 'a2')
+
+  // a3 commits; everything is settled. The next poll re-reads from a2 and places a3 in order.
+  server.committed.add('a3')
+  server.horizon = order.length
+  const polled = await refreshActionsByCursor(view.actions, {
+    fetchAfter: server.fetchAfter, settled: view.settled, hasMore: false, total: view.total,
+  })
+  assert.deepEqual(ids(polled.actions), ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'])
+  assert.equal(new Set(ids(polled.actions)).size, polled.actions.length, 'no duplicates')
+  assert.equal(polled.total, 6)
+  assert.equal(polled.hasMore, false)
+  assert.equal(polled.settled, 'a5')
+})
+
+test('the resume point only moves on a read that started at it', async () => {
+  const order = Array.from({ length: 5 }, (_, index) => row(index))
+  const server = cursorLedger(order)
+  server.horizon = 1
+  // Chained reads past a1 make progress but keep the resume point at a0.
+  const view = await readActionsAfter([], { fetchAfter: server.fetchAfter, settled: null })
+  assert.deepEqual(ids(view.actions), ids(order))
+  assert.equal(view.settled, 'a0')
+  assert.deepEqual(server.reads, [null, 'a1', 'a3'])
+})
+
+test('cursor refresh re-reads an unsettled row before the tail from the row before it', async () => {
+  const order = Array.from({ length: 4 }, (_, index) => row(index, index === 1 ? 'running' : 'completed'))
+  const server = cursorLedger(order)
+  const view = await readActionsAfter([], { fetchAfter: server.fetchAfter, settled: null })
+  assert.equal(view.settled, 'a3')
+  server.order[1] = row(1, 'failed')
+  server.reads = []
+  const polled = await refreshActionsByCursor(view.actions, {
+    fetchAfter: server.fetchAfter, settled: view.settled, hasMore: false, total: 4,
+  })
+  assert.deepEqual(server.reads, ['a3', 'a0'])
+  assert.equal(polled.actions[1].status, 'failed')
+  assert.deepEqual(ids(polled.actions), ids(order))
+})
+
+test('an ordered merge places new rows after their predecessor and still dedupes', () => {
+  const existing = [row(0), row(2), row(4)]
+  const merged = mergeActionRows(existing, [row(2), row(3), row(4), row(5)], 'a0')
+  assert.deepEqual(ids(merged), ['a0', 'a2', 'a3', 'a4', 'a5'])
+  assert.deepEqual(ids(mergeActionRows(existing, [row(1), row(2)], 'a0')), ['a0', 'a1', 'a2', 'a4'])
+  assert.deepEqual(ids(mergeActionRows([row(1)], [row(0), row(1)], null)), ['a0', 'a1'])
+  assert.equal(mergeActionRows(existing, [existing[1], existing[2]], 'a0'), existing)
 })
