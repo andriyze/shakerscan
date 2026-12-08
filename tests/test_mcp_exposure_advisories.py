@@ -128,3 +128,46 @@ def test_the_new_reads_are_not_person_decisions():
     for path in ("/exposure/advisories/CVE-2024-6387", f"/exposure/targets/{TARGET}",
                  f"/exposure/services?advisory_id=CVE-2024-6387&scan_id={SCAN}"):
         assert person.refusal("GET", path, None) is None
+
+
+def _warming(engine, ranking):
+    page = engine.request_json
+
+    def answer(method, path, payload=None):
+        body = page(method, path, payload)
+        if urllib.parse.urlsplit(path).path == "/exposure/services":
+            body = {**body, "ranking": ranking, "total_kind": "at_least"}
+        return body
+    engine.request_json = answer
+
+
+@pytest.mark.parametrize("arguments", [
+    {"action": "exposure_services", "advisory_id": "CVE-2024-6387", "advisory_status": ["affected"]},
+    {"action": "exposure_services", "sort": "risk"},
+    {"action": "exposure_services", "intel": ["kev"], "offset": 25},
+])
+def test_exposure_services_passes_a_warming_ranking_through_with_a_retry_hint(arguments):
+    """A ranked read the engine has not finished ranking is partial: the MCP answer says so outside
+    the quoted data and keeps ``ranking``/``total_kind`` in it, the per-CVE view included."""
+    engine = Engine()
+    _warming(engine, {"state": "warming", "ranked": 40, "total": 6000})
+    page = call(engine, **arguments)
+    assert page["ranking"] == {"state": "warming", "ranked": 40, "total": 6000}
+    assert "partial" in page["hint"].lower() and "repeat" in page["hint"].lower()
+    view = page["untrusted_data"]["exposure_services"]
+    assert view["ranking"] == {"state": "warming", "ranked": 40, "total": 6000}
+    assert view["total_kind"] == "at_least"
+
+
+def test_exposure_services_complete_ranking_has_no_hint_and_odd_values_stay_quoted():
+    engine = Engine()
+    _warming(engine, {"state": "complete", "ranked": 2, "total": 2})
+    page = call(engine, action="exposure_services", sort="risk")
+    assert page["ranking"] == {"state": "complete", "ranked": 2, "total": 2} and "hint" not in page
+    engine = Engine()
+    _warming(engine, {"state": "warming", "ranked": "many", "total": True, "note": "x" * 50})
+    page = call(engine, action="exposure_services", sort="risk")
+    assert page["ranking"] == {"state": "warming"} and "hint" in page
+    engine = Engine()  # an engine without ``ranking`` (before 2.19.1): nothing added
+    page = call(engine, action="exposure_services", advisory_id="CVE-2024-6387")
+    assert "ranking" not in page and "hint" not in page and "ranking" not in page["untrusted_data"]["exposure_services"]

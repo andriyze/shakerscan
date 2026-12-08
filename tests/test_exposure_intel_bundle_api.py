@@ -351,20 +351,26 @@ def test_publisher_signs_only_on_main_in_the_protected_environment():
     assert "--clobber" not in versioned and 'gh release create "$TAG"' in versioned
 
 
-def _resolve_version(tmp_path, published, input_version=""):
+def _resolve_version(tmp_path, published, input_version="", latest="absent"):
     path = ROOT / ".github" / "workflows" / "publish-intel-bundle.yml"
     steps = yaml.safe_load(path.read_text())["jobs"]["publish"]["steps"]
     resolve = next(step for step in steps if step.get("name") == "Resolve the next immutable bundle version")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     fake_gh = bin_dir / "gh"
-    # A provider fixture standing in for the GitHub CLI: the tags exist, intel-latest does not.
+    # Stand in for GitHub's versioned refs, latest release metadata, and download.
     fake_gh.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = api ]; then printf "%s\\n" $FAKE_TAGS; exit 0; fi\n'
+        'if [ "$1 $2" = "api --paginate" ]; then printf "%s\\n" $FAKE_TAGS; exit 0; fi\n'
+        'if [ "$1" = api ]; then\n'
+        '  case "$FAKE_LATEST" in missing) echo false;; failed-download) echo true;; *) exit 2;; esac\n'
+        '  exit 0\n'
+        'fi\n'
         'if [ "$1 $2" = "release view" ]; then\n'
+        '  if [ "$3" = intel-latest ] && [ "$FAKE_LATEST" != absent ]; then exit 0; fi\n'
         '  for tag in $FAKE_TAGS; do [ "$3" = "intel-$tag" ] && exit 0; done; exit 1\n'
         "fi\n"
+        'if [ "$1 $2" = "release download" ]; then echo "download failed" >&2; exit 1; fi\n'
         "exit 2\n",
         encoding="utf-8",
     )
@@ -378,6 +384,7 @@ def _resolve_version(tmp_path, published, input_version=""):
             **os.environ,
             "PATH": f"{bin_dir}:{Path(sys.executable).parent}:{os.environ['PATH']}",
             "FAKE_TAGS": " ".join(published),
+            "FAKE_LATEST": latest,
             "INPUT_VERSION": input_version,
             "HAS_SIGNING_KEY": "true",
             "TRUSTED_KEY": "0123456789abcdef=unused",
@@ -408,3 +415,20 @@ def test_publisher_takes_the_next_free_serial_and_never_reuses_a_version(tmp_pat
     result, output = _resolve_version(tmp_path, [f"{today}05"], f"{today}04")
     assert result.returncode == 1 and "not higher" in result.stderr
     assert output == ""
+
+
+def test_publisher_recovers_an_incomplete_latest_upload_without_downgrading(tmp_path):
+    result, output = _resolve_version(tmp_path, ["2026120802"], "2026120803", latest="missing")
+    assert result.returncode == 0, result.stderr
+    assert output.strip() == "bundle_version=2026120803"
+    assert "repairing it above versioned tag intel-2026120802" in result.stdout
+
+    for tags, version, latest, error in [
+        (["2026120802"], "2026120801", "missing", "not higher"),
+        ([], "2026120803", "missing", "Cannot establish"),
+        (["2026120802"], "2026120803", "failed-download", "download failed"),
+        (["2026120802"], "2026120803", "failed-metadata", ""),
+    ]:
+        result, output = _resolve_version(tmp_path, tags, version, latest=latest)
+        assert result.returncode != 0 and error in result.stderr
+        assert output == ""

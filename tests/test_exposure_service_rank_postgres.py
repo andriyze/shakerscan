@@ -383,57 +383,61 @@ def test_rank_cache_reuses_unchanged_targets_and_recomputes_changed_ones(templat
     asyncio.run(run())
 
 
-def test_a_request_answers_within_its_budget_while_one_background_rank_warms(template_database):
-    """The route never waits longer than its budget for an unranked scope: it answers with
-    ``ranking.state == "warming"`` (inventory order for ``sort=risk``; the ranked targets only for an
-    intel filter) while one single-flight job ranks the scope, joined by every concurrent request
-    and the startup warm-up; once it finishes the same request is ranked and complete."""
+def test_requests_preview_while_one_background_job_ranks_an_oversized_scope(template_database, monkeypatch):
     from api.exposure import service_rank, service_store
     from scanner.scanner_tools import device_advisories
 
     async def run():
         async with scan_database(template_database) as pool:
+            # No request ranks inline here: this is the large cold scope the background job serves.
+            warmer = service_rank.RankWarmer(service_rank.RankCache(4), inline_targets=0)
+            monkeypatch.setattr(service_rank, "WARMER", warmer)
+            monkeypatch.setattr(service_store, "WARMER", warmer)
+            matcher = device_advisories.match_advisories
+            kwargs = dict(_kwargs(SNAPSHOT, matcher), pool=pool)
+            scope_params = ("all", None, None, "")
             async with pool.acquire() as conn:
                 expected = await _seed(conn, webs=60, devices=20, kev_every=9, critical_every=13)
-                scope = await _scope(conn)
-            service_rank.CACHE.clear()
-            warmer = service_rank.WARMER
-            kwargs = dict(_kwargs(SNAPSHOT, device_advisories.match_advisories), pool=pool, budget=0)
+                targets = await service_store._scope_rows(conn, scope_params)
+                known_kev = [row for row in targets if (row["kind"], row["id"]) in expected["kev"]][-2:]
+                sources = await service_store.load_intel_sources(conn)
+                await service_rank.rank_summaries(conn, known_kev, SNAPSHOT, matcher, sources, cache=warmer.cache)
+            scope = len(targets)
 
             async def legacy(**query):
                 async with pool.acquire() as conn:
                     async with conn.transaction(isolation="repeatable_read", readonly=True):
                         return await service_store.service_page(conn, limit=200, offset=0, **kwargs, **query)
 
-            async def v1(**query):
+            async def v1(limit=10, **query):
                 async with pool.acquire() as conn:
                     async with conn.transaction(isolation="repeatable_read", readonly=True):
                         return await service_store.service_page_v1(
-                            conn, service_store.Page(limit=10, count="exact"), **kwargs, **query)
+                            conn, service_store.Page(limit=limit, count="exact"), **kwargs, **query)
 
             # The startup warm-up and two concurrent requests: one job between them. Held behind the
             # warmer's lock (as behind another scope's job) so the requests see nothing ranked yet.
             warmer.running(("bind",))
             before = warmer.jobs_started
             await warmer._lock.acquire()
-            startup = service_store.warm_rank(pool, SNAPSHOT, device_advisories.match_advisories)
-            first, filtered = await asyncio.gather(legacy(sort="risk"), legacy(intel=["kev"]))
-            assert first["ranking"]["state"] == "warming" and first["ranking"]["total"] == scope
-            assert first["ranking"]["ranked"] < scope
-            inventory = [(t["kind"], t["id"]) for t in first["targets"]]
-            assert inventory == sorted(inventory)  # kind, then id: not ranked yet
-            assert first["total_targets"] == scope
-            # The intel filter is applied only over what is ranked so far, and says so.
-            assert filtered["ranking"]["state"] == "warming"
-            assert filtered["total_targets"] <= len(expected["kev"])
-            preview = await v1(sort="risk")
-            assert preview["ranking"]["state"] == "warming" and len(preview["items"]) == 10
-            assert preview["has_more"] is False and preview["next_cursor"] is None
-
-            job = warmer.running((service_store._scope_key(("all", None, None, "")), None, None))
-            assert job is startup  # the requests joined the startup job
-            warmer._lock.release()
-            await job
+            startup = service_store.warm_rank(pool, SNAPSHOT, matcher)
+            try:
+                first, filtered = await asyncio.wait_for(
+                    asyncio.gather(legacy(sort="risk"), legacy(intel=["kev"])), timeout=5)
+                assert first["ranking"] == {"state": "warming", "ranked": 2, "total": scope}
+                inventory = [(t["kind"], t["id"]) for t in first["targets"]]
+                assert inventory == sorted(inventory)
+                assert first["total_targets"] == scope
+                assert filtered["total_targets"] == 2 and not filtered["has_more"]
+                preview = await v1(limit=1, intel=["kev"])
+                assert preview["ranking"]["state"] == "warming"
+                assert preview["total"] == 2 and preview["total_kind"] == "at_least"
+                assert len(preview["items"]) == 1
+                assert preview["has_more"] is False and preview["next_cursor"] is None
+                assert warmer.running((service_store._scope_key(scope_params), None, None)) is startup
+            finally:
+                warmer._lock.release()
+                await startup
             assert warmer.jobs_started == before + 1
 
             ranked = await legacy(sort="risk")
@@ -442,5 +446,338 @@ def test_a_request_answers_within_its_budget_while_one_background_rank_warms(tem
             only_kev = await legacy(intel=["kev"])
             assert only_kev["ranking"]["state"] == "complete"
             assert {(t["kind"], uuid.UUID(t["id"])) for t in only_kev["targets"]} == expected["kev"]
+            async with pool.acquire() as conn:
+                rows, _, _ = await _walk(conn, limit=2, intel=["kev"], **kwargs)
+                assert rows == sorted(expected["kev"])
             assert warmer.jobs_started == before + 1  # served from the cache, no second job
     asyncio.run(run())
+
+
+def test_rank_warmer_limits_distinct_jobs_and_retires_completed_tasks(monkeypatch):
+    from api.exposure.service_rank import RankCache, RankWarmer
+
+    async def run():
+        warmer = RankWarmer(RankCache(4), max_jobs=2)
+        releases = {key: asyncio.Event() for key in ("first", "second", "third")}
+
+        async def warm(release, *args, **kwargs):
+            await release.wait()
+            return 1
+
+        monkeypatch.setattr(warmer, "_warm", warm)
+
+        def submit(key):
+            return warmer.ensure(releases[key], (key,), None, {}, None)
+
+        first = submit("first")
+        assert submit("first") is first
+        second = submit("second")
+        # Every slot taken: not started yet, but queued (never dropped silently) ...
+        assert submit("third") is None and warmer.pending(("third",))
+        assert warmer.running(("third",)) is None
+        releases["first"].set()
+        releases["second"].set()
+        await asyncio.gather(first, second)
+        # ... and started as soon as a slot frees, without another request.
+        third = warmer.running(("third",))
+        assert third is not None and not warmer.pending(("third",))
+        assert submit("third") is third
+        releases["third"].set()
+        assert await third == 1
+        await asyncio.sleep(0)
+        assert not warmer._jobs and not warmer._pending
+
+    asyncio.run(run())
+
+
+def _patched_warmer(monkeypatch, **options):
+    from api.exposure import service_rank, service_store
+    warmer = service_rank.RankWarmer(service_rank.RankCache(10_000), **options)
+    monkeypatch.setattr(service_rank, "WARMER", warmer)
+    monkeypatch.setattr(service_store, "WARMER", warmer)
+    return warmer
+
+
+def _pages(pool, kwargs):
+    from api.exposure import service_store
+
+    async def legacy(offset=0, limit=200, **query):
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                return await service_store.service_page(conn, limit=limit, offset=offset, **{**kwargs, **query})
+
+    async def v1(limit=10, cursor=None, **query):
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                return await service_store.service_page_v1(
+                    conn, service_store.Page(limit=limit, cursor=cursor, count="exact"), **{**kwargs, **query})
+    return legacy, v1
+
+
+def test_a_continuation_while_warming_is_never_the_end_of_the_list(template_database, monkeypatch):
+    """A cursor or a later offset asked while the scope is warming gets no rows, but ``has_more``
+    stays true (list/v1: the same cursor back), so a client never mistakes it for the end; once
+    ranked, the same cursor continues the ranked list."""
+    from api.exposure import service_store
+    from scanner.scanner_tools import device_advisories
+
+    async def run():
+        async with scan_database(template_database) as pool:
+            warmer = _patched_warmer(monkeypatch, inline_targets=0)
+            matcher = device_advisories.match_advisories
+            async with pool.acquire() as conn:
+                await _seed(conn, webs=30, devices=10, kev_every=9, critical_every=13)
+                scope = await _scope(conn)
+            await service_store.warm_rank(pool, SNAPSHOT, matcher)
+            kwargs = dict(_kwargs(SNAPSHOT, matcher), pool=pool)
+            legacy, v1 = _pages(pool, kwargs)
+            first = await v1(limit=5, sort="risk")
+            assert first["ranking"]["state"] == "complete" and first["has_more"] and first["next_cursor"]
+            cursor = first["next_cursor"]
+            # A new advisory snapshot: every summary is stale at once, the job held behind its lock.
+            other = dict(_kwargs(dict(SNAPSHOT, snapshot_sha256="c" * 64), matcher), pool=pool)
+            await warmer._lock.acquire()
+            try:
+                waiting = await v1(limit=5, cursor=cursor, **{**other, "sort": "risk"})
+                assert waiting["ranking"] == {"state": "warming", "ranked": 0, "total": scope}
+                assert waiting["items"] == [] and waiting["has_more"] is True
+                assert waiting["next_cursor"] == cursor
+                later = await legacy(offset=5, limit=5, **{**other, "sort": "risk"})
+                assert later["ranking"]["state"] == "warming"
+                assert later["targets"] == [] and later["has_more"] is True and later["total_targets"] == scope
+                filtered = await legacy(offset=5, limit=5, **{**other, "intel": ["kev"]})
+                assert filtered["targets"] == [] and filtered["has_more"] is True
+                preview = await legacy(offset=0, limit=5, **{**other, "sort": "risk"})
+                assert len(preview["targets"]) == 5 and preview["has_more"] is False
+                job = warmer.running((service_store._scope_key(("all", None, None, "")), None, None))
+                assert job is not None
+            finally:
+                warmer._lock.release()
+            await job
+            resumed = await v1(limit=5, cursor=cursor, **{**other, "sort": "risk"})
+            assert resumed["ranking"]["state"] == "complete" and len(resumed["items"]) == 5
+            assert not {item["id"] for item in resumed["items"]} & {item["id"] for item in first["items"]}
+    asyncio.run(run())
+
+
+def test_one_changed_target_in_a_warmed_scope_is_ranked_inline_and_complete(template_database, monkeypatch):
+    """A Scan finishing or a finding changing on one target makes only that summary stale. The
+    request ranks it on its own connection and answers complete: no preview, no background job."""
+    from api.exposure import service_store
+    from scanner.scanner_tools import device_advisories
+
+    async def run():
+        async with scan_database(template_database) as pool:
+            # The scope (~160 rows) is larger than what a request ranks itself: only a few misses are.
+            warmer = _patched_warmer(monkeypatch, inline_targets=20)
+            matcher = device_advisories.match_advisories
+            async with pool.acquire() as conn:
+                expected = await _seed(conn, webs=60, devices=20, kev_every=9, critical_every=13)
+                scope = await _scope(conn)
+            await service_store.warm_rank(pool, SNAPSHOT, matcher)
+            started = warmer.jobs_started
+            kwargs = dict(_kwargs(SNAPSHOT, matcher), pool=pool)
+            legacy, v1 = _pages(pool, kwargs)
+            before = await legacy(sort="risk")
+            assert before["ranking"]["state"] == "complete"
+            order = [(t["kind"], uuid.UUID(t["id"])) for t in before["targets"]]
+            async with pool.acquire() as conn:
+                urls = {row["id"]: row["url"] for row in await conn.fetch("SELECT id, url FROM targets")}
+                # The lowest-ranked web target with no KEV and no critical finding.
+                quiet = [key for key in order if key[0] == "web" and str(urls.get(key[1], "")).startswith("https://w")
+                         and key not in expected["kev"] | expected["critical"]][-1]
+                assert order.index(quiet) >= len(expected["kev"]) + len(expected["critical"])
+                url = urls[quiet[1]]
+                await conn.execute(
+                    """INSERT INTO findings (target_id, url, title, severity, status, fingerprint, evidence, last_seen_at)
+                       VALUES ($1,$2,'New','critical','active',$3,'{}'::jsonb,$4)""",
+                    quiet[1], url + "/new", _hex("inline finding"), NOW)
+            # A background job could not help: its lock is held for the whole request.
+            await warmer._lock.acquire()
+            try:
+                after = await legacy(sort="risk")
+                assert after["ranking"] == {"state": "complete", "ranked": scope, "total": scope}
+                moved = [(t["kind"], uuid.UUID(t["id"])) for t in after["targets"]]
+                assert moved.index(quiet) < len(expected["kev"]) + len(expected["critical"]) + 1
+                assert set(moved[:len(expected["kev"])]) == expected["kev"]
+                assert after["has_more"] is False and after["total_targets"] == scope
+                rows, _pages_seen, last = await _walk_pool(v1, limit=40, sort="risk")
+                assert rows == moved and last["ranking"]["state"] == "complete"
+                assert warmer.running((service_store._scope_key(("all", None, None, "")), None, None)) is None
+            finally:
+                warmer._lock.release()
+            assert warmer.jobs_started == started
+    asyncio.run(run())
+
+
+def test_day_rollover_serves_the_previous_day_and_refreshes_in_the_background(template_database, monkeypatch):
+    """Service freshness ages with the UTC day, so every summary's day passes at midnight. A
+    request then gets the previous day's summaries, complete (never a preview), and one background
+    refresh recomputes them for the new day. A real evidence change is still recomputed now."""
+    from api.exposure import service_inventory, service_rank, service_store
+    from api.exposure.intel_sources import load_intel_sources
+    from scanner.scanner_tools import device_advisories
+
+    class Tomorrow(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=1)
+
+    async def run():
+        async with scan_database(template_database) as pool:
+            # The scope (~160 rows) is far over what a request ranks itself (as an estate is over 250).
+            warmer = _patched_warmer(monkeypatch, inline_targets=20)
+            matcher = device_advisories.match_advisories
+            async with pool.acquire() as conn:
+                expected = await _seed(conn, webs=60, devices=20, kev_every=9, critical_every=13)
+                scope = await _scope(conn)
+                urls = {row["id"]: row["url"] for row in await conn.fetch("SELECT id, url FROM targets")}
+            await service_store.warm_rank(pool, SNAPSHOT, matcher)
+            started = warmer.jobs_started
+            kwargs = dict(_kwargs(SNAPSHOT, matcher), pool=pool)
+            legacy, v1 = _pages(pool, kwargs)
+            today = await legacy(sort="risk")
+            order = [(t["kind"], uuid.UUID(t["id"])) for t in today["targets"]]
+            quiet = [key for key in order if key[0] == "web" and str(urls.get(key[1], "")).startswith("https://w")
+                     and key not in expected["kev"] | expected["critical"]][-1]
+
+            monkeypatch.setattr(service_rank, "datetime", Tomorrow)
+            monkeypatch.setattr(service_inventory, "datetime", Tomorrow)
+            new_day = Tomorrow.now(timezone.utc).date().isoformat()
+            computed = []
+            original = service_rank._compute_chunk
+
+            async def compute(conn, chunk, *args, **options):
+                computed.append(len(chunk.misses))
+                return await original(conn, chunk, *args, **options)
+            monkeypatch.setattr(service_rank, "_compute_chunk", compute)
+            key = (service_store._scope_key(("all", None, None, "")), None, None)
+            await warmer._lock.acquire()  # the refresh is scheduled, held until checked
+            try:
+                rolled = await legacy(sort="risk")
+                assert rolled["ranking"] == {"state": "complete", "ranked": scope, "total": scope}
+                assert [t["id"] for t in rolled["targets"]] == [t["id"] for t in today["targets"]]
+                assert computed == []  # nothing recomputed by the request
+                refresh = warmer.running(key)
+                assert refresh is not None
+                kev = await v1(limit=50, intel=["kev"])
+                assert kev["ranking"]["state"] == "complete" and kev["total_kind"] == "exact"
+                assert {(i["kind"], uuid.UUID(i["id"])) for i in kev["items"]} == expected["kev"]
+                # A real change on the same day boundary: that target alone is recomputed now.
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        """INSERT INTO findings (target_id, url, title, severity, status, fingerprint, evidence,
+                               last_seen_at) VALUES ($1,$2,'New','critical','active',$3,'{}'::jsonb,$4)""",
+                        quiet[1], urls[quiet[1]] + "/new", _hex("rollover finding"), NOW)
+                changed = await legacy(sort="risk")
+                assert changed["ranking"]["state"] == "complete" and sum(computed) == 1
+                moved = [(t["kind"], uuid.UUID(t["id"])) for t in changed["targets"]]
+                assert moved.index(quiet) < len(expected["kev"]) + len(expected["critical"]) + 1
+                assert warmer.running(key) is refresh
+            finally:
+                warmer._lock.release()
+            await refresh
+            assert warmer.jobs_started == started + 1
+            # The refresh recomputed every past-day summary under the new day, as a full inventory
+            # read on that day gives it.
+            entries = {(k[0], k[1]): entry for k, entry in warmer.cache._entries.items()}
+            assert len(entries) == scope and all(entry[4] == new_day for entry in entries.values())
+            async with pool.acquire() as conn:
+                rows = await service_store._scope_rows(conn, ("all", None, None, ""))
+                sources = await load_intel_sources(conn)
+                for row in rows[::9] + [row for row in rows if row["id"] == quiet[1]]:
+                    full = await service_store.target_inventory(
+                        conn, row, SNAPSHOT, matcher, kwargs["registry"], intel_sources=sources)
+                    assert entries[(row["kind"], uuid.UUID(str(row["id"])))][3] == service_store.summary_of(full)
+            computed.clear()
+            settled = await legacy(sort="risk")
+            assert settled["ranking"]["state"] == "complete" and computed == []
+            assert warmer.running(key) is None and warmer.jobs_started == started + 1
+    asyncio.run(run())
+
+
+def test_the_daily_warm_up_runs_again_just_after_each_utc_midnight(monkeypatch):
+    from api.exposure import service_store
+
+    assert service_store.seconds_to_next_utc_day(datetime(2026, 12, 8, 23, 59, tzinfo=timezone.utc)) == 120
+    assert service_store.seconds_to_next_utc_day(datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc)) == 86_460
+
+    async def run():
+        warms, sleeps = [], []
+
+        async def ranked():
+            return 0
+
+        def warm(pool, snapshot, matcher):
+            warms.append(pool)
+            return asyncio.ensure_future(ranked())
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(service_store, "warm_rank", warm)
+        monkeypatch.setattr(service_store, "load_service_intelligence", lambda: (SNAPSHOT, None))
+        monkeypatch.setattr(service_store.asyncio, "sleep", sleep)
+        try:
+            await service_store.warm_rank_in_background("pool", delay=5.0)
+        except asyncio.CancelledError:
+            pass
+        assert warms == ["pool", "pool"] and sleeps[0] == 5.0
+        assert 60 < sleeps[1] <= 86_460
+
+    asyncio.run(run())
+
+
+def test_an_oversized_context_shows_progress_and_keeps_it_after_a_failed_pass(template_database, monkeypatch):
+    """A scope larger than the shared cache is ranked into its own cache, registered when the pass
+    starts: requests see the pass's progress and a pass that fails keeps what it computed."""
+    from api.exposure import service_rank, service_store
+    from scanner.scanner_tools import device_advisories
+
+    async def run():
+        async with scan_database(template_database) as pool:
+            monkeypatch.setattr(service_rank, "RANK_CHUNK", 40)
+            warmer = service_rank.RankWarmer(service_rank.RankCache(10), inline_targets=0)
+            monkeypatch.setattr(service_rank, "WARMER", warmer)
+            monkeypatch.setattr(service_store, "WARMER", warmer)
+            matcher = device_advisories.match_advisories
+            async with pool.acquire() as conn:
+                await _seed(conn, webs=60, devices=20, kev_every=9, critical_every=13)
+                scope = await _scope(conn)
+            original = service_rank._compute_chunk
+            calls = []
+
+            async def compute(conn, chunk, *args, **options):
+                calls.append(len(chunk.misses))
+                if len(calls) == 2:
+                    raise RuntimeError("interrupted pass")
+                return await original(conn, chunk, *args, **options)
+            monkeypatch.setattr(service_rank, "_compute_chunk", compute)
+            assert await service_store.warm_rank(pool, SNAPSHOT, matcher) == 0  # the pass stopped
+            monkeypatch.setattr(service_rank, "_compute_chunk", original)
+            legacy, _v1 = _pages(pool, dict(_kwargs(SNAPSHOT, matcher), pool=pool))
+            await warmer._lock.acquire()
+            try:
+                partial = await legacy(sort="risk")
+                assert partial["ranking"] == {"state": "warming", "ranked": calls[0], "total": scope}
+                assert calls[0] == 40
+            finally:
+                warmer._lock.release()
+            await warmer.running((service_store._scope_key(("all", None, None, "")), None, None))
+            done = await legacy(sort="risk")
+            assert done["ranking"] == {"state": "complete", "ranked": scope, "total": scope}
+            assert len(warmer.cache) <= 10  # the shared cache was never flooded by the large scope
+    asyncio.run(run())
+
+
+async def _walk_pool(v1, *, limit, **query):
+    rows, pages, cursor = [], [], None
+    while True:
+        body = await v1(limit=limit, cursor=cursor, **query)
+        pages.append((len(body["items"]), body["has_more"]))
+        rows += [(item["kind"], uuid.UUID(item["id"])) for item in body["items"]]
+        if not body["has_more"]:
+            return rows, pages, body
+        cursor = body["next_cursor"]

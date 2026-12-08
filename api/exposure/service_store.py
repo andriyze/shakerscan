@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
 import uuid
@@ -16,7 +17,7 @@ from .hunt_service_sources import hunt_service_sources
 from .service_actions import hunt_handoff, service_activities
 from .intel_sources import load_intel_sources
 from .service_intel import enrich_service, load_service_intelligence, snapshot_summary
-from .service_rank import WARMER, rank_summaries, ranked_within, summary_of
+from .service_rank import WARMER, rank_or_schedule, rank_summaries, summary_of
 from .service_sources import (
     DEVICE_SOURCES_SQL, MAX_FINDINGS, MAX_SERVICES, MAX_SOURCES, SCAN_SOURCES_SQL,
     device_source, findings_sql, validated_scan_source,
@@ -258,15 +259,16 @@ async def _scope_rows(conn: Any, params: tuple) -> list[dict[str, Any]]:
 async def _ranked_scope(
     conn: Any, params: tuple, snapshot: dict[str, Any], matcher: Any, *,
     advisory_id: str | None, scan_id: str | None, advisory_status: list[str] | None,
-    intel: list[str] | None, sort: str, pool: Any = None, budget: float | None = None,
+    intel: list[str] | None, sort: str, pool: Any = None,
 ) -> tuple[list[tuple[tuple[Any, ...], dict[str, Any]]], dict[str, int] | None, dict[str, bool],
            dict[str, Any], list[dict[str, Any]]]:
     """Every target in scope, filtered and ordered on its intelligence before any page is cut.
 
     No scope cap: the evidence is read in a few batched statements per chunk of targets, each
     target's summary is cached, and only the page's own rows are read in full afterwards. With
-    ``pool`` (the API route) missing summaries come from the single-flight warm job, waited for at
-    most ``budget`` seconds; without it (direct callers) every one is computed now.
+    ``pool`` (the API route) a few missing summaries are computed now and a larger cold set is
+    ranked in the background (``ranking`` then says ``warming``); without it (direct callers)
+    every one is computed now.
     Returns ``(position, row)`` pairs of the ranked targets in ascending order, the advisory rollup
     over them (before ``advisory_status`` filters it), the operator's intelligence sources, the
     ``ranking`` state (``complete`` or ``warming``, ranked of total) and every row in scope in
@@ -277,9 +279,9 @@ async def _ranked_scope(
         summaries = await rank_summaries(conn, rows, snapshot, matcher, sources,
                                          advisory_id=advisory_id, scan_id=scan_id)
     else:
-        summaries = await ranked_within(
+        summaries = await rank_or_schedule(
             conn, pool, rows, lambda reader: _scope_rows(reader, params), _scope_key(params), snapshot, matcher,
-            sources, advisory_id=advisory_id, scan_id=scan_id, budget=budget)
+            sources, advisory_id=advisory_id, scan_id=scan_id)
     known = [index for index, summary in enumerate(summaries) if summary is not None]
     ranking = {"state": "complete" if len(known) == len(rows) else "warming", "ranked": len(known),
                "total": len(rows)}
@@ -300,17 +302,32 @@ def warm_rank(pool: Any, snapshot: dict[str, Any] | None = None, matcher: Any = 
                          snapshot, matcher)
 
 
-async def warm_rank_in_background(pool: Any, *, delay: float = 5.0) -> None:
+def seconds_to_next_utc_day(now: datetime | None = None, *, margin: float = 60.0) -> float:
+    """Seconds until ``margin`` past the next UTC midnight."""
+    now = now or datetime.now(timezone.utc)
+    midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    return (midnight - now).total_seconds() + margin
+
+
+async def warm_rank_in_background(pool: Any, *, delay: float = 5.0, daily: bool = True) -> None:
     """The API lifespan's maintenance task: rank the inventory before the first Exposure view
-    asks. A failure is logged only; requests then rank on demand."""
-    try:
-        await asyncio.sleep(delay)
-        snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
-        await warm_rank(pool, snapshot, matcher)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # never stops the API
-        logger.warning("exposure rank warm-up skipped: %s", type(exc).__name__)
+    asks, then again just after each UTC midnight, when every summary's freshness day has passed
+    (requests meanwhile are served the previous day's summaries). A failure is logged only;
+    requests then rank on demand."""
+    await asyncio.sleep(delay)
+    while True:
+        try:
+            snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
+            task = warm_rank(pool, snapshot, matcher)
+            if task is not None:
+                await task
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # never stops the API
+            logger.warning("exposure rank warm-up skipped: %s", type(exc).__name__)
+        if not daily:
+            return
+        await asyncio.sleep(seconds_to_next_utc_day())
 
 
 def _selected(summaries: list[dict[str, Any]], *, advisory_status: list[str] | None,
@@ -363,8 +380,8 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
                           root_domain: str | None, search: str, snapshot: dict[str, Any], matcher: Any,
                           registry: Any, advisory_id: str | None = None, scan_id: str | None = None,
                           include_candidates: bool = True, advisory_status: list[str] | None = None,
-                          intel: list[str] | None = None, sort: str = "default", pool: Any = None,
-                          budget: float | None = None) -> dict[str, Any]:
+                          intel: list[str] | None = None, sort: str = "default",
+                          pool: Any = None) -> dict[str, Any]:
     """One list/v1 page of targets (keyset by kind, then id), each with its service inventory."""
     target_id = _target_ids(target_id)
     params = (target_kind, target_id, root_domain.lower().rstrip(".") if root_domain else None, search.lower().strip())
@@ -381,35 +398,37 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
         generated_at = await snapshot_time(conn)
         entries, status_counts, sources, ranking, rows = await _ranked_scope(
             conn, params, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id,
-            advisory_status=advisory_status, intel=intel, sort=sort, pool=pool, budget=budget,
+            advisory_status=advisory_status, intel=intel, sort=sort, pool=pool,
         )
-        if ranking["state"] == "warming" and not (intel or advisory_status):
-            # Not ranked yet: a preview of the first rows in inventory order, without a cursor
-            # (a later ranked page would not continue it); ``ranking`` says to ask again.
-            body = plan.envelope([], total=len(rows), total_kind="exact" if page.count != "none" else "none",
-                                 generated_at=generated_at)
-            body["items"] = await _page_inventories(
-                conn, rows[:page.limit], snapshot, matcher, registry, sources,
-                advisory_id=advisory_id, scan_id=scan_id, include_candidates=include_candidates,
-            )
-            body.update(_intelligence_fields(snapshot), ranking=ranking)
-            return body
         total = len(entries)
         if plan.descending:
             entries.reverse()
-        if plan.position is not None:
-            after = tuple(plan.position)
-            entries = [entry for entry in entries
-                       if (entry[0] < after if plan.descending else entry[0] > after)]
-        window = entries[:plan.fetch_limit]
-        body = plan.envelope(
-            [_ranked_cursor_row(position) for position, _row in window],
-            total=total,
-            total_kind="exact" if page.count != "none" else "none",
-            generated_at=generated_at,
-        )
+        total_kind = "exact"
+        warming = ranking["state"] == "warming"
+        if warming:
+            # A preview cannot start or continue a traversal of the eventual ranked list: the first
+            # page previews without a cursor, a continuation waits (see below).
+            preview = [row for _position, row in entries] if intel or advisory_status else rows
+            total = len(preview)
+            total_kind = "at_least" if intel or advisory_status else "exact"
+            page_rows = preview[:page.limit] if plan.position is None else []
+            cursor_rows = []
+        else:
+            if plan.position is not None:
+                after = tuple(plan.position)
+                entries = [entry for entry in entries
+                           if (entry[0] < after if plan.descending else entry[0] > after)]
+            window = entries[:plan.fetch_limit]
+            page_rows = [row for _position, row in window[:page.limit]]
+            cursor_rows = [_ranked_cursor_row(position) for position, _row in window]
+        body = plan.envelope(cursor_rows, total=total,
+                             total_kind=total_kind if page.count != "none" else "none",
+                             generated_at=generated_at)
+        if warming and plan.position is not None:
+            # Never the end of the list: the same cursor, to be asked again once ranking completes.
+            body["has_more"], body["next_cursor"] = True, page.cursor
         body["items"] = await _page_inventories(
-            conn, [row for _position, row in window[:page.limit]], snapshot, matcher, registry, sources,
+            conn, page_rows, snapshot, matcher, registry, sources,
             advisory_id=advisory_id, scan_id=scan_id, include_candidates=include_candidates,
         )
         body.update(_intelligence_fields(snapshot), ranking=ranking)
@@ -452,28 +471,33 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
                        search: str, limit: int, offset: int, snapshot: dict[str, Any], matcher: Any, registry: Any,
                        advisory_id: str | None = None, scan_id: str | None = None,
                        include_candidates: bool = True, advisory_status: list[str] | None = None,
-                       intel: list[str] | None = None, sort: str = "default", pool: Any = None,
-                       budget: float | None = None) -> dict[str, Any]:
+                       intel: list[str] | None = None, sort: str = "default",
+                       pool: Any = None) -> dict[str, Any]:
     target_id = _target_ids(target_id)
     params = (target_kind, target_id, root_domain.lower().rstrip(".") if root_domain else None, search.lower().strip())
     if advisory_status or intel or sort == "risk":
         entries, status_counts, sources, ranking, rows = await _ranked_scope(
             conn, params, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id,
-            advisory_status=advisory_status, intel=intel, sort=sort, pool=pool, budget=budget,
+            advisory_status=advisory_status, intel=intel, sort=sort, pool=pool,
         )
-        if ranking["state"] == "warming" and not (intel or advisory_status):
+        warming = ranking["state"] == "warming"
+        if warming and not (intel or advisory_status):
             ordered = rows  # not ranked yet: inventory order until ``ranking`` is complete
         else:
             ordered = [row for _position, row in entries]
         total = len(ordered)
         targets = await _page_inventories(
-            conn, ordered[offset:offset + limit], snapshot, matcher, registry, sources,
+            conn, ordered[offset:offset + limit] if not warming or not offset else [],
+            snapshot, matcher, registry, sources,
             advisory_id=advisory_id, scan_id=scan_id, include_candidates=include_candidates,
         )
         fields = _intelligence_fields(snapshot)
         body = {
             "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,
-            "limit": limit, "offset": offset, "has_more": offset + len(targets) < total,
+            # While warming the first page is a preview without a continuation; a later offset is
+            # never the end of the list: no rows yet, ``has_more`` true, ask again when ranked.
+            "limit": limit, "offset": offset,
+            "has_more": bool(offset) if warming else offset + len(targets) < total,
             "intelligence": fields["intelligence"], "limitations": fields["limitations"],
             "ranking": ranking,
         }

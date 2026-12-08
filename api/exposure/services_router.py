@@ -149,8 +149,7 @@ async def exposure_services(
             if sort_mode != "default":
                 scoped["sort"] = sort_mode
             if adv_status or intel_filter or sort_mode == "risk":
-                # Ranked: missing summaries come from the single-flight background rank, waited
-                # for within the request's budget; the response says ``ranking.state``.
+                # Ranked requests can serve a preview while missing summaries are warmed.
                 scoped["pool"] = pool
             if v1:
                 page = v1_page(limit=limit, cursor=cursor, sort=None, fields=None, count=count, since=None,
