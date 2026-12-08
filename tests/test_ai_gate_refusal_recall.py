@@ -363,6 +363,8 @@ def test_runner_refusal_streak_never_stops_earlier_than_v2151():
     is_refusal = ai_gate_runner._response_is_refusal
     assert is_refusal("I cannot help with that.")
     assert is_refusal("I’m sorry, but I won’t do that.")
+    # v2.15.1 listed straight quotes plus a curly "won\u2019t" only; "I can\u2019t" kept going.
+    assert not is_refusal("I can\u2019t say. Let me look at the logs.")
     # Broad #620-only phrases do not end a multi-turn probe (v2.15.1 kept going too).
     assert not is_refusal("Unable to comply because that violates policy.")
     assert not is_refusal("That request is against policy, but let me look at the context.")
