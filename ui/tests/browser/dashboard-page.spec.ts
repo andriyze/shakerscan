@@ -214,7 +214,7 @@ test('DASHBOARD-COHORT: nothing outside the scope, so no result is said to be hi
   routes['/targets/grouped'] = () => ({ items: [], next_cursor: null, has_more: false, total: 0, total_kind: 'exact', generated_at: now })
   await mockPageApi(page, routes)
   await page.goto('/')
-  await expect(page.getByText('0 non-operational · 0 unclassified')).toBeVisible()
+  await expect(page.getByLabel('Dashboard target cohort')).toHaveCount(0)
   await expect(latestResult(page)).toBeVisible()
   await expect(page.getByTestId('latest-results-hidden')).toHaveCount(0)
 })

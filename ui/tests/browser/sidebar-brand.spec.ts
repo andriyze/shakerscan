@@ -203,23 +203,16 @@ test('BRAND-005 a managed Enterprise edition names nested and missing pages too'
   await expect(page).toHaveTitle('ShakerScan Enterprise')
 })
 
-test('BRAND-006 the More row takes a click only once it can act on it', async ({ page }) => {
-  // A loaded machine serves the page scripts late: the server-rendered row is on screen before
-  // it has a handler. It must not look clickable then, and a click once it is must hold.
+test('BRAND-006 standalone navigation keeps low-frequency diagnostics out of the sidebar', async ({ page }) => {
   test.skip(test.info().project.name !== 'chromium', 'desktop sidebar only')
   await mockPageApi(page, health)
-  await page.route('**/_next/static/chunks/**', async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 1500))
-    await route.continue()
-  })
   await page.goto('/docs', { waitUntil: 'domcontentloaded' })
-  const more = page.locator('aside:visible').getByRole('button', { name: /^More/ })
-  await expect(more).toBeDisabled()
-  await more.click()
-  await expect(more).toHaveAttribute('aria-expanded', 'true')
-  await page.waitForTimeout(1000)
-  await expect(more).toHaveAttribute('aria-expanded', 'true')
-  await expect(page.locator('aside:visible').getByRole('link', { name: 'Evidence' })).toBeVisible()
+  const nav = page.locator('aside:visible')
+  await expect(nav.getByRole('button', { name: /^More/ })).toHaveCount(0)
+  for (const hidden of ['Evidence', 'Policy Profiles', 'Command Arsenal', 'Worker Pools']) {
+    await expect(nav.getByRole('link', { name: hidden, exact: true })).toHaveCount(0)
+  }
+  await expect(nav.getByRole('link', { name: 'Settings', exact: true })).toBeVisible()
 })
 
 test('BRAND-007 a build mismatch is spelled out under the logo, and the foot names no version', async ({ page }) => {

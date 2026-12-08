@@ -46,6 +46,7 @@ export function FindingGroupRow({
   selectedIds,
   onToggle,
   showStatus,
+  preferLeadLastSeen = false,
 }: {
   group: FindingGroup<Finding>
   hrefFor: (finding: Finding) => string
@@ -54,6 +55,7 @@ export function FindingGroupRow({
   selectedIds: ReadonlySet<string>
   onToggle: (ids: string[], checked: boolean) => void
   showStatus: boolean
+  preferLeadLastSeen?: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
   const membersId = useId()
@@ -127,7 +129,7 @@ export function FindingGroupRow({
           <span className="flex min-w-0 items-center gap-3 text-xs lg:max-w-[38%]">
             <FindingWhere finding={lead} sourceType={sourceType} more={size - 1} />
             {showStatus && <FindingStatusBadge status={lead.status} />}
-            <LastSeen value={group.lastSeenAt} />
+            <LastSeen value={preferLeadLastSeen ? (lead.last_seen_at ?? group.lastSeenAt) : group.lastSeenAt} />
           </span>
         </button>
       </div>

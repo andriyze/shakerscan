@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, SlidersHorizontal } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, SlidersHorizontal, X } from 'lucide-react'
 import { getSeverityBg } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import {
@@ -25,8 +25,19 @@ export const VERIFICATION_VERDICTS = [
   'false_positive',
   'likely_fixed',
   'inconclusive',
-  'error'
+  'error',
 ] as const
+
+const VERIFICATION_VERDICT_LABELS: Record<(typeof VERIFICATION_VERDICTS)[number], string> = {
+  exploited: 'Exploited',
+  likely_vulnerable: 'Likely vulnerable',
+  blocked_by_security: 'Blocked by security',
+  out_of_scope_internal: 'Out of scope (internal)',
+  false_positive: 'False positive',
+  likely_fixed: 'Likely fixed',
+  inconclusive: 'Inconclusive',
+  error: 'Error',
+}
 
 const SOURCE_TYPE_OPTIONS = [
   { value: '', label: 'All' },
@@ -52,12 +63,6 @@ const STATUS_TAB_ITEMS: { key: StatusView; label: string }[] = [
 
 export type FreshnessView = 'current' | 'stale' | 'all'
 
-const FRESHNESS_TAB_ITEMS: { key: FreshnessView; label: string }[] = [
-  { key: 'current', label: `Seen in ${STALE_AFTER_DAYS} days` },
-  { key: 'stale', label: 'Not seen recently' },
-  { key: 'all', label: 'Any time' },
-]
-
 const SOURCE_TAB_ITEMS = SOURCE_TYPE_OPTIONS.map((option) => ({ key: option.value || 'all', label: option.label }))
 
 // Severity is a property you narrow by, so it gets free uppercase pills (echoing the row badge);
@@ -71,7 +76,7 @@ const PROOF_FILTERS = [
 const PROOF_ORDER = ['verified', 'suspected', 'unverified'] as const
 
 const SEVERITY_PILL_BASE =
-  'rounded-full px-3 py-1 text-xs font-semibold uppercase tracking-wide transition-colors ' +
+  'rounded-full px-2.5 py-1 text-xs font-semibold uppercase tracking-wide transition-colors ' +
   'focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500'
 
 export function getSortOrderLabel(sortBy: SortOption, sortOrder: SortOrder): string {
@@ -106,10 +111,27 @@ export interface FindingsToolbarValues {
 
 type FilterUpdates = Record<string, string | number | undefined>
 
+function encodeRecencyValue(lastSeen: number, freshness: FreshnessView, freshnessExplicit: boolean): string {
+  if (lastSeen > 0) return `days:${lastSeen}`
+  if (freshness === 'stale') return 'freshness:stale'
+  if (freshness === 'current' && freshnessExplicit) return 'freshness:current'
+  return ''
+}
+
+function recencyLabel(lastSeen: number, freshness: FreshnessView, freshnessExplicit: boolean): string | null {
+  if (lastSeen > 0) {
+    const opt = LAST_SEEN_OPTIONS.find((item) => item.value === lastSeen)
+    return opt ? `Last seen: ${opt.label}` : `Last seen: ${lastSeen}d`
+  }
+  if (freshness === 'stale') return `Not seen in ${STALE_AFTER_DAYS}+ days`
+  if (freshness === 'current' && freshnessExplicit) return `Seen in ${STALE_AFTER_DAYS} days`
+  return null
+}
+
 /**
- * Search leads; secondary filters fold away behind a counted Filters button; sort stays in
- * reach because sort order is a primary triage control. Status tabs partition the work,
- * severity pills narrow it. URL state stays in the page's single useUrlFilters instance.
+ * Search and sort lead on row 1; status tabs, proof pills and severity pills sit cleanly on
+ * row 2 without breaking across lines; secondary filters fold cleanly below behind a counted
+ * Filters toggle and surface active choices as removable chips even when collapsed.
  */
 export function FindingsToolbar({
   searchInput,
@@ -137,10 +159,92 @@ export function FindingsToolbar({
   ])
   const SortDirectionIcon = values.sortOrder === 'desc' ? ArrowDownWideNarrow : ArrowUpNarrowWide
   const sortDirectionLabel = getSortOrderLabel(values.sortBy, values.sortOrder)
+  const recencyValue = encodeRecencyValue(values.lastSeen, values.freshness, values.freshnessExplicit)
+
+  function handleRecencyChange(next: string) {
+    if (!next) {
+      setFilters({ last_seen: undefined, freshness: undefined })
+      return
+    }
+    if (next === 'freshness:current') {
+      onFreshnessChange('current')
+      return
+    }
+    if (next === 'freshness:stale') {
+      onFreshnessChange('stale')
+      return
+    }
+    if (next.startsWith('days:')) {
+      const days = Number(next.slice(5))
+      setFilters({ last_seen: Number.isFinite(days) && days > 0 ? days : undefined, freshness: undefined })
+    }
+  }
+
+  function clearSecondaryFilters() {
+    setFilters({
+      freshness: undefined,
+      source_type: undefined,
+      domain: undefined,
+      last_seen: undefined,
+      verification_verdict: undefined,
+      verification_mode: undefined,
+      verified_only: undefined,
+    })
+  }
+
+  const activeChips: Array<{ key: string; label: string; onClear: () => void }> = []
+  const activeRecency = recencyLabel(values.lastSeen, values.freshness, values.freshnessExplicit)
+  if (activeRecency) {
+    activeChips.push({
+      key: 'recency',
+      label: activeRecency,
+      onClear: () => setFilters({ last_seen: undefined, freshness: undefined }),
+    })
+  }
+  if (values.sourceType) {
+    const srcLabel = SOURCE_TYPE_OPTIONS.find((item) => item.value === values.sourceType)?.label || values.sourceType
+    activeChips.push({
+      key: 'source_type',
+      label: `Source: ${srcLabel}`,
+      onClear: () => setFilter('source_type', undefined),
+    })
+  }
+  if (values.domain) {
+    activeChips.push({
+      key: 'domain',
+      label: `Domain: ${values.domain}`,
+      onClear: () => setFilter('domain', undefined),
+    })
+  }
+  if (values.verificationVerdict) {
+    const verdictLabel =
+      VERIFICATION_VERDICT_LABELS[values.verificationVerdict as (typeof VERIFICATION_VERDICTS)[number]]
+      || values.verificationVerdict.replaceAll('_', ' ')
+    activeChips.push({
+      key: 'verification_verdict',
+      label: `Retest: ${verdictLabel}`,
+      onClear: () => setFilter('verification_verdict', undefined),
+    })
+  }
+  if (values.verificationMode) {
+    activeChips.push({
+      key: 'verification_mode',
+      label: `Mode: ${values.verificationMode === 'ai_driven' ? 'AI driven' : 'Deterministic'}`,
+      onClear: () => setFilter('verification_mode', undefined),
+    })
+  }
+  if (values.verifiedOnly) {
+    activeChips.push({
+      key: 'verified_only',
+      label: 'Verified only',
+      onClear: () => setFilter('verified_only', undefined),
+    })
+  }
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+      {/* Row 1: Search, Filters toggle, Sort field + direction */}
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
         <div className="min-w-0 flex-1">
           <Input
             type="search"
@@ -156,6 +260,7 @@ export function FindingsToolbar({
             aria-expanded={filtersOpen}
             aria-controls="findings-more-filters"
             onClick={() => setFiltersOpen((open) => !open)}
+            className={cn((filtersOpen || secondaryFilterCount > 0) && 'border-blue-500/40 bg-blue-500/10 text-blue-200 hover:bg-blue-500/15')}
           >
             <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
             Filters
@@ -165,57 +270,137 @@ export function FindingsToolbar({
               </span>
             )}
           </Button>
-          <span className="text-xs text-gray-500" aria-hidden="true">Sort</span>
-          <Select
-            fullWidth={false}
-            value={values.sortBy}
-            onChange={(e) => setFilter('sort_by', e.target.value)}
-            aria-label="Sort by"
-          >
-            {SORT_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
-          </Select>
-          <Button
-            variant="secondary"
-            onClick={() => setFilter('sort_order', values.sortOrder === 'desc' ? 'asc' : 'desc')}
-            aria-label={`Toggle sort direction: ${sortDirectionLabel}`}
-            title={`Toggle sort direction: ${sortDirectionLabel}`}
-          >
-            <SortDirectionIcon className="h-4 w-4" aria-hidden="true" />
-            {sortDirectionLabel}
-          </Button>
+          <div className="flex items-center gap-1.5 rounded-lg border border-gray-800 bg-gray-900/70 p-1">
+            <span className="pl-2 text-xs text-gray-500" aria-hidden="true">Sort</span>
+            <Select
+              fullWidth={false}
+              value={values.sortBy}
+              onChange={(e) => setFilter('sort_by', e.target.value)}
+              aria-label="Sort by"
+              className="border-0 bg-transparent py-1 pr-7 text-xs font-medium text-gray-200 focus:ring-1"
+            >
+              {SORT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </Select>
+            <button
+              type="button"
+              onClick={() => setFilter('sort_order', values.sortOrder === 'desc' ? 'asc' : 'desc')}
+              aria-label={`Toggle sort direction: ${sortDirectionLabel}`}
+              title={`Switch to ${getSortOrderLabel(values.sortBy, values.sortOrder === 'desc' ? 'asc' : 'desc').toLowerCase()}`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-gray-700/80 bg-gray-800/80 px-2.5 py-1 text-xs font-medium text-gray-200 transition-colors hover:bg-gray-700 hover:text-white focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <SortDirectionIcon className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+              <span className="whitespace-nowrap">{sortDirectionLabel}</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {filtersOpen && (
-        <Card id="findings-more-filters" className="space-y-4 p-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs font-medium text-gray-400">Seen</span>
-            {/* What is still there vs. what no recent scan reached. Not seen recently is not
-                the same as fixed; the count line says what the default leaves out. */}
-            <Tabs
-              ariaLabel="Finding freshness"
-              items={FRESHNESS_TAB_ITEMS}
-              active={values.lastSeen ? 'all' : values.freshness}
-              onChange={(key) => onFreshnessChange(key as FreshnessView)}
-            />
+      {/* Row 2: Status partitions the work; proof and severity narrow it. */}
+      <div className="flex flex-col gap-2.5 2xl:flex-row 2xl:items-center 2xl:justify-between">
+        <div className="overflow-x-auto">
+          <Tabs
+            ariaLabel="Filter by status"
+            items={STATUS_TAB_ITEMS}
+            active={values.status}
+            onChange={(key) => onStatusChange(key as StatusView)}
+            className="flex-nowrap"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div role="group" aria-label="Filter by proof" className="flex flex-wrap items-center gap-1.5">
+            {PROOF_FILTERS.map((proof) => {
+              const active = listFilterValues(values.proofState).includes(proof.key)
+              return (
+                <button
+                  key={proof.key}
+                  type="button"
+                  aria-pressed={active}
+                  title={proof.hint}
+                  onClick={() => setFilter('proof_state', toggleListFilterValue(values.proofState, proof.key, PROOF_ORDER))}
+                  className={cn(
+                    SEVERITY_PILL_BASE,
+                    active ? proof.activeClass : 'bg-gray-800/60 text-gray-400 hover:bg-gray-800 hover:text-gray-200'
+                  )}
+                >
+                  {proof.label}
+                </button>
+              )
+            })}
           </div>
+          <span className="hidden h-4 w-px bg-gray-800 sm:block" aria-hidden="true" />
+          {/* Several severities may be selected (critical and high together). */}
+          <div role="group" aria-label="Filter by severity" className="flex flex-wrap items-center gap-1.5">
+            {SEVERITY_LEVELS.map((sev) => {
+              const active = listFilterValues(values.severity).includes(sev)
+              return (
+                <button
+                  key={sev}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilter('severity', toggleListFilterValue(values.severity, sev, SEVERITY_LEVELS))}
+                  className={cn(
+                    SEVERITY_PILL_BASE,
+                    active
+                      ? `${getSeverityBg(sev)} ring-1 ring-inset ring-white/10`
+                      : 'bg-gray-800/60 text-gray-400 hover:bg-gray-800 hover:text-gray-200'
+                  )}
+                >
+                  {sev}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Active secondary filter chips — visible even when the Filters drawer is collapsed */}
+      {activeChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-gray-500">Active filters:</span>
+          {activeChips.map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              onClick={chip.onClear}
+              aria-label={`Remove filter: ${chip.label}`}
+              className="inline-flex items-center gap-1.5 rounded-full border border-blue-500/30 bg-blue-500/10 px-2.5 py-0.5 text-xs text-blue-200 transition-colors hover:bg-blue-500/20 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <span>{chip.label}</span>
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={clearSecondaryFilters}
+            className="text-xs text-gray-400 hover:text-gray-200 hover:underline"
+          >
+            Clear all
+          </button>
+        </div>
+      )}
+
+      {/* Row 3 (collapsible): Secondary filters */}
+      {filtersOpen && (
+        <Card id="findings-more-filters" className="space-y-4 border-gray-800 bg-gray-900/60 p-4">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs font-medium text-gray-400">Source</span>
+            <span className="w-14 shrink-0 text-xs font-medium text-gray-400">Source</span>
             {/* User-facing finding source. Hunt includes direct AI claims and
                 DAST work launched as part of a hunt. */}
-            <Tabs
-              ariaLabel="Filter by source"
-              items={SOURCE_TAB_ITEMS}
-              active={values.sourceType || 'all'}
-              onChange={(key) => setFilter('source_type', key === 'all' ? undefined : key)}
-            />
+            <div className="overflow-x-auto">
+              <Tabs
+                ariaLabel="Filter by source"
+                items={SOURCE_TAB_ITEMS}
+                active={values.sourceType || 'all'}
+                onChange={(key) => setFilter('source_type', key === 'all' ? undefined : key)}
+              />
+            </div>
           </div>
-          <div className="flex flex-wrap items-end gap-4">
+          <div className="grid gap-3 border-t border-gray-800/80 pt-3 sm:grid-cols-2 lg:grid-cols-4">
             {domains.length > 0 && (
               <Field label="Domain">
-                <Select fullWidth={false} value={values.domain} onChange={(e) => setFilter('domain', e.target.value || undefined)}>
+                <Select value={values.domain} onChange={(e) => setFilter('domain', e.target.value || undefined)}>
                   <option value="">All domains</option>
                   {domains.map((domain) => (
                     <option key={domain} value={domain}>{domain}</option>
@@ -224,111 +409,50 @@ export function FindingsToolbar({
               </Field>
             )}
             <Field label="Last seen">
-              <Select fullWidth={false} value={values.lastSeen || ''} onChange={(e) => setFilter('last_seen', e.target.value ? Number(e.target.value) : undefined)}>
-                <option value="">All time</option>
-                {LAST_SEEN_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+              <Select value={recencyValue} onChange={(e) => handleRecencyChange(e.target.value)}>
+                <option value="">Any time</option>
+                <option value="days:7">Last 7 days</option>
+                <option value="freshness:current">Last {STALE_AFTER_DAYS} days</option>
+                {LAST_SEEN_OPTIONS.filter((opt) => opt.value !== 7).map((opt) => (
+                  <option key={opt.value} value={`days:${opt.value}`}>{opt.label}</option>
                 ))}
+                <option value="freshness:stale">Not seen in {STALE_AFTER_DAYS}+ days</option>
               </Select>
             </Field>
             <Field label="Retest verdict">
-              <Select fullWidth={false} value={values.verificationVerdict} onChange={(e) => setFilter('verification_verdict', e.target.value || undefined)}>
-                <option value="">All</option>
+              <Select value={values.verificationVerdict} onChange={(e) => setFilter('verification_verdict', e.target.value || undefined)}>
+                <option value="">All verdicts</option>
                 {VERIFICATION_VERDICTS.map((verdict) => (
-                  <option key={verdict} value={verdict}>{verdict.replaceAll('_', ' ')}</option>
+                  <option key={verdict} value={verdict}>{VERIFICATION_VERDICT_LABELS[verdict]}</option>
                 ))}
               </Select>
             </Field>
             <Field label="Retest mode">
-              <Select fullWidth={false} value={values.verificationMode} onChange={(e) => setFilter('verification_mode', e.target.value || undefined)}>
-                <option value="">All</option>
+              <Select value={values.verificationMode} onChange={(e) => setFilter('verification_mode', e.target.value || undefined)}>
+                <option value="">All modes</option>
                 <option value="deterministic">Deterministic</option>
                 <option value="ai_driven">AI driven</option>
               </Select>
             </Field>
-            <div className="flex items-center gap-2 pb-2">
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-800/80 pt-3">
+            <div className="flex items-center gap-2">
               <Toggle
                 label="Verified only"
                 checked={values.verifiedOnly}
                 onChange={(checked) => setFilter('verified_only', checked ? 'true' : undefined)}
               />
-              <span aria-hidden="true" className="text-sm text-gray-300">Verified only</span>
+              <span aria-hidden="true" className="text-xs text-gray-300">Verified only</span>
+              <span className="text-xs text-gray-500">· Same as the Proven pill above</span>
             </div>
             {secondaryFilterCount > 0 && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="mb-1"
-                onClick={() => setFilters({
-                  freshness: undefined,
-                  source_type: undefined,
-                  domain: undefined,
-                  last_seen: undefined,
-                  verification_verdict: undefined,
-                  verification_mode: undefined,
-                  verified_only: undefined,
-                })}
-              >
+              <Button variant="ghost" size="sm" onClick={clearSecondaryFilters}>
                 Clear these filters
               </Button>
             )}
           </div>
         </Card>
       )}
-
-      {/* Status partitions the work; severity narrows it. Two shapes for two questions. */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <Tabs
-          ariaLabel="Filter by status"
-          items={STATUS_TAB_ITEMS}
-          active={values.status}
-          onChange={(key) => onStatusChange(key as StatusView)}
-        />
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div role="group" aria-label="Filter by proof" className="flex flex-wrap gap-1.5">
-          {PROOF_FILTERS.map((proof) => {
-            const active = listFilterValues(values.proofState).includes(proof.key)
-            return (
-              <button
-                key={proof.key}
-                type="button"
-                aria-pressed={active}
-                title={proof.hint}
-                onClick={() => setFilter('proof_state', toggleListFilterValue(values.proofState, proof.key, PROOF_ORDER))}
-                className={cn(
-                  SEVERITY_PILL_BASE,
-                  active ? proof.activeClass : 'bg-gray-800/60 text-gray-500 hover:bg-gray-800 hover:text-gray-300'
-                )}
-              >
-                {proof.label}
-              </button>
-            )
-          })}
-        </div>
-        {/* Several severities may be selected (critical and high together). */}
-        <div role="group" aria-label="Filter by severity" className="flex flex-wrap gap-1.5">
-          {SEVERITY_LEVELS.map((sev) => {
-            const active = listFilterValues(values.severity).includes(sev)
-            return (
-              <button
-                key={sev}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setFilter('severity', toggleListFilterValue(values.severity, sev, SEVERITY_LEVELS))}
-                className={cn(
-                  SEVERITY_PILL_BASE,
-                  active
-                    ? `${getSeverityBg(sev)} ring-1 ring-inset ring-white/10`
-                    : 'bg-gray-800/60 text-gray-500 hover:bg-gray-800 hover:text-gray-300'
-                )}
-              >
-                {sev}
-              </button>
-            )
-          })}
-        </div>
-        </div>
-      </div>
     </div>
   )
 }
