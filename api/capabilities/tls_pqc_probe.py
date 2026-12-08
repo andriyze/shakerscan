@@ -68,8 +68,9 @@ PQC_ONLY_GROUPS: tuple[int, ...] = STANDARD_PQC_GROUPS + DRAFT_PQC_GROUPS
 
 # Maximum connections per origin/address pair:
 # 1) preferred_group (PQC + classical with empty key_share)
-# 2) pqc_only (only when probe 1 selects a classical or draft group)
-PQC_PROBE_COUNT = 2
+# 2) pqc_only after a classical pick, or pqc_standard_only after a draft pick
+# 3) pqc_standard_only, only when probe 2 (pqc_only) selects a Kyber draft group
+PQC_PROBE_COUNT = 3
 PQC_STANDARD_LABEL = "NIST FIPS 203 / RFC 10024"
 
 _MAX_RESPONSE_BYTES = 16 * 1024
@@ -343,37 +344,50 @@ async def probe_tls13_key_exchange(
             pqc_supported = True
             pqc_groups.append(preferred_name)
         else:
-            # One more probe within PQC_PROBE_COUNT. After a classical choice it offers every
-            # PQC group (FIPS 203 first, then the Kyber draft) so a server that accepts only the
-            # draft is still seen as draft_only. After a draft choice it offers the FIPS 203
-            # groups alone: a server preferring the draft may support both.
+            # After a classical pick, offer every PQC group (FIPS 203 first, then the Kyber
+            # draft) so a server that accepts only the draft is still seen as draft_only. After
+            # a draft pick, offer the FIPS 203 groups alone: a server preferring the draft may
+            # support both.
             if preferred_category == "pqc_draft":
                 draft_groups.append(preferred_name)
                 second_groups, second_label = STANDARD_PQC_GROUPS, "pqc_standard_only"
             else:
                 second_groups, second_label = PQC_ONLY_GROUPS, "pqc_only"
-            connections += 1
-            second = await send_tls13_probe(
-                address, port,
-                tls13_client_hello(second_groups, server_name),
-                offered_groups=second_groups,
-                timeout=timeout,
-                connect=connect,
-            )
-            probes.append(_probe_row(second_label, second))
-            sec_name, sec_cat = _group_info(second.selected_group)
-            if second.outcome == "accepted" and sec_name and sec_cat in {"pqc_hybrid", "pqc_standalone"}:
-                status = "supported_not_preferred"
-                pqc_supported = True
-                pqc_groups.append(sec_name)
-            elif second.outcome == "accepted" and sec_name and sec_cat == "pqc_draft":
-                status = "draft_only"
-                pqc_supported = False
-                if sec_name not in draft_groups:
-                    draft_groups.append(sec_name)
-            elif second.outcome in {"refused", "downgraded"}:
-                status = "draft_only" if draft_groups else "not_supported"
-                pqc_supported = False
+            for _round in range(2):
+                connections += 1
+                second = await send_tls13_probe(
+                    address, port,
+                    tls13_client_hello(second_groups, server_name),
+                    offered_groups=second_groups,
+                    timeout=timeout,
+                    connect=connect,
+                )
+                probes.append(_probe_row(second_label, second))
+                sec_name, sec_cat = _group_info(second.selected_group)
+                if second.outcome == "accepted" and sec_name and sec_cat in {"pqc_hybrid", "pqc_standalone"}:
+                    status = "supported_not_preferred"
+                    pqc_supported = True
+                    pqc_groups.append(sec_name)
+                elif second.outcome == "accepted" and sec_name and sec_cat == "pqc_draft":
+                    if sec_name not in draft_groups:
+                        draft_groups.append(sec_name)
+                    status = "draft_only"
+                    pqc_supported = False
+                    if second_groups is PQC_ONLY_GROUPS:
+                        # A server ranking the draft above ML-KEM picks it from the full PQC
+                        # list; one more probe offering FIPS 203 alone tells whether it also
+                        # supports the standard.
+                        second_groups, second_label = STANDARD_PQC_GROUPS, "pqc_standard_only"
+                        continue
+                elif second.outcome in {"refused", "downgraded"}:
+                    status = "draft_only" if draft_groups else "not_supported"
+                    pqc_supported = False
+                else:
+                    # No answer: whether FIPS 203 is supported stays unknown, so no claim
+                    # (not even draft_only, which says ML-KEM is absent).
+                    status = "inconclusive"
+                    pqc_supported = None
+                break
     elif first.outcome in {"refused", "downgraded"}:
         status = "inconclusive"
         pqc_supported = None

@@ -1802,8 +1802,9 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
         CapabilitySpec(
             "tls.inspect", "Inspect TLS configuration for a target-bound origin.",
             "internal", "passive", _HTTP_TARGETS, "scanner.tls", "1", None,
-            # Four stdlib handshakes plus nine raw legacy/weak/posture probes and two TLS 1.3 PQC probes.
-            {"tcp_ports_attempted": 15, "tool_wall_seconds": 15},
+            # Four stdlib handshakes plus nine raw legacy/weak/posture probes and up to three TLS 1.3
+            # PQC probes.
+            {"tcp_ports_attempted": 16, "tool_wall_seconds": 15},
             {"network_reachability": True},
             _schema({
                 "origins_ref": {
