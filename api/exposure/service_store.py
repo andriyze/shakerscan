@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
 import uuid
@@ -301,19 +302,32 @@ def warm_rank(pool: Any, snapshot: dict[str, Any] | None = None, matcher: Any = 
                          snapshot, matcher)
 
 
-async def warm_rank_in_background(pool: Any, *, delay: float = 5.0) -> None:
+def seconds_to_next_utc_day(now: datetime | None = None, *, margin: float = 60.0) -> float:
+    """Seconds until ``margin`` past the next UTC midnight."""
+    now = now or datetime.now(timezone.utc)
+    midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    return (midnight - now).total_seconds() + margin
+
+
+async def warm_rank_in_background(pool: Any, *, delay: float = 5.0, daily: bool = True) -> None:
     """The API lifespan's maintenance task: rank the inventory before the first Exposure view
-    asks. A failure is logged only; requests then rank on demand."""
-    try:
-        await asyncio.sleep(delay)
-        snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
-        task = warm_rank(pool, snapshot, matcher)
-        if task is not None:
-            await task
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # never stops the API
-        logger.warning("exposure rank warm-up skipped: %s", type(exc).__name__)
+    asks, then again just after each UTC midnight, when every summary's freshness day has passed
+    (requests meanwhile are served the previous day's summaries). A failure is logged only;
+    requests then rank on demand."""
+    await asyncio.sleep(delay)
+    while True:
+        try:
+            snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
+            task = warm_rank(pool, snapshot, matcher)
+            if task is not None:
+                await task
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # never stops the API
+            logger.warning("exposure rank warm-up skipped: %s", type(exc).__name__)
+        if not daily:
+            return
+        await asyncio.sleep(seconds_to_next_utc_day())
 
 
 def _selected(summaries: list[dict[str, Any]], *, advisory_status: list[str] | None,

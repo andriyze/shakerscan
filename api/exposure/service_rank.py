@@ -50,7 +50,7 @@ CONTENT_BATCH_BYTES = 32 * 1024 * 1024
 #: digests, a few check ids and integers), so this also bounds the cache's memory (~10-20 MB).
 RANK_CACHE_ENTRIES = 20_000
 #: A ranked request computes this many missing summaries itself, on its own connection, so a
-#: routine miss (a Scan finished on one target, the UTC day rolled over on a small scope) is
+#: routine miss (a Scan finished on one target, a finding changed) is
 #: answered complete. More misses than this, a cold estate, are ranked by the background job.
 INLINE_RANK_TARGETS = RANK_CHUNK
 #: The request's own ranking stops after this long; what is left goes to the background job.
@@ -215,10 +215,13 @@ class RankCache:
     ``scan_id``); the entry keeps the change token it was computed under. A summary is reused only
     when the token read now is identical: every evidence row the rank reads (Scan action rows and
     their manifests' identity, device service rows, Hunt settlement rows, active findings), the
-    target's locator fields, the advisory snapshot, the operator's intelligence sources and the
-    UTC day (service freshness ages). Verification records are compared separately, against the
-    checks the cached summary looked up. Every input is compared, so a stale entry is never served;
-    an evicted or mismatched one is recomputed."""
+    target's locator fields, the advisory snapshot and the operator's intelligence sources.
+    Verification records are compared separately, against the checks the cached summary looked up.
+    An entry also keeps the UTC day it was computed on (service freshness ages with the clock, not
+    with any input): the API's list route serves an entry whose inputs are unchanged but whose day
+    is past (stale-while-revalidate) and has the background job recompute it; every other reader
+    recomputes it. Every input is compared, so an entry whose evidence changed is never served; an
+    evicted or mismatched one is recomputed."""
 
     def __init__(self, max_entries: int):
         self.max_entries = max_entries
@@ -311,8 +314,12 @@ def _statements() -> dict[str, Any]:
 
 def _context(snapshot: Mapping[str, Any], intel_sources: Mapping[str, bool], advisory_id: str | None,
              scan_id: str | None) -> list[Any]:
-    return [_snapshot_key(snapshot), sorted((intel_sources or {}).items()), advisory_id, scan_id,
-            datetime.now(timezone.utc).date().isoformat()]
+    return [_snapshot_key(snapshot), sorted((intel_sources or {}).items()), advisory_id, scan_id]
+
+
+def utc_day() -> str:
+    """The UTC day a summary is computed on (service freshness ages with it)."""
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 #: The rank's CPU work (validating stored evidence, rebuilding inventories, advisory matching)
@@ -336,13 +343,21 @@ class _Chunk:
     tokens: dict[int, str]
     fresh: dict[int, dict[str, Any]] = field(default_factory=dict)
     misses: list[dict[str, Any]] = field(default_factory=list)
+    #: The UTC day the chunk was read on; computed summaries are stored under it.
+    day: str = ""
+    #: Summaries served although computed on an earlier day (``serve_past_day`` only).
+    past_day: int = 0
 
     def own(self, rows: Mapping[Any, list[dict[str, Any]]], key: Any) -> list[dict[str, Any]]:
         return rows.get(key, [])
 
 
 async def _read_chunk(conn: Any, targets: list[dict[str, Any]], statements: Mapping[str, Any], context: list[Any],
-                      cache: RankCache, *, advisory_id: str | None, scan_id: str | None) -> _Chunk:
+                      cache: RankCache, *, advisory_id: str | None, scan_id: str | None,
+                      serve_past_day: bool = False) -> _Chunk:
+    """The chunk's tokens and fresh summaries. An entry from an earlier UTC day whose inputs are
+    unchanged is served (and counted in ``past_day``) with ``serve_past_day``, else recomputed."""
+    day = utc_day()
     ids = {id(target): uuid.UUID(str(target["id"])) for target in targets}
     web = [ids[id(t)] for t in targets if t["kind"] == "web"]
     devices = [t for t in targets if t["kind"] == "device"]
@@ -363,7 +378,7 @@ async def _read_chunk(conn: Any, targets: list[dict[str, Any]], statements: Mapp
             "device": _owner_rows(await conn.fetch(
                 statements["findings"]["device_target_id"], device_ids, store.MAX_FINDINGS + 1)) if devices else {},
         },
-        tokens={},
+        tokens={}, day=day,
     )
     hits: dict[int, tuple] = {}
     for target in targets:
@@ -384,8 +399,10 @@ async def _read_chunk(conn: Any, targets: list[dict[str, Any]], statements: Mapp
     records = await _verification(conn, wanted)
     for target in targets:
         entry = hits.get(id(target))
-        if entry is not None and entry[2] == (_records_digest(records[ids[id(target)]]) if entry[1] else None):
+        if entry is not None and entry[2] == (_records_digest(records[ids[id(target)]]) if entry[1] else None) \
+                and (entry[4] == day or serve_past_day):
             chunk.fresh[id(target)] = entry[3]
+            chunk.past_day += entry[4] != day
         else:
             chunk.misses.append(target)
     return chunk
@@ -464,7 +481,7 @@ async def _compute_chunk(conn: Any, chunk: _Chunk, statements: Mapping[str, Any]
         key = id(target)
         cache.put((target["kind"], ids[key], advisory_id, scan_id), (
             chunk.tokens[key], tuple(checks[key]),
-            _records_digest(own_records) if checks[key] else None, summary))
+            _records_digest(own_records) if checks[key] else None, summary, chunk.day))
         chunk.fresh[key] = summary
 
 
@@ -632,13 +649,15 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     Fresh summaries come from the cache. A few misses (at most ``warmer.inline_targets``) are
     computed now on ``conn``, the request's own connection (never a second pooled one), with the
     CPU work in the rank thread, within ``warmer.inline_seconds``. Whatever is still missing is
-    left to the scope's background job, which this schedules; the request does not wait for it."""
+    left to the scope's background job, which this schedules; the request does not wait for it.
+    A summary from an earlier UTC day whose inputs are unchanged is served as it is, and the
+    background job recomputes it for the new day (stale-while-revalidate)."""
     warmer = WARMER if warmer is None else warmer
     cache = warmer.cache_for(advisory_id, scan_id)
     statements = _statements()
     context = _context(snapshot, intel_sources, advisory_id, scan_id)
     chunks = [await _read_chunk(conn, targets[start:start + RANK_CHUNK], statements, context, cache,
-                                advisory_id=advisory_id, scan_id=scan_id)
+                                advisory_id=advisory_id, scan_id=scan_id, serve_past_day=True)
               for start in range(0, len(targets), RANK_CHUNK)]
     missing = sum(len(chunk.misses) for chunk in chunks)
     if missing and missing <= warmer.inline_targets:
@@ -655,7 +674,7 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
         for target in chunk.targets:
             summary = chunk.fresh.get(id(target))
             summaries.append(_copy(summary) if summary is not None else None)
-    if any(summary is None for summary in summaries):
+    if any(summary is None for summary in summaries) or any(chunk.past_day for chunk in chunks):
         warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
                       advisory_id=advisory_id, scan_id=scan_id)
     return summaries

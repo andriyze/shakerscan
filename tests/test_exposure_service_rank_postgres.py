@@ -610,10 +610,12 @@ def test_one_changed_target_in_a_warmed_scope_is_ranked_inline_and_complete(temp
     asyncio.run(run())
 
 
-def test_a_small_scope_gone_stale_at_day_rollover_is_ranked_inline(template_database, monkeypatch):
-    """The UTC day is part of every token, so each summary goes stale at midnight. A scope within
-    the inline bound is then ranked by the request itself and answered complete, filters included."""
-    from api.exposure import service_rank, service_store
+def test_day_rollover_serves_the_previous_day_and_refreshes_in_the_background(template_database, monkeypatch):
+    """Service freshness ages with the UTC day, so every summary's day passes at midnight. A
+    request then gets the previous day's summaries, complete (never a preview), and one background
+    refresh recomputes them for the new day. A real evidence change is still recomputed now."""
+    from api.exposure import service_inventory, service_rank, service_store
+    from api.exposure.intel_sources import load_intel_sources
     from scanner.scanner_tools import device_advisories
 
     class Tomorrow(datetime):
@@ -623,39 +625,108 @@ def test_a_small_scope_gone_stale_at_day_rollover_is_ranked_inline(template_data
 
     async def run():
         async with scan_database(template_database) as pool:
-            warmer = _patched_warmer(monkeypatch)
+            # The scope (~160 rows) is far over what a request ranks itself (as an estate is over 250).
+            warmer = _patched_warmer(monkeypatch, inline_targets=20)
             matcher = device_advisories.match_advisories
             async with pool.acquire() as conn:
-                expected = await _seed(conn, webs=20, devices=6, kev_every=5, critical_every=7)
+                expected = await _seed(conn, webs=60, devices=20, kev_every=9, critical_every=13)
                 scope = await _scope(conn)
-            assert scope <= service_rank.INLINE_RANK_TARGETS
+                urls = {row["id"]: row["url"] for row in await conn.fetch("SELECT id, url FROM targets")}
             await service_store.warm_rank(pool, SNAPSHOT, matcher)
             started = warmer.jobs_started
             kwargs = dict(_kwargs(SNAPSHOT, matcher), pool=pool)
             legacy, v1 = _pages(pool, kwargs)
             today = await legacy(sort="risk")
+            order = [(t["kind"], uuid.UUID(t["id"])) for t in today["targets"]]
+            quiet = [key for key in order if key[0] == "web" and str(urls.get(key[1], "")).startswith("https://w")
+                     and key not in expected["kev"] | expected["critical"]][-1]
+
             monkeypatch.setattr(service_rank, "datetime", Tomorrow)
-            counting = []
+            monkeypatch.setattr(service_inventory, "datetime", Tomorrow)
+            new_day = Tomorrow.now(timezone.utc).date().isoformat()
+            computed = []
             original = service_rank._compute_chunk
 
             async def compute(conn, chunk, *args, **options):
-                counting.append(len(chunk.misses))
+                computed.append(len(chunk.misses))
                 return await original(conn, chunk, *args, **options)
             monkeypatch.setattr(service_rank, "_compute_chunk", compute)
-            await warmer._lock.acquire()
+            key = (service_store._scope_key(("all", None, None, "")), None, None)
+            await warmer._lock.acquire()  # the refresh is scheduled, held until checked
             try:
                 rolled = await legacy(sort="risk")
-                assert sum(counting) == scope  # every summary recomputed, by the request
                 assert rolled["ranking"] == {"state": "complete", "ranked": scope, "total": scope}
                 assert [t["id"] for t in rolled["targets"]] == [t["id"] for t in today["targets"]]
-                counting.clear()
+                assert computed == []  # nothing recomputed by the request
+                refresh = warmer.running(key)
+                assert refresh is not None
                 kev = await v1(limit=50, intel=["kev"])
-                assert counting == []  # now cached for the new day
                 assert kev["ranking"]["state"] == "complete" and kev["total_kind"] == "exact"
                 assert {(i["kind"], uuid.UUID(i["id"])) for i in kev["items"]} == expected["kev"]
+                # A real change on the same day boundary: that target alone is recomputed now.
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        """INSERT INTO findings (target_id, url, title, severity, status, fingerprint, evidence,
+                               last_seen_at) VALUES ($1,$2,'New','critical','active',$3,'{}'::jsonb,$4)""",
+                        quiet[1], urls[quiet[1]] + "/new", _hex("rollover finding"), NOW)
+                changed = await legacy(sort="risk")
+                assert changed["ranking"]["state"] == "complete" and sum(computed) == 1
+                moved = [(t["kind"], uuid.UUID(t["id"])) for t in changed["targets"]]
+                assert moved.index(quiet) < len(expected["kev"]) + len(expected["critical"]) + 1
+                assert warmer.running(key) is refresh
             finally:
                 warmer._lock.release()
-            assert warmer.jobs_started == started
+            await refresh
+            assert warmer.jobs_started == started + 1
+            # The refresh recomputed every past-day summary under the new day, as a full inventory
+            # read on that day gives it.
+            entries = {(k[0], k[1]): entry for k, entry in warmer.cache._entries.items()}
+            assert len(entries) == scope and all(entry[4] == new_day for entry in entries.values())
+            async with pool.acquire() as conn:
+                rows = await service_store._scope_rows(conn, ("all", None, None, ""))
+                sources = await load_intel_sources(conn)
+                for row in rows[::9] + [row for row in rows if row["id"] == quiet[1]]:
+                    full = await service_store.target_inventory(
+                        conn, row, SNAPSHOT, matcher, kwargs["registry"], intel_sources=sources)
+                    assert entries[(row["kind"], uuid.UUID(str(row["id"])))][3] == service_store.summary_of(full)
+            computed.clear()
+            settled = await legacy(sort="risk")
+            assert settled["ranking"]["state"] == "complete" and computed == []
+            assert warmer.running(key) is None and warmer.jobs_started == started + 1
+    asyncio.run(run())
+
+
+def test_the_daily_warm_up_runs_again_just_after_each_utc_midnight(monkeypatch):
+    from api.exposure import service_store
+
+    assert service_store.seconds_to_next_utc_day(datetime(2026, 12, 8, 23, 59, tzinfo=timezone.utc)) == 120
+    assert service_store.seconds_to_next_utc_day(datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc)) == 86_460
+
+    async def run():
+        warms, sleeps = [], []
+
+        async def ranked():
+            return 0
+
+        def warm(pool, snapshot, matcher):
+            warms.append(pool)
+            return asyncio.ensure_future(ranked())
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(service_store, "warm_rank", warm)
+        monkeypatch.setattr(service_store, "load_service_intelligence", lambda: (SNAPSHOT, None))
+        monkeypatch.setattr(service_store.asyncio, "sleep", sleep)
+        try:
+            await service_store.warm_rank_in_background("pool", delay=5.0)
+        except asyncio.CancelledError:
+            pass
+        assert warms == ["pool", "pool"] and sleeps[0] == 5.0
+        assert 60 < sleeps[1] <= 86_460
+
     asyncio.run(run())
 
 

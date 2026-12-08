@@ -258,7 +258,10 @@ including targets with no retained service observations. Domain filtering and fi
 never be used as scope authorization. Registry risk/approval fields are descriptive, not approval receipts.
 
 A ranked query (`sort=risk`, `intel=`, `advisory_status=`) computes a few stale rank summaries
-itself (up to 250 targets, within about 2 s) and answers complete. A larger unranked scope is
+itself (up to 250 targets, within about 2 s) and answers complete. When only the UTC day has
+changed (service freshness ages), the previous day's ranks are served, still `complete`, while a
+background job re-ranks for the new day; the API also starts that job just after each UTC
+midnight. A larger unranked scope is
 ranked by a background job, and the answer reports `ranking.state=warming`: retry the same
 query after a delay. Its first page can preview inventory order or the matches ranked so far. A
 filtered preview's count is a lower bound (`total_kind=at_least` when a list/v1 count was
