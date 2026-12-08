@@ -582,6 +582,7 @@ def test_hunt_run_service_get_supports_omitting_and_paging_actions():
     assert held["actions_next_after"] == str(action_rows[0]["id"])
     beyond = asyncio.run(service.get(hunt_id, actions_limit=3, actions_offset=3))
     assert len(beyond["actions"]) == 3 and beyond["actions_next_after"] is None
+    assert past["actions_next_after"] is None, "an empty page names no resume point"
 
 
 def test_slim_hunt_read_lists_every_action_finish_waits_for():

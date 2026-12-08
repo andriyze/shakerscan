@@ -842,11 +842,17 @@ HUNT_ACTION_SUMMARY_QUERY = "SELECT status, receipt_id, result_summary FROM hunt
 # the horizon that this read does not see can never appear later, so ``actions_next_after`` is the
 # last such row in the page: resuming from it never skips a late commit, at the cost of re-reading
 # the newer, still-unsettled rows. The connection is in autocommit, so the horizon statement runs
-# before the page's own snapshot is taken.
-HUNT_ACTION_SETTLED_HORIZON_QUERY = """SELECT LEAST(clock_timestamp(), (
+# before the page's own snapshot is taken; this backend's own transaction is excluded.
+# Trade-off: any long transaction holding an id (an idle-in-transaction session, a long migration,
+# a dump) would pin the horizon and stop the resume point for its whole duration, so the horizon
+# is never older than five minutes. Action inserts commit in short transactions, so only an
+# action whose insert stays uncommitted longer than that could still be passed over.
+# ``xact_start`` of another role's session is only visible with pg_read_all_stats; the engine
+# connects every process as one database role, so all of its sessions are visible here.
+HUNT_ACTION_SETTLED_HORIZON_QUERY = """SELECT GREATEST(clock_timestamp() - interval '5 minutes', COALESCE((
        SELECT min(xact_start) FROM pg_stat_activity
         WHERE datname = current_database() AND backend_xid IS NOT NULL
-          AND pid <> pg_backend_pid()))"""
+          AND pid <> pg_backend_pid()), clock_timestamp()))"""
 HUNT_ACTION_PAGE_QUERY = f"""SELECT {HUNT_ACTION_COLUMNS},
           COALESCE(timeline_at, started_at) < $4::timestamptz AS timeline_settled
      FROM hunt_actions WHERE hunt_run_id=$1
@@ -1192,16 +1198,14 @@ class HuntRunService:
                     else page_start + len(page) < total_actions
                 )
                 # The resume point: the last row of this page before the settled horizon (rows are
-                # in order, so the settled rows are a prefix). Without one the position does not
-                # move. Resuming may re-read rows already sent; clients merge by action id.
+                # in order, so the settled rows are a prefix). Null when the page has no rows or
+                # none of them is settled: the client keeps its own resume point, and a client that
+                # pages while this is set always ends. ``actions_has_more`` still says whether rows
+                # follow this page. Resuming may re-read rows already sent; merge them by action id.
                 settled = [
                     str(action["id"]) for action in actions[:page_size] if action["timeline_settled"]
                 ]
-                result["actions_next_after"] = (
-                    settled[-1] if settled
-                    else str(actions_after) if actions_after is not None
-                    else None
-                )
+                result["actions_next_after"] = settled[-1] if settled else None
                 if len(page) < total_actions:
                     result["actions_omitted"] = True
             else:

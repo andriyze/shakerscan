@@ -85,7 +85,7 @@ test('the call-details record is re-read when an action status changes, not only
 
 // A cursor-reading server over an ordered ledger. `committed` rows are visible; a row stamped
 // before `horizon` (an index into the order) is settled. Mirrors api/hunt/run_service.py: rows
-// after the cursor in order, `actions_next_after` the last settled row of the page (or the cursor).
+// after the cursor in order, `actions_next_after` the last settled row of the page (or null).
 function cursorLedger(order, { pageSize = 2 } = {}) {
   const server = { order, committed: new Set(order.map((item) => item.action_id)), horizon: order.length, reads: [] }
   server.fetchAfter = async (after) => {
@@ -99,7 +99,7 @@ function cursorLedger(order, { pageSize = 2 } = {}) {
       actions: page.map((item) => ({ ...item })),
       actions_total: visible.length,
       actions_has_more: rows.length > pageSize,
-      actions_next_after: settled.length ? settled.at(-1).action_id : after,
+      actions_next_after: settled.length ? settled.at(-1).action_id : null,
     }
   }
   return server
@@ -169,4 +169,16 @@ test('an ordered merge places new rows after their predecessor and still dedupes
   assert.deepEqual(ids(mergeActionRows(existing, [row(1), row(2)], 'a0')), ['a0', 'a1', 'a2', 'a4'])
   assert.deepEqual(ids(mergeActionRows([row(1)], [row(0), row(1)], null)), ['a0', 'a1'])
   assert.equal(mergeActionRows(existing, [existing[1], existing[2]], 'a0'), existing)
+})
+
+test('a page without a settled row keeps the resume point', async () => {
+  const order = Array.from({ length: 3 }, (_, index) => row(index))
+  const server = cursorLedger(order)
+  server.horizon = 0
+  const view = await readActionsAfter([], { fetchAfter: server.fetchAfter, settled: null })
+  assert.deepEqual(ids(view.actions), ids(order))
+  assert.equal(view.settled, null)
+  server.horizon = 1
+  const later = await readActionsAfter(view.actions, { fetchAfter: server.fetchAfter, settled: 'a0' })
+  assert.equal(later.settled, 'a0', 'an empty page after the resume point does not clear it')
 })

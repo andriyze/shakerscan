@@ -373,7 +373,8 @@ def test_postgres_bounded_hunt_action_reads_match_the_full_ledger():
                 f"SELECT {HUNT_ACTION_COLUMNS} FROM hunt_actions WHERE hunt_run_id=$1 "
                 "ORDER BY started_at ASC, id ASC", hunt)
             ids = [row["id"] for row in full]
-            # No other transaction is open: every row is settled.
+            # The fixture rows are stamped months ago and the horizon is never older than five
+            # minutes, so they are settled whatever else holds a transaction in this database.
             horizon = await conn.fetchval(HUNT_ACTION_SETTLED_HORIZON_QUERY)
             pages = []
             for offset in range(0, 45, 7):

@@ -74,9 +74,13 @@ def test_cursor_pages_keep_order_without_duplicates_or_gaps_and_offset_still_pag
                     assert reads <= 5
                 assert walked == inserted, 'ledger order, every action once'
                 assert page['actions_total'] == 7
-                # Nothing is in flight, so every row is settled and the resume point is the last row.
+                # This database is private to the test (startup_database), so only its own
+                # connections can hold a transaction: its rows are settled and the resume point is
+                # the last row. A page with no rows names none, so paging while it is set ends.
                 assert page['actions_next_after'] == inserted[-1]
-                assert _ids(await _page(operator, hunt, 3, after=inserted[-1])) == []
+                end = await _page(operator, hunt, 3, after=inserted[-1])
+                assert _ids(end) == [] and end['actions_has_more'] is False
+                assert end['actions_next_after'] is None
 
                 # Older clients page by offset; the same order and totals.
                 by_offset = []
@@ -114,6 +118,11 @@ def test_an_action_committed_after_a_later_one_was_served_is_returned_on_resume(
                         'SELECT id::text, timeline_at FROM hunt_actions WHERE hunt_run_id=$1', uuid.UUID(hunt))
                     stamped = {row['id']: row['timeline_at'] for row in stamps}
                     assert stamped[late] < stamped[later[0]] < stamped[later[1]], 'the late row sorts before both'
+                    # The open lane holds the horizon at its start, never more than five minutes back.
+                    from hunt.run_service import HUNT_ACTION_SETTLED_HORIZON_QUERY
+                    horizon, floor = await conn.fetchrow(
+                        f"SELECT ({HUNT_ACTION_SETTLED_HORIZON_QUERY}), clock_timestamp() - interval '5 minutes'")
+                    assert floor < horizon <= stamped[late]
 
                     page = await _page(operator, hunt, 2)
                     assert _ids(page) == first and page['actions_has_more'] is True
@@ -122,9 +131,10 @@ def test_an_action_committed_after_a_later_one_was_served_is_returned_on_resume(
                     assert _ids(page) == later, 'the uncommitted row is not visible yet'
                     assert page['actions_has_more'] is False
                     # Both served rows are stamped after the open transaction began: unsettled, so
-                    # the resume point stays at the last settled row instead of passing the late one.
-                    assert page['actions_next_after'] == first[-1]
-                    resume = page['actions_next_after']
+                    # the page names no resume point and the client keeps its own (the last settled
+                    # row) instead of passing the late one.
+                    assert page['actions_next_after'] is None
+                    resume = first[-1]
                     await transaction.commit()
 
                 # Resuming from the last served row would skip the late row for good.
