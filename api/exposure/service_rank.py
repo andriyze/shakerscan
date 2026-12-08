@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import functools
@@ -464,7 +463,7 @@ async def rank_summaries(conn: Any, targets: list[dict[str, Any]], snapshot: Map
                          intel_sources: Mapping[str, bool], *, advisory_id: str | None = None,
                          scan_id: str | None = None, cache: RankCache | None = None) -> list[dict[str, Any]]:
     """One rank summary per target, in ``targets`` order (rows of ``page_targets_sql``), every
-    miss computed now. The API's list route uses ``ranked_within`` (a time budget) instead."""
+    miss computed now. The API's list route schedules cache misses in the background instead."""
     cache = CACHE if cache is None else cache
     statements, matcher = _statements(), _memoized(matcher)
     context = _context(snapshot, intel_sources, advisory_id, scan_id)
@@ -482,46 +481,30 @@ async def rank_summaries(conn: Any, targets: list[dict[str, Any]], snapshot: Map
 async def cached_summaries(conn: Any, targets: list[dict[str, Any]], snapshot: Mapping[str, Any],
                            intel_sources: Mapping[str, bool], *, advisory_id: str | None = None,
                            scan_id: str | None = None, cache: RankCache | None = None,
-                           ) -> tuple[list[dict[str, Any] | None], list[tuple[tuple, str]]]:
-    """The fresh cached summary of each target (None where there is none yet), computing nothing,
-    and each target's (cache key, token) to look the rest up again later (``refill``)."""
+                           ) -> list[dict[str, Any] | None]:
+    """The fresh cached summary of each target, or None where there is no fresh entry yet."""
     cache = CACHE if cache is None else cache
     statements = _statements()
     context = _context(snapshot, intel_sources, advisory_id, scan_id)
     out: list[dict[str, Any] | None] = []
-    keys: list[tuple[tuple, str]] = []
     for start in range(0, len(targets), RANK_CHUNK):
         chunk = await _read_chunk(conn, targets[start:start + RANK_CHUNK], statements, context, cache,
                                   advisory_id=advisory_id, scan_id=scan_id)
         for target in chunk.targets:
             summary = chunk.fresh.get(id(target))
             out.append(_copy(summary) if summary is not None else None)
-            keys.append(((target["kind"], chunk.ids[id(target)], advisory_id, scan_id), chunk.tokens[id(target)]))
-    return out, keys
-
-
-def refill(summaries: list[dict[str, Any] | None], keys: list[tuple[tuple, str]],
-           cache: RankCache | None = None) -> list[dict[str, Any] | None]:
-    """``summaries`` with each missing one taken from the cache when it was since computed under
-    the same token (by the warm job)."""
-    cache = CACHE if cache is None else cache
-    out = []
-    for summary, (key, token) in zip(summaries, keys):
-        if summary is None:
-            entry = cache.get(key)
-            summary = _copy(entry[3]) if entry is not None and entry[0] == token else None
-        out.append(summary)
     return out
 
 
 class RankWarmer:
-    """Single-flight background ranking. One job at a time per process; a request for a scope
-    (and ``advisory_id``/``scan_id``) already being warmed joins that job instead of starting
-    another. A job writes each chunk's summaries to the cache as it finishes them, so waiting
-    requests and later pages reuse them. A failure is logged, never raised into a request."""
+    """One running job per process, with a bounded queue of distinct scopes."""
 
-    def __init__(self, cache: RankCache):
+    def __init__(self, cache: RankCache, *, max_jobs: int = 4):
         self.cache = cache
+        self._max_jobs = max_jobs
+        # Keep one oversized advisory context resident. All searches and target filters within
+        # that context reuse its entries. A ranking pass must fit as a whole to converge.
+        self._large_cache: tuple[tuple[str | None, str | None], RankCache] | None = None
         self.jobs_started = 0
         self._jobs: dict[tuple, asyncio.Task] = {}
         self._lock: asyncio.Lock | None = None
@@ -537,14 +520,27 @@ class RankWarmer:
         task = self._jobs.get(key)
         return task if task is not None and not task.done() else None
 
+    def cache_for(self, advisory_id: str | None, scan_id: str | None) -> RankCache:
+        if self._large_cache is not None and self._large_cache[0] == (advisory_id, scan_id):
+            return self._large_cache[1]
+        return self.cache
+
     def ensure(self, pool: Any, key: tuple, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, *,
-               advisory_id: str | None = None, scan_id: str | None = None) -> asyncio.Task:
+               advisory_id: str | None = None, scan_id: str | None = None) -> asyncio.Task | None:
         task = self.running(key)
-        if task is None:
-            task = asyncio.get_running_loop().create_task(self._run(
-                pool, rows_reader, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id))
-            self._jobs[key] = task
+        if task is not None:
+            return task
+        if len(self._jobs) >= self._max_jobs:
+            return None
+        task = asyncio.create_task(self._run(
+            pool, rows_reader, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id))
+        self._jobs[key] = task
+        task.add_done_callback(lambda done: self._forget(key, done))
         return task
+
+    def _forget(self, key: tuple, task: asyncio.Task) -> None:
+        if self._jobs.get(key) is task:
+            del self._jobs[key]
 
     async def _run(self, pool: Any, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, *,
                    advisory_id: str | None, scan_id: str | None) -> int:
@@ -569,50 +565,45 @@ class RankWarmer:
             async with conn.transaction(isolation="repeatable_read", readonly=True):
                 targets = await rows_reader(conn)
                 intel_sources = await load_intel_sources(conn)
+            cache = self.cache_for(advisory_id, scan_id)
+            if len(targets) > cache.max_entries:
+                if cache is self.cache:
+                    cache = RankCache(len(targets))
+                else:
+                    cache.max_entries = len(targets)
             context = _context(snapshot, intel_sources, advisory_id, scan_id)
             for start in range(0, len(targets), RANK_CHUNK):
                 async with conn.transaction(isolation="repeatable_read", readonly=True):
                     chunk = await _read_chunk(conn, targets[start:start + RANK_CHUNK], statements, context,
-                                              self.cache, advisory_id=advisory_id, scan_id=scan_id)
+                                              cache, advisory_id=advisory_id, scan_id=scan_id)
                     if chunk.misses:
                         await _compute_chunk(conn, chunk, statements, snapshot, matcher, intel_sources,
-                                             self.cache, advisory_id=advisory_id, scan_id=scan_id)
+                                             cache, advisory_id=advisory_id, scan_id=scan_id)
                 computed += len(chunk.misses)
                 if chunk.misses:
                     logger.info("exposure rank warm-up: %d/%d targets checked, %d computed, %.1fs",
                                 min(start + RANK_CHUNK, len(targets)), len(targets), computed,
                                 time.monotonic() - started)
+        if cache is not self.cache:
+            self._large_cache = ((advisory_id, scan_id), cache)
         logger.info("exposure rank warm-up done: %d targets, %d computed, %.1fs",
                     len(targets), computed, time.monotonic() - started)
         return computed
 
 
 WARMER = RankWarmer(CACHE)
-#: How long a list request waits for missing summaries before it answers with what is ranked.
-RANK_REQUEST_BUDGET_SECONDS = 10.0
-
-
-async def ranked_within(conn: Any, pool: Any, targets: list[dict[str, Any]], rows_reader: Any, scope_key: tuple,
-                        snapshot: Mapping[str, Any], matcher: Any, intel_sources: Mapping[str, bool], *,
-                        advisory_id: str | None = None, scan_id: str | None = None,
-                        budget: float | None = None, warmer: RankWarmer | None = None,
-                        ) -> list[dict[str, Any] | None]:
-    """Each target's summary, or None where it is not ranked yet. Missing ones are computed by the
-    single-flight warm job (started here unless one is running for this scope), waited for at
-    most ``budget`` seconds from the call; the job keeps going after the request answers."""
+async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], rows_reader: Any, scope_key: tuple,
+                           snapshot: Mapping[str, Any], matcher: Any, intel_sources: Mapping[str, bool], *,
+                           advisory_id: str | None = None, scan_id: str | None = None,
+                           warmer: RankWarmer | None = None) -> list[dict[str, Any] | None]:
+    """Read fresh summaries and schedule misses without waiting on another pool connection."""
     warmer = WARMER if warmer is None else warmer
-    deadline = time.monotonic() + (RANK_REQUEST_BUDGET_SECONDS if budget is None else budget)
-    summaries, keys = await cached_summaries(conn, targets, snapshot, intel_sources, advisory_id=advisory_id,
-                                             scan_id=scan_id, cache=warmer.cache)
-    if all(summary is not None for summary in summaries):
-        return summaries
-    job = warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
-                        advisory_id=advisory_id, scan_id=scan_id)
-    remaining = deadline - time.monotonic()
-    if remaining > 0:
-        with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
-            await asyncio.wait_for(asyncio.shield(job), remaining)
-    return refill(summaries, keys, warmer.cache)
+    summaries = await cached_summaries(conn, targets, snapshot, intel_sources, advisory_id=advisory_id,
+                                       scan_id=scan_id, cache=warmer.cache_for(advisory_id, scan_id))
+    if any(summary is None for summary in summaries):
+        warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
+                      advisory_id=advisory_id, scan_id=scan_id)
+    return summaries
 
 
 def _checks(services: list[dict[str, Any]]) -> list[str]:

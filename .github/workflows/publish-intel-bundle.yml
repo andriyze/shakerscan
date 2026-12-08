@@ -159,8 +159,9 @@ jobs:
             exit 1
           fi
           # Every versioned tag ever pushed, so a deleted release cannot let its version be reused.
-          PUBLISHED="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/intel-" \
-            --jq '.[].ref | ltrimstr("refs/tags/intel-")' | grep -E '^[1-9][0-9]*$' | sort -n || true)"
+          TAGS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/intel-" \
+            --jq '.[].ref | ltrimstr("refs/tags/intel-")')"
+          PUBLISHED="$(printf '%s\n' "$TAGS" | sed -n '/^[1-9][0-9]*$/p' | sort -n)"
           HIGHEST="$(printf '%s\n' "$PUBLISHED" | tail -n 1)"
           HIGHEST="${HIGHEST:-0}"
           if [ -n "$INPUT_VERSION" ]; then
@@ -182,14 +183,23 @@ jobs:
           # intel-latest only moves forward: compare with the signed version it serves now.
           LATEST=0
           if gh release view intel-latest >/dev/null 2>&1; then
-            CHECK_DIR="$(mktemp -d)"
-            gh release download intel-latest --pattern shakerscan-intel-latest.tar.gz --dir "$CHECK_DIR"
-            LATEST="$(python3 scripts/intel_bundle.py verify --bundle "$CHECK_DIR/shakerscan-intel-latest.tar.gz" \
-              --trusted-key "$TRUSTED_KEY" | python3 -c 'import json, sys; print(json.load(sys.stdin)["bundle_version"])')" || {
-              echo "::error::The current intel-latest bundle does not verify under INTEL_BUNDLE_TRUSTED_KEY; fix it before publishing" >&2
+            HAS_ARCHIVE="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/intel-latest" \
+              --jq 'any(.assets[]; .name == "shakerscan-intel-latest.tar.gz" and .state == "uploaded")')"
+            if [ "$HAS_ARCHIVE" = true ]; then
+              CHECK_DIR="$(mktemp -d)"
+              trap 'rm -rf "$CHECK_DIR"' EXIT
+              gh release download intel-latest --pattern shakerscan-intel-latest.tar.gz --dir "$CHECK_DIR"
+              LATEST="$(python3 scripts/intel_bundle.py verify --bundle "$CHECK_DIR/shakerscan-intel-latest.tar.gz" \
+                --trusted-key "$TRUSTED_KEY" | python3 -c 'import json, sys; print(json.load(sys.stdin)["bundle_version"])')" || {
+                echo "::error::The current intel-latest bundle does not verify under INTEL_BUNDLE_TRUSTED_KEY; fix it before publishing" >&2
+                exit 1
+              }
+            elif [ "$HAS_ARCHIVE" = false ] && [ "$HIGHEST" != 0 ]; then
+              echo "::warning::intel-latest has no uploaded archive; repairing it above versioned tag intel-${HIGHEST}"
+            else
+              echo "::error::Cannot establish the current intel-latest version from release assets or versioned tags" >&2
               exit 1
-            }
-            rm -rf "$CHECK_DIR"
+            fi
           fi
           for floor in "$HIGHEST" "$LATEST"; do
             if [ "$BUNDLE_VERSION" -le "$floor" ]; then

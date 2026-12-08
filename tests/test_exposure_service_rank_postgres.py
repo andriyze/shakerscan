@@ -383,57 +383,60 @@ def test_rank_cache_reuses_unchanged_targets_and_recomputes_changed_ones(templat
     asyncio.run(run())
 
 
-def test_a_request_answers_within_its_budget_while_one_background_rank_warms(template_database):
-    """The route never waits longer than its budget for an unranked scope: it answers with
-    ``ranking.state == "warming"`` (inventory order for ``sort=risk``; the ranked targets only for an
-    intel filter) while one single-flight job ranks the scope, joined by every concurrent request
-    and the startup warm-up; once it finishes the same request is ranked and complete."""
+def test_requests_preview_while_one_background_job_ranks_an_oversized_scope(template_database, monkeypatch):
     from api.exposure import service_rank, service_store
     from scanner.scanner_tools import device_advisories
 
     async def run():
         async with scan_database(template_database) as pool:
+            warmer = service_rank.RankWarmer(service_rank.RankCache(4))
+            monkeypatch.setattr(service_rank, "WARMER", warmer)
+            monkeypatch.setattr(service_store, "WARMER", warmer)
+            matcher = device_advisories.match_advisories
+            kwargs = dict(_kwargs(SNAPSHOT, matcher), pool=pool)
+            scope_params = ("all", None, None, "")
             async with pool.acquire() as conn:
                 expected = await _seed(conn, webs=60, devices=20, kev_every=9, critical_every=13)
-                scope = await _scope(conn)
-            service_rank.CACHE.clear()
-            warmer = service_rank.WARMER
-            kwargs = dict(_kwargs(SNAPSHOT, device_advisories.match_advisories), pool=pool, budget=0)
+                targets = await service_store._scope_rows(conn, scope_params)
+                known_kev = [row for row in targets if (row["kind"], row["id"]) in expected["kev"]][-2:]
+                sources = await service_store.load_intel_sources(conn)
+                await service_rank.rank_summaries(conn, known_kev, SNAPSHOT, matcher, sources, cache=warmer.cache)
+            scope = len(targets)
 
             async def legacy(**query):
                 async with pool.acquire() as conn:
                     async with conn.transaction(isolation="repeatable_read", readonly=True):
                         return await service_store.service_page(conn, limit=200, offset=0, **kwargs, **query)
 
-            async def v1(**query):
+            async def v1(limit=10, **query):
                 async with pool.acquire() as conn:
                     async with conn.transaction(isolation="repeatable_read", readonly=True):
                         return await service_store.service_page_v1(
-                            conn, service_store.Page(limit=10, count="exact"), **kwargs, **query)
+                            conn, service_store.Page(limit=limit, count="exact"), **kwargs, **query)
 
             # The startup warm-up and two concurrent requests: one job between them. Held behind the
             # warmer's lock (as behind another scope's job) so the requests see nothing ranked yet.
             warmer.running(("bind",))
             before = warmer.jobs_started
             await warmer._lock.acquire()
-            startup = service_store.warm_rank(pool, SNAPSHOT, device_advisories.match_advisories)
-            first, filtered = await asyncio.gather(legacy(sort="risk"), legacy(intel=["kev"]))
-            assert first["ranking"]["state"] == "warming" and first["ranking"]["total"] == scope
-            assert first["ranking"]["ranked"] < scope
-            inventory = [(t["kind"], t["id"]) for t in first["targets"]]
-            assert inventory == sorted(inventory)  # kind, then id: not ranked yet
-            assert first["total_targets"] == scope
-            # The intel filter is applied only over what is ranked so far, and says so.
-            assert filtered["ranking"]["state"] == "warming"
-            assert filtered["total_targets"] <= len(expected["kev"])
-            preview = await v1(sort="risk")
-            assert preview["ranking"]["state"] == "warming" and len(preview["items"]) == 10
-            assert preview["has_more"] is False and preview["next_cursor"] is None
-
-            job = warmer.running((service_store._scope_key(("all", None, None, "")), None, None))
-            assert job is startup  # the requests joined the startup job
-            warmer._lock.release()
-            await job
+            startup = service_store.warm_rank(pool, SNAPSHOT, matcher)
+            try:
+                first, filtered = await asyncio.wait_for(
+                    asyncio.gather(legacy(sort="risk"), legacy(intel=["kev"])), timeout=5)
+                assert first["ranking"] == {"state": "warming", "ranked": 2, "total": scope}
+                inventory = [(t["kind"], t["id"]) for t in first["targets"]]
+                assert inventory == sorted(inventory)
+                assert first["total_targets"] == scope
+                assert filtered["total_targets"] == 2 and not filtered["has_more"]
+                preview = await v1(limit=1, intel=["kev"])
+                assert preview["ranking"]["state"] == "warming"
+                assert preview["total"] == 2 and preview["total_kind"] == "at_least"
+                assert len(preview["items"]) == 1
+                assert preview["has_more"] is False and preview["next_cursor"] is None
+                assert warmer.running((service_store._scope_key(scope_params), None, None)) is startup
+            finally:
+                warmer._lock.release()
+                await startup
             assert warmer.jobs_started == before + 1
 
             ranked = await legacy(sort="risk")
@@ -442,5 +445,36 @@ def test_a_request_answers_within_its_budget_while_one_background_rank_warms(tem
             only_kev = await legacy(intel=["kev"])
             assert only_kev["ranking"]["state"] == "complete"
             assert {(t["kind"], uuid.UUID(t["id"])) for t in only_kev["targets"]} == expected["kev"]
+            async with pool.acquire() as conn:
+                rows, _, _ = await _walk(conn, limit=2, intel=["kev"], **kwargs)
+                assert rows == sorted(expected["kev"])
             assert warmer.jobs_started == before + 1  # served from the cache, no second job
+    asyncio.run(run())
+
+
+def test_rank_warmer_limits_distinct_jobs_and_retires_completed_tasks(monkeypatch):
+    from api.exposure.service_rank import RankCache, RankWarmer
+
+    async def run():
+        warmer = RankWarmer(RankCache(4), max_jobs=2)
+        release = asyncio.Event()
+
+        async def warm(*args, **kwargs):
+            await release.wait()
+            return 1
+
+        monkeypatch.setattr(warmer, "_warm", warm)
+
+        def submit(key):
+            return warmer.ensure(None, (key,), None, {}, None)
+
+        first = submit("first")
+        assert submit("first") is first
+        second = submit("second")
+        assert submit("third") is None
+        release.set()
+        await asyncio.gather(first, second)
+        assert not warmer._jobs
+        assert await submit("third") == 1
+
     asyncio.run(run())
