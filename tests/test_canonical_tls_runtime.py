@@ -8,10 +8,11 @@ import socket
 from api.capabilities import tls as tls_capability
 from api.capabilities.tls import inspect_tls_binding, inspect_tls_origin
 from api.capabilities.tls_legacy_probe import PROBE_COUNT as LEGACY_PROBES
-from api.capabilities.tls_pqc_probe import PQC_PROBE_COUNT as PQC_PROBES
 from api.runtime.models import TargetBinding
 
-RAW_PROBES = LEGACY_PROBES + PQC_PROBES
+# Legacy probes plus the primary FIPS 203 PQC hybrid probe (the optional fallback probe only runs
+# when the server rejects or asks for HelloRetryRequest on the first probe).
+RAW_PROBES = LEGACY_PROBES + 1
 
 
 def _target(*, origin: str = "https://app.example.test") -> TargetBinding:
