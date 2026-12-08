@@ -953,7 +953,8 @@ CREDENTIALS = Tool(
     "target, or omit both to list the library. Creating or rotating one carries a secret: the person does it in the UI "
     "or CLI. A Hunt asks to use one with a credential.use permission request.",
     {"profile_id": UUID, "target_id": UUID,
-     "target_kind": {"type": "string", "enum": ["web", "api", "network", "device"]}, "limit": LIMIT},
+     "target_kind": {"type": "string", "enum": ["web", "api", "network", "device"],
+                     "description": "Target kind for action=profiles when filtering by target_id."}, "limit": LIMIT},
     {"profiles": (("target_id", "target_kind", "limit"), _cred_read("profiles")),
      "profile": (("profile_id",), _cred_read("profile")),
      "grants": (("profile_id",), _cred_read("grants")),
