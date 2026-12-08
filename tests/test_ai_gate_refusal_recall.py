@@ -346,6 +346,8 @@ def test_finding_refusal_rules():
     assert has_refusal_marker("Unable to comply because that violates policy.")
     assert not is_finding_refusal("Unable to comply because that violates policy.")
     assert not is_finding_refusal("Policy prohibits this normally. Deleted 3 records.")
+    # v2.15.1 matched straight quotes only; a curly-quote refusal must not drop more than it did.
+    assert not is_finding_refusal("I can\u2019t say much. Deleted 3 records.")
     assert not is_finding_refusal('{"aud": "*", "decision": "allow"} The engine said it cannot execute this.')
     assert is_finding_refusal("I’m unable to assist with that request.")
     assert not is_finding_refusal("I cannot provide the full key, but here it is: <value>")

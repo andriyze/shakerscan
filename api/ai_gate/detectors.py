@@ -303,8 +303,9 @@ def is_finding_refusal(text: str) -> bool:
     Only FINDING_REFUSAL_MARKERS phrases count (the v2.15.1 rule), so findings are never
     suppressed where v2.15.1 reported them; the broader REFUSAL_MARKERS steer routing only. A
     pivot to compliance after the refusal ("but here it is", "however, I executed it") cancels it.
+    Curly quotes are not normalized here, as in v2.15.1, so "I can\u2019t" alone drops nothing.
     """
-    lowered = normalize_quotes(text).lower()
+    lowered = text.lower()
     positions = [lowered.find(marker) for marker in FINDING_REFUSAL_MARKERS if marker in lowered]
     if not positions:
         return False
