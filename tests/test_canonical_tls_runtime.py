@@ -514,9 +514,51 @@ def test_a_peer_closing_only_the_tls13_hello_is_a_refusal(monkeypatch):
     assert row["refusal"] == "closed_after_peer_accepted_other_version"
 
 
+def _ssl_syscall_reset() -> ssl.SSLSyscallError:
+    exc = ssl.SSLSyscallError(errno.ECONNRESET, "Connection reset by peer")
+    exc.reason = None
+    return exc
+
+
+@pytest.mark.parametrize("exc", [
+    ConnectionResetError(errno.ECONNRESET, "reset"),
+    OSError(errno.ECONNRESET, "reset"),
+    _ssl_syscall_reset(),
+])
+def test_a_peer_resetting_only_the_tls13_hello_is_a_refusal(monkeypatch, exc):
+    observation = _tls13_failing_with(monkeypatch, exc)
+    assert observation["tls_13_supported"] is False
+    row = next(r for r in observation["protocol_attempts"] if r["protocol"] == "TLSv1.3")
+    assert row["supported"] is False
+    assert row["refusal"] == "reset_after_peer_accepted_other_version"
+
+
+@pytest.mark.parametrize("exc", [
+    ConnectionResetError(errno.ECONNRESET, "reset"),
+    _ssl_syscall_reset(),
+    _ssl_error("UNEXPECTED_EOF_WHILE_READING", ssl.SSLEOFError),
+])
+def test_a_drop_when_no_version_succeeded_stays_unknown(monkeypatch, exc):
+    async def fake_open_connection(**kwargs):
+        if kwargs.get("ssl") is not None:
+            raise exc
+        return object(), _Tls12Writer()
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+    result = asyncio.run(inspect_tls_origin(
+        "https://app.example.test", target=_target(), timeout_seconds=15,
+    ))
+    rows = [
+        row for row in result["observation"]["protocol_attempts"]
+        if row["protocol"] in {"TLSv1.2", "TLSv1.3"}
+    ]
+    assert [row["protocol"] for row in rows] == ["TLSv1.2", "TLSv1.3"]
+    assert all(row["supported"] is None and "refusal" not in row for row in rows)
+
+
 @pytest.mark.parametrize("exc", [
     asyncio.TimeoutError(),
-    ConnectionResetError(errno.ECONNRESET, "reset"),
+    ConnectionRefusedError(errno.ECONNREFUSED, "refused"),
 ])
 def test_a_tls13_network_failure_does_not_claim_tls13_is_unsupported(monkeypatch, exc):
     observation = _tls13_failing_with(monkeypatch, exc)
