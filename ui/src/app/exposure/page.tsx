@@ -33,7 +33,7 @@ function AssetActionView({ reason, cohort }: {
         <Link href="/exposure" className="text-blue-300 underline">Service inventory</Link>
       } />
       {error ? <ErrorState message={error} /> : !data ? <p role="status">Loading assets…</p> : <>
-        <p className="text-sm text-gray-400">{data.total} matching assets</p>
+        {typeof data.total === 'number' && <p className="text-sm text-gray-400">{data.total} matching assets</p>}
         {data.assets.length ? <Card className="divide-y divide-gray-800">
           {data.assets.map((asset) => <div key={asset.node_id || asset.id} className="flex flex-wrap justify-between gap-2 p-4">
             <span className="min-w-0 wrap-anywhere text-gray-200">{asset.label}</span>
@@ -42,7 +42,7 @@ function AssetActionView({ reason, cohort }: {
         </Card> : <EmptyState message="No matching assets" />}
         <div className="flex gap-2">
           <Button variant="secondary" disabled={offset === 0} onClick={() => setOffset(offset - ACTION_PAGE_SIZE)}>Previous</Button>
-          <Button variant="secondary" disabled={offset + ACTION_PAGE_SIZE >= data.total} onClick={() => setOffset(offset + ACTION_PAGE_SIZE)}>Next</Button>
+          <Button variant="secondary" disabled={typeof data.total === 'number' ? offset + ACTION_PAGE_SIZE >= data.total : !data.truncated} onClick={() => setOffset(offset + ACTION_PAGE_SIZE)}>Next</Button>
         </div>
       </>}
     </section>
