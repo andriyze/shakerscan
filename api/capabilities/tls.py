@@ -478,14 +478,23 @@ async def inspect_tls_origin(
         chain_certificates=tuple(snapshot.get("certificate_chain") or ()),
         chain_captured=snapshot.get("certificate_chain_captured") is True,
     )
-    supported_protocols = [
+    supported_protocols: list[str] = []
+    for proto_name in (
         *(str(name) for name in legacy.get("legacy_protocols_supported") or ()),
         *(
-            item["protocol"] for item in protocol_results
+            str(item["protocol"]) for item in protocol_results
             if item.get("supported") is True
             and item.get("protocol") != "default_negotiation"
         ),
-    ]
+        *(
+            [str(snapshot["protocol"])]
+            if snapshot.get("protocol")
+            else []
+        ),
+    ):
+        if proto_name and proto_name not in supported_protocols:
+            supported_protocols.append(proto_name)
+    supported_protocols.sort(key=lambda name: _PROTOCOL_PREFERENCE.get(name, 99))
     no_pfs_ciphers = list(legacy.get("no_pfs_ciphers_supported") or ())
     if cipher and _cipher_lacks_pfs(cipher[0], snapshot.get("protocol")) and cipher[0] not in no_pfs_ciphers:
         no_pfs_ciphers.append(str(cipher[0]))

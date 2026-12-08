@@ -1,14 +1,16 @@
 'use client'
 
-import React from 'react'
-import { AlertTriangle, CheckCircle2, HelpCircle, ShieldAlert, ShieldCheck, XCircle } from 'lucide-react'
+import React, { useState } from 'react'
+import { AlertTriangle, Check, CheckCircle2, Copy, HelpCircle, ShieldAlert, ShieldCheck, XCircle } from 'lucide-react'
 import { gradeTextColor } from '@/components/ui'
+import { copyText } from '@/lib/copyText'
 import { signatureAlgorithmLabel } from '@/lib/tlsNames.mjs'
 import {
   algorithmChecks,
   algorithmIssueCounts,
   bestTlsNegotiation,
   formatAlpnLabel,
+  formatDaysRemaining,
   formatKeyAlgorithmLabel,
   pqcStatusSummary,
   protocolSupportRows,
@@ -74,8 +76,56 @@ function formatIssuerLabel(issuer: string | null | undefined): string {
   return raw || '—'
 }
 
-export default function TlsConfigurationSection({ tls }: { tls: any }) {
-  if (!tls || !(tls.certificate || tls.protocol || tls.cipher_suites || tls.sslyze || tls.testssl || tls.nmap || tls.supported_protocols)) {
+export default function TlsConfigurationSection({ tls, targetUrl }: { tls: any; targetUrl?: string | null }) {
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+
+  const handleCopy = async (key: string, value: string) => {
+    const res = await copyText(value)
+    if (res.ok) {
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1600)
+    }
+  }
+
+  const hasTlsData = Boolean(
+    tls && (tls.certificate || tls.protocol || tls.cipher_suites || tls.sslyze || tls.testssl || tls.nmap || tls.supported_protocols)
+  )
+  const isPlainHttp = !hasTlsData && typeof targetUrl === 'string' && targetUrl.trim().toLowerCase().startsWith('http://')
+
+  if (isPlainHttp) {
+    return (
+      <div className="bg-gray-800/50 backdrop-blur-lg rounded-lg p-6 mb-8" data-testid="tls-plain-http-notice">
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-2xl font-bold">Transport Encryption (HTTP — No TLS)</h2>
+            <p className="mt-1 text-xs text-gray-400">
+              This target was scanned over unencrypted <span className="font-mono text-gray-300">http://</span> without HTTPS.
+            </p>
+          </div>
+          <span className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-medium ${toneCardClasses('bad')}`}>
+            <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+            Unencrypted HTTP
+          </span>
+        </div>
+
+        <div className="rounded-lg border border-red-500/40 bg-red-950/20 p-4 space-y-2 text-xs text-red-100">
+          <p className="font-semibold text-sm text-red-200">
+            No TLS/HTTPS encryption is active on {targetUrl}
+          </p>
+          <p className="text-gray-300 leading-relaxed">
+            <span className="font-medium text-gray-200">Why it matters: </span>
+            All requests, responses, session cookies, and credentials sent to a plain HTTP origin travel in cleartext and can be intercepted or modified on the network. Post-quantum key exchange (NIST FIPS 203 ML-KEM) and HSTS also require HTTPS.
+          </p>
+          <p className="text-gray-300 leading-relaxed">
+            <span className="font-medium text-gray-200">What to do: </span>
+            Provision a publicly trusted TLS certificate, enable TLS 1.2 and TLS 1.3 with <span className="font-mono text-gray-200">X25519MLKEM768</span>, redirect <span className="font-mono text-gray-200">http://</span> to <span className="font-mono text-gray-200">https://</span>, and enable HSTS.
+          </p>
+        </div>
+      </div>
+    )
+  }
+
+  if (!hasTlsData) {
     return null
   }
 
@@ -86,6 +136,7 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
   const protocolRows = protocolSupportRows(tls)
 
   const cert = tls.certificate
+  const isUntrustedChain = cert?.trust === 'untrusted' || cert?.self_signed === true
   const canonicalChain: Array<any> = Array.isArray(cert?.chain_details) ? cert.chain_details : []
   const sslyzeChain: Array<any> = Array.isArray(tls.sslyze?.certificate_chain) ? tls.sslyze.certificate_chain : []
 
@@ -109,7 +160,7 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
 
   const overallPill =
     counts.fail > 0
-      ? { tone: 'bad' as const, label: 'Weak Cryptography Found' }
+      ? { tone: 'bad' as const, label: 'TLS Issues Found' }
       : counts.warn > 0
       ? { tone: 'warn' as const, label: 'Modernization Advised' }
       : checks.length > 0 && counts.pass > 0 && counts.unknown === 0
@@ -122,7 +173,7 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
     counts.fail > 0 ? `${counts.fail} weak` : '',
     counts.warn > 0 ? `${counts.warn} advisory` : '',
     counts.pass > 0 ? `${counts.pass} passed` : '',
-    counts.unknown > 0 ? `${counts.unknown} not measured` : '',
+    counts.unknown > 0 ? `${counts.unknown} inconclusive` : '',
   ].filter(Boolean)
 
   const bestConnectionNote = [
@@ -164,15 +215,15 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
         )}
       </div>
 
-      {/* 1. At-a-Glance Verdict Cards */}
+      {/* 1. At-a-Glance Verdict Cards (stacks below xl so cards never collide when sidebar is open) */}
       {(best.protocol || checks.length > 0) && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6" data-testid="tls-crypto-summary">
-          <div className={`rounded-lg border p-4 ${toneCardClasses(protocolTone)}`}>
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 mb-6" data-testid="tls-crypto-summary">
+          <div className={`min-w-0 rounded-lg border p-4 ${toneCardClasses(protocolTone)}`}>
             <div className="text-xs uppercase tracking-wider opacity-75">Best Connection</div>
             <div className="mt-1 flex flex-wrap items-baseline gap-2">
               <span className="font-mono text-lg font-semibold">{best.protocol || '—'}</span>
               {best.cipherBits && (
-                <span className="text-xs font-medium opacity-80">{best.cipherBits}-bit</span>
+                <span className="text-xs font-medium opacity-80">{`${best.cipherBits}-bit`}</span>
               )}
             </div>
             {bestConnectionNote && (
@@ -183,17 +234,24 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
             )}
           </div>
 
-          <div className={`rounded-lg border p-4 ${toneCardClasses(pqc.tone)}`} data-testid="tls-pqc-card">
+          <div className={`min-w-0 rounded-lg border p-4 ${toneCardClasses(pqc.tone)}`} data-testid="tls-pqc-card">
             <div className="text-xs uppercase tracking-wider opacity-75">Quantum-Safe Key Exchange</div>
-            <div className="mt-1 text-lg font-semibold">{pqc.headline}</div>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <span className="text-lg font-semibold">{pqc.headline}</span>
+              {pqc.groupTag && (
+                <span className="rounded-sm bg-black/25 px-1.5 py-0.5 font-mono text-xs break-all">
+                  {pqc.groupTag}
+                </span>
+              )}
+            </div>
             <div className="mt-1 text-xs opacity-90 leading-relaxed">{pqc.cardSubtext}</div>
           </div>
 
-          <div className={`rounded-lg border p-4 ${toneCardClasses(cryptoTone)}`}>
-            <div className="text-xs uppercase tracking-wider opacity-75">Weak Algorithm Audit</div>
+          <div className={`min-w-0 rounded-lg border p-4 ${toneCardClasses(cryptoTone)}`}>
+            <div className="text-xs uppercase tracking-wider opacity-75">Security Audit</div>
             <div className="mt-1 text-lg font-semibold">
               {counts.fail > 0
-                ? `${counts.fail} weak algorithm${counts.fail === 1 ? '' : 's'} found`
+                ? `${counts.fail} issue${counts.fail === 1 ? '' : 's'} require${counts.fail === 1 ? 's' : ''} action`
                 : counts.warn > 0
                 ? `${counts.warn} modernization advisor${counts.warn === 1 ? 'y' : 'ies'}`
                 : counts.pass > 0
@@ -205,7 +263,7 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
                 ? 'Raw weak-cipher & PQC probes skipped (TCP budget limit)'
                 : breakdownParts.length > 0
                 ? breakdownParts.join(' · ')
-                : 'Protocols, ciphers, PFS, DH parameters, and FIPS 203 ML-KEM'}
+                : 'Certificate, protocols, ciphers, PFS, DH parameters, and FIPS 203 ML-KEM'}
             </div>
           </div>
         </div>
@@ -238,7 +296,7 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
                     {row.ciphers.map((item) => (
                       <span
                         key={item}
-                        className={`rounded-sm px-2 py-0.5 font-mono text-[11px] ${
+                        className={`rounded-sm px-2 py-0.5 font-mono text-[11px] break-all ${
                           row.status === 'fail'
                             ? 'bg-red-900/50 text-red-200'
                             : row.status === 'warn'
@@ -358,14 +416,14 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
                     <span className="font-mono text-gray-100 break-all">{p.cipher}</span>
                     {p.cipher_bits && (
                       <span className="rounded bg-gray-800 px-1.5 py-0.5 text-[11px] text-gray-300">
-                        {p.cipher_bits}-bit
+                        {`${p.cipher_bits}-bit`}
                       </span>
                     )}
                     {kexGroup && (
                       <span className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${
                         isPqcKex ? 'bg-emerald-900/60 text-emerald-200' : 'bg-gray-800 text-gray-300'
                       }`}>
-                        Key Exchange: {kexGroup}
+                        {`Key Exchange: ${kexGroup}`}
                       </span>
                     )}
                     {p.alpn_protocol && (
@@ -405,22 +463,28 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mb-4">
-            <div className="bg-gray-900 rounded-lg p-3.5">
+            <div className={`bg-gray-900 rounded-lg p-3.5 ${cert.hostname_matches === false ? 'border border-red-500/40' : ''}`}>
               <h4 className="text-xs text-gray-400 mb-1">Subject</h4>
               <p className="font-mono text-sm text-white break-all">{cert.subject?.replace('CN = ', '') || '—'}</p>
               {cert.hostname_matches === false && (
                 <p className="mt-1 text-xs text-red-400">Hostname mismatch — certificate does not cover this domain</p>
               )}
             </div>
-            <div className="bg-gray-900 rounded-lg p-3.5">
+            <div className={`bg-gray-900 rounded-lg p-3.5 ${isUntrustedChain ? 'border border-red-500/40' : ''}`}>
               <h4 className="text-xs text-gray-400 mb-1">Issuer</h4>
               <p className="font-mono text-sm text-white">{formatIssuerLabel(cert.issuer)}</p>
-              {cert.trust === 'untrusted' && (
-                <p className="mt-1 text-xs text-amber-400">Untrusted certificate chain</p>
-              )}
+              {cert.self_signed === true ? (
+                <p className="mt-1 text-xs text-red-400">Self-signed certificate</p>
+              ) : cert.trust === 'untrusted' ? (
+                <p className="mt-1 text-xs text-red-400">Untrusted certificate chain</p>
+              ) : null}
             </div>
-            <div className="bg-gray-900 rounded-lg p-3.5">
-              <h4 className="text-xs text-gray-400 mb-1">Expires In</h4>
+            <div className={`bg-gray-900 rounded-lg p-3.5 ${(cert.expired === true || (typeof cert.days_remaining === 'number' && cert.days_remaining < 0)) ? 'border border-red-500/40' : ''}`}>
+              <h4 className="text-xs text-gray-400 mb-1">
+                {cert.expired === true || (typeof cert.days_remaining === 'number' && cert.days_remaining < 0)
+                  ? 'Expiration'
+                  : 'Expires In'}
+              </h4>
               <p className={`text-base font-bold ${
                 cert.days_remaining === null || cert.days_remaining === undefined
                   ? 'text-gray-400'
@@ -430,9 +494,7 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
                   ? 'text-amber-400'
                   : 'text-emerald-400'
               }`}>
-                {cert.days_remaining !== null && cert.days_remaining !== undefined
-                  ? `${cert.days_remaining} days`
-                  : '—'}
+                {formatDaysRemaining(cert.days_remaining)}
               </p>
               {cert.not_before && cert.not_after && (
                 <p className="mt-0.5 font-mono text-[11px] text-gray-400">
@@ -483,9 +545,21 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
               <h4 className="text-xs font-semibold text-gray-400 mb-1.5">Certificate Fingerprints</h4>
               <div className="bg-gray-900 rounded-lg p-3 space-y-1.5">
                 {cert.fingerprints.sha256 && (
-                  <div>
-                    <span className="text-xs text-gray-500">SHA-256: </span>
-                    <span className="text-xs font-mono text-gray-300 break-all">{cert.fingerprints.sha256}</span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-xs text-gray-500">SHA-256: </span>
+                      <span className="text-xs font-mono text-gray-300 break-all">{cert.fingerprints.sha256}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('sha256', cert.fingerprints.sha256)}
+                      className="shrink-0 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-gray-400 hover:bg-gray-800 hover:text-gray-200"
+                      aria-label="Copy SHA-256 fingerprint"
+                    >
+                      {copiedKey === 'sha256'
+                        ? <><Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />Copied</>
+                        : <><Copy className="h-3 w-3" aria-hidden="true" />Copy</>}
+                    </button>
                   </div>
                 )}
                 {cert.fingerprints.sha1 && (
@@ -546,32 +620,41 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
             <div className="mb-4">
               <h4 className="text-xs font-semibold text-gray-400 mb-1.5">Certificate Chain</h4>
               <div className="space-y-2">
-                {canonicalChain.map((link: any, idx: number) => (
-                  <div key={idx} className="bg-gray-900 rounded-lg p-3 flex items-center gap-3">
-                    <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${
-                      idx === 0 ? 'bg-blue-900 text-blue-200' : idx === canonicalChain.length - 1 ? 'bg-emerald-900 text-emerald-200' : 'bg-gray-700 text-gray-300'
-                    }`}>
-                      {idx + 1}
+                {canonicalChain.map((link: any, idx: number) => {
+                  const isLast = idx === canonicalChain.length - 1
+                  const circleCls = idx === 0
+                    ? 'bg-blue-900 text-blue-200'
+                    : isLast
+                    ? (isUntrustedChain ? 'bg-amber-900/70 text-amber-200' : 'bg-emerald-900 text-emerald-200')
+                    : 'bg-gray-700 text-gray-300'
+                  const roleCls = idx === 0
+                    ? 'bg-blue-900/50 text-blue-300'
+                    : isLast
+                    ? (isUntrustedChain ? 'bg-amber-900/50 text-amber-200' : 'bg-emerald-900/50 text-emerald-300')
+                    : 'bg-gray-700 text-gray-400'
+                  return (
+                    <div key={idx} className="bg-gray-900 rounded-lg p-3 flex items-center gap-3">
+                      <div className={`w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-xs font-bold ${circleCls}`}>
+                        {idx + 1}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-white text-sm font-medium break-words">{link.subject || 'Unknown'}</p>
+                        <p className="text-gray-400 text-xs break-words">
+                          Issued by: {link.issuer || 'Unknown'}
+                          {link.public_key_type ? ` · ${formatKeyAlgorithmLabel(link.public_key_type, link.public_key_bits)}` : ''}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-right text-xs flex items-center gap-1.5">
+                        {(link.weak_public_key || (link.weak_signature && !link.self_signed)) && (
+                          <span className="px-2 py-0.5 bg-red-900/70 text-red-200 rounded-sm">Weak</span>
+                        )}
+                        <span className={`px-2 py-0.5 rounded-sm ${roleCls}`}>
+                          {idx === 0 ? 'Leaf' : isLast ? (isUntrustedChain ? 'Untrusted Anchor' : 'Root/Intermediate') : 'Intermediate'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-white text-sm font-medium truncate">{link.subject || 'Unknown'}</p>
-                      <p className="text-gray-400 text-xs truncate">
-                        Issued by: {link.issuer || 'Unknown'}
-                        {link.public_key_type ? ` · ${formatKeyAlgorithmLabel(link.public_key_type, link.public_key_bits)}` : ''}
-                      </p>
-                    </div>
-                    <div className="text-right text-xs flex items-center gap-1.5">
-                      {(link.weak_public_key || (link.weak_signature && !link.self_signed)) && (
-                        <span className="px-2 py-0.5 bg-red-900/70 text-red-200 rounded-sm">Weak</span>
-                      )}
-                      <span className={`px-2 py-0.5 rounded-sm ${
-                        idx === 0 ? 'bg-blue-900/50 text-blue-300' : idx === canonicalChain.length - 1 ? 'bg-emerald-900/50 text-emerald-300' : 'bg-gray-700 text-gray-400'
-                      }`}>
-                        {idx === 0 ? 'Leaf' : idx === canonicalChain.length - 1 ? 'Root/Intermediate' : 'Intermediate'}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           ) : sslyzeChain.length > 1 ? (
@@ -585,14 +668,14 @@ export default function TlsConfigurationSection({ tls }: { tls: any }) {
                   const issuerDisplay = issuerOrg && issuerCN && issuerOrg !== issuerCN ? `${issuerOrg} (${issuerCN})` : issuerOrg || issuerCN || 'Unknown'
                   return (
                     <div key={idx} className="bg-gray-900 rounded-lg p-3 flex items-center gap-3">
-                      <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${idx === 0 ? 'bg-blue-900 text-blue-200' : idx === sslyzeChain.length - 1 ? 'bg-emerald-900 text-emerald-200' : 'bg-gray-700 text-gray-300'}`}>
+                      <div className={`w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-xs font-bold ${idx === 0 ? 'bg-blue-900 text-blue-200' : idx === sslyzeChain.length - 1 ? 'bg-emerald-900 text-emerald-200' : 'bg-gray-700 text-gray-300'}`}>
                         {idx + 1}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="text-white text-sm font-medium truncate">{subjectCN}</p>
-                        <p className="text-gray-400 text-xs truncate">Issued by: {issuerDisplay}</p>
+                        <p className="text-white text-sm font-medium break-words">{subjectCN}</p>
+                        <p className="text-gray-400 text-xs break-words">Issued by: {issuerDisplay}</p>
                       </div>
-                      <div className="text-right text-xs text-gray-500">
+                      <div className="shrink-0 text-right text-xs text-gray-500">
                         {idx === 0 && <span className="px-2 py-0.5 bg-blue-900/50 text-blue-300 rounded-sm">Leaf</span>}
                         {idx === sslyzeChain.length - 1 && idx > 0 && <span className="px-2 py-0.5 bg-emerald-900/50 text-emerald-300 rounded-sm">Root/Intermediate</span>}
                         {idx > 0 && idx < sslyzeChain.length - 1 && <span className="px-2 py-0.5 bg-gray-700 text-gray-400 rounded-sm">Intermediate</span>}

@@ -346,9 +346,17 @@ async def probe_legacy_tls(
         + [("cipher", label, TLS12, suites) for label, suites in CIPHER_GROUP_PROBES]
         + [("posture", label, TLS12, suites) for label, suites in POSTURE_CIPHER_PROBES]
     )
+    semaphore = asyncio.Semaphore(3)
+
+    async def _bounded_probe(version: int, suites: tuple[int, ...]) -> ServerFlight:
+        async with semaphore:
+            return await send_probe(
+                address, port, client_hello(version, suites, server_name),
+                offered_version=version, offered_suites=suites, timeout=timeout, connect=connect,
+            )
+
     flights = await asyncio.gather(*(
-        send_probe(address, port, client_hello(version, suites, server_name),
-                   offered_version=version, offered_suites=suites, timeout=timeout, connect=connect)
+        _bounded_probe(version, suites)
         for _kind, _label, version, suites in jobs
     ))
     protocol_rows: list[dict[str, Any]] = []
@@ -381,11 +389,12 @@ async def probe_legacy_tls(
         str(row["cipher"]) for row in posture_rows
         if row.get("group") == "cbc_sha1" and row.get("supported") and row.get("cipher")
     ]
-    dh_param_bits = next(
-        (int(row["dh_param_bits"]) for row in posture_rows
-         if row.get("group") == "dhe_params" and row.get("supported") and row.get("dh_param_bits") is not None),
-        None,
-    )
+    observed_dh_bits = [
+        int(row["dh_param_bits"])
+        for row in (*posture_rows, *cipher_rows, *protocol_rows)
+        if row.get("supported") and row.get("dh_param_bits") is not None
+    ]
+    dh_param_bits = min(observed_dh_bits) if observed_dh_bits else None
     return {
         "legacy_protocol_probes": protocol_rows,
         "weak_cipher_probes": cipher_rows,

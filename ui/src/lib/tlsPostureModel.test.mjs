@@ -6,6 +6,7 @@ import {
   algorithmIssueCounts,
   bestTlsNegotiation,
   formatAlpnLabel,
+  formatDaysRemaining,
   formatHashLabel,
   formatKeyAlgorithmLabel,
   pqcStatusSummary,
@@ -31,7 +32,7 @@ test('bestTlsNegotiation prefers TLSv1.3 even when historical tls.protocol recor
   assert.equal(best.alpn, 'h2')
 })
 
-test('formatKeyAlgorithmLabel, formatHashLabel, and formatAlpnLabel produce human-readable names', () => {
+test('formatters produce human-readable key, hash, ALPN, and negative days remaining labels', () => {
   assert.equal(formatKeyAlgorithmLabel('ECPublicKey', 256), 'ECDSA 256-bit')
   assert.equal(formatKeyAlgorithmLabel('RSAPublicKey', 2048), 'RSA 2048-bit')
   assert.equal(formatKeyAlgorithmLabel('rsaEncryption', 4096), 'RSA 4096-bit')
@@ -40,9 +41,13 @@ test('formatKeyAlgorithmLabel, formatHashLabel, and formatAlpnLabel produce huma
   assert.equal(formatHashLabel('md5'), 'MD5')
   assert.equal(formatAlpnLabel('h2'), 'HTTP/2 (h2)')
   assert.equal(formatAlpnLabel('http/1.1'), 'HTTP/1.1')
+  assert.equal(formatDaysRemaining(-4258), 'Expired 4,258 days ago')
+  assert.equal(formatDaysRemaining(-1), 'Expired 1 day ago')
+  assert.equal(formatDaysRemaining(0), 'Expires today')
+  assert.equal(formatDaysRemaining(45), '45 days')
 })
 
-test('pqcStatusSummary classifies FIPS 203 negotiated, draft_only, not_supported, and tls13_required', () => {
+test('pqcStatusSummary classifies FIPS 203 negotiated, draft_only, not_supported, and tls13_required as advisory', () => {
   const ready = pqcStatusSummary({
     post_quantum: {
       status: 'negotiated',
@@ -52,7 +57,8 @@ test('pqcStatusSummary classifies FIPS 203 negotiated, draft_only, not_supported
     },
   })
   assert.equal(ready.tone, 'good')
-  assert.match(ready.headline, /X25519MLKEM768/)
+  assert.equal(ready.headline, 'Ready')
+  assert.equal(ready.groupTag, 'X25519MLKEM768')
   assert.equal(ready.action, null)
 
   const draft = pqcStatusSummary({
@@ -75,38 +81,48 @@ test('pqcStatusSummary classifies FIPS 203 negotiated, draft_only, not_supported
   assert.match(classical.cardSubtext, /X25519/)
   assert.ok(classical.action)
 
+  // Missing TLS 1.3 is an advisory for PQC (not a "weak algorithm" outranking real TLS flaws).
   const noTls13 = pqcStatusSummary({ tls_13_supported: false })
   assert.equal(noTls13.status, 'tls13_required')
-  assert.equal(noTls13.tone, 'bad')
+  assert.equal(noTls13.tone, 'warn')
 })
 
-test('algorithmChecks sorts weak and advisory items first with plain action guidance', () => {
+test('algorithmChecks includes Certificate Validity & Trust, sorts weak first, and never treats no_answer as ECDHE-only', () => {
   const tls = {
-    tls_13_supported: true,
+    protocol: 'TLSv1.2',
+    cipher: 'DHE-RSA-AES128-SHA',
+    tls_13_supported: false,
     legacy_protocol_probes: [
-      { protocol: 'SSLv3', supported: false },
-      { protocol: 'TLSv1.0', supported: false },
-      { protocol: 'TLSv1.1', supported: false },
+      { protocol: 'SSLv3', supported: false, result: 'refused' },
+      { protocol: 'TLSv1', supported: true, result: 'accepted', dh_param_bits: 1024 },
+      { protocol: 'TLSv1.1', supported: false, result: 'no_answer' },
     ],
-    supported_protocols: ['TLSv1.2', 'TLSv1.3'],
+    supported_protocols: ['TLSv1'],
+    protocol_attempts: [
+      { protocol: 'TLSv1.2', supported: false, error_type: 'SSLError' },
+      { protocol: 'TLSv1.3', supported: false, error_type: 'TimeoutError' },
+    ],
     weak_cipher: false,
-    weak_cipher_probes: [{ group: 'rc4', supported: false }],
+    weak_cipher_probes: [{ group: 'rc4', supported: false, result: 'refused' }],
     cipher_posture_probes: [
-      { group: 'rsa_no_pfs', supported: true },
-      { group: 'cbc_sha1', supported: true },
-      { group: 'dhe_params', supported: true, dh_param_bits: 1024 },
+      { group: 'rsa_no_pfs', supported: false, result: 'refused' },
+      { group: 'cbc_sha1', supported: true, result: 'accepted', cipher: 'DHE-RSA-AES128-SHA', dh_param_bits: 1024, negotiated_protocol: 'TLSv1.2' },
+      { group: 'dhe_params', supported: false, result: 'no_answer' },
     ],
-    no_forward_secrecy_supported: true,
-    no_pfs_ciphers_supported: ['TLS_RSA_WITH_AES_128_GCM_SHA256'],
+    no_forward_secrecy_supported: false,
     cbc_cipher_supported: true,
-    cbc_ciphers_supported: ['TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA'],
-    dh_param_bits: 1024,
-    weak_dh_params: true,
-    post_quantum: { status: 'not_supported', preferred_group: 'X25519' },
+    cbc_ciphers_supported: ['DHE-RSA-AES128-SHA'],
+    dh_param_bits: null,
+    weak_dh_params: false,
+    post_quantum: { status: 'tls13_required' },
     certificate: {
-      key_algo: 'ECPublicKey',
-      key_size: 256,
-      signature_hash: 'sha384',
+      expired: true,
+      days_remaining: -4258,
+      trust: 'untrusted',
+      hostname_matches: true,
+      key_algo: 'RSAPublicKey',
+      key_size: 2048,
+      signature_hash: 'sha256',
       weak_public_key: false,
       weak_signature: false,
     },
@@ -114,29 +130,43 @@ test('algorithmChecks sorts weak and advisory items first with plain action guid
 
   const checks = algorithmChecks(tls)
   const counts = algorithmIssueCounts(checks)
-  assert.equal(counts.fail, 1) // static RSA no PFS
-  assert.equal(counts.warn, 3) // PQC not supported + CBC/SHA-1 + 1024-bit DHE
-  assert.equal(counts.pass, 3) // protocols + broken ciphers + cert crypto
+  assert.equal(counts.fail, 2) // cert_validity + legacy TLSv1.0
+  assert.equal(counts.warn, 3) // CBC/SHA-1 + 1024-bit DHE + PQC tls13_required
+  assert.equal(checks[0].id, 'cert_validity')
   assert.equal(checks[0].status, 'fail')
-  assert.equal(checks[0].id, 'forward_secrecy')
-  assert.ok(checks[0].action)
-  assert.equal(checks[0].loggedInFindings, true)
-  assert.equal(checks[checks.length - 1].status, 'pass')
+  assert.match(checks[0].summary, /Expired 4,258 days ago/)
+  assert.match(checks[0].summary, /not trusted/)
 
-  const certRow = checks.find((c) => c.id === 'cert_crypto')
-  assert.ok(certRow)
-  assert.match(certRow.summary, /ECDSA 256-bit/)
-  assert.match(certRow.summary, /SHA-384/)
+  // Even when dhe_params probe had no_answer, 1024-bit DH observed on cbc_sha1/TLSv1 is flagged!
+  const dhRow = checks.find((c) => c.id === 'dh_params')
+  assert.ok(dhRow)
+  assert.equal(dhRow.status, 'warn')
+  assert.match(dhRow.summary, /1024-bit/)
 
+  // Protocol Support never contradicts tls.protocol ('TLSv1.2' is Accepted, not Refused!)
   const protos = protocolSupportRows(tls)
-  assert.deepEqual(
-    protos.map((p) => `${p.protocol}:${p.statusLabel}`),
-    [
-      'SSLv3:Refused',
-      'TLSv1.0:Refused',
-      'TLSv1.1:Refused',
-      'TLSv1.2:Accepted',
-      'TLSv1.3:Accepted (Best)',
+  const tls12Row = protos.find((p) => p.protocol === 'TLSv1.2')
+  assert.ok(tls12Row)
+  assert.equal(tls12Row.supported, true)
+  assert.equal(tls12Row.statusLabel, 'Accepted')
+})
+
+test('algorithmChecks marks no_answer posture probes inconclusive instead of falsely passing', () => {
+  const tls = {
+    protocol: 'TLSv1.2',
+    cipher: 'DHE-RSA-AES128-SHA',
+    tls_13_supported: false,
+    supported_protocols: ['TLSv1.2'],
+    cipher_posture_probes: [
+      { group: 'rsa_no_pfs', supported: false, result: 'no_answer' },
+      { group: 'cbc_sha1', supported: false, result: 'no_answer' },
+      { group: 'dhe_params', supported: false, result: 'no_answer' },
     ],
-  )
+  }
+  const checks = algorithmChecks(tls)
+  assert.equal(checks.find((c) => c.id === 'forward_secrecy')?.status, 'unknown')
+  assert.equal(checks.find((c) => c.id === 'cbc_sha1')?.status, 'unknown')
+  const dh = checks.find((c) => c.id === 'dh_params')
+  assert.equal(dh?.status, 'unknown')
+  assert.match(dh?.summary || '', /not measured/i)
 })

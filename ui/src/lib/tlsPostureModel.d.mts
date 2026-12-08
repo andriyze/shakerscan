@@ -17,6 +17,7 @@ export interface PqcStatusSummary {
   tone: 'good' | 'warn' | 'bad' | 'neutral'
   label: string
   headline: string
+  groupTag: string | null
   shortLabel: string
   cardSubtext: string
   detail: string
@@ -52,6 +53,7 @@ export function isLegacyProtocol(version: unknown): boolean
 export function formatKeyAlgorithmLabel(keyAlgo: unknown, keySize?: unknown): string
 export function formatHashLabel(raw: unknown): string
 export function formatAlpnLabel(alpn: unknown): string
+export function formatDaysRemaining(daysRemaining: unknown): string
 export function bestTlsNegotiation(tls: any): BestTlsNegotiation
 export function protocolSupportRows(tls: any): ProtocolSupportRow[]
 export function pqcStatusSummary(tls: any): PqcStatusSummary

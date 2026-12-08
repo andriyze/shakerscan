@@ -307,3 +307,44 @@ def test_tls_finalizer_severity_evidence_detail_and_remediation():
     assert no_13["severity"] == "low"
     assert build_tls_detail(no_13, no_13_ev)["fix"]
     assert "tls_13_not_supported" in TLS_REMEDIATIONS
+
+
+def test_probe_legacy_tls_collects_weak_dh_bits_from_any_accepting_probe(monkeypatch) -> None:
+    """If the dedicated dhe_params probe gets no_answer (rate-limited/dropped) while cbc_sha1 or a
+    protocol probe observes 1024-bit DHE, probe_legacy_tls still surfaces dh_param_bits=1024."""
+    from api.capabilities import tls_legacy_probe
+
+    async def fake_send_probe(address, port, hello, *, offered_version, offered_suites, timeout, connect):
+        if offered_version == tls_legacy_probe.TLS10:
+            return tls_legacy_probe.ServerFlight(
+                outcome="accepted",
+                version=tls_legacy_probe.TLS10,
+                suite=0x0033,  # DHE-RSA-AES128-SHA
+                dh_param_bits=1024,
+                complete=True,
+            )
+        if 0xC013 in offered_suites and 0x0033 in offered_suites:  # cbc_sha1 probe
+            return tls_legacy_probe.ServerFlight(
+                outcome="accepted",
+                version=tls_legacy_probe.TLS12,
+                suite=0x0033,
+                dh_param_bits=1024,
+                complete=True,
+            )
+        return tls_legacy_probe.ServerFlight(outcome="no_answer")
+
+    monkeypatch.setattr(tls_legacy_probe, "send_probe", fake_send_probe)
+
+    async def unused_connect(address: str, port: int):  # pragma: no cover
+        raise AssertionError("fake_send_probe should not call connect")
+
+    result = asyncio.run(
+        tls_legacy_probe.probe_legacy_tls(
+            "198.51.100.10", 443, "dh1024.example.test", timeout=2.0, connect=unused_connect,
+        )
+    )
+    assert result["dh_param_bits"] == 1024
+    assert result["weak_dh_params"] is True
+    assert result["cbc_ciphers_supported"] == ["DHE-RSA-AES128-SHA"]
+    assert result["best"]["protocol"] == "TLSv1.2"
+

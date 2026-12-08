@@ -2376,8 +2376,10 @@ export default function ReportView({ scan, shareControls, isAuthenticated, remed
         </div>
       )}
 
-      {/* TLS */}
-      {show('posture') && tls && <TlsConfigurationSection tls={tls} />}
+      {/* TLS / Transport Encryption */}
+      {show('posture') && (tls || fullArtifactUrl.trim().toLowerCase().startsWith('http://')) && (
+        <TlsConfigurationSection tls={tls} targetUrl={fullArtifactUrl} />
+      )}
 
       {/* Open Ports & Services */}
       {show('posture') && (network_scan.open_ports?.length > 0 || network_scan.services?.length > 0) && (
@@ -2495,12 +2497,25 @@ export default function ReportView({ scan, shareControls, isAuthenticated, remed
             ].map(header => {
               const value = http.security_headers[header.key]
               const isSet = !!value
+              const isHttpOnlyHsts = header.key === 'hsts' && !isSet && !tls && fullArtifactUrl.trim().toLowerCase().startsWith('http://')
               return (
                 <div key={header.key} className="bg-gray-900 rounded-lg p-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-gray-300 text-sm">{header.name}</span>
-                    <span className={`px-2 py-1 text-xs rounded-sm ${isSet ? 'bg-green-900 text-green-200' : header.critical ? 'bg-red-900 text-red-200' : 'bg-gray-700 text-gray-400'}`}>
-                      {isSet ? (typeof value === 'string' && value.length < 20 ? value : 'Set') : 'Missing'}
+                    <span className={`px-2 py-1 text-xs rounded-sm ${
+                      isSet
+                        ? 'bg-green-900 text-green-200'
+                        : isHttpOnlyHsts
+                        ? 'bg-amber-900/50 text-amber-200'
+                        : header.critical
+                        ? 'bg-red-900 text-red-200'
+                        : 'bg-gray-700 text-gray-400'
+                    }`}>
+                      {isSet
+                        ? (typeof value === 'string' && value.length < 20 ? value : 'Set')
+                        : isHttpOnlyHsts
+                        ? 'Requires HTTPS'
+                        : 'Missing'}
                     </span>
                   </div>
                 </div>
