@@ -647,15 +647,33 @@ function buildCohortActions(exposure: ExposureAssetsResponse | null): DashboardA
 
 function CohortScopeBar({ value, onChange, counts }: { value: CohortView; onChange: (value: CohortView) => void; counts: Record<string, number> }) {
   const nonOperational = ['lab', 'demo', 'calibration', 'internal'].reduce((sum, key) => sum + (counts[key] || 0), 0)
+  const production = counts.production || 0
+  const staging = counts.staging || 0
   const unclassified = counts.unclassified || 0
+  // Hide the cohort bar when every target is in a single operational/unclassified bucket and no
+  // non-default filter is active — avoids wasting top-of-dashboard space when nothing is filtered.
+  const hasMultipleCohorts = nonOperational > 0 || (production > 0 && staging > 0)
+  if (!hasMultipleCohorts && value === 'operational') {
+    return null
+  }
   return (
-    <Card className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
-      <div>
-        <h2 className="text-sm font-medium text-white">Which targets the dashboard counts</h2>
-        <p className="mt-1 text-xs text-gray-400">Operational includes production, staging, and clearly labeled unclassified assets. Lab data is never silently mixed into it.</p>
-        <p className="mt-1 text-xs text-gray-500">{nonOperational} non-operational · {unclassified} unclassified</p>
+    <Card className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <div className="min-w-0">
+        <span className="text-xs font-medium text-gray-200">Target cohort filter</span>
+        <span className="ml-2 text-xs text-gray-500">
+          {nonOperational > 0 ? `${nonOperational} lab/internal` : ''}
+          {nonOperational > 0 && unclassified > 0 ? ' · ' : ''}
+          {unclassified > 0 ? `${unclassified} unclassified` : ''}
+          {nonOperational > 0 ? ' · Lab data is never silently mixed into it.' : ''}
+        </span>
       </div>
-      <select value={value} onChange={(event) => onChange(event.target.value as CohortView)} aria-label="Dashboard cohort scope" className="rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200">
+      <select
+        value={value}
+        onChange={(event) => onChange(event.target.value as CohortView)}
+        aria-label="Dashboard cohort scope"
+        style={{ WebkitAppearance: 'none', appearance: 'none' }}
+        className="appearance-none rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-xs text-gray-200"
+      >
         <option value="operational">Operational + unclassified</option>
         <option value="production">Production only</option>
         <option value="staging">Staging only</option>
