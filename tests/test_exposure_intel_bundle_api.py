@@ -5,7 +5,9 @@ import base64
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 
@@ -302,3 +304,32 @@ def test_publish_intel_bundle_workflow_is_valid_and_pinned():
             if uses:
                 _, _, ref = uses.partition("@")
                 assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref), uses
+
+
+def test_publisher_dry_run_verifies_an_archive_without_exporting_it(tmp_path):
+    path = ROOT / ".github" / "workflows" / "publish-intel-bundle.yml"
+    steps = yaml.safe_load(path.read_text())["jobs"]["build-and-publish"]["steps"]
+    signing = next(step for step in steps if step.get("name") == "Sign and verify intelligence bundle")
+    output = tmp_path / "release"
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", signing["run"]],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}",
+            "INTEL_BUNDLE_SIGNING_KEY": "",
+            "TRUSTED_KEY": "",
+            "BUNDLE_VERSION": "2026120801",
+            "PUBLISH_REQUESTED": "false",
+            "GITHUB_SHA": "test",
+            "SNAPSHOT": str(ROOT / "scanner/data/device_advisories.json"),
+            "TMPDIR": str(tmp_path),
+            "OUTPUT_DIR": str(output),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '"status": "verified"' in result.stdout
+    assert not list(tmp_path.iterdir())

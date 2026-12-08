@@ -167,6 +167,14 @@ configured database that cannot be reached it refuses) and keeping the previous 
 Bundles are built and signed with `scripts/intel_bundle.py` (`keygen`, `build`, `verify`); the
 private key never belongs in a checkout.
 
+To check the publisher before configuring release credentials, run **Publish signed intelligence
+bundle** in GitHub Actions with `publish_release` disabled. The workflow signs and verifies the
+refreshed snapshot with a temporary key and uploads the snapshot for inspection. To enable
+publishing, set the Actions secret `INTEL_BUNDLE_SIGNING_KEY` to the contents of the private key
+file and the Actions variable `INTEL_BUNDLE_TRUSTED_KEY` to `<key_id>=<public_key>` from the
+`keygen` output. Configure the same public key in `SHAKERSCAN_INTEL_TRUSTED_KEYS` on installations
+that will consume the bundle and recreate the services to apply the environment change.
+
 ### Rows, verification and Hunt
 
 Each target lists one row per listener product/version (`listener_groups`), ordered by the most
