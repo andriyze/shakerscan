@@ -5,8 +5,6 @@ from dataclasses import replace
 from typing import Any
 import uuid
 
-from fastapi import HTTPException
-
 try:
     from list_contract import ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
 except ModuleNotFoundError:  # package import layout
@@ -16,6 +14,7 @@ from .hunt_service_sources import hunt_service_sources
 from .service_actions import hunt_handoff, service_activities
 from .intel_sources import load_intel_sources
 from .service_intel import enrich_service, snapshot_summary
+from .service_rank import rank_summaries, summary_of
 from .service_rows import attach_verification, listener_groups, severity_counts, verification_records
 from .service_inventory import SCHEMA_VERSION, attach_findings, build_inventory, object_value, origin, text
 
@@ -23,9 +22,6 @@ MAX_SOURCES = 12
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_SERVICES = 500
 MAX_FINDINGS = 300
-# An estate-wide rank evaluates each target's retained evidence and advisory
-# matches. Reject overly broad scopes before reading those inventories.
-MAX_RANKED_TARGETS = 200
 
 # The filtered inventory without the device locator-change time, which only the page's rows need
 # (``page_targets_sql``): the count and the page order never compute it per skipped row.
@@ -109,6 +105,36 @@ def _adapter_identity(value: Any) -> dict[str, Any]:
     )}
 
 
+def device_source(row: dict[str, Any]) -> dict[str, Any]:
+    """One ``DEVICE_SOURCES_SQL`` row as an inventory source."""
+    return {
+        "ref": f"device-service:{row['id']}", "scan_id": str(row["scan_id"]) if row.get("scan_id") else None,
+        "observed_at": row["last_seen_at"], "status": row.get("scan_status") or "unknown",
+        "locator_generation": row.get("observation_generation"),
+        "observations": [{
+            **{key: row.get(key) for key in ("transport", "port", "state", "service_name", "product", "version", "cpe", "encrypted", "web_origin", "detection_method")},
+            # The protocol adapter's separate claims (protocol, reported build string,
+            # authentication and its proof); the inventory allowlists them again.
+            **_adapter_identity(row.get("protocol_identity")),
+            "kind": "device_service", "address": row.get("observed_address") or row.get("scanned_locator"),
+        }],
+    }
+
+
+def findings_sql(owner: str, proof_expr: str = "NULL::text") -> str:
+    """A target's active findings ($1 the target, $2 the row budget), most consequential first.
+    ``owner`` is a server-selected column name, never user-supplied SQL."""
+    if owner not in ("target_id", "device_target_id"):
+        raise ValueError("unknown finding owner column")
+    return f"""SELECT f.id,f.{owner},f.url,f.title,f.severity,f.status,f.last_verification_verdict,
+                   {proof_expr} AS proof_state,
+                   jsonb_build_object('service_id',f.evidence->>'service_id',
+                     'pinned_address',f.evidence->>'pinned_address','connect_address',f.evidence->>'connect_address') AS evidence
+            FROM findings f WHERE f.{owner}=$1 AND f.status='active'
+            ORDER BY CASE f.severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4 ELSE 5 END,
+                     f.last_seen_at DESC, f.id LIMIT $2"""
+
+
 async def validated_scan_source(conn: Any, row: dict[str, Any]) -> dict[str, Any] | None:
     """Use the canonical result and manifest validators, not unchecked JSON."""
     try:
@@ -178,20 +204,7 @@ async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str
     else:
         rows = await conn.fetch(DEVICE_SOURCES_SQL, target_id, target["locator_changed_at"], MAX_SERVICES + 1)
         source_truncated = len(rows) > MAX_SERVICES
-        for raw in rows[:MAX_SERVICES]:
-            row = dict(raw)
-            sources.append({
-                "ref": f"device-service:{row['id']}", "scan_id": str(row["scan_id"]) if row.get("scan_id") else None,
-                "observed_at": row["last_seen_at"], "status": row.get("scan_status") or "unknown",
-                "locator_generation": row.get("observation_generation"),
-                "observations": [{
-                    **{key: row.get(key) for key in ("transport", "port", "state", "service_name", "product", "version", "cpe", "encrypted", "web_origin", "detection_method")},
-                    # The protocol adapter's separate claims (protocol, reported build string,
-                    # authentication and its proof); the inventory allowlists them again.
-                    **_adapter_identity(row.get("protocol_identity")),
-                    "kind": "device_service", "address": row.get("observed_address") or row.get("scanned_locator"),
-                }],
-            })
+        sources.extend(device_source(dict(raw)) for raw in rows[:MAX_SERVICES])
     hunt_sources, hunt_warnings, hunt_truncated = await hunt_service_sources(conn, target)
     sources.extend(hunt_sources)
     warnings.extend(hunt_warnings)
@@ -228,15 +241,7 @@ async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str
         evidence="f.evidence", severity="f.severity", verdict="f.last_verification_verdict",
         retest_mode=retest_mode_expr,
     )
-    finding_rows = await conn.fetch(
-        f"""SELECT f.id,f.{owner},f.url,f.title,f.severity,f.status,f.last_verification_verdict,
-                   {proof_expr} AS proof_state,
-                   jsonb_build_object('service_id',f.evidence->>'service_id',
-                     'pinned_address',f.evidence->>'pinned_address','connect_address',f.evidence->>'connect_address') AS evidence
-            FROM findings f WHERE f.{owner}=$1 AND f.status='active'
-            ORDER BY CASE f.severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4 ELSE 5 END,
-                     f.last_seen_at DESC, f.id LIMIT $2""", target_id, MAX_FINDINGS + 1,
-    )
+    finding_rows = await conn.fetch(findings_sql(owner, proof_expr), target_id, MAX_FINDINGS + 1)
     unlinked = attach_findings(target, services, [dict(row) for row in finding_rows[:MAX_FINDINGS]])
     if intel_sources is None:
         intel_sources = await load_intel_sources(conn)
@@ -308,36 +313,6 @@ def _scoped(
     return out
 
 
-def _target_advisory_status(item: dict[str, Any]) -> str:
-    if not item.get("observed"):
-        return "not_observed"
-    evaluation = item.get("advisory_evaluation")
-    if not isinstance(evaluation, dict):
-        return "unresolved"
-    counts = evaluation.get("status_counts") or {}
-    if int(counts.get("affected") or 0) > 0:
-        return "affected"
-    if int(counts.get("unresolved") or 0) > 0:
-        return "unresolved"
-    return "not_affected"
-
-
-def _target_intel_counts(item: dict[str, Any]) -> tuple[int, int]:
-    kev = 0
-    briefed = 0
-    for service in item.get("services") or ():
-        if not isinstance(service, dict):
-            continue
-        for cand in service.get("cve_candidates") or ():
-            if not isinstance(cand, dict):
-                continue
-            if cand.get("known_exploited"):
-                kev += 1
-            if cand.get("briefing"):
-                briefed += 1
-    return kev, briefed
-
-
 def _strip_service_candidates(items: list[dict[str, Any]]) -> None:
     """``include_candidates=false`` with ``intel=``/``sort=risk``: candidates were computed only to
     filter and rank. Drop them and rebuild the summaries derived from them (``listener_groups``,
@@ -356,87 +331,75 @@ def _strip_service_candidates(items: list[dict[str, Any]]) -> None:
             item["severity_counts"] = severity_counts(groups)
 
 
-def _risk_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
-    kev, briefed = _target_intel_counts(item)
-    sev = item.get("severity_counts") or {}
+def _advisory_counts(summaries: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {"affected": 0, "unresolved": 0, "not_affected": 0, "not_observed": 0}
+    for summary in summaries:
+        counts[summary["advisory_status"]] += 1
+    return counts
+
+
+def _rank_key(summary: dict[str, Any], sort: str) -> tuple[Any, ...]:
+    """The order before the id tiebreaker. Ascending reads highest risk first: KEV, then briefed,
+    then critical/high/medium listener rows, then the number of listeners."""
+    if sort != "risk":
+        return (str(summary["kind"]),)
+    sev = summary.get("severity_counts") or {}
     return (
-        -kev,
-        -briefed,
-        -int(sev.get("critical") or 0),
-        -int(sev.get("high") or 0),
-        -int(sev.get("medium") or 0),
-        -len(item.get("services") or ()),
-        str(item.get("kind") or ""),
-        str(item.get("id") or ""),
+        -int(summary["kev"]), -int(summary["briefed"]), -int(sev.get("critical") or 0),
+        -int(sev.get("high") or 0), -int(sev.get("medium") or 0), -int(summary["services"]),
+        str(summary["kind"]),
     )
 
 
-def _post_process_targets(
-    items: list[dict[str, Any]],
-    *,
-    advisory_id: str | None,
-    advisory_status: list[str] | None,
-    intel: list[str] | None,
-    sort: str,
-) -> tuple[list[dict[str, Any]], dict[str, int] | None]:
-    counts: dict[str, int] | None = None
-    if advisory_id:
-        counts = {"affected": 0, "unresolved": 0, "not_affected": 0, "not_observed": 0}
-        for item in items:
-            counts[_target_advisory_status(item)] += 1
-        if advisory_status:
-            wanted = set(advisory_status)
-            items = [item for item in items if _target_advisory_status(item) in wanted]
-    if intel:
-        wanted_intel = set(intel)
-        filtered: list[dict[str, Any]] = []
-        for item in items:
-            kev, briefed = _target_intel_counts(item)
-            if ("kev" in wanted_intel and kev > 0) or ("briefed" in wanted_intel and briefed > 0):
-                filtered.append(item)
-        items = filtered
-    if sort == "risk":
-        items = sorted(items, key=_risk_sort_key)
-    return items, counts
-
-
-async def _ranked_inventory(
-    conn: Any, params: tuple, snapshot: dict[str, Any], matcher: Any, registry: Any, *,
+async def _ranked_scope(
+    conn: Any, params: tuple, snapshot: dict[str, Any], matcher: Any, *,
     advisory_id: str | None, scan_id: str | None, advisory_status: list[str] | None,
     intel: list[str] | None, sort: str,
-) -> tuple[list[dict[str, Any]], dict[str, int] | None, dict[str, bool]]:
-    rows = await conn.fetch(
-        page_targets_sql(FILTERED_TARGETS_SQL + f" ORDER BY kind,id LIMIT {MAX_RANKED_TARGETS + 1}")
-        + " ORDER BY page.kind,page.id",
-        *params,
-    )
-    if len(rows) > MAX_RANKED_TARGETS:
-        raise HTTPException(422, detail=(
-            f"Risk ranking and intelligence filters require a scope of at most {MAX_RANKED_TARGETS} targets. "
-            "Narrow the target selection, domain, or search."
-        ))
+) -> tuple[list[tuple[tuple[Any, ...], dict[str, Any]]], dict[str, int] | None, dict[str, bool]]:
+    """Every target in scope, filtered and ordered on its intelligence before any page is cut.
+
+    No scope cap: the evidence is read in a few batched statements per chunk of targets
+    (``rank_summaries``) and only the page's own rows are read in full afterwards.
+    Returns ``(position, row)`` pairs in ascending order, the advisory rollup over the whole scope
+    (before ``advisory_status`` filters it) and the operator's intelligence sources."""
+    rows = [dict(row) for row in await conn.fetch(
+        page_targets_sql(FILTERED_TARGETS_SQL) + " ORDER BY page.kind, page.id", *params)]
     sources = await load_intel_sources(conn)
-    scoped = _scoped(advisory_id, scan_id)
-    items = [
-        await target_inventory(conn, dict(row), snapshot, matcher, registry, intel_sources=sources, **scoped)
-        for row in rows
-    ]
-    items, counts = _post_process_targets(
-        items, advisory_id=advisory_id, advisory_status=advisory_status, intel=intel, sort=sort,
-    )
-    return items, counts, sources
+    summaries = await rank_summaries(conn, rows, snapshot, matcher, sources,
+                                     advisory_id=advisory_id, scan_id=scan_id)
+    counts = _advisory_counts(summaries) if advisory_id else None
+    wanted_status = set(advisory_status or ())
+    wanted_intel = set(intel or ())
+    ranked = []
+    for row, summary in zip(rows, summaries):
+        if wanted_status and summary["advisory_status"] not in wanted_status:
+            continue
+        if wanted_intel and not (("kev" in wanted_intel and summary["kev"] > 0)
+                                 or ("briefed" in wanted_intel and summary["briefed"] > 0)):
+            continue
+        ranked.append(((*_rank_key(summary, sort), uuid.UUID(str(row["id"]))), row))
+    ranked.sort(key=lambda entry: entry[0])
+    return ranked, counts, sources
 
 
-def _ranked_position(item: dict[str, Any], sort: str) -> tuple:
-    keys = _risk_sort_key(item)[:-1] if sort == "risk" else (item["kind"],)
-    return (*keys, uuid.UUID(str(item["id"])))
-
-
-def _ranked_cursor_row(item: dict[str, Any], sort: str) -> dict[str, Any]:
-    *keys, target_id = _ranked_position(item, sort)
+def _ranked_cursor_row(position: tuple[Any, ...]) -> dict[str, Any]:
+    *keys, target_id = position
     row = {"id": target_id, "__list_id": target_id, "__list_sort": keys[0]}
     row.update({f"__list_sort_{index}": value for index, value in enumerate(keys[1:], 1)})
     return row
+
+
+async def _page_inventories(conn: Any, rows: list[dict[str, Any]], snapshot: dict[str, Any], matcher: Any,
+                            registry: Any, sources: dict[str, bool], *, advisory_id: str | None,
+                            scan_id: str | None, include_candidates: bool) -> list[dict[str, Any]]:
+    """The page's rows in full. Candidates are read for the page as for the rank, then dropped when
+    the request asked for none, so a ranked page never disagrees with its own order."""
+    scoped = _scoped(advisory_id, scan_id)
+    items = [await target_inventory(conn, row, snapshot, matcher, registry, intel_sources=sources, **scoped)
+             for row in rows]
+    if not include_candidates:
+        _strip_service_candidates(items)
+    return items
 
 
 async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id: list[uuid.UUID] | None,
@@ -449,7 +412,7 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
     params = (target_kind, target_id, root_domain.lower().rstrip(".") if root_domain else None, search.lower().strip())
     ranked = bool(advisory_status or intel or sort == "risk")
     if sort == "risk":
-        page = replace(page, sort="risk")
+        page = replace(page, sort="-risk" if (page.sort or "").startswith("-") else "risk")
     plan = SERVICES_V1.plan(page, filters={
         "target_kind": target_kind, "target_id": target_id,
         "root_domain": params[2], "search": params[3],
@@ -458,23 +421,28 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
     })
     if ranked:
         generated_at = await snapshot_time(conn)
-        items, status_counts, sources = await _ranked_inventory(
-            conn, params, snapshot, matcher, registry, advisory_id=advisory_id, scan_id=scan_id,
+        entries, status_counts, sources = await _ranked_scope(
+            conn, params, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id,
             advisory_status=advisory_status, intel=intel, sort=sort,
         )
-        total = len(items)
+        total = len(entries)
+        if plan.descending:
+            entries.reverse()
         if plan.position is not None:
-            items = [item for item in items if _ranked_position(item, sort) > plan.position]
-        page_items = items[:plan.fetch_limit]
+            after = tuple(plan.position)
+            entries = [entry for entry in entries
+                       if (entry[0] < after if plan.descending else entry[0] > after)]
+        window = entries[:plan.fetch_limit]
         body = plan.envelope(
-            [_ranked_cursor_row(item, sort) for item in page_items],
+            [_ranked_cursor_row(position) for position, _row in window],
             total=total,
             total_kind="exact" if page.count != "none" else "none",
             generated_at=generated_at,
         )
-        body["items"] = page_items[:page.limit]
-        if not include_candidates:
-            _strip_service_candidates(body["items"])
+        body["items"] = await _page_inventories(
+            conn, [row for _position, row in window[:page.limit]], snapshot, matcher, registry, sources,
+            advisory_id=advisory_id, scan_id=scan_id, include_candidates=include_candidates,
+        )
         body.update(_intelligence_fields(snapshot))
         if advisory_id:
             body["advisory"] = advisory_header(snapshot, advisory_id, sources)
@@ -498,23 +466,16 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
     body = plan.envelope(rows, total=total, total_kind=total_kind, generated_at=generated_at)
     # One inventory per page row, in page order: a connected device and its host target share an
     # id, so the id alone does not name a row.
-    need_candidates = include_candidates or bool(intel) or sort == "risk"
-    scoped = _scoped(advisory_id, scan_id, include_candidates=need_candidates)
+    scoped = _scoped(advisory_id, scan_id, include_candidates=include_candidates)
     intel_sources = await load_intel_sources(conn)
     items = [await target_inventory(conn, dict(row), snapshot, matcher, registry,
                                     intel_sources=intel_sources, **scoped)
              for row in rows[: page.limit]]
-    items, status_counts = _post_process_targets(
-        items, advisory_id=advisory_id, advisory_status=advisory_status, intel=intel, sort=sort,
-    )
-    if not include_candidates and need_candidates:
-        _strip_service_candidates(items)
     body["items"] = items
     body.update(_intelligence_fields(snapshot))
     if advisory_id:
         body["advisory"] = advisory_header(snapshot, advisory_id, intel_sources)
-        if status_counts is not None:
-            body["advisory_status_counts"] = status_counts
+        body["advisory_status_counts"] = _advisory_counts([summary_of(item) for item in items])
     return body
 
 
@@ -526,14 +487,15 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
     target_id = _target_ids(target_id)
     params = (target_kind, target_id, root_domain.lower().rstrip(".") if root_domain else None, search.lower().strip())
     if advisory_status or intel or sort == "risk":
-        targets, status_counts, sources = await _ranked_inventory(
-            conn, params, snapshot, matcher, registry, advisory_id=advisory_id, scan_id=scan_id,
+        entries, status_counts, sources = await _ranked_scope(
+            conn, params, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id,
             advisory_status=advisory_status, intel=intel, sort=sort,
         )
-        total = len(targets)
-        targets = targets[offset:offset + limit]
-        if not include_candidates:
-            _strip_service_candidates(targets)
+        total = len(entries)
+        targets = await _page_inventories(
+            conn, [row for _position, row in entries[offset:offset + limit]], snapshot, matcher, registry, sources,
+            advisory_id=advisory_id, scan_id=scan_id, include_candidates=include_candidates,
+        )
         fields = _intelligence_fields(snapshot)
         body = {
             "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,
@@ -549,27 +511,19 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
         page_targets_sql(FILTERED_TARGETS_SQL + " ORDER BY kind,id LIMIT $5 OFFSET $6") + " ORDER BY page.kind, page.id",
         *params, limit, offset,
     )
-    need_candidates = include_candidates or bool(intel) or sort == "risk"
-    scoped = _scoped(advisory_id, scan_id, include_candidates=need_candidates)
+    scoped = _scoped(advisory_id, scan_id, include_candidates=include_candidates)
     intel_sources = await load_intel_sources(conn)
     targets = [await target_inventory(conn, dict(row), snapshot, matcher, registry,
                                       intel_sources=intel_sources, **scoped) for row in rows]
-    raw_count = len(targets)
-    targets, status_counts = _post_process_targets(
-        targets, advisory_id=advisory_id, advisory_status=advisory_status, intel=intel, sort=sort,
-    )
-    if not include_candidates and need_candidates:
-        _strip_service_candidates(targets)
     fields = _intelligence_fields(snapshot)
     body = {
         "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,
-        "limit": limit, "offset": offset, "has_more": offset + raw_count < total,
+        "limit": limit, "offset": offset, "has_more": offset + len(targets) < total,
         "intelligence": fields["intelligence"], "limitations": fields["limitations"],
     }
     if advisory_id:
         body["advisory"] = advisory_header(snapshot, advisory_id, intel_sources)
-        if status_counts is not None:
-            body["advisory_status_counts"] = status_counts
+        body["advisory_status_counts"] = _advisory_counts([summary_of(item) for item in targets])
     return body
 
 

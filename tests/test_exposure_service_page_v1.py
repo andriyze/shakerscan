@@ -75,6 +75,13 @@ def built(monkeypatch):
     return calls
 
 
+async def _ranks_from_inventory(conn, targets, snapshot, matcher, sources, *, advisory_id=None, scan_id=None):
+    """The estate rank read through the (patched) per-target inventory: what the batched read
+    computes, taken from the same inventories these tests script."""
+    return [service_store.summary_of(await service_store.target_inventory(
+        conn, target, snapshot, matcher, None, intel_sources=sources)) for target in targets]
+
+
 def _shape(items):
     return [(item["id"], item["kind"], item["locator"], len(item["services"])) for item in items]
 
@@ -173,6 +180,7 @@ async def test_candidates_read_only_to_rank_or_filter_leave_no_trace_without_inc
                 "listener_groups": groups, "severity_counts": service_store.severity_counts(groups)}
 
     monkeypatch.setattr(service_store, "target_inventory", inventory)
+    monkeypatch.setattr(service_store, "rank_summaries", _ranks_from_inventory)
     body = await service_store.service_page_v1(
         Conn([DEVICE_ROW, WEB_ROW]), service_store.Page(limit=10), **ARGS, include_candidates=False, **query)
     assert asked and not any(flag is False for flag in asked)  # evaluated to rank/filter
@@ -197,6 +205,7 @@ async def test_exposure_ranks_and_filters_before_paging(monkeypatch):
         }
 
     monkeypatch.setattr(service_store, "target_inventory", inventory)
+    monkeypatch.setattr(service_store, "rank_summaries", _ranks_from_inventory)
     ranked = await service_store.service_page_v1(
         Conn(rows), service_store.Page(limit=1, count="exact"), **ARGS, sort="risk",
     )
@@ -212,3 +221,32 @@ async def test_exposure_ranks_and_filters_before_paging(monkeypatch):
     assert [row["id"] for row in filtered["targets"]] == [str(WEB)]
     assert filtered["total_targets"] == 1
     assert filtered["has_more"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_descending_ranked_page_reads_lowest_risk_first_and_continues_downwards(monkeypatch):
+    """The ranked keyset honours the direction: a ``-risk`` page is the ascending order reversed,
+    and its cursor resumes below the last row, not above it."""
+    rows = [DEVICE_ROW, HOST_ROW, WEB_ROW]
+
+    async def inventory(conn, target, snapshot, matcher, registry, **kwargs):
+        kev = {WEB: 2, DEVICE: 1 if target["kind"] == "device" else 0}[target["id"]]
+        return {"id": str(target["id"]), "kind": target["kind"],
+                "services": [{"cve_candidates": [{"known_exploited": True}] * kev}]}
+
+    monkeypatch.setattr(service_store, "target_inventory", inventory)
+    monkeypatch.setattr(service_store, "rank_summaries", _ranks_from_inventory)
+    ascending = await service_store.service_page_v1(Conn(rows), service_store.Page(limit=10), **ARGS, sort="risk")
+    order = [(item["kind"], item["id"]) for item in ascending["items"]]
+    assert order == [("web", str(WEB)), ("device", str(DEVICE)), ("web", str(DEVICE))]
+    seen = []
+    cursor = None
+    while True:
+        body = await service_store.service_page_v1(
+            Conn(rows), service_store.Page(limit=1, sort="-risk", cursor=cursor, count="exact"), **ARGS, sort="risk")
+        seen += [(item["kind"], item["id"]) for item in body["items"]]
+        assert body["total"] == 3
+        if not body["has_more"]:
+            break
+        cursor = body["next_cursor"]
+    assert seen == order[::-1]

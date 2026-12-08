@@ -1,0 +1,252 @@
+"""Service Intelligence ranks and filters the whole scope, at estate scale (PostgreSQL).
+
+``sort=risk``, ``intel=`` and ``advisory_status=`` order or filter every target in scope before a
+page is cut. The scope is not capped (an owner estate holds thousands of targets): the evidence is
+read in batches (``api/exposure/service_rank.py``) and must give each target the same rank summary
+its own full inventory (``target_inventory``) gives.
+
+The schema is db/init.sql plus every startup migration. Synthetic ``.example.test`` targets and
+documentation-range addresses; nothing is contacted. Requires ``TARGET_ASSET_TEST_DATABASE_URL``.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sys
+import time
+import uuid
+
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "api"))
+sys.path.insert(0, str(ROOT / "scanner"))
+
+from tests.test_scan_local_revocation_postgres import scan_database  # noqa: E402
+
+pytest_plugins = ["tests.test_scan_local_revocation_postgres"]
+
+NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+CVE = "CVE-2026-1000"
+CPE = "cpe:2.3:a:acme:server:*:*:*:*:*:*:*:*"
+# One known-exploited advisory for Acme Server 2.0 <= v < 2.5, with a bundled check.
+KEV_RECORD = {"cve": CVE, "product": "acme server", "cpe": CPE, "severity": "high", "cvss_score": 7.5,
+              "published": "2026-01-02", "title": f"{CVE} in Acme Server",
+              "version_start_including": "2.0", "version_end_excluding": "2.5",
+              "known_exploited": {"date_added": "2026-02-01"},
+              "checks": [{"kind": "nuclei_template", "id": CVE.lower(), "safety": "safe"}]}
+SNAPSHOT = {"status": "available", "generated_at": "2026-11-27T00:00:00Z", "snapshot_sha256": "a" * 64,
+            "source": "builtin", "advisories": [KEV_RECORD]}
+
+
+def _hex(seed: str) -> str:
+    import hashlib
+    return hashlib.sha256(seed.encode()).hexdigest()
+
+
+async def _seed(conn, *, webs: int, devices: int, kev_every: int, critical_every: int,
+                products=None) -> dict[str, set]:
+    """``webs`` web targets, each with one Scan service fingerprint (a real stored manifest), and
+    ``devices`` device targets, each with device services. Every ``kev_every``-th target runs the
+    vulnerable Acme Server 2.4.0; every ``critical_every``-th web target has an active critical
+    finding on its origin. Returns the expected KEV and critical target ids."""
+    from api.runtime.observation_store import PostgresObservationManifestStore
+    from api.scan.capability_result import CapabilityReceiptReference, CapabilityResultReference
+
+    store = PostgresObservationManifestStore()
+    kev: set = set()
+    critical: set = set()
+    web_rows, scan_rows, action_rows, finding_rows = [], [], [], []
+    for n in range(webs):
+        target, scan = uuid.uuid4(), uuid.uuid4()
+        url = f"https://w{n:05d}.example.test"
+        vulnerable = n % kev_every == 0
+        product, version, cpe = (products[n % len(products)] if products and not vulnerable else
+                                 ("Acme Server", "2.4.0" if vulnerable else "3.0.0", None))
+        cpe = cpe or f"cpe:2.3:a:acme:server:{version}:*:*:*:*:*:*:*"
+        if vulnerable:
+            kev.add(("web", target))
+        web_rows.append((target, url, f"web {n}", "example.test"))
+        scan_rows.append((scan, target, url, NOW - timedelta(minutes=n % 600)))
+        observations = [{"kind": "service", "address": f"192.0.2.{1 + n % 250}", "transport": "tcp",
+                         "port": 443, "state": "open", "service": "https", "product": product,
+                         "version": version, "cpe": cpe, "web_origin": url}]
+        action_rows.append((scan, observations))
+        if n % critical_every == 3:
+            critical.add(("web", target))
+            finding_rows.append((target, f"{url}/admin", _hex(f"finding:{n}")))
+    await conn.executemany(
+        "INSERT INTO targets (id, url, name, root_domain, is_active) VALUES ($1,$2,$3,$4,true)", web_rows)
+    await conn.executemany(
+        "INSERT INTO scans (id, target_id, target_url, status, created_at) VALUES ($1,$2,$3,'completed',$4)",
+        scan_rows)
+    inserts = []
+    for scan, observations in action_rows:
+        reference = await store.persist(conn, scan_id=str(scan), action_id="discover.services",
+                                        capability_name="service.fingerprint", output_schema="nmap-xml/v1",
+                                        observations=observations)
+        result = CapabilityResultReference(
+            action_id="discover.services", action_digest=_hex(f"action:{scan}"),
+            capability_name="service.fingerprint", adapter_name="nmap", adapter_version="1",
+            output_schema="nmap-xml/v1", status="success", partial=False, timed_out=False, reason_code=None,
+            receipt_ref=CapabilityReceiptReference(receipt_id=str(uuid.uuid4()), receipt_hash="b" * 64),
+            observation_manifest_ref=reference, budget_reserved={}, budget_consumed={})
+        inserts.append((scan, result.action_digest, result.result_digest, json.dumps(result.canonical_dict()),
+                        uuid.UUID(reference.manifest_id)))
+    await conn.executemany(
+        """INSERT INTO scan_capability_actions (scan_id, action_id, stage, ordinal, capability_name,
+               adapter_name, adapter_version, output_schema, action_digest, execution_plan_digest,
+               target_binding_digest, input_binding_digest, requested_budget, placement_json, required,
+               supporting, status, receipt_id, receipt_hash, observation_manifest_id, result_digest,
+               result_json, worker_id, finished_at)
+           VALUES ($1,'discover.services','deterministic_baseline',0,'service.fingerprint','nmap','1',
+               'nmap-xml/v1',$2,$2,$2,$2,'{}'::jsonb,'{}'::jsonb,true,false,'success',$6,
+               'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',$5,$3,$4::jsonb,'worker-1',$7)""",
+        [(scan, digest, result_digest, payload, manifest, str(uuid.uuid4()), NOW)
+         for scan, digest, result_digest, payload, manifest in inserts])
+    await conn.executemany(
+        """INSERT INTO findings (target_id, url, title, severity, status, fingerprint, evidence, last_seen_at)
+           VALUES ($1,$2,'Exposed admin','critical','active',$3,'{}'::jsonb,$4)""",
+        [(target, url, fingerprint, NOW) for target, url, fingerprint in finding_rows])
+    device_rows, service_rows = [], []
+    for n in range(devices):
+        device = uuid.uuid4()
+        vulnerable = n % kev_every == 1
+        if vulnerable:
+            kev.add(("device", device))
+        locator = f"198.51.100.{1 + n % 250}"
+        device_rows.append((device, f"device {n}", locator, NOW - timedelta(days=30)))
+        for port, version in ((22, "9.0"), (8443, "2.4.0" if vulnerable else "3.1.0")):
+            product = "Acme Server" if port == 8443 else "Acme SSH"
+            service_rows.append((device, port, product, version,
+                                 f"cpe:2.3:a:acme:{'server' if port == 8443 else 'ssh'}:{version}:*:*:*:*:*:*:*", NOW,
+                                 json.dumps({"address": locator})))
+    await conn.executemany(
+        """INSERT INTO device_targets (id, name, primary_locator, created_at) VALUES ($1,$2,$3,$4)""", device_rows)
+    await conn.executemany(
+        """INSERT INTO device_services (device_target_id, transport, port, state, service_name, product, version,
+               cpe, first_seen_at, last_seen_at, metadata_json)
+           VALUES ($1,'tcp',$2,'open','https',$3,$4,$5,$6,$6,$7::jsonb)""", service_rows)
+    # One verify Scan for the first vulnerable web target, so the batched verification read runs.
+    first = next(target for kind, target in sorted(kev, key=str) if kind == "web")
+    await conn.execute(
+        """INSERT INTO scans (id, target_id, target_url, status, created_at, options)
+           VALUES ($1,$2,'https://verify.example.test','completed',$3,$4::jsonb)""",
+        uuid.uuid4(), first, NOW, json.dumps({"verify_templates": [CVE.lower()]}))
+    return {"kev": kev, "critical": critical}
+
+
+def _kwargs(snapshot, matcher):
+    from api.exposure.service_actions import canonical_registry
+    return dict(target_kind="all", target_id=None, root_domain=None, search="", snapshot=snapshot,
+                matcher=matcher, registry=canonical_registry())
+
+
+async def _walk(conn, *, limit: int, sort_page=None, count="exact", **query):
+    """Every list/v1 page of one query: the rows in order and each page's (size, has_more)."""
+    from api.exposure import service_store
+    rows, pages, cursor = [], [], None
+    while True:
+        body = await service_store.service_page_v1(
+            conn, service_store.Page(limit=limit, cursor=cursor, count=count, sort=sort_page), **query)
+        pages.append((len(body["items"]), body["has_more"], body["total"]))
+        rows += [(item["kind"], uuid.UUID(item["id"])) for item in body["items"]]
+        if not body["has_more"]:
+            return rows, pages, body
+        cursor = body["next_cursor"]
+
+
+def test_risk_rank_and_intel_filters_cover_a_scope_beyond_two_hundred_targets(template_database):
+    from api.exposure import service_store
+    from api.exposure.intel_sources import load_intel_sources
+    from scanner.scanner_tools import device_advisories
+
+    async def run():
+        async with scan_database(template_database) as pool:
+            async with pool.acquire() as conn:
+                expected = await _seed(conn, webs=260, devices=120, kev_every=9, critical_every=13)
+                kwargs = _kwargs(SNAPSHOT, device_advisories.match_advisories)
+                async with conn.transaction(isolation="repeatable_read", readonly=True):
+                    scope = 380
+                    ranked, pages, _ = await _walk(conn, limit=50, **kwargs, sort="risk")
+                    assert len(ranked) == len(set(ranked)) == scope  # no 422, every target exactly once
+                    assert all(total == scope for _size, _more, total in pages)
+                    kev = expected["kev"]
+                    critical = expected["critical"] - kev
+                    # Known exploited first, then the critical findings, then everything else.
+                    assert set(ranked[:len(kev)]) == kev
+                    assert set(ranked[len(kev):len(kev) + len(critical)]) == critical
+
+                    # Descending walks the same order backwards, through its own cursors.
+                    backwards, _, _ = await _walk(conn, limit=37, sort_page="-risk", **kwargs, sort="risk")
+                    assert backwards == ranked[::-1]
+
+                    # An intel filter over the whole scope: no empty page that claims more.
+                    only_kev, pages, _ = await _walk(conn, limit=10, **kwargs, intel=["kev"])
+                    assert set(only_kev) == kev and len(only_kev) == len(kev)
+                    assert all(size > 0 for size, _more, _total in pages)
+                    assert all(total == len(kev) for _size, _more, total in pages)
+                    assert only_kev == sorted(only_kev, key=lambda row: (row[0], row[1]))  # kind, id
+
+                    # The same CVE as a rollup filter, with counts over the whole scope.
+                    affected, _, last = await _walk(conn, limit=25, **kwargs, advisory_id=CVE,
+                                                    advisory_status=["affected"])
+                    assert set(affected) == kev
+                    counts = last["advisory_status_counts"]
+                    assert counts["affected"] == len(kev) and sum(counts.values()) == scope
+
+                    # The legacy offset page agrees with list/v1.
+                    legacy = await service_store.service_page(conn, limit=200, offset=0, **kwargs, sort="risk")
+                    rest = await service_store.service_page(conn, limit=200, offset=200, **kwargs, sort="risk")
+                    assert legacy["total_targets"] == scope and legacy["has_more"] and not rest["has_more"]
+                    assert [(t["kind"], uuid.UUID(t["id"])) for t in legacy["targets"] + rest["targets"]] == ranked
+
+                    # The batched read gives each target the summary its own full inventory gives.
+                    rows = [dict(row) for row in await conn.fetch(
+                        service_store.page_targets_sql(service_store.FILTERED_TARGETS_SQL)
+                        + " ORDER BY page.kind, page.id", "all", None, None, "")]
+                    sources = await load_intel_sources(conn)
+                    batched = await service_store.rank_summaries(
+                        conn, rows, SNAPSHOT, device_advisories.match_advisories, sources, advisory_id=CVE)
+                    sample = [i for i, row in enumerate(rows) if (row["kind"], row["id"]) in kev | critical]
+                    sample += list(range(0, len(rows), 17))
+                    for i in sorted(set(sample)):
+                        full = await service_store.target_inventory(
+                            conn, rows[i], SNAPSHOT, device_advisories.match_advisories, kwargs["registry"],
+                            intel_sources=sources, advisory_id=CVE)
+                        assert batched[i] == service_store.summary_of(full), rows[i]["id"]
+    asyncio.run(run())
+
+
+def test_risk_rank_of_a_three_thousand_target_estate_is_interactive(template_database):
+    """A rough latency check at the size of a real owner estate: 2,000 web targets with stored Scan
+    manifests, 1,000 devices, ~4,000 service rows, ranked against the release's own advisory
+    snapshot. The bound is a regression guard far above the measured time, which is printed."""
+    from api.exposure import service_store
+    from api.exposure.service_intel import load_service_intelligence
+
+    async def run():
+        snapshot, matcher = load_service_intelligence()
+        products = [("nginx", "1.18.0", "cpe:2.3:a:f5:nginx:1.18.0:*:*:*:*:*:*:*"),
+                    ("Apache httpd", "2.4.49", "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"),
+                    ("OpenSSH", "8.2p1", "cpe:2.3:a:openbsd:openssh:8.2:p1:*:*:*:*:*:*")]
+        async with scan_database(template_database) as pool:
+            async with pool.acquire() as conn:
+                await _seed(conn, webs=2000, devices=1000, kev_every=50, critical_every=7, products=products)
+                await conn.execute("ANALYZE")
+                kwargs = _kwargs(snapshot, matcher)
+                timings = {}
+                for name, query in (("risk", {"sort": "risk"}), ("kev", {"intel": ["kev"]}),
+                                    ("kev+briefed", {"intel": ["kev", "briefed"], "sort": "risk"})):
+                    async with conn.transaction(isolation="repeatable_read", readonly=True):
+                        started = time.perf_counter()
+                        body = await service_store.service_page_v1(
+                            conn, service_store.Page(limit=50, count="exact"), **kwargs, **query)
+                        timings[name] = time.perf_counter() - started
+                    if name == "risk":
+                        assert body["total"] == 3000 and len(body["items"]) == 50 and body["has_more"]
+                print("exposure rank at 3000 targets: " + ", ".join(f"{k}={v:.2f}s" for k, v in timings.items()))
+                assert max(timings.values()) < 15, timings
+    asyncio.run(run())
