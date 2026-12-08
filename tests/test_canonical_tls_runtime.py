@@ -288,9 +288,10 @@ def test_addresses_the_worker_cannot_route_do_not_make_a_cdn_target_partial(
             "address_family": "ipv6",
             "errno": "ENETUNREACH",
         }
+        # A connect the worker could not route proves nothing about the server's versions.
         assert observation["protocol_attempts"] == [{
             "protocol": "TLSv1.2",
-            "supported": False,
+            "supported": None,
             "error_type": "OSError",
             "error_errno": "ENETUNREACH",
         }]
@@ -462,12 +463,26 @@ def test_a_network_or_unrelated_failure_leaves_support_unknown(exc):
     assert tls_capability._protocol_refused(exc) is None
 
 
+class _Tls12Object(_TlsObject):
+    def version(self):
+        return "TLSv1.2"
+
+    def cipher(self):
+        return ("ECDHE-RSA-AES256-GCM-SHA384", "TLSv1.2", 256)
+
+
+class _Tls12Writer(_Writer):
+    def get_extra_info(self, name):
+        return _Tls12Object() if name == "ssl_object" else None
+
+
 def _tls13_failing_with(monkeypatch, exc: BaseException) -> dict:
+    """A TLS 1.2-only server: every handshake negotiates TLS 1.2; the pinned TLS 1.3 one fails."""
     async def fake_open_connection(**kwargs):
         context = kwargs.get("ssl")
         if context is not None and context.minimum_version == ssl.TLSVersion.TLSv1_3:
             raise exc
-        return object(), _Writer()
+        return object(), _Tls12Writer()
 
     monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
     result = asyncio.run(inspect_tls_origin(
@@ -505,4 +520,5 @@ def test_a_peer_closing_only_the_tls13_hello_is_a_refusal(monkeypatch):
 ])
 def test_a_tls13_network_failure_does_not_claim_tls13_is_unsupported(monkeypatch, exc):
     observation = _tls13_failing_with(monkeypatch, exc)
+    assert observation["supported_protocols"] == ["TLSv1.2"]
     assert observation["tls_13_supported"] is None
