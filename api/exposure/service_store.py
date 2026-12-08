@@ -201,9 +201,20 @@ async def target_inventory(conn: Any, target: dict[str, Any], snapshot: dict[str
         from finding_routes.proof_sql import latest_retest_mode_sql, proof_state_sql
     except ModuleNotFoundError:  # package import in host-side tests
         from ..finding_routes.proof_sql import latest_retest_mode_sql, proof_state_sql
+    fetchval = getattr(conn, "fetchval", None)
+    has_verifications_table = (
+        bool(await fetchval("SELECT to_regclass('finding_verifications') IS NOT NULL"))
+        if callable(fetchval)
+        else False
+    )
+    retest_mode_expr = (
+        latest_retest_mode_sql(finding_id="f.id", verdict="f.last_verification_verdict")
+        if has_verifications_table
+        else "NULL::text"
+    )
     proof_expr = proof_state_sql(
         evidence="f.evidence", severity="f.severity", verdict="f.last_verification_verdict",
-        retest_mode=latest_retest_mode_sql(finding_id="f.id", verdict="f.last_verification_verdict"),
+        retest_mode=retest_mode_expr,
     )
     finding_rows = await conn.fetch(
         f"""SELECT f.id,f.{owner},f.url,f.title,f.severity,f.status,f.last_verification_verdict,
