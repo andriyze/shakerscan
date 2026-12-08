@@ -793,8 +793,26 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
             answer = _exposure_target_view(answer, arguments)
         elif view == "exposure_services" and arguments.get("advisory_id"):
             answer = _advisory_page_view(answer)
-        return {"view": view, "untrusted_data": {"note": UNTRUSTED_NOTE, view: answer}}
+        return {"view": view, **(_ranking_status(answer) if view == "exposure_services" else {}),
+                "untrusted_data": {"note": UNTRUSTED_NOTE, view: answer}}
     return read
+
+
+RANKING_WARMING_HINT = ("Partial answer: the engine is still ranking this scope. The rows are inventory order or the "
+                        "matches ranked so far, counts are lower bounds and a later offset has no rows yet. Repeat "
+                        "the same call in a few seconds until ranking.state is complete.")
+
+
+def _ranking_status(page: Any) -> dict[str, Any]:
+    """An exposure_services answer's ranking state, outside the quoted data, with what a
+    ``warming`` answer means for the agent. Only the state and two counts are taken."""
+    ranking = page.get("ranking") if isinstance(page, Mapping) else None
+    if not isinstance(ranking, Mapping) or not isinstance(ranking.get("state"), str):
+        return {}
+    plain = {"state": ranking["state"][:32],
+             **{key: ranking[key] for key in ("ranked", "total")
+                if isinstance(ranking.get(key), int) and not isinstance(ranking.get(key), bool)}}
+    return {"ranking": plain, **({"hint": RANKING_WARMING_HINT} if plain["state"] != "complete" else {})}
 
 
 _LISTENER_KEYS = ("service_id", "transport", "port", "address", "application_origin", "status", "unresolved_reason",
@@ -816,7 +834,8 @@ def _advisory_page_view(page: Any) -> Any:
              "listeners": [{key: row.get(key) for key in _LISTENER_KEYS}
                            for row in (target.get("advisory_evaluation") or {}).get("listeners") or ()]}
             for target in targets or () if isinstance(target, Mapping)]
-    paging = {key: page[key] for key in ("total_targets", "limit", "offset", "has_more", "next_cursor", "total", "advisory_status_counts")
+    paging = {key: page[key] for key in ("total_targets", "limit", "offset", "has_more", "next_cursor", "total",
+                                         "total_kind", "ranking", "advisory_status_counts")
               if key in page}
     return {"advisory": page.get("advisory"), "intelligence": page.get("intelligence"), "targets": rows, **paging}
 
