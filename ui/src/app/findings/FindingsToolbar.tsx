@@ -443,7 +443,6 @@ export function FindingsToolbar({
                 onChange={(checked) => setFilter('verified_only', checked ? 'true' : undefined)}
               />
               <span aria-hidden="true" className="text-xs text-gray-300">Verified only</span>
-              <span className="text-xs text-gray-500">· Same as the Proven pill above</span>
             </div>
             {secondaryFilterCount > 0 && (
               <Button variant="ghost" size="sm" onClick={clearSecondaryFilters}>

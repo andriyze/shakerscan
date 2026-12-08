@@ -630,7 +630,7 @@ function ScansContent() {
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Observed posture</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Findings</th>
                 <th className="hidden xl:table-cell px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Duration</th>
-                <th className="hidden 2xl:table-cell px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Date</th>
+                <th className="hidden md:table-cell px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Started</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Actions</th>
               </tr>
             </thead>
@@ -713,27 +713,27 @@ function ScansContent() {
                       <span className="text-sm text-gray-400">0</span>
                     )}
                   </td>
-                  <td className="hidden xl:table-cell px-4 py-3">
+                  <td className="hidden xl:table-cell whitespace-nowrap px-4 py-3">
                     <span className="text-sm text-gray-400">
                       {getDurationLabel(scan)}
                     </span>
                   </td>
-                  <td className="hidden 2xl:table-cell px-4 py-3">
+                  <td className="hidden md:table-cell whitespace-nowrap px-4 py-3">
                     <span className="text-sm text-gray-500">{formatDate(scan.created_at)}</span>
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="whitespace-nowrap px-4 py-3">
                     {!canStartScans && !isAIScan ? null : (scan.status === 'running' || scan.status === 'pending' || scan.status === 'queued') ? (
                       canStartScans && <button
                         onClick={() => setConfirmCancelId(scan.id)}
                         disabled={cancelling.has(scan.id)}
-                        className="px-2 py-1 bg-red-600/20 hover:bg-red-600/40 text-red-400 rounded-sm text-xs font-medium transition-colors disabled:opacity-50 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-red-500"
+                        className="whitespace-nowrap px-2 py-1 bg-red-600/20 hover:bg-red-600/40 text-red-400 rounded-sm text-xs font-medium transition-colors disabled:opacity-50 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-red-500"
                       >
                         {cancelling.has(scan.id) ? 'Cancelling...' : 'Cancel'}
                       </button>
                     ) : isAIScan ? (
                       <Link
                         href="/ai-gate"
-                        className="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-sm text-xs font-medium transition-colors"
+                        className="whitespace-nowrap px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-sm text-xs font-medium transition-colors"
                       >
                         AI Gate
                       </Link>
@@ -741,7 +741,7 @@ function ScansContent() {
                       <div>
                         <button
                           onClick={() => handleScan(scan.target_url)}
-                          className="flex items-center gap-1 px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-sm text-xs font-medium transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500"
+                          className="flex items-center gap-1 whitespace-nowrap px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-sm text-xs font-medium transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500"
                         >
                           Scan again
                         </button>

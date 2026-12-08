@@ -567,7 +567,7 @@ function DeploymentDecisionCard({
         <span>{blockingCount} blocking finding{blockingCount === 1 ? '' : 's'}</span>
         <span>{exceptionCount} exception{exceptionCount === 1 ? '' : 's'} applied</span>
         {exceptionSummary?.total !== undefined && <span>{Number(exceptionSummary.total || 0)} exception record{Number(exceptionSummary.total || 0) === 1 ? '' : 's'} evaluated</span>}
-        {decision?.expires_at && <span>expires {formatDate(String(decision.expires_at))}</span>}
+        {decision?.expires_at && exceptionCount > 0 && <span>expires {formatDate(String(decision.expires_at))}</span>}
       </div>
       {requiredEvidenceMissing.length > 0 && (
         <div className="mt-3 rounded-sm border border-amber-500/20 bg-amber-500/10 p-3">
@@ -1865,7 +1865,7 @@ function ExecutionPlanCard({ scan }: { scan: any }) {
           <span className="text-gray-400">Used:</span> {formatExecutionBudget(budget.consumed)}
         </div>
         <div className="rounded-sm border border-gray-800 bg-gray-950/50 p-2">
-          <span className="text-gray-400">Unused:</span> {formatExecutionBudget(budget.unallocated)}
+          <span className="text-gray-400">Unallocated:</span> {formatExecutionBudget(budget.unallocated)}
         </div>
         {formatExecutionBudget(budget.uncertain) !== 'None' && (
           <div className="rounded-sm border border-amber-500/25 bg-amber-500/10 p-2 text-amber-200 md:col-span-2">

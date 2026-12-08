@@ -135,7 +135,7 @@ export default async function DocsPage() {
   const readme = await loadReadme()
 
   return (
-    <WorkspaceDocs><div className="mx-auto max-w-5xl">
+    <WorkspaceDocs><div className="mx-auto min-w-0 w-full max-w-5xl">
       <PageHeader
         title="Documentation"
         icon={<BookOpen className="h-5 w-5" />}
@@ -152,13 +152,13 @@ export default async function DocsPage() {
         }
       />
 
-      <Card className="overflow-hidden">
+      <Card className="min-w-0 overflow-hidden">
         <div className="flex items-center justify-between border-b border-gray-800 bg-gray-900/80 px-5 py-3">
           <span className="font-mono text-xs text-gray-400">README.md</span>
           <span className="text-xs text-gray-600">Installed documentation</span>
         </div>
         {readme ? (
-          <article className="px-5 py-6 sm:px-8 lg:px-10">
+          <article className="min-w-0 overflow-x-hidden px-5 py-6 sm:px-8 lg:px-10">
             <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
               {readme}
             </ReactMarkdown>

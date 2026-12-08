@@ -16,7 +16,9 @@ import {
   Card,
   EmptyState,
   ErrorState,
+  Input,
   PageHeader,
+  Select,
   SeverityBadge,
   TableSkeleton,
   buttonClasses,
@@ -36,6 +38,7 @@ export default function InvestigationCandidatesPage() {
   const [plane, setPlane] = useState<'' | 'web' | 'device'>('')
   const [showTerminal, setShowTerminal] = useState(false)
   const [showUnversioned, setShowUnversioned] = useState(false)
+  const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
 
@@ -68,7 +71,14 @@ export default function InvestigationCandidatesPage() {
 
   useEffect(() => { void load() }, [load])
 
-  const groups = groupCandidatesByTarget(candidates)
+  const trimmedSearch = search.trim().toLowerCase()
+  const visibleCandidates = trimmedSearch
+    ? candidates.filter((item) =>
+      [item.title, item.canonical_locus, item.target_name, item.target_url, item.family, item.claim]
+        .some((field) => typeof field === 'string' && field.toLowerCase().includes(trimmedSearch))
+    )
+    : candidates
+  const groups = groupCandidatesByTarget(visibleCandidates)
   const pager = total > PAGE_SIZE && (
     <nav aria-label="Candidate pages" className="flex flex-wrap items-center justify-between gap-3 text-sm text-gray-400">
       <span>{candidatePageRange({ offset, count: candidates.length, total })}</span>
@@ -102,18 +112,27 @@ export default function InvestigationCandidatesPage() {
         backLabel="Back to verified findings"
       />
 
-      <Card className="flex flex-wrap items-center gap-4 p-4">
+      <Card className="flex flex-wrap items-center gap-3 p-4">
+        <div className="min-w-[14rem] flex-1">
+          <Input
+            type="search"
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+            placeholder="Filter this page by title, path, family, or target…"
+            aria-label="Filter candidates"
+          />
+        </div>
         <label className="flex items-center gap-2 text-sm text-gray-400">
           Plane
-          <select
+          <Select
+            fullWidth={false}
             value={plane}
             onChange={event => { setPlane(event.target.value as '' | 'web' | 'device'); setOffset(0) }}
-            className="rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-gray-200"
           >
             <option value="">Web and devices</option>
             <option value="web">Hunt · web/API</option>
             <option value="device">Hunt · device</option>
-          </select>
+          </Select>
         </label>
         <label className="flex items-center gap-2 text-sm text-gray-400">
           <input

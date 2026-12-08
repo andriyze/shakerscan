@@ -363,10 +363,17 @@ function SchedulesContent() {
       ) : fetchError ? (
         <ErrorState message="Failed to load schedules. Is the API running?" onRetry={() => fetchSchedules()} />
       ) : schedules.length === 0 ? (
-        <EmptyState
-          message="No schedules yet. Create one to automate your scans."
-          action={{ label: 'Create schedule', onClick: () => setShowCreateModal(true) }}
-        />
+        healthFilter ? (
+          <EmptyState
+            message="No schedules need attention."
+            action={{ label: 'Show all schedules', onClick: () => setHealthFilter(false) }}
+          />
+        ) : (
+          <EmptyState
+            message="No schedules yet. Create one to automate your scans."
+            action={{ label: 'Create schedule', onClick: () => setShowCreateModal(true) }}
+          />
+        )
       ) : visibleSchedules.length === 0 ? (
         <EmptyState
           message="No schedules match the current filter."

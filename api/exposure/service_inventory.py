@@ -386,10 +386,14 @@ def attach_findings(target: Mapping[str, Any], services: list[dict[str, Any]], f
             unlinked += 1
             continue
         matches[0]["findings"].append({
-            "id": text(finding.get("id"), 80), "title": text(finding.get("title"), 300),
+            "id": text(str(finding.get("id") or ""), 80), "title": text(finding.get("title"), 300),
             "severity": text(finding.get("severity"), 30), "status": text(finding.get("status"), 40),
             # Render upstream proof verbatim; do not manufacture another predicate.
             "proof_state": text(finding.get("proof_state"), 60) or None,
             "last_verification_verdict": text(finding.get("last_verification_verdict"), 60) or None,
         })
+    severity_order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+    for service in services:
+        if len(service["findings"]) > 1:
+            service["findings"].sort(key=lambda item: severity_order.get(str(item.get("severity") or "").lower(), 5))
     return unlinked

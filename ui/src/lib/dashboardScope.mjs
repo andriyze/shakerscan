@@ -156,7 +156,11 @@ export function severeFindingsAction({ critical, high }) {
   const c = Math.max(0, Number(critical) || 0)
   const h = Math.max(0, Number(high) || 0)
   if (!c && !h) return null
-  const href = c ? '/findings?status=active&severity=critical' : '/findings?status=active&severity=high'
+  const href = c && h
+    ? '/findings?status=active&severity=critical,high'
+    : c
+      ? '/findings?status=active&severity=critical'
+      : '/findings?status=active&severity=high'
   return {
     id: 'deploy-gate-blockers', priority: c ? 'critical' : 'high', category: 'Findings',
     title: 'Fix open critical and high findings',

@@ -346,6 +346,11 @@ export default function AISettingsPanel() {
       />
 
       {(settingsMode === 'advanced' || demoModeEnabledInput) && (
+        <details open={demoModeEnabledInput} className="rounded-lg border border-gray-800 bg-gray-900/30 p-3">
+          <summary className="cursor-pointer text-xs font-medium text-gray-400 hover:text-gray-200">
+            Maintainer calibration tools (Honey Lab)
+          </summary>
+          <div className="mt-3">
         <Fieldset
           title="Calibration Lab"
           description="Optional Honey regression runner for maintainers. Leave disabled for normal ShakerScan deployments."
@@ -425,6 +430,8 @@ export default function AISettingsPanel() {
             </div>
           )}
         </Fieldset>
+          </div>
+        </details>
       )}
 
       <div className="rounded-sm border border-blue-500/30 bg-blue-500/10 px-3 py-2">

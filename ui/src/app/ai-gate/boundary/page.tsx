@@ -299,7 +299,7 @@ function BoundaryWorkflow() {
   }
 
   return (
-    <div className="space-y-5 p-6 lg:p-8">
+    <div className="min-w-0 w-full space-y-5 overflow-x-hidden p-4 lg:p-6">
       <div>
         <Link href="/ai-gate" className="text-sm text-blue-300 hover:text-blue-200">← AI Gate</Link>
         <h1 className="mt-2 text-2xl font-bold text-white">Agent boundary verification</h1>

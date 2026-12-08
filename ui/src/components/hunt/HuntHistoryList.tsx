@@ -149,8 +149,13 @@ export function HuntHistoryList() {
           <Field label="Target kind">
             <Select value={kind} onChange={(event) => setFilter('kind', event.target.value || undefined)}>
               <option value="">All kinds</option>
-              {['web', 'api', 'device', 'network'].map((value) => (
-                <option key={value} value={value}>{value}</option>
+              {[
+                { value: 'web', label: 'Web application' },
+                { value: 'api', label: 'API' },
+                { value: 'device', label: 'Device' },
+                { value: 'network', label: 'Network' },
+              ].map((item) => (
+                <option key={item.value} value={item.value}>{item.label}</option>
               ))}
             </Select>
           </Field>
@@ -162,10 +167,15 @@ export function HuntHistoryList() {
                 setFilters({ sort: nextSort, order: nextOrder })
               }}
             >
-              {SORT_OPTIONS.flatMap((option) => ([
-                <option key={`${option.value}:desc`} value={`${option.value}:desc`}>{option.label} (newest)</option>,
-                <option key={`${option.value}:asc`} value={`${option.value}:asc`}>{option.label} (oldest)</option>,
-              ]))}
+              {SORT_OPTIONS.flatMap((option) => {
+                const isText = option.value === 'target_url' || option.value === 'status'
+                const descLabel = isText ? 'Z–A' : 'newest'
+                const ascLabel = isText ? 'A–Z' : 'oldest'
+                return [
+                  <option key={`${option.value}:desc`} value={`${option.value}:desc`}>{option.label} ({descLabel})</option>,
+                  <option key={`${option.value}:asc`} value={`${option.value}:asc`}>{option.label} ({ascLabel})</option>,
+                ]
+              })}
             </Select>
           </Field>
           <Field label="Search">

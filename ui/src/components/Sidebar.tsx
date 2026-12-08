@@ -64,7 +64,7 @@ const navGroups: {
           </svg>
         ),
       },
-      { href: '/docs', label: 'Docs', icon: <BookOpen className="w-5 h-5" /> },
+      { href: '/docs', label: 'Docs', icon: <BookOpen className="w-5 h-5" />, advanced: true },
     ],
   },
   {
@@ -599,7 +599,15 @@ function NavContent({
             <div className="flex min-h-6 items-center justify-between gap-2 px-3 text-[11.5px] tabular-nums text-gray-400">
               <span className="truncate" title={about}>{about}</span>
               {!managed && (
-                <span className="flex shrink-0 items-center gap-2">
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <Link
+                    href="/docs"
+                    aria-label="Docs"
+                    title="Documentation"
+                    className={`rounded-sm p-1 transition-colors ${isActive('/docs') ? 'text-blue-400' : 'text-gray-400 hover:text-white'} ${focusRing}`}
+                  >
+                    <BookOpen className="h-4 w-4" aria-hidden="true" />
+                  </Link>
                   <a
                     href={SHAKERSCAN_WEBSITE_URL}
                     target="_blank"

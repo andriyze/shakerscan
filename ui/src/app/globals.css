@@ -131,6 +131,11 @@
   select.appearance-none::picker-icon {
     display: none;
   }
+
+  input[type='checkbox'] {
+    color-scheme: dark;
+    accent-color: #3b82f6;
+  }
 }
 
 /*
