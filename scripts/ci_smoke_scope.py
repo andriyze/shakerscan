@@ -626,10 +626,10 @@ def _name_matched_tests(paths: Iterable[str], tests: Iterable[str]) -> set[str]:
 def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, list[str]]:
     """Select the Python unit and PostgreSQL test files impacted by ``paths`` for fast PR runs.
 
-    Always selected: directly changed test files, the fast core invariants, and the tests that
-    use a changed module directly (import it, load it by name or path, or are named after it).
-    The rest of the import closure and the tests whose source names a changed module or path fill
-    the remaining budget nearest first (import distance, then recorded duration). Results are
+    Always selected: directly changed test files and the fast core invariants. The caps then fill
+    nearest first: tests named after a changed module, tests that import or load it (by name or
+    path), tests whose source names it, then the rest of the import closure by distance; ties go
+    to the shortest recorded duration. Results are
     split into ``unit`` (non-DB) and ``postgres`` (DB) using ``scripts/run_postgres_suite.py``
     discovery. What the caps leave out runs in the full suite on main.
     """
@@ -660,11 +660,9 @@ def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, li
 
     imported = _import_dependents(repo_root, {path for path in changed if path.endswith(".py")})
     matched = {path for path in imported if path in all_tests} - direct - core
-    # Tests that use a changed module directly or are named after it are never capped away.
-    first_hand = (
-        {path for path in matched if imported[path] == 1}
-        | _name_matched_tests(changed, all_tests)
-    ) - direct - core
+    # Tests named after a changed module, then those that import or load it, come first.
+    named_after = _name_matched_tests(changed, all_tests) - direct - core
+    first_hand = ({path for path in matched if imported[path] == 1} | named_after) - direct - core
     matched |= first_hand
     literal_matches = set()
     if tokens:
@@ -681,6 +679,8 @@ def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, li
 
     def distance(name: str) -> float:
         value = imported.get(name, float("inf"))
+        if name in named_after:
+            return 0.5
         if name in first_hand:
             return 1
         # A source that names the module (a patch target, a path) ranks after the tests that
@@ -694,24 +694,25 @@ def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, li
         ranked = sorted(pool - fixed, key=lambda name: priority(name, durations, default))
         return fixed | set(ranked[:max(0, cap - len(fixed))])
 
-    unit = select(matched - db_files, ((direct | core) - db_files) | (first_hand - db_files),
-                  MAX_IMPACTED_UNIT_FILES, py_dur, 10.0)
-    postgres = select(matched & db_files, ((direct | core) & db_files) | (first_hand & db_files),
-                      MAX_IMPACTED_POSTGRES_FILES, pg_dur, 20.0)
+    # Only the changed tests and the core invariants bypass the caps; the caps bound the rest,
+    # direct tests included, so a widely imported module cannot blow the PR time budget.
+    unit = select(matched - db_files, (direct | core) - db_files, MAX_IMPACTED_UNIT_FILES, py_dur, 10.0)
+    postgres = select(matched & db_files, (direct | core) & db_files, MAX_IMPACTED_POSTGRES_FILES,
+                      pg_dur, 20.0)
     dropped = sorted(matched - unit - postgres, key=lambda name: (distance(name), name))
     if dropped:
         by_distance: dict[int, int] = defaultdict(int)
         for name in dropped:
             by_distance[math.ceil(distance(name))] += 1
         summary = ", ".join(f"{count} at distance {step}" for step, count in sorted(by_distance.items()))
-        nearest = distance(dropped[0])
-        # Every first-hand test was kept; only transitive importers were left to the full suite.
-        level = "warning" if nearest <= 2 else "notice"
+        kept_direct = len(first_hand & (unit | postgres))
+        # Distance 1 is a test that uses a changed module directly; those dropped are named first.
+        level = "warning" if distance(dropped[0]) <= 2 else "notice"
         print(
             f"::{level}::PR caps ({MAX_IMPACTED_UNIT_FILES} unit, {MAX_IMPACTED_POSTGRES_FILES} "
-            f"PostgreSQL) kept {len(unit)} unit and {len(postgres)} PostgreSQL files, including all "
-            f"{len(first_hand)} that use a changed module directly; {len(dropped)} more distant "
-            f"impacted files ({summary}) run in the full suite on main: "
+            f"PostgreSQL) kept {len(unit)} unit and {len(postgres)} PostgreSQL files, {kept_direct} "
+            f"of the {len(first_hand)} that use a changed module directly; {len(dropped)} impacted "
+            f"files ({summary}) run in the full suite on main: "
             + ", ".join(dropped[:8]),
             file=sys.stderr,
         )

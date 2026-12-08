@@ -358,7 +358,29 @@ def test_mcp_agent_tools_change_selects_the_catalog_tests():
     assert "tests/test_mcp_tool_descriptions.py" in selected
 
 
-def test_first_hand_tests_survive_the_caps_and_distance_orders_the_rest(monkeypatch, capsys):
+def test_caps_hold_when_direct_importers_exceed_them(monkeypatch, capsys):
+    changed = "api/worker.py"
+    distance = scope._import_dependents(ROOT, {changed})
+    direct = {
+        name for name, step in distance.items()
+        if step == 1 and name.startswith("tests/") and Path(name).name.startswith("test_")
+    }
+    monkeypatch.setattr(scope, "MAX_IMPACTED_UNIT_FILES", 6)
+    monkeypatch.setattr(scope, "MAX_IMPACTED_POSTGRES_FILES", 2)
+    assert len(direct) > 6 + 2, "api/worker.py has more direct test importers than the caps"
+    selected = scope.impacted_python_tests([changed], ROOT)
+    assert len(selected["unit"]) <= 6
+    assert len(selected["postgres"]) <= 2
+    # Within the caps the direct tests come first: a name match, then direct importers.
+    chosen = set(selected["unit"]) - set(scope.IMPACTED_CORE_TESTS)
+    assert chosen and chosen <= direct | scope._name_matched_tests([changed], chosen)
+    warning = capsys.readouterr().err
+    assert warning.startswith("::warning::")
+    assert f"of the {len(direct)} that use a changed module directly" in warning
+    assert "run in the full suite on main" in warning
+
+
+def test_direct_tests_rank_first_and_source_mentions_next(monkeypatch, capsys):
     monkeypatch.setattr(scope, "MAX_IMPACTED_UNIT_FILES", 7)
     monkeypatch.setattr(scope, "MAX_IMPACTED_POSTGRES_FILES", 1)
     changed = "api/operator_auth.py"
@@ -379,7 +401,7 @@ def test_first_hand_tests_survive_the_caps_and_distance_orders_the_rest(monkeypa
     } - direct
     assert named <= set(selected["unit"])
     warning = capsys.readouterr().err
-    assert "use a changed module directly" in warning
+    assert "that use a changed module directly" in warning
     assert "run in the full suite on main" in warning
 
 
