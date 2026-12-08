@@ -11,7 +11,11 @@ import uuid
 
 from httpx import ASGITransport, AsyncClient
 
-from tests.test_hunt_briefing_live_counts_postgres import _fresh_connection, _start, _web_contract
+from tests.test_hunt_briefing_live_counts_postgres import (
+    _fresh_connection,
+    _start,
+    _web_contract,
+)
 from tests.test_instruction_proposals_postgres import _prepared
 from tests.test_target_asset_startup_postgres import startup_database
 
@@ -108,7 +112,7 @@ def test_an_action_committed_after_a_later_one_was_served_is_returned_on_resume(
                     later = [await _fixture_action(conn, hunt) for _ in range(2)]
                     stamps = await lane.fetch(
                         'SELECT id::text, timeline_at FROM hunt_actions WHERE hunt_run_id=$1', uuid.UUID(hunt))
-                    stamped = dict((row['id'], row['timeline_at']) for row in stamps)
+                    stamped = {row['id']: row['timeline_at'] for row in stamps}
                     assert stamped[late] < stamped[later[0]] < stamped[later[1]], 'the late row sorts before both'
 
                     page = await _page(operator, hunt, 2)

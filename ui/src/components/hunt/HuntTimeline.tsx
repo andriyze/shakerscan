@@ -286,6 +286,12 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   const [recordError, setRecordError] = useState<string | null>(null)
   const [failedOnly, setFailedOnly] = useState(false)
   const failedCount = actions.filter(action => FAILED.has(action.status)).length
+  // The run's outcome summary counts every action, loaded or not: the Failed total is not limited
+  // to the pages read so far (the filter still lists the loaded ones).
+  const statuses = hunt.outcome_summary?.action_statuses
+  const failedTotal = lazy && statuses
+    ? Math.max(failedCount, Object.entries(statuses).reduce((sum, [status, count]) => sum + (FAILED.has(status) ? count : 0), 0))
+    : failedCount
   const shown = failedOnly ? actions.filter(action => FAILED.has(action.status)) : actions
 
   // The record export is the server's masked decision trace: the arguments each call was made with
@@ -316,11 +322,11 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
           <p className="mt-1 text-xs text-gray-500">Every capability call: what it was called with, why it failed, and the requests it sent. Canonical receipts and content-safe outcomes stay under each call's IDs.</p>
         </div>
         <div className="flex items-center gap-2">
-          {failedCount > 0 && <div role="group" aria-label="Filter actions" className="flex gap-1 text-xs">
+          {failedTotal > 0 && <div role="group" aria-label="Filter actions" className="flex gap-1 text-xs">
             <button type="button" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)} className={`rounded-md px-2 py-1 ${!failedOnly ? 'bg-blue-500/15 text-blue-200' : 'text-gray-400 hover:bg-gray-800'}`}>All {hasMore ? `${actions.length} of ${actionsTotal}` : actions.length}</button>
-            <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)} className={`rounded-md px-2 py-1 ${failedOnly ? 'bg-red-500/15 text-red-200' : 'text-gray-400 hover:bg-gray-800'}`}>Failed {failedCount}</button>
+            <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)} className={`rounded-md px-2 py-1 ${failedOnly ? 'bg-red-500/15 text-red-200' : 'text-gray-400 hover:bg-gray-800'}`}>Failed {failedTotal > failedCount ? `${failedCount} of ${failedTotal}` : failedCount}</button>
           </div>}
-          {failedCount === 0 && <span className="text-xs text-gray-500">{actionsTotal} action{actionsTotal === 1 ? '' : 's'}</span>}
+          {failedTotal === 0 && <span className="text-xs text-gray-500">{actionsTotal} action{actionsTotal === 1 ? '' : 's'}</span>}
         </div>
       </div>
       {actionsError && <p role="alert" className="border-b border-gray-800 px-4 py-2 text-xs text-red-300">{actionsError}</p>}
