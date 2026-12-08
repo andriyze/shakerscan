@@ -203,10 +203,16 @@ def test_risk_rank_and_intel_filters_cover_a_scope_beyond_two_hundred_targets(te
                     assert counts["affected"] == len(kev) and sum(counts.values()) == scope
 
                     # The legacy offset page agrees with list/v1.
-                    legacy = await service_store.service_page(conn, limit=200, offset=0, **kwargs, sort="risk")
-                    rest = await service_store.service_page(conn, limit=200, offset=200, **kwargs, sort="risk")
-                    assert legacy["total_targets"] == scope and legacy["has_more"] and not rest["has_more"]
-                    assert [(t["kind"], uuid.UUID(t["id"])) for t in legacy["targets"] + rest["targets"]] == ranked
+                    legacy, offset = [], 0
+                    while True:
+                        body = await service_store.service_page(conn, limit=200, offset=offset, **kwargs, sort="risk")
+                        assert body["total_targets"] == scope and body["targets"]
+                        legacy += [(t["kind"], uuid.UUID(t["id"])) for t in body["targets"]]
+                        offset += 200
+                        assert body["has_more"] == (offset < scope)
+                        if not body["has_more"]:
+                            break
+                    assert legacy == ranked
 
                     # The batched read gives each target the summary its own full inventory gives.
                     rows = [dict(row) for row in await conn.fetch(
