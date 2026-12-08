@@ -3789,10 +3789,13 @@ export async function testLocalAgentCapability(payload: LocalAgentTestRequest): 
   return res.json()
 }
 
+export type ExposureReview = 'stale_scan' | 'failed_scan' | 'needs_verification' | 'severe_findings'
+
 export async function getExposureAssets(params?: {
   root_domain?: string
   kind?: ExposureAssetKind
   cohort?: 'operational' | 'non_operational' | TargetCohort | 'all'
+  action_reason?: ExposureReview
   limit?: number
   offset?: number
 }, signal?: AbortSignal): Promise<ExposureAssetsResponse> {
@@ -3801,6 +3804,7 @@ export async function getExposureAssets(params?: {
     if (params?.root_domain) searchParams.set('root_domain', params.root_domain)
     if (params?.kind) searchParams.set('kind', params.kind)
     if (params?.cohort) searchParams.set('cohort', params.cohort)
+    if (params?.action_reason) searchParams.set('action_reason', params.action_reason)
     if (params?.limit) searchParams.set('limit', String(params.limit))
     if (params?.offset) searchParams.set('offset', String(params.offset))
     return getJson(`${API_URL}/exposure/assets${queryString(searchParams)}`, {
@@ -3845,22 +3849,6 @@ export interface ExposureChangesResponse {
 
 // Re-run the most recent model intake scan for a model target (same policy
 // profile, metadata, and requirement options it was last evaluated with).
-export async function rescanModelIntakeTarget(targetId: string, operatorToken?: string): Promise<{
-  scan_id: string
-  job_id: string
-  status: string
-  ui_url?: string
-}> {
-  const storedToken = getStoredModelIntakeOperatorToken()
-  const token = operatorToken?.trim() || storedToken.trim()
-  const res = await fetch(`${API_URL}/model-intake/targets/${pathSegment(targetId)}/rescan`, {
-    method: 'POST',
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to queue model intake re-check'))
-  return res.json()
-}
-
 // Ownership/accountability fields stored in targets.metadata_json. The API
 // merges keys into the existing metadata; send "" to clear a key.
 export async function updateTargetMetadata(
@@ -4062,34 +4050,6 @@ export async function submitScanV2(request: ScanStartRequest) {
   return res.json()
 }
 
-export async function submitModelIntakeScan(data: ModelIntakeScanRequest): Promise<ModelIntakeScanResponse> {
-  const res = await fetch(`${API_URL}/model-intake/scan`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data)
-  })
-  if (!res.ok) {
-    throw new Error(await getApiErrorMessage(res, 'Failed to submit model intake scan'))
-  }
-  return res.json()
-}
-
-export async function getModelIntakeScannerReadiness(): Promise<ModelIntakeScannerReadiness> {
-  const res = await fetch(`${API_URL}/model-intake/scanners/readiness`)
-  if (!res.ok) {
-    throw new Error(await getApiErrorMessage(res, 'Failed to load Model Intake scanner readiness'))
-  }
-  return res.json()
-}
-
-export async function getModelIntakeCheckCatalog(): Promise<ModelIntakeCheckCatalog> {
-  const res = await fetch(`${API_URL}/model-intake/checks`)
-  if (!res.ok) {
-    throw new Error(await getApiErrorMessage(res, 'Failed to load the Model Intake check catalog'))
-  }
-  return res.json()
-}
-
 function modelIntakeWorkflowHeaders(operatorToken: string, json = false): HeadersInit {
   return {
     ...(json ? { 'Content-Type': 'application/json' } : {}),
@@ -4118,24 +4078,6 @@ export function getStoredModelIntakeOperatorToken(): string {
 // The bundle this server will accept, derived through the same code path the
 // queue validates against. The UI must not recompute it: profile_sha256 hashes
 // selection facts the server hardcodes, so any local derivation can diverge.
-export async function getModelIntakeRunnerBundle(
-  submissionId: string,
-  operation: 'calibration' | 'runtime' | 'conversion',
-  operatorToken: string,
-): Promise<{
-  operation: string
-  deployment_bundle: Partial<ModelIntakeDeploymentBundleRequest>
-  profile_id?: string
-  artifact_path?: string
-}> {
-  const res = await fetch(
-    `${API_URL}/model-intake/submissions/${pathSegment(submissionId)}/runner-bundle?operation=${encodeURIComponent(operation)}`,
-    { headers: modelIntakeWorkflowHeaders(operatorToken) },
-  )
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to resolve the authoritative runner bundle'))
-  return res.json()
-}
-
 export interface ModelIntakeEmbeddingHints {
   available: boolean
   reason?: string
@@ -4151,17 +4093,6 @@ export interface ModelIntakeEmbeddingHints {
 // Reads the embedding facts the scanned revision publishes about itself, from
 // the already-quarantined snapshot, so a submission whose scan predates the
 // scanner-side extraction still prefills without a re-scan.
-export async function getModelIntakeEmbeddingConfiguration(
-  submissionId: string,
-  operatorToken: string,
-): Promise<ModelIntakeEmbeddingHints> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(submissionId)}/embedding-configuration`, {
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) return { available: false, reason: 'unavailable' }
-  return res.json()
-}
-
 export interface ModelIntakeScanSummary {
   id: string
   status: Scan['status']
@@ -4225,24 +4156,6 @@ export interface ModelIntakeOperatorCredential {
   hint?: string
 }
 
-// A loopback-only install returns a short-lived session signed with a separate
-// local secret. The durable operator credential never enters browser JavaScript.
-export async function getModelIntakeOperatorCredential(): Promise<ModelIntakeOperatorCredential> {
-  try {
-    const res = await fetch('/api/model-intake/operator-credential', { cache: 'no-store' })
-    if (!res.ok) {
-      return { available: false, reason: 'unavailable', detail: `UI credential route returned ${res.status}` }
-    }
-    return res.json()
-  } catch (err) {
-    return {
-      available: false,
-      reason: 'unavailable',
-      detail: err instanceof Error ? err.message : 'UI credential route is unreachable',
-    }
-  }
-}
-
 export interface ModelIntakeRunnerInstallPlan {
   supported: boolean
   reason: string
@@ -4256,389 +4169,6 @@ export interface ModelIntakeRunnerInstallPlan {
   signer_choices: { value: string; label: string; production: boolean; detail: string }[]
   host_mutations: string[]
   cost: string
-}
-
-export async function getModelIntakeRunnerInstallPlan(): Promise<ModelIntakeRunnerInstallPlan> {
-  const res = await fetch(`${API_URL}/model-intake/runners/install-plan`)
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load runner install plan'))
-  return res.json()
-}
-
-export async function getModelIntakeRunnerReadiness(): Promise<ModelIntakeRunnerReadiness> {
-  const res = await fetch(`${API_URL}/model-intake/runners/readiness`)
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load Firecracker runner readiness'))
-  return res.json()
-}
-
-export async function getModelIntakeRunnerStorage(): Promise<ModelIntakeRunnerStorage> {
-  const res = await fetch(`${API_URL}/model-intake/runners/storage`, { cache: 'no-store' })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load runner storage'))
-  return res.json()
-}
-
-export async function cleanupModelIntakeRunnerStorage(
-  data: { dry_run: boolean; force_inactive_scratch: boolean },
-  operatorToken: string,
-): Promise<ModelIntakeRunnerStorageCleanup> {
-  const res = await fetch(`${API_URL}/model-intake/runners/storage/cleanup`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to clean runner storage'))
-  return res.json()
-}
-
-export async function createModelIntakeAutomaticReview(data: {
-  source: string
-  intended_environment: 'development' | 'test' | 'staging' | 'production'
-  revision?: string
-}): Promise<{
-  review: ModelIntakeAutomaticReview
-  scan_id: string
-  ui_url: string
-  scan_report_url: string
-  authority: 'technical_evidence_only'
-}> {
-  const res = await fetch(`${API_URL}/model-intake/automatic-reviews`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to start automatic Model Intake review'))
-  const payload = await res.json()
-  const review = normalizeModelIntakeAutomaticReview(payload?.review)
-  if (!review) throw new Error('Model Intake returned an invalid automatic review')
-  return { ...payload, review }
-}
-
-export async function listModelIntakeAutomaticReviews(limit: number = 10): Promise<{ reviews: ModelIntakeAutomaticReview[] }> {
-  const res = await fetch(`${API_URL}/model-intake/automatic-reviews?limit=${encodeURIComponent(limit)}`, { cache: 'no-store' })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load automatic Model Intake reviews'))
-  const payload = await res.json()
-  const reviews = Array.isArray(payload?.reviews)
-    ? payload.reviews.map(normalizeModelIntakeAutomaticReview).filter((review: ModelIntakeAutomaticReview | null): review is ModelIntakeAutomaticReview => review !== null)
-    : []
-  return { reviews }
-}
-
-export async function getModelIntakeAutomaticReview(id: string): Promise<ModelIntakeAutomaticReview> {
-  const res = await fetch(`${API_URL}/model-intake/automatic-reviews/${pathSegment(id)}`, { cache: 'no-store' })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load automatic Model Intake review'))
-  const review = normalizeModelIntakeAutomaticReview(await res.json())
-  if (!review) throw new Error('Model Intake returned an invalid automatic review')
-  return review
-}
-
-export async function downloadModelIntakeAutomaticReport(
-  id: string,
-  format: 'json' | 'html' | 'sarif',
-): Promise<{ blob: Blob; filename: string }> {
-  const res = await fetch(`${API_URL}/model-intake/automatic-reviews/${pathSegment(id)}/report?format=${encodeURIComponent(format)}`)
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, `Failed to export automatic Model Intake ${format.toUpperCase()} report`))
-  const suffix = format === 'sarif' ? 'sarif.json' : format
-  return { blob: await res.blob(), filename: `model-intake-automatic-${id}.${suffix}` }
-}
-
-export async function listModelIntakeSubmissions(
-  operatorToken: string,
-  params?: { state?: string; limit?: number; offset?: number },
-): Promise<{ submissions: ModelIntakeWorkflowSubmission[]; total: number; limit: number; offset: number }> {
-  const query = new URLSearchParams()
-  if (params?.state) query.set('state', params.state)
-  if (params?.limit) query.set('limit', String(params.limit))
-  if (params?.offset) query.set('offset', String(params.offset))
-  const res = await fetch(`${API_URL}/model-intake/submissions${queryString(query)}`, {
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load controlled Model Intake submissions'))
-  return res.json()
-}
-
-export async function createModelIntakeSubmission(data: {
-  source: string
-  source_kind: ModelIntakePlatform
-  intended_environment: 'development' | 'test' | 'staging' | 'production'
-  intended_use?: Record<string, unknown>
-  expected_artifact_sha256?: string
-  publisher_signature?: Record<string, unknown>
-  upstream_attestation?: Record<string, unknown>
-  declared_metadata?: Record<string, unknown>
-}, operatorToken: string): Promise<{ submission: ModelIntakeWorkflowSubmission; source_reference_hash: string; next_actions: string[]; deployable: false }> {
-  const res = await fetch(`${API_URL}/model-intake/submissions`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to create controlled Model Intake submission'))
-  return res.json()
-}
-
-export async function getModelIntakeSubmission(id: string, operatorToken: string): Promise<ModelIntakeWorkflowDetail> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}`, {
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load Model Intake submission'))
-  return res.json()
-}
-
-export async function getModelIntakeSubmissionReport(id: string, operatorToken: string): Promise<ModelIntakeCorporateReport> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/report?format=json`, {
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load normalized Model Intake report'))
-  return res.json()
-}
-
-export async function downloadModelIntakeSubmissionReport(
-  id: string,
-  format: 'json' | 'html' | 'sarif',
-  operatorToken: string,
-): Promise<{ blob: Blob; filename: string }> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/report?format=${encodeURIComponent(format)}`, {
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, `Failed to export Model Intake ${format.toUpperCase()} report`))
-  const suffix = format === 'sarif' ? 'sarif.json' : format
-  return { blob: await res.blob(), filename: `model-intake-${id}.${suffix}` }
-}
-
-export async function attachModelIntakeStaticRun(id: string, scanId: string, operatorToken: string): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/static-runs`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify({ scan_id: scanId }),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to attach completed static run'))
-  return res.json()
-}
-
-export async function listModelIntakeRunnerJobs(id: string, operatorToken: string): Promise<{ jobs: ModelIntakeRunnerJob[] }> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/runner-jobs`, {
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load Model Intake runner jobs'))
-  return res.json()
-}
-
-export async function resolveModelIntakeRunnerProfile(data: {
-  repository_manifest: Record<string, unknown>
-  artifact_path: string
-  runtime_image_digest: string
-  reviewed_custom_code_sha256?: string
-}, operation: 'calibration' | 'runtime' | 'conversion'): Promise<{
-  status: string
-  reason?: string | null
-  profile?: Record<string, unknown> | null
-}> {
-  const endpoint = operation === 'conversion' ? 'conversion-profiles' : 'loader-profiles'
-  const res = await fetch(`${API_URL}/model-intake/${pathSegment(endpoint)}/resolve`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to resolve the server-owned runner profile'))
-  return res.json()
-}
-
-export async function createModelIntakeRunnerJob(id: string, data: {
-  operation: 'calibration' | 'runtime' | 'conversion'
-  deployment_bundle: ModelIntakeDeploymentBundleRequest
-  known_answer_inputs?: string[]
-  known_answer_embedding_sha256?: string
-  vcpu_count?: number
-  memory_mib?: number
-  timeout_seconds?: number
-  output_bytes?: number
-}, operatorToken: string): Promise<{ job: ModelIntakeRunnerJob; loader_profile: Record<string, unknown>; deployable: false }> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/runner-jobs`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to queue Firecracker runner job'))
-  return res.json()
-}
-
-export async function refreshModelIntakeRunnerJob(submissionId: string, jobId: string, operatorToken: string): Promise<{
-  job: ModelIntakeRunnerJob
-  evidence?: ModelIntakeWorkflowRecord | null
-  conversion_rescan?: {
-    status: string
-    evidence?: ModelIntakeWorkflowRecord
-    next_runtime_subjects?: Partial<ModelIntakeDeploymentBundleRequest>
-    runtime_loader_profile?: Record<string, unknown>
-  } | null
-  deployable: false
-}> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(submissionId)}/runner-jobs/${pathSegment(jobId)}/refresh`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to refresh Firecracker runner job'))
-  return res.json()
-}
-
-export async function createModelIntakeAgentSession(id: string, data: {
-  objective: string
-  max_iterations?: number
-  action_budget?: number
-}, operatorToken: string): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/agent/session`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to start advisory Model Intake planner'))
-  return res.json()
-}
-
-export async function listModelIntakeAgentSessions(id: string, operatorToken: string): Promise<{ sessions: ModelIntakeAgentSession[]; authority: 'advisory_only' }> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/agent/sessions`, {
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load advisory Model Intake sessions'))
-  return res.json()
-}
-
-export async function getModelIntakeAgentSession(id: string, operatorToken: string): Promise<{ session: ModelIntakeAgentSession; actions: ModelIntakeWorkflowRecord[]; authority: 'advisory_only' }> {
-  const res = await fetch(`${API_URL}/model-intake/agent/session/${pathSegment(id)}`, {
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to resume advisory Model Intake session'))
-  return res.json()
-}
-
-export async function cancelModelIntakeAgentSession(id: string, operatorToken: string): Promise<{ session: ModelIntakeAgentSession; cancelled: true; idempotent: boolean; authority: 'advisory_only' }> {
-  const res = await fetch(`${API_URL}/model-intake/agent/session/${pathSegment(id)}/cancel`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to cancel advisory Model Intake session'))
-  return res.json()
-}
-
-export async function replyModelIntakeAgentSession(sessionId: string, reply: string, operatorToken: string): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_URL}/model-intake/agent/session/${pathSegment(sessionId)}/reply`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify({ reply }),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to submit advisory planner turn'))
-  return res.json()
-}
-
-export async function freezeModelIntakeEvidence(id: string, deploymentBundle: ModelIntakeDeploymentBundleRequest, operatorToken: string): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/freeze-evidence`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify({ deployment_bundle: deploymentBundle }),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to freeze Model Intake evidence'))
-  return res.json()
-}
-
-export async function createModelIntakeApproval(id: string, data: {
-  evidence_manifest_id: string
-  approval_type: string
-  decision: 'approve' | 'reject'
-  reason: string
-  expires_days?: number
-  restrictions?: string[]
-}, operatorToken: string): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/approvals`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to record Model Intake approval'))
-  return res.json()
-}
-
-export async function createModelIntakePolicyDecision(id: string, evidenceManifestId: string, operatorToken: string): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/policy-decisions`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify({ evidence_manifest_id: evidenceManifestId }),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to evaluate Model Intake policy'))
-  return res.json()
-}
-
-export async function promoteModelIntakeSubmission(id: string, policyDecisionId: string, idempotencyKey: string, operatorToken: string): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_URL}/model-intake/submissions/${pathSegment(id)}/promote`, {
-    method: 'POST',
-    headers: modelIntakeWorkflowHeaders(operatorToken, true),
-    body: JSON.stringify({ policy_decision_id: policyDecisionId, idempotency_key: idempotencyKey }),
-  })
-  if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to promote Model Intake admission'))
-  return res.json()
-}
-
-export async function getModelIntakeTrustAnchors(activeOnly: boolean = true): Promise<{ trust_anchors: ModelIntakeTrustAnchor[] }> {
-  const res = await fetch(`${API_URL}/model-intake/trust-anchors?active_only=${encodeURIComponent(activeOnly)}`)
-  if (!res.ok) {
-    throw new Error(await getApiErrorMessage(res, 'Failed to load Model Intake trust anchors'))
-  }
-  return res.json()
-}
-
-export async function createModelIntakeTrustAnchor(data: {
-  name: string
-  description?: string
-  public_key_pem?: string
-  public_key_sha256?: string
-  policy_profile?: string
-  purpose?: ModelIntakeTrustAnchor['purpose']
-  environment?: ModelIntakeTrustAnchor['environment']
-  builder_id_constraint?: string
-  source?: string
-  owner?: string
-  is_active?: boolean
-}, operatorToken?: string): Promise<ModelIntakeTrustAnchor> {
-  const res = await fetch(`${API_URL}/model-intake/trust-anchors`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(operatorToken ? { Authorization: `Bearer ${operatorToken}` } : {}),
-    },
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) {
-    throw new Error(await getApiErrorMessage(res, 'Failed to save Model Intake trust anchor'))
-  }
-  return res.json()
-}
-
-export async function deactivateModelIntakeTrustAnchor(id: string, operatorToken?: string): Promise<{ deactivated: boolean; trust_anchor: ModelIntakeTrustAnchor }> {
-  const res = await fetch(`${API_URL}/model-intake/trust-anchors/${pathSegment(id)}`, {
-    method: 'DELETE',
-    headers: operatorToken ? { Authorization: `Bearer ${operatorToken}` } : {},
-  })
-  if (!res.ok) {
-    throw new Error(await getApiErrorMessage(res, 'Failed to deactivate Model Intake trust anchor'))
-  }
-  return res.json()
-}
-
-export async function getModelIntakeAdmissions(limit: number = 20): Promise<{ admissions: ModelIntakeAdmission[] }> {
-  const res = await fetch(`${API_URL}/model-intake/admissions?limit=${encodeURIComponent(limit)}`)
-  if (!res.ok) {
-    throw new Error(await getApiErrorMessage(res, 'Failed to load Model Intake admissions'))
-  }
-  return res.json()
-}
-
-export async function resolveModelIntakeReference(data: ModelIntakeResolveRequest): Promise<ModelIntakeResolveResponse> {
-  const res = await fetch(`${API_URL}/model-intake/resolve`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data)
-  })
-  if (!res.ok) {
-    throw new Error(await getApiErrorMessage(res, 'Failed to resolve model reference'))
-  }
-  return res.json()
 }
 
 export async function getAITestScenarios(params?: { includeDemo?: boolean }): Promise<AITestScenariosResponse> {

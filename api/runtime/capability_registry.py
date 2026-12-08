@@ -1532,7 +1532,7 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
             _http_principal_schema({
                 "method": {"type": "string", "enum": ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]},
                 **HTTP_EXCHANGE_PROPERTIES,
-                "json_body": {"type": ["object", "array"], "description": "JSON object or array body for an authorized write. Use request_bindings for PINs/tokens; mutually exclusive with form_body and raw_body."},
+                "json_body": {"type": "object", "description": "JSON object body for an authorized write. Use request_bindings for PINs/tokens; mutually exclusive with form_body and raw_body."},
                 "form_body": {"type": "object", "description": "Non-secret form fields for an authorized write. Mutually exclusive with json_body and raw_body."},
                 "raw_body": {"type": "string", "maxLength": 65536, "description": "Raw UTF-8 body (XML, top-level JSON array, GraphQL, or custom text) for an authorized write. Mutually exclusive with json_body and form_body."},
                 "content_type": {"type": "string", "maxLength": 200, "description": "Optional Content-Type header for raw_body (e.g. application/xml, application/json, text/plain)."},
@@ -1802,8 +1802,9 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
         CapabilitySpec(
             "tls.inspect", "Inspect TLS configuration for a target-bound origin.",
             "internal", "passive", _HTTP_TARGETS, "scanner.tls", "1", None,
-            # Four stdlib handshakes plus nine raw legacy/weak/posture probes and two TLS 1.3 PQC probes.
-            {"tcp_ports_attempted": 15, "tool_wall_seconds": 15},
+            # Four stdlib handshakes plus nine raw legacy/weak/posture probes and up to three TLS 1.3
+            # PQC probes.
+            {"tcp_ports_attempted": 16, "tool_wall_seconds": 15},
             {"network_reachability": True},
             _schema({
                 "origins_ref": {

@@ -59,7 +59,7 @@ _CHECKS = {
         'If DHE must remain enabled, replace custom or 1024-bit DH parameters with RFC 7919 2048-bit or 3072-bit parameters.',
         'Reload the TLS terminator and confirm Server Temp Key reports at least 2048 bits (or DHE is refused).',
     ]),
-    'tls_cbc_cipher': ('TLS accepts deprecated CBC/SHA-1 cipher suites', [
+    'tls_cbc_cipher': ('TLS accepts deprecated CBC cipher suites', [
         'Remove CBC-mode and SHA-1 HMAC cipher suites from the TLS 1.2 cipher list.',
         'Restrict TLS 1.2 to AEAD ECDHE suites (ECDHE-ECDSA/RSA with AES-GCM or ChaCha20-Poly1305) and enable TLS 1.3.',
         'Verify that a CBC/SHA-1-only ClientHello is refused.',

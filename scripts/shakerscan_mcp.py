@@ -3671,7 +3671,7 @@ def _capture_row(row: Any) -> Any:
     return {key: row.get(key) for key in keys if key in row}
 
 
-def _call_captures(client: "ArsenalClient", arguments: dict[str, Any]) -> dict[str, Any]:
+def _capture_page(client: "ArsenalClient", arguments: dict[str, Any]) -> dict[str, Any]:
     schema = _captures_descriptor()["inputSchema"]
     unknown = sorted(set(arguments) - set(schema["properties"]))
     if unknown:
@@ -3723,6 +3723,19 @@ def _call_captures(client: "ArsenalClient", arguments: dict[str, Any]) -> dict[s
         "capture": page.get("capture"),
         "secret_values_visible": False,
     }
+
+
+def _call_captures(client: "ArsenalClient", arguments: dict[str, Any]) -> dict[str, Any]:
+    # Get a smaller page from the source instead of cutting rows after its cursor
+    # has already advanced. Retry against the original cursor each time.
+    result = _capture_page(client, arguments)
+    limit = int(arguments.get("limit") or LIST_LIMIT_DEFAULT)
+    while _size(result) > MCP_ANSWER_BYTES and limit > 1:
+        limit = max(1, limit // 2)
+        result = _capture_page(client, {**arguments, "limit": limit})
+    if _size(result) > MCP_ANSWER_BYTES:
+        raise MCPError(-32006, "A capture entry exceeds the MCP response budget. Use the paged API or UI.")
+    return result
 
 
 def _posture_check_descriptor(*, connected: bool) -> dict[str, Any]:

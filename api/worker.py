@@ -15483,7 +15483,7 @@ async def _execute_agent_scanner_process(
                 _terminate_agent_tool_process_group(proc)
                 break
             if tool_pause is not None:
-                tool_pause.poll()
+                await tool_pause.poll_async()
             if loop.time() >= deadline + (tool_pause.paused_seconds if tool_pause is not None else 0.0):
                 status, error = "timeout", "timeout"
                 _terminate_agent_tool_process_group(proc)
@@ -17063,7 +17063,7 @@ async def process_canonical_scanner_capability_job(
                     current=running,
                 )
                 updated = await conn.execute(
-                    """UPDATE hunt_actions SET status='running', started_at=NOW()
+                    """UPDATE hunt_actions SET status='running', timeline_at=COALESCE(timeline_at, started_at), started_at=NOW()
                        WHERE id=$1 AND hunt_run_id=$2 AND status='reserved'""",
                     action_id,
                     hunt_id,
@@ -17672,7 +17672,7 @@ async def process_canonical_browser_capability_job(job_data: dict[str, Any]) -> 
                     current=running,
                 )
                 updated = await conn.execute(
-                    """UPDATE hunt_actions SET status='running', started_at=NOW()
+                    """UPDATE hunt_actions SET status='running', timeline_at=COALESCE(timeline_at, started_at), started_at=NOW()
                        WHERE id=$1 AND hunt_run_id=$2 AND status='reserved'""",
                     action_id,
                     hunt_id,
@@ -18128,7 +18128,7 @@ async def process_canonical_network_capability_job(job_data: dict[str, Any]) -> 
                     current=running,
                 )
                 updated = await conn.execute(
-                    """UPDATE hunt_actions SET status='running', started_at=NOW()
+                    """UPDATE hunt_actions SET status='running', timeline_at=COALESCE(timeline_at, started_at), started_at=NOW()
                        WHERE id=$1 AND hunt_run_id=$2 AND status='reserved'""",
                     action_id,
                     hunt_id,
@@ -18586,7 +18586,7 @@ async def process_canonical_http_capability_job(job_data: dict[str, Any]) -> Non
                     conn, previous=stored, current=running,
                 )
                 updated = await conn.execute(
-                    """UPDATE hunt_actions SET status='running', started_at=NOW()
+                    """UPDATE hunt_actions SET status='running', timeline_at=COALESCE(timeline_at, started_at), started_at=NOW()
                        WHERE id=$1 AND hunt_run_id=$2 AND status='reserved'""",
                     action_id,
                     hunt_id,
@@ -19926,10 +19926,15 @@ async def async_main():
     build_report_task = asyncio.create_task(worker_queue_policy_module.heartbeat_worker_build_report(
         report_worker_build_fingerprint, interval_seconds=WORKER_BUILD_REPORT_INTERVAL_SECONDS,
     ))
-    # Background sweeps run under loop_leader so only one worker in a multi-worker fleet
-    # executes each periodic database sweep, and a leader busy with a long job still sweeps.
+    # Advisory locks keep a connection checked out. Use a separate, lazy
+    # one-slot pool so a leader keeps all action connections available.
+    leadership_pool = await asyncpg.create_pool(
+        DATABASE_URL, min_size=0, max_size=1,
+        max_inactive_connection_lifetime=15,
+        **statement_timeout_pool_options(_int_env("DB_STATEMENT_TIMEOUT_MS", 60000)),
+    )
     reservation_sweep_task = asyncio.create_task(loop_leader.run_led_loop(
-        db_pool, "sweep_stale_budget_reservations", sweep_stale_budget_reservations,
+        leadership_pool, "sweep_stale_budget_reservations", sweep_stale_budget_reservations,
         interval=BUDGET_RESERVATION_SWEEP_INTERVAL_SECONDS, timeout=BUDGET_RESERVATION_SWEEP_TICK_TIMEOUT,
     )) if BUDGET_RESERVATION_SWEEP_INTERVAL_SECONDS > 0 else None
 
@@ -19938,12 +19943,12 @@ async def async_main():
         await requeue_circuit_recovered_retests()
 
     retest_sweep_task = asyncio.create_task(loop_leader.run_led_loop(
-        db_pool, "reap_stale_retests", _run_stale_retest_sweep,
+        leadership_pool, "reap_stale_retests", _run_stale_retest_sweep,
         interval=RETEST_STALE_CHECK_INTERVAL_SECONDS,
         timeout=max(30.0, float(RETEST_STALE_CHECK_INTERVAL_SECONDS)),
     )) if RETEST_STALE_CHECK_INTERVAL_SECONDS > 0 else None
     secret_sweep_task = asyncio.create_task(loop_leader.run_led_loop(
-        db_pool, "sweep_discovered_secrets", sweep_discovered_secrets,
+        leadership_pool, "sweep_discovered_secrets", sweep_discovered_secrets,
         interval=DISCOVERED_SECRET_SWEEP_INTERVAL_SECONDS,
         timeout=max(30.0, float(DISCOVERED_SECRET_SWEEP_INTERVAL_SECONDS)),
     )) if DISCOVERED_SECRET_SWEEP_INTERVAL_SECONDS > 0 else None
@@ -20031,10 +20036,10 @@ async def async_main():
             r.hdel(WORKER_BUILD_REGISTRY_KEY, _worker_build_hostname())
         except Exception:
             pass
-        # Close database pool
+        # Release the advisory-lock session before closing its pool.
+        await loop_leader.leadership_for(leadership_pool).close()
+        await leadership_pool.close()
         if db_pool:
-            # Loop leadership holds one pool connection; pool.close() would wait for it forever.
-            await loop_leader.leadership_for(db_pool).close()
             await db_pool.close()
         print("Worker shutdown complete", flush=True)
 

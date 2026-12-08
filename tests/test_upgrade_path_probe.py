@@ -63,6 +63,13 @@ def test_baselines_are_stable_plus_the_newest_published_patch_below_the_candidat
     assert probe.select_baselines("2.8.1", published, "2.8.3") == ["2.8.1", "2.8.2"]
 
 
+def test_upgrade_lane_exercises_the_last_pre_extraction_baseline_explicitly():
+    published = ["v2.15.1", "v2.19.0", "v2.19.1"]
+    assert probe.select_baselines(
+        "2.19.1", published, "2.19.1", between_releases=True,
+    ) == ["2.19.0", "2.15.1"]
+
+
 def test_a_candidate_directly_above_stable_upgrades_from_stable_only():
     assert probe.select_baselines("2.8.1", ["2.8.1"], "2.8.2") == ["2.8.1"]
     # A published tag of the candidate itself (a rebuild) is never its own baseline.

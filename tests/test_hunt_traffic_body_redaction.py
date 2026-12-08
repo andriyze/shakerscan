@@ -196,3 +196,30 @@ def test_the_hunts_known_secrets_are_withheld_wherever_echoed(monkeypatch):
     item = _read(_row(response_body=json.dumps("welcome back, Correct-Horse-Battery-77 works")))
     assert "Correct-Horse-Battery-77" not in json.dumps(item)
     assert "welcome back" in item["response_body_excerpt"]
+
+
+def test_known_credentials_are_masked_before_body_paging(monkeypatch):
+    from api.hunt import traffic_search
+
+    credential = "fixtureCredentialABCDEF"
+    raw = json.dumps(f"before {credential} after")
+    row = _row(request_body=raw, response_body=raw)
+    actual_redaction = traffic_search._archive_redaction()
+
+    async def known_credentials(*args):
+        return [credential]
+
+    actual_redaction.hunt_credential_secrets = known_credentials
+    monkeypatch.setattr(traffic_search, "_archive_redaction", lambda: actual_redaction)
+
+    async def read():
+        filters = {"transaction_id": TX, "limit_chars": 12}
+        first = (await target_traffic_body(FakeConn(row), TARGET, filters=filters,
+                                          current_hunt_id=HUNT))["rows"][0]
+        filters["offset"] = first["next_offset"]
+        second = (await target_traffic_body(FakeConn(row), TARGET, filters=filters,
+                                           current_hunt_id=HUNT))["rows"][0]
+        assert first["response_body_excerpt"] == first["request_body_excerpt"]
+        assert first["response_body_excerpt"] + second["response_body_excerpt"] == "before *** after"
+
+    asyncio.run(read())

@@ -19,7 +19,7 @@ import uuid
 from .intel_sources import load_intel_sources
 from .service_intel import CVE_ID, PRODUCT_CPE_ALIASES, enrich_service, load_service_intelligence
 from .service_inventory import build_inventory, object_value, origin, text
-from .service_store import SCAN_SOURCES_SQL, validated_scan_source
+from .service_sources import SCAN_SOURCES_SQL, validated_scan_source
 
 logger = logging.getLogger(__name__)
 

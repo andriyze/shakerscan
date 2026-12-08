@@ -2813,7 +2813,7 @@ async def _execute_hunt_capability_lifecycle(
                 )
                 updated_action = await conn.execute(
                     """UPDATE hunt_actions
-                       SET status='running', started_at=NOW()
+                       SET status='running', timeline_at=COALESCE(timeline_at, started_at), started_at=NOW()
                        WHERE id=$1 AND hunt_run_id=$2 AND status='reserved'""",
                     action_id,
                     dispatch_run["id"],

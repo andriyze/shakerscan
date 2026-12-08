@@ -22,7 +22,10 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 sys.modules.setdefault("asyncpg", types.SimpleNamespace(Pool=object))
-sys.modules.setdefault("redis", types.SimpleNamespace(from_url=lambda *args, **kwargs: None))
+try:  # The real client when installed: worker's shared pool needs its pool classes.
+    import redis  # noqa: F401
+except ImportError:  # pragma: no cover - minimal hosts without the redis package
+    sys.modules.setdefault("redis", types.SimpleNamespace(from_url=lambda *args, **kwargs: None))
 
 import worker  # noqa: E402
 

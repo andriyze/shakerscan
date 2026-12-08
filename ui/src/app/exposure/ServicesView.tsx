@@ -1,6 +1,8 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useModalA11y } from '@/components/ui/useModalA11y'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import Link from '@/components/WorkspaceLink'
 import { getServiceIntelligence, submitVerifyScan, type ListenerGroup, type ServiceCandidate, type ServiceComponent, type ServicePage, type ServiceRecord, type ServiceTarget } from '@/lib/serviceIntelligence'
@@ -200,22 +202,11 @@ function ServiceDetails({
   const panel = useRef<HTMLDivElement>(null)
   const scrollBody = useRef<HTMLDivElement>(null)
 
+  useModalA11y(true, panel, onClose)
   useEffect(() => {
-    // Focus the drawer without scrolling the underlying page, and reset the drawer's own scroll top.
-    panel.current?.focus({ preventScroll: true })
+    setTab('overview')
     if (scrollBody.current) scrollBody.current.scrollTop = 0
   }, [service.id])
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
 
   const tabs = ['overview', 'components', 'weaknesses', 'activities', 'evidence'] as const
   const componentsCount = (service.components || []).length
@@ -241,11 +232,13 @@ function ServiceDetails({
     .slice(0, 3)
   const latestScanEvidence = service.evidence.find((item) => item.scan_id)
   const latestHuntEvidence = service.evidence.find((item) => item.hunt_id)
-  return (
+  if (typeof document === 'undefined') return null
+  return createPortal(
     <aside
       ref={panel}
       tabIndex={-1}
-      role="region"
+      role="dialog"
+      aria-modal="true"
       aria-label="Selected service"
       data-testid="service-details"
       className="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col border-l border-gray-800 bg-gray-950 shadow-2xl shadow-black/80 outline-hidden"
@@ -605,13 +598,15 @@ function ServiceDetails({
           {service.history.map((item, index) => <p key={`${item.evidence_ref}:${index}`} className="text-gray-400">{when(item.observed_at)} · {item.service} {item.product || ''} {item.version || 'version unknown'} · {item.state}</p>)}
         </>}
       </div>
-    </aside>
+    </aside>,
+    document.body,
   )
 }
 
 export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomain?: string; revision: number; onBusyChange: (busy: boolean) => void }) {
   const { filters, setFilters } = useUrlFilters()
   const kind = filters.service_kind === 'web' || filters.service_kind === 'device' ? filters.service_kind : 'all'
+  // Highest risk first by default: the server ranks the whole scope before paging.
   const sort: 'risk' | 'default' = filters.service_sort === 'default' ? 'default' : 'risk'
   const intelFilter = filters.service_intel === 'kev' || filters.service_intel === 'briefed' || filters.service_intel === 'any' ? filters.service_intel : 'all'
   const intelTags: Array<'briefed' | 'kev'> | undefined = intelFilter === 'any' ? ['kev', 'briefed'] : intelFilter === 'kev' ? ['kev'] : intelFilter === 'briefed' ? ['briefed'] : undefined
@@ -624,6 +619,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [retry, setRetry] = useState(0)
+  const [rankPolls, setRankPolls] = useState(0)
   // Targets whose inconclusive listeners (UDP probes with no answer) are shown; hidden by default
   // unless a finding is linked, since a long list of them buries what was actually observed.
   const [showQuiet, setShowQuiet] = useState<Set<string>>(new Set())
@@ -635,12 +631,27 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
     setData(null)
     setError(null)
     onBusyChange(true)
+    setRankPolls(0)
     getServiceIntelligence({ rootDomain, targetKind: kind, search: query, sort, intel: intelTags, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) setData(result) })
       .catch((cause) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Failed to load services') })
       .finally(() => { if (!controller.signal.aborted) { setLoading(false); onBusyChange(false) } })
     return () => { controller.abort(); onBusyChange(false) }
   }, [rootDomain, kind, sort, intelFilter, query, page, revision, retry, onBusyChange])
+  // While the server is still ranking the scope, ask again quietly with backoff (2 s doubling to
+  // 30 s) and replace the page once it is ranked; stops on unmount or when the query changes.
+  const warming = data?.ranking?.state === 'warming'
+  useEffect(() => {
+    if (!warming) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      getServiceIntelligence({ rootDomain, targetKind: kind, search: query, sort, intel: intelTags, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, signal: controller.signal })
+        .then((result) => { if (!controller.signal.aborted) { setData(result); setRankPolls((count) => count + 1) } })
+        .catch(() => { if (!controller.signal.aborted) setRankPolls((count) => count + 1) })
+    }, Math.min(2000 * 2 ** rankPolls, 30000))
+    return () => { window.clearTimeout(timer); controller.abort() }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intelTags derives from intelFilter
+  }, [warming, rankPolls, rootDomain, kind, sort, intelFilter, query, page])
   const selectedTarget = data?.targets.find((target) => target.services.some((service) => service.id === selectedId))
   const selected = selectedTarget?.services.find((service) => service.id === selectedId)
   const updateFilters = (updates: Record<string, string | undefined>) => setFilters({ service_page: undefined, service_id: undefined, ...updates })
@@ -679,6 +690,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
       {loading && <p role="status" className="text-sm text-gray-400">Loading retained service evidence…</p>}
       {error && <ErrorState message={error} onRetry={() => setRetry((value) => value + 1)} />}
       {data && <>
+        {data.ranking?.state === 'warming' && <p role="status" data-testid="ranking-notice" className="text-sm text-amber-200">Ranking {data.ranking.ranked} of {data.ranking.total} assets… {intelTags ? 'showing matches among the assets ranked so far' : 'showing inventory order'}. This page updates when ranking completes.</p>}
         <p className="text-sm text-gray-400" data-testid="service-target-count">{data.total_targets - repeated} matching target{data.total_targets - repeated === 1 ? '' : 's'} · {data.targets.reduce((sum, target) => sum + target.services.length, 0)} service observations on this page. Counts are separate from web vulnerability scores.</p>
         <details className="rounded-sm border border-gray-800 p-3 text-xs text-gray-400"><summary className="cursor-pointer">Intelligence: {data.intelligence.status} · {data.intelligence.record_count} records · {data.intelligence.source === 'external_bundle' ? `signed bundle v${data.intelligence.bundle?.bundle_version ?? '?'}` : data.intelligence.source === 'operator_pinned' ? 'operator-pinned snapshot' : 'built-in snapshot'} · generated {when(data.intelligence.generated_at)}</summary><div className="mt-2 space-y-1">{data.intelligence.bundle && !['absent', 'verified'].includes(data.intelligence.bundle.status) && <p className="text-amber-200">An installed intelligence bundle is not in use: {readable(data.intelligence.bundle.status)}.</p>}{[...data.intelligence.limitations, ...data.limitations].map((item) => <p key={item}>{item}</p>)}</div></details>
         {data.intelligence.status !== 'available' && <p role="status" className="text-sm text-amber-200">Intelligence is unavailable or failed integrity checks. Empty candidate lists must not be read as a clean result.</p>}
@@ -733,7 +745,6 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
         )}
         {selected && selectedTarget && (
           <ServiceDetails
-            key={selected.id}
             service={selected}
             target={selectedTarget}
             onClose={() => setFilters({ service_id: undefined })}

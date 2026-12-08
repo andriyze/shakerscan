@@ -66,8 +66,8 @@ def validate_http_request_input(values: Mapping[str, Any]) -> None:
     elif bodies:
         body = values[bodies[0]]
         if bodies[0] == "json_body":
-            if not isinstance(body, (dict, list)):
-                raise ValueError("json_body must be a JSON object or array")
+            if not isinstance(body, dict):
+                raise ValueError("json_body must be a JSON object")
         elif not isinstance(body, dict):
             raise ValueError(f"{bodies[0]} must be an object")
         if method not in WRITE_METHODS:

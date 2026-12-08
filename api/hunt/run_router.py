@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 import json
+import uuid
 from typing import Any, Literal, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -561,12 +562,14 @@ async def get_hunt(
     include_actions: bool = Query(True),
     actions_limit: int | None = Query(None, ge=0, le=500),
     actions_offset: int = Query(0, ge=0),
+    actions_after: uuid.UUID | None = Query(None, description="Page after this action in the same Hunt."),
 ):
     return await _service().get(
         hunt_id,
         include_actions=include_actions,
         actions_limit=actions_limit,
         actions_offset=actions_offset,
+        **({"actions_after": actions_after} if isinstance(actions_after, uuid.UUID) else {}),
     )
 
 

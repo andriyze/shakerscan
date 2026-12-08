@@ -317,6 +317,94 @@ def test_impacted_python_tests_selects_changed_modules_and_splits_postgres():
     assert not (set(selected["unit"]) & set(selected["postgres"]))
 
 
+def test_import_closure_follows_sibling_and_path_loaders(tmp_path):
+    # shakerscan_mcp.py loads its siblings with _sibling("name"); tests load scripts by path.
+    files = {
+        "scripts/tool_impl.py": "VALUE = 1\n",
+        "scripts/adapter.py": "def _tools():\n    return _sibling('tool_impl')\n",
+        "scripts/named.py": "import importlib\nmod = importlib.import_module('scripts.tool_impl')\n",
+        "tests/test_by_spec.py": (
+            "import importlib.util\nfrom pathlib import Path\n"
+            "ROOT = Path(__file__).resolve().parents[1]\n"
+            "SPEC = importlib.util.spec_from_file_location('a', ROOT / 'scripts' / 'adapter.py')\n"
+        ),
+        "tests/test_by_constant.py": (
+            "import runpy\nfrom pathlib import Path\n"
+            "SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'named.py'\n"
+            "runpy.run_path(SCRIPT)\n"
+        ),
+        "tests/test_by_loader.py": (
+            "from importlib.machinery import SourceFileLoader\n"
+            "SourceFileLoader('t', 'scripts/tool_impl.py').load_module()\n"
+        ),
+        "tests/test_unrelated.py": "VALUE = 'tool_impl.py is only prose here'\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    distance = scope._import_dependents(tmp_path, {"scripts/tool_impl.py"})
+    assert distance["scripts/adapter.py"] == 1
+    assert distance["scripts/named.py"] == 1
+    assert distance["tests/test_by_loader.py"] == 1
+    assert distance["tests/test_by_spec.py"] == 2
+    assert distance["tests/test_by_constant.py"] == 2
+    assert "tests/test_unrelated.py" not in distance
+
+
+def test_mcp_agent_tools_change_selects_the_catalog_tests():
+    # A change to the adapter's sibling must run the tests that load the adapter by path.
+    selected = scope.impacted_python_tests(["scripts/mcp_agent_tools.py"], ROOT)["unit"]
+    assert "tests/test_mcp_agent_catalog.py" in selected
+    assert "tests/test_mcp_tool_descriptions.py" in selected
+
+
+def test_caps_hold_when_direct_importers_exceed_them(monkeypatch, capsys):
+    changed = "api/worker.py"
+    distance = scope._import_dependents(ROOT, {changed})
+    direct = {
+        name for name, step in distance.items()
+        if step == 1 and name.startswith("tests/") and Path(name).name.startswith("test_")
+    }
+    monkeypatch.setattr(scope, "MAX_IMPACTED_UNIT_FILES", 6)
+    monkeypatch.setattr(scope, "MAX_IMPACTED_POSTGRES_FILES", 2)
+    assert len(direct) > 6 + 2, "api/worker.py has more direct test importers than the caps"
+    selected = scope.impacted_python_tests([changed], ROOT)
+    assert len(selected["unit"]) <= 6
+    assert len(selected["postgres"]) <= 2
+    # Within the caps the direct tests come first: a name match, then direct importers.
+    chosen = set(selected["unit"]) - set(scope.IMPACTED_CORE_TESTS)
+    assert chosen and chosen <= direct | scope._name_matched_tests([changed], chosen)
+    warning = capsys.readouterr().err
+    assert warning.startswith("::warning::")
+    assert f"of the {len(direct)} that use a changed module directly" in warning
+    assert "run in the full suite on main" in warning
+
+
+def test_direct_tests_rank_first_and_source_mentions_next(monkeypatch, capsys):
+    monkeypatch.setattr(scope, "MAX_IMPACTED_UNIT_FILES", 7)
+    monkeypatch.setattr(scope, "MAX_IMPACTED_POSTGRES_FILES", 1)
+    changed = "api/operator_auth.py"
+    distance = scope._import_dependents(ROOT, {changed})
+    direct = {
+        name for name, step in distance.items()
+        if step == 1 and name.startswith("tests/") and Path(name).name.startswith("test_")
+    }
+    assert direct, "api/operator_auth.py has direct test importers"
+    selected = scope.impacted_python_tests([changed], ROOT)
+    chosen = set(selected["unit"]) | set(selected["postgres"])
+    assert direct <= chosen
+    # Tests that name the module in their source outrank the hundreds that reach it only
+    # through another module (api.api), which fill the rest of the budget.
+    named = {
+        name for name in ("tests/test_hunt_ssh_connect.py", "tests/test_nosqli_verify_capability.py")
+        if "operator_auth" in (ROOT / name).read_text(encoding="utf-8")
+    } - direct
+    assert named <= set(selected["unit"])
+    warning = capsys.readouterr().err
+    assert "that use a changed module directly" in warning
+    assert "run in the full suite on main" in warning
+
+
 def test_installed_markdown_runs_the_static_gates():
     # The static gates (install manifest check among them) run only for python_mode 'full' or a
     # non-code scope. Installed Markdown is code scope, so it must select 'full', not 'skip'.

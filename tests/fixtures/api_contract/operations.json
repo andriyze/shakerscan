@@ -1320,6 +1320,11 @@
     "operation_id": "create_policy_profile_policy_profiles_post"
   },
   {
+    "path": "/policy-profiles/operator-session",
+    "method": "get",
+    "operation_id": "policy_profile_operator_session_policy_profiles_operator_session_get"
+  },
+  {
     "path": "/policy-profiles/{profile_id}",
     "method": "delete",
     "operation_id": "delete_policy_profile_policy_profiles__profile_id__delete"

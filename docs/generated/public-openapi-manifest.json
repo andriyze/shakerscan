@@ -202,9 +202,9 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "df4c19d92183c24a86abdab19dd6f10cda33bc3848071d8dc5f1efa3b1788abd",
+  "contract_sha256": "cfd00965c51314ddc449905b321955642ce6e0430b221c77e7085bd0fbed240b",
   "openapi": "3.1.0",
-  "operation_count": 433,
+  "operation_count": 434,
   "operations": {
     "DELETE /ai/scans/{scan_id}/transcript": {
       "deprecated": false,
@@ -1552,7 +1552,7 @@
     "GET /exposure/assets": {
       "deprecated": false,
       "operation_id": "exposure_assets_exposure_assets_get",
-      "parameters_sha256": "b14497bcca82c429181b71eca44b0148077d94bbdf0c9ea320418a7f525e868b",
+      "parameters_sha256": "9db149d5bd5577fe2f6cd28b3c069e9c9ba1e79687a04799bacea14fd7e65315",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -1855,7 +1855,7 @@
     "GET /hunts/{hunt_id}": {
       "deprecated": false,
       "operation_id": "get_hunt_hunts__hunt_id__get",
-      "parameters_sha256": "22a45696a2e4468861f82c19dc00dfcbebac98df11f6a921468532016491ba5e",
+      "parameters_sha256": "93d8212109abcde16e900da2e8a76b58710bae5d4ed2afaf10306bc11fb67fa3",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -2174,6 +2174,18 @@
     "GET /policy-profiles": {
       "deprecated": false,
       "operation_id": "list_policy_profiles_policy_profiles_get",
+      "parameters_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": null,
+      "tags": []
+    },
+    "GET /policy-profiles/operator-session": {
+      "deprecated": false,
+      "operation_id": "policy_profile_operator_session_policy_profiles_operator_session_get",
       "parameters_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       "request_schema_sha256": null,
       "response_schema_sha256": {

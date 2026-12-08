@@ -84,6 +84,55 @@ _ROUTE_FAILURE_ERRNOS = frozenset({
 })
 
 
+# OpenSSL reasons with which a peer that speaks TLS refuses the one protocol version a
+# version-pinned ClientHello offers. Legacy stacks (OpenSSL 1.0.x, old Java, Schannel) answer a
+# TLS 1.3-only hello with a TLS 1.2 ServerHello (UNSUPPORTED_PROTOCOL / WRONG_VERSION_NUMBER) or a
+# handshake_failure alert rather than a protocol_version alert; each is a definite "no".
+_PROTOCOL_REFUSAL_REASONS = frozenset({
+    "TLSV1_ALERT_PROTOCOL_VERSION",
+    "UNSUPPORTED_PROTOCOL",
+    "WRONG_VERSION_NUMBER",
+    "SSLV3_ALERT_HANDSHAKE_FAILURE",
+    "TLSV1_ALERT_HANDSHAKE_FAILURE",
+    "TLSV13_ALERT_HANDSHAKE_FAILURE",
+    "TLSV1_ALERT_INSUFFICIENT_SECURITY",
+    "TLSV1_ALERT_INAPPROPRIATE_FALLBACK",
+    "VERSION_TOO_LOW",
+    "VERSION_TOO_HIGH",
+    "UNKNOWN_PROTOCOL",
+    "UNSUPPORTED_SSL_VERSION",
+    "TLSV1_ALERT_DECODE_ERROR",
+    "SSLV3_ALERT_ILLEGAL_PARAMETER",
+    "TLSV1_ALERT_ILLEGAL_PARAMETER",
+    "NO_SHARED_CIPHER",
+    "NO_SUITABLE_KEY_SHARE",
+})
+
+
+def _protocol_refused(exc: BaseException) -> bool | None:
+    """Whether a failed version-pinned handshake proves the peer refuses that version.
+
+    ``False`` (refused) when the peer answered at the TLS layer with a version, handshake or
+    parameter refusal; ``None`` when the outcome says nothing about the version: timeouts,
+    TCP-level failures (reset, refused, unreachable), a peer that closed without a TLS answer,
+    and certificate verification.
+    """
+    if not isinstance(exc, ssl.SSLError) or isinstance(
+        exc, (ssl.SSLCertVerificationError, ssl.SSLEOFError, ssl.SSLZeroReturnError, ssl.SSLSyscallError),
+    ):
+        return None
+    reason = str(getattr(exc, "reason", None) or "").upper()
+    if not reason:
+        return None
+    if reason in _PROTOCOL_REFUSAL_REASONS:
+        return False
+    # Any other TLS alert the peer sent in answer to the pinned hello is still a TLS-layer
+    # refusal of what was offered; local and transport conditions carry no alert.
+    if "ALERT" in reason and "CERTIFICATE" not in reason and "UNEXPECTED_EOF" not in reason:
+        return False
+    return None
+
+
 def _socket_errno(exc: BaseException) -> int | None:
     if isinstance(exc, ssl.SSLError) or not isinstance(exc, OSError):
         return None
@@ -269,12 +318,22 @@ async def inspect_tls_origin(
     successful: list[tuple[dict[str, Any], bytes]] = []
     route_gap: dict[str, Any] | None = None
 
+    # Pinned-version rows that ended with the peer dropping the connection mid-handshake, by
+    # how: a clean close without a TLS answer, or a TCP reset (also inside an SSL syscall error).
+    dropped_rows: dict[int, str] = {}
+
     def record_failure(label: str, exc: BaseException) -> None:
         nonlocal route_gap
         code = _socket_errno(exc)
+        if isinstance(exc, ssl.SSLEOFError):
+            dropped_rows[len(protocol_results)] = "closed_after_peer_accepted_other_version"
+        elif isinstance(exc, ConnectionResetError) or (
+            isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ECONNRESET
+        ):
+            dropped_rows[len(protocol_results)] = "reset_after_peer_accepted_other_version"
         protocol_results.append({
             "protocol": label,
-            "supported": False,
+            "supported": _protocol_refused(exc),
             "error_type": type(exc).__name__,
             **(
                 {"error_errno": errno.errorcode.get(code, str(code))}
@@ -311,6 +370,16 @@ async def inspect_tls_origin(
                 "alpn_protocol": snapshot.get("alpn_protocol"),
             })
             successful.append((snapshot, certificate))
+
+    # A peer that completed one pinned handshake and then closed or reset the other is a
+    # TLS-intolerant implementation dropping a version it does not speak, not a network gap:
+    # the same address answered moments earlier. With no version accepted it stays unknown.
+    if successful:
+        for index, refusal in dropped_rows.items():
+            row = protocol_results[index]
+            if row.get("supported") is None:
+                row["supported"] = False
+                row["refusal"] = refusal
 
     # If the two supported modern profiles both fail, one default negotiation
     # distinguishes a reachable legacy-only endpoint from a non-TLS service.
@@ -530,7 +599,12 @@ async def inspect_tls_origin(
         # stdlib handshakes' modern ones. Listing only the latter showed a server that accepts
         # TLS 1.0 as offering TLS 1.2 alone, next to a finding that says it accepts TLS 1.0.
         "supported_protocols": supported_protocols,
-        "tls_13_supported": "TLSv1.3" in supported_protocols,
+        "tls_13_supported": (
+            True if "TLSv1.3" in supported_protocols else next(
+                (row["supported"] for row in protocol_results if row["protocol"] == "TLSv1.3"),
+                None,
+            )
+        ),
         "protocol_attempts": protocol_results,
         "cipher": cipher[0] if cipher else None,
         "cipher_protocol": cipher[1] if cipher else None,

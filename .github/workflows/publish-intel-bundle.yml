@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       bundle_version:
-        description: Optional monotonic integer bundle version (defaults to YYYYMMDD01 UTC)
+        description: Optional bundle version; must be higher than every published one (default YYYYMMDDNN UTC, next free NN)
         required: false
         type: string
       publish_release:
-        description: Publish signed bundle to GitHub Releases when signing key is configured
+        description: Publish to GitHub Releases (main only; disable to verify signing with a temporary key)
         required: false
         default: true
         type: boolean
@@ -23,12 +23,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-publish:
-    name: Build, sign, and publish intelligence bundle
+  # Builds the refreshed snapshot and proves the signing path with a throwaway key. Runs from any
+  # ref and never sees the signing secret.
+  build:
+    name: Build and dry-run sign intelligence bundle
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      publish: ${{ steps.meta.outputs.publish }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -38,8 +42,28 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install cryptography for Ed25519 bundle signing and verification
+      - name: Install locked snapshot and signing dependencies
         run: python -m pip install --no-cache-dir --require-hashes -r .github/requirements/intel-bundle.lock
+
+      - name: Decide whether this run publishes
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.bundle_version }}
+          PUBLISH_REQUESTED: ${{ github.event_name == 'schedule' || inputs.publish_release }}
+          ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            case "$INPUT_VERSION" in
+              *[!0-9]*|0*) echo "bundle_version must be a positive integer" >&2; exit 2 ;;
+            esac
+          fi
+          if [ "$PUBLISH_REQUESTED" = true ] && [ "$ON_MAIN" != true ]; then
+            echo "::error::Publishing runs only from main; rerun from main or disable publish_release for a dry run"
+            exit 1
+          fi
+          echo "publish=$PUBLISH_REQUESTED" >> "$GITHUB_OUTPUT"
+          # The dry run signs with a throwaway key; the publish job resolves the real version.
+          echo "bundle_version=${INPUT_VERSION:-$(date -u +%Y%m%d)01}" >> "$GITHUB_OUTPUT"
 
       - name: Fetch CISA KEV, FIRST EPSS, and Cloudflare Zero Wire feeds
         run: |
@@ -65,51 +89,145 @@ jobs:
             --output /tmp/intel-work/device_advisories.json \
             --self-check
 
-      - name: Resolve monotonic bundle version
-        id: meta
-        env:
-          INPUT_VERSION: ${{ inputs.bundle_version }}
-          HAS_SIGNING_KEY: ${{ secrets.INTEL_BUNDLE_SIGNING_KEY != '' }}
-        run: |
-          if [ -n "$INPUT_VERSION" ]; then
-            case "$INPUT_VERSION" in
-              *[!0-9]*|0*) echo "bundle_version must be a positive integer" >&2; exit 2 ;;
-            esac
-            BUNDLE_VERSION="$INPUT_VERSION"
-          else
-            BUNDLE_VERSION="$(date -u +%Y%m%d)01"
-          fi
-          echo "bundle_version=$BUNDLE_VERSION" >> "$GITHUB_OUTPUT"
-          echo "has_signing_key=$HAS_SIGNING_KEY" >> "$GITHUB_OUTPUT"
-
       - name: Sign and verify intelligence bundle
-        if: ${{ steps.meta.outputs.has_signing_key == 'true' }}
         env:
-          INTEL_BUNDLE_SIGNING_KEY: ${{ secrets.INTEL_BUNDLE_SIGNING_KEY }}
           BUNDLE_VERSION: ${{ steps.meta.outputs.bundle_version }}
+          SNAPSHOT: /tmp/intel-work/device_advisories.json
         run: |
           KEY_DIR="$(mktemp -d)"
           trap 'rm -rf "$KEY_DIR"' EXIT
-          chmod 700 "$KEY_DIR"
-          printf '%s\n' "$INTEL_BUNDLE_SIGNING_KEY" > "$KEY_DIR/intel-bundle.key"
-          chmod 600 "$KEY_DIR/intel-bundle.key"
-
-          mkdir -p /tmp/intel-out
-          ARCHIVE="/tmp/intel-out/shakerscan-intel-${BUNDLE_VERSION}.tar.gz"
+          KEY_FILE="$KEY_DIR/intel-bundle.key"
+          python3 scripts/intel_bundle.py keygen --private-key "$KEY_FILE" > "$KEY_DIR/key.json"
+          TRUSTED_KEY="$(python3 -c 'import json, sys; key = json.load(sys.stdin); print(key["key_id"] + "=" + key["public_key"])' < "$KEY_DIR/key.json")"
+          ARCHIVE="$KEY_DIR/shakerscan-intel-${BUNDLE_VERSION}.tar.gz"
           python3 scripts/intel_bundle.py build \
-            --snapshot /tmp/intel-work/device_advisories.json \
-            --private-key "$KEY_DIR/intel-bundle.key" \
+            --snapshot "$SNAPSHOT" \
+            --private-key "$KEY_FILE" \
             --bundle-version "$BUNDLE_VERSION" \
             --source "github-actions:publish-intel-bundle:${GITHUB_SHA}" \
-            --out /tmp/intel-work/bundle-dir \
+            --out "$KEY_DIR/bundle-dir" \
             --archive "$ARCHIVE"
-          python3 scripts/intel_bundle.py verify --bundle "$ARCHIVE"
-          (cd /tmp/intel-out && sha256sum "shakerscan-intel-${BUNDLE_VERSION}.tar.gz" > "shakerscan-intel-${BUNDLE_VERSION}.tar.gz.sha256")
-          cp "$ARCHIVE" /tmp/intel-out/shakerscan-intel-latest.tar.gz
-          (cd /tmp/intel-out && sha256sum "shakerscan-intel-latest.tar.gz" > "shakerscan-intel-latest.tar.gz.sha256")
+          python3 scripts/intel_bundle.py verify --bundle "$ARCHIVE" --trusted-key "$TRUSTED_KEY"
+
+      - name: Upload the self-checked snapshot
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intel-snapshot
+          path: /tmp/intel-work/device_advisories.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # Signs the snapshot the build job checked with the vendor key and publishes it. Only main, and
+  # only through the protected `intel-publish` environment, which holds INTEL_BUNDLE_SIGNING_KEY.
+  publish:
+    name: Sign and publish intelligence bundle
+    needs: build
+    if: ${{ github.ref == 'refs/heads/main' && needs.build.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: intel-publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+
+      - name: Install locked snapshot and signing dependencies
+        run: python -m pip install --no-cache-dir --require-hashes -r .github/requirements/intel-bundle.lock
+
+      - name: Download the self-checked snapshot
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: intel-snapshot
+          path: /tmp/intel-work
+
+      - name: Resolve the next immutable bundle version
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.bundle_version }}
+          HAS_SIGNING_KEY: ${{ secrets.INTEL_BUNDLE_SIGNING_KEY != '' }}
+          TRUSTED_KEY: ${{ vars.INTEL_BUNDLE_TRUSTED_KEY }}
+        run: |
+          if [ "$HAS_SIGNING_KEY" != true ] || [ -z "$TRUSTED_KEY" ]; then
+            echo "::error::Publishing requires INTEL_BUNDLE_SIGNING_KEY (intel-publish environment) and INTEL_BUNDLE_TRUSTED_KEY"
+            exit 1
+          fi
+          # Every versioned tag ever pushed, so a deleted release cannot let its version be reused.
+          PUBLISHED="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/intel-" \
+            --jq '.[].ref | ltrimstr("refs/tags/intel-")' | grep -E '^[1-9][0-9]*$' | sort -n || true)"
+          HIGHEST="$(printf '%s\n' "$PUBLISHED" | tail -n 1)"
+          HIGHEST="${HIGHEST:-0}"
+          if [ -n "$INPUT_VERSION" ]; then
+            BUNDLE_VERSION="$INPUT_VERSION"
+          else
+            TODAY="$(date -u +%Y%m%d)"
+            SERIAL="$(printf '%s\n' "$PUBLISHED" | sed -n "s/^${TODAY}\([0-9][0-9]\)\$/\1/p" | tail -n 1)"
+            NEXT=$((10#${SERIAL:-00} + 1))
+            if [ "$NEXT" -gt 99 ]; then
+              echo "::error::All 99 bundle versions for ${TODAY} are used" >&2
+              exit 1
+            fi
+            BUNDLE_VERSION="${TODAY}$(printf '%02d' "$NEXT")"
+          fi
+          if printf '%s\n' "$PUBLISHED" | grep -qx "$BUNDLE_VERSION" || gh release view "intel-${BUNDLE_VERSION}" >/dev/null 2>&1; then
+            echo "::error::intel-${BUNDLE_VERSION} already exists; published versions are immutable" >&2
+            exit 1
+          fi
+          # intel-latest only moves forward: compare with the signed version it serves now.
+          LATEST=0
+          if gh release view intel-latest >/dev/null 2>&1; then
+            CHECK_DIR="$(mktemp -d)"
+            gh release download intel-latest --pattern shakerscan-intel-latest.tar.gz --dir "$CHECK_DIR"
+            LATEST="$(python3 scripts/intel_bundle.py verify --bundle "$CHECK_DIR/shakerscan-intel-latest.tar.gz" \
+              --trusted-key "$TRUSTED_KEY" | python3 -c 'import json, sys; print(json.load(sys.stdin)["bundle_version"])')" || {
+              echo "::error::The current intel-latest bundle does not verify under INTEL_BUNDLE_TRUSTED_KEY; fix it before publishing" >&2
+              exit 1
+            }
+            rm -rf "$CHECK_DIR"
+          fi
+          for floor in "$HIGHEST" "$LATEST"; do
+            if [ "$BUNDLE_VERSION" -le "$floor" ]; then
+              echo "::error::bundle_version ${BUNDLE_VERSION} is not higher than published ${floor}" >&2
+              exit 1
+            fi
+          done
+          echo "bundle_version=$BUNDLE_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Sign and verify the release bundle
+        env:
+          INTEL_BUNDLE_SIGNING_KEY: ${{ secrets.INTEL_BUNDLE_SIGNING_KEY }}
+          TRUSTED_KEY: ${{ vars.INTEL_BUNDLE_TRUSTED_KEY }}
+          BUNDLE_VERSION: ${{ steps.meta.outputs.bundle_version }}
+          SNAPSHOT: /tmp/intel-work/device_advisories.json
+          OUTPUT_DIR: /tmp/intel-out
+        run: |
+          KEY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$KEY_DIR"' EXIT
+          KEY_FILE="$KEY_DIR/intel-bundle.key"
+          (umask 077; printf '%s\n' "$INTEL_BUNDLE_SIGNING_KEY" > "$KEY_FILE")
+          ARCHIVE="$KEY_DIR/shakerscan-intel-${BUNDLE_VERSION}.tar.gz"
+          python3 scripts/intel_bundle.py build \
+            --snapshot "$SNAPSHOT" \
+            --private-key "$KEY_FILE" \
+            --bundle-version "$BUNDLE_VERSION" \
+            --source "github-actions:publish-intel-bundle:${GITHUB_SHA}" \
+            --out "$KEY_DIR/bundle-dir" \
+            --archive "$ARCHIVE"
+          python3 scripts/intel_bundle.py verify --bundle "$ARCHIVE" --trusted-key "$TRUSTED_KEY"
+          mkdir -p "$OUTPUT_DIR"
+          mv "$ARCHIVE" "$OUTPUT_DIR/"
+          cd "$OUTPUT_DIR"
+          sha256sum "shakerscan-intel-${BUNDLE_VERSION}.tar.gz" > "shakerscan-intel-${BUNDLE_VERSION}.tar.gz.sha256"
+          cp "shakerscan-intel-${BUNDLE_VERSION}.tar.gz" shakerscan-intel-latest.tar.gz
+          sha256sum shakerscan-intel-latest.tar.gz > shakerscan-intel-latest.tar.gz.sha256
 
       - name: Publish signed bundle to GitHub Releases
-        if: ${{ steps.meta.outputs.has_signing_key == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish_release) }}
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE_VERSION: ${{ steps.meta.outputs.bundle_version }}
@@ -117,17 +235,18 @@ jobs:
           TAG="intel-${BUNDLE_VERSION}"
           ARCHIVE="/tmp/intel-out/shakerscan-intel-${BUNDLE_VERSION}.tar.gz"
           SHA_FILE="${ARCHIVE}.sha256"
-          NOTES="Signed ShakerScan vulnerability intelligence bundle v${BUNDLE_VERSION} (CISA KEV, FIRST EPSS, and Cloudflare Zero Wire briefings). Install via \`shakerscan intel install <url>\` or \`POST /exposure/intel/install\`."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ARCHIVE" "$SHA_FILE" --clobber
-          else
-            gh release create "$TAG" "$ARCHIVE" "$SHA_FILE" \
-              --title "ShakerScan Intelligence Bundle ${BUNDLE_VERSION}" \
-              --notes "$NOTES" \
-              --prerelease
-          fi
+          NOTES="Signed ShakerScan vulnerability intelligence bundle v${BUNDLE_VERSION} (CISA KEV, FIRST EPSS, and Cloudflare Zero Wire briefings). Install via \`shakerscan intel install <url>\` or \`POST /exposure/intel/install\`. The archive carries its own Ed25519-signed manifest that pins the snapshot digest; installs verify it against a pinned key and refuse a lower version."
+          # A versioned release is immutable: create fails if the tag appeared since resolution.
+          gh release create "$TAG" "$ARCHIVE" "$SHA_FILE" \
+            --title "ShakerScan Intelligence Bundle ${BUNDLE_VERSION}" \
+            --notes "$NOTES" \
+            --prerelease
+          # intel-latest is a moving pointer. While its two assets are replaced a reader can see
+          # neither or a mismatched pair; both fail closed (missing file, sidecar mismatch, or the
+          # signed manifest's digest check in the installer). Pin intel-<version> for reproducible
+          # downloads.
           if gh release view "intel-latest" >/dev/null 2>&1; then
-            gh release edit "intel-latest" --notes "$NOTES"
+            gh release edit "intel-latest" --notes "$NOTES (intel-latest currently serves ${TAG}.)"
             gh release upload "intel-latest" \
               /tmp/intel-out/shakerscan-intel-latest.tar.gz \
               /tmp/intel-out/shakerscan-intel-latest.tar.gz.sha256 \
@@ -137,16 +256,6 @@ jobs:
               /tmp/intel-out/shakerscan-intel-latest.tar.gz \
               /tmp/intel-out/shakerscan-intel-latest.tar.gz.sha256 \
               --title "ShakerScan Intelligence Bundle (latest)" \
-              --notes "$NOTES" \
+              --notes "$NOTES (intel-latest currently serves ${TAG}.)" \
               --prerelease
           fi
-
-      - name: Upload bundle artifact or dry-run snapshot summary
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: intel-bundle-${{ steps.meta.outputs.bundle_version }}
-          path: |
-            /tmp/intel-work/device_advisories.json
-            /tmp/intel-out/shakerscan-intel-*.tar.gz*
-          if-no-files-found: ignore
-          retention-days: 14

@@ -9,27 +9,51 @@ export const IN_FLIGHT_ACTION_STATES = new Set(['reserved', 'running'])
 export const isInFlightAction = (action) => IN_FLIGHT_ACTION_STATES.has(action?.status)
 
 /**
- * Replace rows by action id in their current position and append rows not seen before.
+ * Replace rows by action id in their current position and add rows not seen before.
  * A settled row is never replaced by an older unsettled copy of itself.
+ *
+ * Without `after`, new rows are appended. With `after` (the action id a cursor page was read
+ * after, or null for the first page), `incoming` is a contiguous run of the server's order, so a
+ * new row is placed right after the row before it in that run: an action that committed late
+ * lands in its place in the history instead of at the end.
  */
-export function mergeActionRows(existing, incoming) {
+export function mergeActionRows(existing, incoming, after) {
   if (!incoming || incoming.length === 0) return existing
+  const ordered = after !== undefined
   const position = new Map(existing.map((row, index) => [row.action_id, index]))
   let next = existing
   const appended = []
+  // Rows to insert after an existing row (by its id); `null` is the start of the history.
+  const inserts = new Map()
+  let previous = ordered ? (after === null ? null : position.has(after) ? after : undefined) : undefined
   for (const row of incoming) {
     const index = position.get(row.action_id)
     if (index === undefined) {
-      position.set(row.action_id, existing.length + appended.length)
-      appended.push(row)
+      if (previous === undefined) {
+        position.set(row.action_id, existing.length + appended.length)
+        appended.push(row)
+      } else {
+        if (!inserts.has(previous)) inserts.set(previous, [])
+        inserts.get(previous).push(row)
+        position.set(row.action_id, -1)
+      }
       continue
     }
+    if (ordered && index >= 0) previous = row.action_id
+    if (index < 0 || index >= existing.length) continue
     const current = next[index]
     if (current === row || (!isInFlightAction(current) && isInFlightAction(row))) continue
     if (next === existing) next = existing.slice()
     next[index] = row
   }
-  return appended.length > 0 ? [...next, ...appended] : next
+  if (inserts.size === 0) return appended.length > 0 ? [...next, ...appended] : next
+  const result = [...(inserts.get(null) || [])]
+  for (const row of next) {
+    result.push(row)
+    const following = inserts.get(row.action_id)
+    if (following) result.push(...following)
+  }
+  return appended.length > 0 ? [...result, ...appended] : result
 }
 
 /**
@@ -66,6 +90,70 @@ export async function refreshLoadedActions(loaded, { fetchPage, pageSize, hasMor
   }
   nextTotal = Math.max(nextTotal, actions.length)
   return { actions, total: nextTotal, hasMore: actions.length < nextTotal }
+}
+
+/**
+ * Cursor reads of the Timeline (servers that answer `actions_next_after`).
+ *
+ * `fetchAfter(after)` answers one paged Hunt read after action `after` (null: the first page):
+ * `actions`, `actions_total`, `actions_has_more` and `actions_next_after`, the server's settled
+ * resume point. Every row up to that point is final, so the history is read again from it rather
+ * than from the last row shown: a row stamped earlier that commits after a later row was served
+ * is still returned. The rows past it may be re-read; they are merged by action id.
+ *
+ * `settled` is the resume point held so far. It only moves on a read that started at it, so a
+ * read chained past unsettled rows (to make progress) never advances it over a gap.
+ * Reads stop at the end of the history, after `minNew` new rows, or after `maxPages` reads.
+ */
+export async function readActionsAfter(loaded, { fetchAfter, settled = null, minNew = Infinity, maxPages = 20 }) {
+  let actions = loaded
+  let resume = settled
+  let from = settled
+  let total = loaded.length
+  const seen = new Set()
+  for (let reads = 0; reads < maxPages; reads += 1) {
+    const page = await fetchAfter(from)
+    const rows = page.actions || []
+    for (const row of rows) seen.add(row.action_id)
+    actions = mergeActionRows(actions, rows, from)
+    if (typeof page.actions_total === 'number') total = page.actions_total
+    if (from === resume && typeof page.actions_next_after === 'string') resume = page.actions_next_after
+    const last = rows.at(-1)?.action_id
+    if (!page.actions_has_more || !last || actions.length - loaded.length >= minNew) break
+    from = last
+  }
+  total = Math.max(total, actions.length)
+  return { actions, settled: resume, total, hasMore: actions.length < total, seen }
+}
+
+/**
+ * One poll's refresh of a cursor-read Timeline: once the operator has reached the end, the history
+ * after the settled resume point (new and late-committed actions, and unsettled rows), then each
+ * loaded unsettled row not covered by that read, read from the row before it.
+ */
+export async function refreshActionsByCursor(loaded, { fetchAfter, settled = null, hasMore, total, maxPages = 20 }) {
+  let actions = loaded
+  let resume = settled
+  let nextTotal = Math.max(total, loaded.length)
+  let covered = new Set()
+  if (!hasMore) {
+    const tail = await readActionsAfter(actions, { fetchAfter, settled: resume, maxPages })
+    covered = tail.seen
+    actions = tail.actions
+    resume = tail.settled
+    nextTotal = tail.total
+  }
+  for (let index = 0; index < actions.length; index += 1) {
+    const row = actions[index]
+    if (!isInFlightAction(row) || covered.has(row.action_id)) continue
+    const after = index > 0 ? actions[index - 1].action_id : null
+    const page = await fetchAfter(after)
+    for (const item of page.actions || []) covered.add(item.action_id)
+    actions = mergeActionRows(actions, page.actions || [], after)
+    if (typeof page.actions_total === 'number') nextTotal = page.actions_total
+  }
+  nextTotal = Math.max(nextTotal, actions.length)
+  return { actions, settled: resume, total: nextTotal, hasMore: actions.length < nextTotal }
 }
 
 /**

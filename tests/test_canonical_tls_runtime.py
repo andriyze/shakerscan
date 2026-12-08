@@ -4,6 +4,9 @@ import asyncio
 import errno
 import ipaddress
 import socket
+import ssl
+
+import pytest
 
 from api.capabilities import tls as tls_capability
 from api.capabilities.tls import inspect_tls_binding, inspect_tls_origin
@@ -285,9 +288,10 @@ def test_addresses_the_worker_cannot_route_do_not_make_a_cdn_target_partial(
             "address_family": "ipv6",
             "errno": "ENETUNREACH",
         }
+        # A connect the worker could not route proves nothing about the server's versions.
         assert observation["protocol_attempts"] == [{
             "protocol": "TLSv1.2",
-            "supported": False,
+            "supported": None,
             "error_type": "OSError",
             "error_errno": "ENETUNREACH",
         }]
@@ -417,3 +421,146 @@ def test_worker_route_gap_reads_the_kernel_tables_without_opening_a_socket(monke
         "address_family": "ipv6",
         "errno": "EAFNOSUPPORT",
     }
+
+
+def _ssl_error(reason: str | None, cls: type[ssl.SSLError] = ssl.SSLError) -> ssl.SSLError:
+    exc = cls(1, f"[SSL: {reason}] handshake failed")
+    exc.reason = reason
+    return exc
+
+
+@pytest.mark.parametrize("reason", [
+    "TLSV1_ALERT_PROTOCOL_VERSION",
+    # Legacy stacks answer a TLS 1.3-only hello with a TLS 1.2 ServerHello.
+    "UNSUPPORTED_PROTOCOL",
+    "WRONG_VERSION_NUMBER",
+    "VERSION_TOO_LOW",
+    # ... or with a handshake_failure alert.
+    "SSLV3_ALERT_HANDSHAKE_FAILURE",
+    "TLSV1_ALERT_HANDSHAKE_FAILURE",
+    "TLSV1_ALERT_INSUFFICIENT_SECURITY",
+    "TLSV1_ALERT_DECODE_ERROR",
+    "SSLV3_ALERT_ILLEGAL_PARAMETER",
+    "NO_SHARED_CIPHER",
+    # Any other alert the peer sent is a TLS-layer refusal too.
+    "TLSV1_ALERT_INTERNAL_ERROR",
+])
+def test_a_tls_layer_refusal_proves_the_version_is_not_supported(reason):
+    assert tls_capability._protocol_refused(_ssl_error(reason)) is False
+
+
+@pytest.mark.parametrize("exc", [
+    asyncio.TimeoutError(),
+    ConnectionResetError(errno.ECONNRESET, "reset"),
+    ConnectionRefusedError(errno.ECONNREFUSED, "refused"),
+    socket.gaierror(socket.EAI_NONAME, "no name"),
+    _ssl_error("UNEXPECTED_EOF_WHILE_READING", ssl.SSLEOFError),
+    _ssl_error("CERTIFICATE_VERIFY_FAILED", ssl.SSLCertVerificationError),
+    _ssl_error(None),
+    ssl.SSLError("TLS handshake produced no SSL object"),
+])
+def test_a_network_or_unrelated_failure_leaves_support_unknown(exc):
+    assert tls_capability._protocol_refused(exc) is None
+
+
+class _Tls12Object(_TlsObject):
+    def version(self):
+        return "TLSv1.2"
+
+    def cipher(self):
+        return ("ECDHE-RSA-AES256-GCM-SHA384", "TLSv1.2", 256)
+
+
+class _Tls12Writer(_Writer):
+    def get_extra_info(self, name):
+        return _Tls12Object() if name == "ssl_object" else None
+
+
+def _tls13_failing_with(monkeypatch, exc: BaseException) -> dict:
+    """A TLS 1.2-only server: every handshake negotiates TLS 1.2; the pinned TLS 1.3 one fails."""
+    async def fake_open_connection(**kwargs):
+        context = kwargs.get("ssl")
+        if context is not None and context.minimum_version == ssl.TLSVersion.TLSv1_3:
+            raise exc
+        return object(), _Tls12Writer()
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+    result = asyncio.run(inspect_tls_origin(
+        "https://app.example.test", target=_target(), timeout_seconds=15,
+    ))
+    assert result["status"] == "success"
+    return result["observation"]
+
+
+@pytest.mark.parametrize("reason", [
+    "TLSV1_ALERT_PROTOCOL_VERSION",
+    "UNSUPPORTED_PROTOCOL",
+    "WRONG_VERSION_NUMBER",
+    "SSLV3_ALERT_HANDSHAKE_FAILURE",
+])
+def test_a_legacy_server_refusing_tls13_is_reported_as_not_supported(monkeypatch, reason):
+    observation = _tls13_failing_with(monkeypatch, _ssl_error(reason))
+    assert observation["tls_13_supported"] is False
+    row = next(r for r in observation["protocol_attempts"] if r["protocol"] == "TLSv1.3")
+    assert row["supported"] is False
+
+
+def test_a_peer_closing_only_the_tls13_hello_is_a_refusal(monkeypatch):
+    observation = _tls13_failing_with(
+        monkeypatch, _ssl_error("UNEXPECTED_EOF_WHILE_READING", ssl.SSLEOFError),
+    )
+    assert observation["tls_13_supported"] is False
+    row = next(r for r in observation["protocol_attempts"] if r["protocol"] == "TLSv1.3")
+    assert row["refusal"] == "closed_after_peer_accepted_other_version"
+
+
+def _ssl_syscall_reset() -> ssl.SSLSyscallError:
+    exc = ssl.SSLSyscallError(errno.ECONNRESET, "Connection reset by peer")
+    exc.reason = None
+    return exc
+
+
+@pytest.mark.parametrize("exc", [
+    ConnectionResetError(errno.ECONNRESET, "reset"),
+    OSError(errno.ECONNRESET, "reset"),
+    _ssl_syscall_reset(),
+])
+def test_a_peer_resetting_only_the_tls13_hello_is_a_refusal(monkeypatch, exc):
+    observation = _tls13_failing_with(monkeypatch, exc)
+    assert observation["tls_13_supported"] is False
+    row = next(r for r in observation["protocol_attempts"] if r["protocol"] == "TLSv1.3")
+    assert row["supported"] is False
+    assert row["refusal"] == "reset_after_peer_accepted_other_version"
+
+
+@pytest.mark.parametrize("exc", [
+    ConnectionResetError(errno.ECONNRESET, "reset"),
+    _ssl_syscall_reset(),
+    _ssl_error("UNEXPECTED_EOF_WHILE_READING", ssl.SSLEOFError),
+])
+def test_a_drop_when_no_version_succeeded_stays_unknown(monkeypatch, exc):
+    async def fake_open_connection(**kwargs):
+        if kwargs.get("ssl") is not None:
+            raise exc
+        return object(), _Tls12Writer()
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+    result = asyncio.run(inspect_tls_origin(
+        "https://app.example.test", target=_target(), timeout_seconds=15,
+    ))
+    rows = [
+        row for row in result["observation"]["protocol_attempts"]
+        if row["protocol"] in {"TLSv1.2", "TLSv1.3"}
+    ]
+    assert [row["protocol"] for row in rows] == ["TLSv1.2", "TLSv1.3"]
+    assert all(row["supported"] is None and "refusal" not in row for row in rows)
+
+
+@pytest.mark.parametrize("exc", [
+    asyncio.TimeoutError(),
+    ConnectionRefusedError(errno.ECONNREFUSED, "refused"),
+])
+def test_a_tls13_network_failure_does_not_claim_tls13_is_unsupported(monkeypatch, exc):
+    observation = _tls13_failing_with(monkeypatch, exc)
+    assert observation["supported_protocols"] == ["TLSv1.2"]
+    assert observation["tls_13_supported"] is None

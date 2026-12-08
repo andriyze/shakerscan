@@ -373,11 +373,11 @@ def test_compiler_closes_focused_xss_prerequisites_without_unrequested_families(
         "addresses_ref": "frozen_addresses",
         "address_count": 2,
     }
-    # Fifteen connections per origin/address pair: four stdlib handshakes plus nine raw
-    # legacy-protocol/weak-suite/posture probes (tls_legacy_probe.PROBE_COUNT) and two TLS 1.3
-    # PQC/key-exchange probes (tls_pqc_probe.PQC_PROBE_COUNT); 2 pairs x 15 = 30.
+    # Sixteen connections per origin/address pair: four stdlib handshakes plus nine raw
+    # legacy-protocol/weak-suite/posture probes (tls_legacy_probe.PROBE_COUNT) and up to three
+    # TLS 1.3 PQC/key-exchange probes (tls_pqc_probe.PQC_PROBE_COUNT); 2 pairs x 16 = 32.
     assert by_id["baseline.tls"].requested_budget == {
-        "tcp_ports_attempted": 30,
+        "tcp_ports_attempted": 32,
         "tool_wall_seconds": 30,
     }
     assert plan.actions[-1].action_id == "finalize.report"

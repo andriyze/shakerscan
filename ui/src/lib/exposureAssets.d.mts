@@ -5,6 +5,7 @@ export function exposureAssetsParams(input?: {
   root_domain?: string
   kind?: string
   cohort?: string
+  action_reason?: string
 }): Record<string, string>
 
 export function exposureAssetsFromBody(body: unknown): ExposureAssetsResponse

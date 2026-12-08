@@ -13,6 +13,11 @@ moved, because the budget a plan is bound to changed, and in the fast zero-attem
 former 500-write ceiling left it only the floor (120 requests, 30 s). No action was added, removed
 or given less.
 
+Owner-approved 2026-12-08: ``baseline.tls`` requests 16 TCP connections per origin/address pair
+instead of 15 (a third, conditional TLS 1.3 PQC probe tells ML-KEM support apart from the Kyber
+draft). Regenerated from that tree; the only difference is that one budget number in every
+scenario. No action was added, removed or moved.
+
 Budget changes (``contracts.budget_sufficiency`` and any later one) must not move a single
 fast or balanced action: not an id, an argument, a frozen budget, a slice shape or an input
 binding. These unit-test fixtures compile the admission plan and continuation rounds 1-3 with

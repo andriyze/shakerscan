@@ -35,6 +35,8 @@ the cooldown it describes may already be over.
 """
 from __future__ import annotations
 
+import asyncio
+
 import ipaddress
 import threading
 import time
@@ -251,7 +253,7 @@ def scan_hold(hosts: Iterable[str]) -> Callable[[Any], Awaitable[float]]:
     frozen = tuple(hosts)
 
     async def hold(_action: Any) -> float:
-        return held_seconds(frozen)
+        return await asyncio.to_thread(held_seconds, frozen)
 
     return hold
 

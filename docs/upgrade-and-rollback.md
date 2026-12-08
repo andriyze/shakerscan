@@ -63,6 +63,14 @@ Compatibility views do not support booting an older engine against the converted
 Downgrade by restoring the pre-upgrade dump and artifacts with the previous release and its saved
 configuration; simply switching images back is insufficient.
 
+### Model Intake installs from before 2.18
+
+Model Intake moved to a separate deployment. A core upgrade does not delete the old signer database
+role, retained result files, or unused Docker networks. Keep these resources until you have verified
+the standalone migration or a restorable backup. In particular, retain
+`results/model-intake-sandbox` if you still need its artifacts, and check for attached containers
+before retiring a network. The core rollback uses its original images and the pre-upgrade data.
+
 For a managed-HTTPS Fleet control plane, also preserve the existing Compose `caddy-data` and
 `caddy-config` volumes. The ordinary installer and upgrade flow below leave them intact. Do not use
 `docker compose down -v`, `shakerscan reset`, or manual volume deletion during an upgrade: those
@@ -82,6 +90,14 @@ above. `SHAKERSCAN_UPGRADE_BACKUP=full` takes the complete backup without asking
 `SHAKERSCAN_UPGRADE_BACKUP=database` never asks. When the complete backup is taken, it holds the
 database and no separate pre-upgrade dump is made. A failed backup stops the upgrade with nothing
 changed.
+
+### Signed intelligence bundles
+
+An upgrade keeps an installed intelligence bundle (`results/intel`) and the recorded high-water
+version; a bundle older than the new release's built-in snapshot is not used. Releases bundle no
+vendor signing key and the project does not publish bundles yet, so without a key pinned in
+`SHAKERSCAN_INTEL_TRUSTED_KEYS` every bundle is refused and the built-in snapshot is used
+(`docs/service-intelligence.md`).
 
 ## Disk space, images and Redis
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import re
 import tempfile
@@ -24,9 +25,10 @@ from .intel_sources import load_intel_sources
 from .service_actions import canonical_registry
 from . import service_intel
 from .service_intel import load_service_intelligence, snapshot_summary
-from .service_store import service_page, service_page_v1, target_exposure
+from .service_store import service_page, service_page_v1, target_exposure, warm_rank
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 MAX_INTEL_BUNDLE_UPLOAD_BYTES = 36 * 1024 * 1024
 #: Advisory-lock key serialising POST /exposure/intel/install across API processes.
@@ -146,6 +148,10 @@ async def exposure_services(
                 scoped["intel"] = intel_filter
             if sort_mode != "default":
                 scoped["sort"] = sort_mode
+            if adv_status or intel_filter or sort_mode == "risk":
+                # Ranked: missing summaries come from the single-flight background rank, waited
+                # for within the request's budget; the response says ``ranking.state``.
+                scoped["pool"] = pool
             if v1:
                 page = v1_page(limit=limit, cursor=cursor, sort=None, fields=None, count=count, since=None,
                                default_limit=10)
@@ -352,6 +358,10 @@ async def exposure_intel_install(request: Request):
                 )
 
     service_intel.invalidate_service_intelligence_cache()
+    try:  # re-rank against the new snapshot in the background; never fails the install
+        warm_rank(pool)
+    except Exception as exc:
+        logger.warning("exposure rank warm-up not started: %s", type(exc).__name__)
     return {
         "status": "installed",
         "bundle_version": result.get("bundle_version"),

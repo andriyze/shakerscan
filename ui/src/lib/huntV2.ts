@@ -95,6 +95,7 @@ export interface HuntV2 {
   actions_offset?: number
   actions_limit?: number
   actions_has_more?: boolean
+  actions_next_after?: string | null
   recent_actions?: HuntActionV2[]
   in_flight_actions?: HuntActionV2[]
   outcome_summary?: {
@@ -250,13 +251,16 @@ export interface GetHuntV2Options {
   includeActions?: boolean
   actionsLimit?: number
   actionsOffset?: number
+  actionsAfter?: string
 }
 
 export async function getHuntV2(huntId: string, options: GetHuntV2Options = {}): Promise<HuntV2> {
   const params = new URLSearchParams()
   if (typeof options.actionsLimit === 'number') {
     params.set('actions_limit', String(options.actionsLimit))
-    if (typeof options.actionsOffset === 'number' && options.actionsOffset > 0) {
+    if (options.actionsAfter) {
+      params.set('actions_after', options.actionsAfter)
+    } else if (typeof options.actionsOffset === 'number' && options.actionsOffset > 0) {
       params.set('actions_offset', String(options.actionsOffset))
     }
   } else if (!options.includeActions) {

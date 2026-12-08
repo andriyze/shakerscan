@@ -987,6 +987,7 @@ async def exposure_assets(
     fields: Optional[str] = Query(None, max_length=2048),
     count: Optional[Literal["none", "estimate", "exact"]] = None,
     since: Optional[datetime] = None,
+    action_reason: Literal["stale_scan", "failed_scan", "needs_verification", "severe_findings"] | None = None,
 ):
     """Unified, risk-ranked asset inventory: web targets, AI surfaces and model artifacts with
     their active critical/high/total finding counts, proof counts, coverage and action priority.
@@ -1006,12 +1007,15 @@ async def exposure_assets(
     now = datetime.now(timezone.utc)
     if wants_list_v1(cursor=cursor, count=count, fields=fields, since=since):
         page = v1_page(limit=limit, cursor=cursor, sort=sort, fields=fields, count=count, since=since)
-        plan = ASSETS_LIST.plan(page, filters={"root_domain": root_domain, "kind": kind, "cohort": selected_cohort})
+        plan = ASSETS_LIST.plan(page, filters={
+            "root_domain": root_domain, "kind": kind, "cohort": selected_cohort,
+            **({"action_reason": action_reason} if action_reason else {}),
+        })
         async with _pool().acquire() as conn:
             generated_at = await snapshot_time(conn)
             rows, pending = await _ranked_rows(conn, lambda params, adjustments: keyset_page_sql(
                 params, plan, root_domain=root_domain, kind=kind, cohort=selected_cohort, now=now,
-                adjustments=adjustments), kind=kind)
+                adjustments=adjustments, action_reason=action_reason), kind=kind)
         head = rows[0]
         metrics, new_count = metrics_from(head)
         empty = dict.fromkeys(ASSETS_LIST.fields)
@@ -1033,7 +1037,7 @@ async def exposure_assets(
     async with _pool().acquire() as conn:
         rows, pending = await _ranked_rows(conn, lambda params, adjustments: offset_page_sql(
             params, root_domain=root_domain, kind=kind, cohort=selected_cohort, now=now,
-            adjustments=adjustments, limit=limit, offset=offset), kind=kind)
+            adjustments=adjustments, limit=limit, offset=offset, action_reason=action_reason), kind=kind)
     head = rows[0]
     metrics, new_count = metrics_from(head)
     assets = [_asset_from_row(row) for row in rows if row["id"] is not None]

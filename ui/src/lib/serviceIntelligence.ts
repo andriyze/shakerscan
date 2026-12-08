@@ -200,6 +200,9 @@ export interface ServicePage {
   limit: number
   offset: number
   has_more: boolean
+  /** Ranked requests (sort=risk, intel=, advisory_status=): ``warming`` while the server is still
+   * ranking the scope; the page is then in inventory order, or filtered over ranked targets only. */
+  ranking?: { state: 'complete' | 'warming'; ranked: number; total: number }
   intelligence: {
     status: string
     generated_at: string | null

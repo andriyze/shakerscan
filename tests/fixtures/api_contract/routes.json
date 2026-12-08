@@ -1879,6 +1879,13 @@
     "name": "create_policy_profile"
   },
   {
+    "path": "/policy-profiles/operator-session",
+    "methods": [
+      "GET"
+    ],
+    "name": "policy_profile_operator_session"
+  },
+  {
     "path": "/policy-profiles/{profile_id}",
     "methods": [
       "DELETE"
