@@ -46,6 +46,7 @@ export function FindingGroupRow({
   selectedIds,
   onToggle,
   showStatus,
+  preferLeadLastSeen = false,
 }: {
   group: FindingGroup<Finding>
   hrefFor: (finding: Finding) => string
@@ -54,6 +55,7 @@ export function FindingGroupRow({
   selectedIds: ReadonlySet<string>
   onToggle: (ids: string[], checked: boolean) => void
   showStatus: boolean
+  preferLeadLastSeen?: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
   const membersId = useId()
@@ -104,12 +106,12 @@ export function FindingGroupRow({
           aria-controls={membersId}
           onClick={() => setExpanded((open) => !open)}
           className={cn(
-            'flex min-w-0 flex-1 flex-col gap-1 py-2 pr-4 text-left transition-colors hover:bg-gray-800/50 sm:flex-row sm:items-center sm:gap-3',
+            'flex min-w-0 flex-1 flex-col gap-1 py-2.5 pr-4 text-left transition-colors hover:bg-gray-800/50 lg:flex-row lg:items-center lg:gap-3',
             'focus:outline-hidden focus-visible:bg-gray-800/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500',
             selecting ? 'pl-1' : 'pl-3'
           )}
         >
-          <span className="flex shrink-0 items-center gap-1.5 sm:w-44">
+          <span className="flex shrink-0 items-center gap-1.5 lg:w-44">
             <SeverityBadge severity={lead.severity} />
             <ProofStateBadge proofState={lead.proof_state} />
           </span>
@@ -118,16 +120,16 @@ export function FindingGroupRow({
               className={cn('h-3.5 w-3.5 shrink-0 text-gray-500 transition-transform', expanded && 'rotate-90')}
               aria-hidden="true"
             />
-            <span className="line-clamp-2 text-sm font-medium text-gray-100 sm:truncate" title={facts || undefined}>{lead.title}</span>
+            <span className="line-clamp-2 text-sm font-medium text-gray-100 lg:truncate" title={facts || lead.title}>{lead.title}</span>
             <IntelBadges finding={lead} />
             <span className="shrink-0 rounded-sm bg-gray-800 px-1.5 text-xs font-semibold tabular-nums text-gray-300">
               ×{size}
             </span>
           </span>
-          <span className="flex min-w-0 items-center gap-3 text-xs sm:max-w-[48%]">
+          <span className="flex min-w-0 items-center gap-3 text-xs lg:max-w-[38%]">
             <FindingWhere finding={lead} sourceType={sourceType} more={size - 1} />
             {showStatus && <FindingStatusBadge status={lead.status} />}
-            <LastSeen value={group.lastSeenAt} />
+            <LastSeen value={preferLeadLastSeen ? (lead.last_seen_at ?? group.lastSeenAt) : group.lastSeenAt} />
           </span>
         </button>
       </div>

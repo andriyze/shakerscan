@@ -4,6 +4,7 @@ import { RecordDeletionDialog } from '@/components/lifecycle/DeleteRecordsButton
 import { previewRecordDeletion, type DeletionPreview } from '@/lib/dataLifecycle'
 
 import { useEffect, useState, useRef, Suspense } from 'react'
+import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
 import Link from '@/components/WorkspaceLink'
 import { getFindings, getFindingGroupsPage, getDomains, bulkUpdateFindings, getFindingResearchProvenance, type Finding, type FindingsSort } from '@/lib/api'
 import { useUrlFilters } from '@/lib/useUrlFilters'
@@ -540,6 +541,40 @@ function FindingsContent() {
     setFilters({ freshness: view === 'all' ? undefined : view, last_seen: undefined, page: undefined })
   }
 
+  function toggleColumnSort(column: SortOption) {
+    if (sortBy === column) {
+      setFilters({ sort_by: column, sort_order: sortOrder === 'desc' ? 'asc' : 'desc' })
+    } else {
+      setFilters({ sort_by: column, sort_order: 'desc' })
+    }
+  }
+
+  function clearAllFilters() {
+    setSearchInput('')
+    setFilters({
+      severity: undefined,
+      proof_state: undefined,
+      status: undefined,
+      source_type: undefined,
+      domain: undefined,
+      scan_id: undefined,
+      target_id: undefined,
+      ai_target_id: undefined,
+      device_target_id: undefined,
+      driven_by: undefined,
+      research_campaign_id: undefined,
+      search: undefined,
+      last_seen: undefined,
+      freshness: undefined,
+      first_seen_within: undefined,
+      resolved_within: undefined,
+      verification_verdict: undefined,
+      verification_mode: undefined,
+      verified_only: undefined,
+      page: undefined,
+    })
+  }
+
   function toggleFindings(ids: string[], checked: boolean) {
     setSelectedIds((current) => {
       const next = new Set(current)
@@ -765,7 +800,10 @@ function FindingsContent() {
         />
       ) : findings.length === 0 ? (
         hasActiveFilters ? (
-          <EmptyState message="No findings found matching your filters." />
+          <EmptyState
+            message="No findings found matching your filters."
+            action={{ label: 'Clear all filters', onClick: clearAllFilters }}
+          />
         ) : statusView === 'active' ? (
           <EmptyState
             message="No open findings."
@@ -797,6 +835,54 @@ function FindingsContent() {
               <span className="text-xs text-gray-500 tabular-nums">{selectableFindings.length} on this page</span>
             </div>
           )}
+          <div
+            className={cn(
+              'hidden items-center gap-3 border-b border-gray-800 bg-gray-900/60 py-2 pr-4 text-[11px] font-medium uppercase tracking-wider text-gray-500 lg:flex',
+              selecting ? 'pl-[3rem]' : 'pl-[0.9375rem]'
+            )}
+          >
+            <div className="flex w-44 shrink-0 items-center">
+              <button
+                type="button"
+                onClick={() => toggleColumnSort('severity')}
+                aria-label={`Sort by severity (${sortBy === 'severity' && sortOrder === 'desc' ? 'currently critical first' : sortBy === 'severity' ? 'currently info first' : 'inactive'})`}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded px-1 py-0.5 transition-colors hover:text-gray-200',
+                  sortBy === 'severity' && 'text-blue-300'
+                )}
+              >
+                <span>Severity</span>
+                {sortBy === 'severity' ? (
+                  sortOrder === 'desc' ? <ArrowDown className="h-3 w-3" aria-hidden="true" /> : <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <ArrowUpDown className="h-3 w-3 opacity-50" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="w-3.5 shrink-0" aria-hidden="true" />
+              <span>Finding</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-3">
+              <span>Location</span>
+              <button
+                type="button"
+                onClick={() => toggleColumnSort('last_seen')}
+                aria-label={`Sort by last seen (${sortBy === 'last_seen' && sortOrder === 'desc' ? 'currently newest first' : sortBy === 'last_seen' ? 'currently oldest first' : 'inactive'})`}
+                className={cn(
+                  'inline-flex w-20 items-center justify-end gap-1 rounded px-1 py-0.5 transition-colors hover:text-gray-200',
+                  sortBy === 'last_seen' && 'text-blue-300'
+                )}
+              >
+                <span>Last seen</span>
+                {sortBy === 'last_seen' ? (
+                  sortOrder === 'desc' ? <ArrowDown className="h-3 w-3" aria-hidden="true" /> : <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <ArrowUpDown className="h-3 w-3 opacity-50" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
           <div>
             {grouped
               ? groups.map((group) => (
@@ -809,6 +895,7 @@ function FindingsContent() {
                   selectedIds={selectedIds}
                   onToggle={toggleFindings}
                   showStatus={statusView === 'all'}
+                  preferLeadLastSeen={sortBy === 'last_seen' && sortOrder === 'asc'}
                 />
               ))
               : findings.map((finding) => (

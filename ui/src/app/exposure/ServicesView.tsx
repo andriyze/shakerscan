@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import Link from '@/components/WorkspaceLink'
 import { getServiceIntelligence, submitVerifyScan, type ListenerGroup, type ServiceCandidate, type ServiceComponent, type ServicePage, type ServiceRecord, type ServiceTarget } from '@/lib/serviceIntelligence'
 import { useUrlFilters } from '@/lib/useUrlFilters'
@@ -179,45 +180,358 @@ function ServiceComponents({ service }: { service: ServiceRecord }) {
   </>
 }
 
-function ServiceDetails({ service, target, onClose }: { service: ServiceRecord; target: ServiceTarget; onClose: () => void }) {
+function ServiceDetails({
+  service,
+  target,
+  onClose,
+  onPrev,
+  onNext,
+  positionLabel,
+}: {
+  service: ServiceRecord
+  target: ServiceTarget
+  onClose: () => void
+  onPrev?: () => void
+  onNext?: () => void
+  positionLabel?: string
+}) {
   const [tab, setTab] = useState('overview')
   const managed = useWorkspaceIsManaged()
   const panel = useRef<HTMLDivElement>(null)
-  useEffect(() => { panel.current?.focus({ preventScroll: true }); panel.current?.scrollIntoView({ block: 'nearest' }) }, [service.id])
-  const tabs = ['overview', 'components', 'weaknesses', 'activities', 'evidence']
+  const scrollBody = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    // Focus the drawer without scrolling the underlying page, and reset the drawer's own scroll top.
+    panel.current?.focus({ preventScroll: true })
+    if (scrollBody.current) scrollBody.current.scrollTop = 0
+  }, [service.id])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
+  const tabs = ['overview', 'components', 'weaknesses', 'activities', 'evidence'] as const
+  const componentsCount = (service.components || []).length
+  const weaknessesCount = service.cve_candidates.length
+  const activitiesCount = service.activities.length
+  const evidenceCount = service.evidence.length + service.history.length
+  const tabCounts: Record<(typeof tabs)[number], number | undefined> = {
+    overview: undefined,
+    components: componentsCount > 0 ? componentsCount : undefined,
+    weaknesses: weaknessesCount > 0 ? weaknessesCount : undefined,
+    activities: activitiesCount > 0 ? activitiesCount : undefined,
+    evidence: evidenceCount > 0 ? evidenceCount : undefined,
+  }
+  const kevCount = service.cve_candidates.filter((candidate) => candidate.known_exploited).length
+  const verifiableCount = service.cve_candidates.filter((candidate) => candidate.verification?.status === 'available').length
+  const topCandidates = [...service.cve_candidates]
+    .sort((a, b) => {
+      const aKev = a.known_exploited ? 1 : 0
+      const bKev = b.known_exploited ? 1 : 0
+      if (aKev !== bKev) return bKev - aKev
+      return (b.cvss_score ?? -1) - (a.cvss_score ?? -1)
+    })
+    .slice(0, 3)
+  const latestScanEvidence = service.evidence.find((item) => item.scan_id)
+  const latestHuntEvidence = service.evidence.find((item) => item.hunt_id)
   return (
-    <div ref={panel} tabIndex={-1} aria-label="Selected service" className="outline-hidden">
-    <Card className="mt-4 p-5" data-testid="service-details">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <p className="break-all text-xs text-gray-400">{target.root_domain || 'Device inventory'} → {target.locator || target.label} → {listenerWithAddress(service)}</p>
-          <h3 className="mt-2 text-lg font-semibold text-white">{service.product || service.service} {service.version || '· version unknown'}</h3>
-          <p className="mt-1 text-sm text-gray-400">Observation relationship—not a proven attack path.</p>
+    <aside
+      ref={panel}
+      tabIndex={-1}
+      role="region"
+      aria-label="Selected service"
+      data-testid="service-details"
+      className="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col border-l border-gray-800 bg-gray-950 shadow-2xl shadow-black/80 outline-hidden"
+    >
+      <div className="shrink-0 border-b border-gray-800 bg-gray-900/95 px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="break-all text-xs text-gray-400">
+              {target.root_domain || 'Device inventory'} → {target.locator || target.label} → {listenerWithAddress(service)}
+            </p>
+            <h3 className="mt-1.5 text-lg font-semibold text-white">
+              {service.product || service.service} {service.version || '· version unknown'}
+            </h3>
+            <p className="mt-0.5 text-xs text-gray-400">Observation relationship—not a proven attack path.</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {(onPrev || onNext) && (
+              <div className="mr-1 inline-flex items-center gap-1 rounded-md border border-gray-800 bg-gray-950 px-1 py-0.5 text-xs text-gray-400">
+                <button
+                  type="button"
+                  onClick={onPrev}
+                  disabled={!onPrev}
+                  aria-label="Previous service"
+                  className="rounded p-1 hover:bg-gray-800 hover:text-white disabled:opacity-35"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                {positionLabel && <span className="px-1 tabular-nums">{positionLabel}</span>}
+                <button
+                  type="button"
+                  onClick={onNext}
+                  disabled={!onNext}
+                  aria-label="Next service"
+                  className="rounded p-1 hover:bg-gray-800 hover:text-white disabled:opacity-35"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+            <Button variant="secondary" size="sm" onClick={onClose}>
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              Close details
+            </Button>
+          </div>
         </div>
-        <Button onClick={onClose}>Close details</Button>
+        {service.binding_status === 'historical_locator' && (
+          <p role="status" className="mt-3 rounded-sm border border-amber-500/30 p-2.5 text-xs text-amber-200">
+            Historical or unbound target locator. These observations are not rebound to the current target address.
+          </p>
+        )}
+        <div className="mt-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Service details">
+          {tabs.map((item) => {
+            const count = tabCounts[item]
+            return (
+              <button
+                key={item}
+                type="button"
+                role="tab"
+                aria-selected={tab === item}
+                id={`service-tab-${item}`}
+                aria-controls={`service-panel-${item}`}
+                onClick={() => setTab(item)}
+                className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-medium focus-visible:outline-solid focus-visible:outline-2 ${tab === item ? 'bg-teal-500/15 text-teal-200 ring-1 ring-inset ring-teal-500/30' : 'text-gray-400 hover:bg-gray-800 hover:text-gray-200'}`}
+              >
+                <span>{item === 'evidence' ? 'Evidence / history' : item[0].toUpperCase() + item.slice(1)}</span>
+                {count !== undefined && (
+                  <span className={`rounded-full px-1.5 text-[10px] font-semibold tabular-nums ${tab === item ? 'bg-teal-500/20 text-teal-100' : 'bg-gray-800 text-gray-400'}`}>
+                    {count}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
       </div>
-      {service.binding_status === 'historical_locator' && <p role="status" className="mt-3 rounded-sm border border-amber-500/30 p-3 text-sm text-amber-200">Historical or unbound target locator. These observations are not rebound to the current target address.</p>}
-      <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="Service details">
-        {tabs.map((item) => <button key={item} type="button" role="tab" aria-selected={tab === item} id={`service-tab-${item}`} aria-controls={`service-panel-${item}`} onClick={() => setTab(item)} className={`rounded-sm px-3 py-2 text-sm focus-visible:outline-solid focus-visible:outline-2 ${tab === item ? 'bg-teal-500/15 text-teal-200' : 'text-gray-400 hover:bg-gray-800'}`}>{item === 'evidence' ? 'Evidence / history' : item[0].toUpperCase() + item.slice(1)}</button>)}
-      </div>
-      <div role="tabpanel" id={`service-panel-${tab}`} aria-labelledby={`service-tab-${tab}`} className="mt-4 space-y-3 text-sm">
+
+      <div ref={scrollBody} role="tabpanel" id={`service-panel-${tab}`} aria-labelledby={`service-tab-${tab}`} className="flex-1 overflow-y-auto p-5 space-y-4 text-sm">
         {tab === 'overview' && <>
-          <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {[
-              ['Presence', `${readable(service.presence)} (${service.state})`],
-              ['Identity evidence', readable(service.identity_basis)],
-              ['Origin / Host context', service.application_origin || 'Not established; a port scan does not prove a virtual host'],
-              ['Freshness', `${readable(service.freshness)}${service.identity_stale ? ' · identity needs refresh' : ''}`],
-              ['Detection', `${service.detection_method || 'Method not retained'}${service.detection_confidence !== null ? ` · Nmap confidence ${service.detection_confidence}/10` : ''}`],
-              ['Encryption', service.encrypted === null ? 'Not established' : service.encrypted ? 'Observed encrypted' : 'Observed cleartext'],
-              ['Last observed', when(service.last_seen_at)],
-              ['Identity observed', when(service.identity_observed_at)],
-              ['Source execution', readable(service.observation_status)],
-            ].map(([label, value]) => <div key={label}><dt className="text-xs text-gray-500">{label}</dt><dd className="mt-1 wrap-break-word text-gray-200">{value}</dd></div>)}
-          </dl>
-          {service.cpes.length > 0 && <p className="break-all text-xs text-gray-500">Observed CPE hints: {service.cpes.join(', ')}</p>}
-          <p className="text-gray-400">{service.cve_candidates.length} CVE candidates · {service.cve_candidates.reduce((sum, candidate) => sum + candidate.exploit_references.length, 0)} public exploit references · {service.findings.length} exactly linked active findings.</p>
-          <p className="text-xs text-gray-500">A supported generic capability is not a registered validator for a particular CVE. The evidence below determines what was actually demonstrated.</p>
+          {/* Signal-first summary tiles */}
+          <div className="grid grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setTab('weaknesses')}
+              className="rounded-lg border border-gray-800 bg-gray-900/60 p-3 text-left transition-colors hover:border-gray-700 hover:bg-gray-900"
+            >
+              <div className="text-[11px] font-medium uppercase tracking-wide text-gray-500">Linked findings</div>
+              <div className={`mt-1 text-xl font-semibold tabular-nums ${service.findings.length > 0 ? 'text-amber-200' : 'text-gray-300'}`}>
+                {service.findings.length}
+              </div>
+              <div className="mt-0.5 text-[11px] text-gray-500">
+                {service.findings.length > 0 ? 'Active on this listener' : 'None linked directly'}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('weaknesses')}
+              className="rounded-lg border border-gray-800 bg-gray-900/60 p-3 text-left transition-colors hover:border-gray-700 hover:bg-gray-900"
+            >
+              <div className="text-[11px] font-medium uppercase tracking-wide text-gray-500">CVE candidates</div>
+              <div className={`mt-1 text-xl font-semibold tabular-nums ${kevCount > 0 ? 'text-red-300' : weaknessesCount > 0 ? 'text-amber-200' : 'text-gray-300'}`}>
+                {weaknessesCount}
+              </div>
+              <div className="mt-0.5 text-[11px] text-gray-500">
+                {kevCount > 0
+                  ? `${kevCount} known exploited`
+                  : verifiableCount > 0
+                    ? `${verifiableCount} verifiable check${verifiableCount === 1 ? '' : 's'}`
+                    : 'Version matches only'}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('components')}
+              className="rounded-lg border border-gray-800 bg-gray-900/60 p-3 text-left transition-colors hover:border-gray-700 hover:bg-gray-900"
+            >
+              <div className="text-[11px] font-medium uppercase tracking-wide text-gray-500">Components</div>
+              <div className="mt-1 text-xl font-semibold tabular-nums text-gray-200">{componentsCount}</div>
+              <div className="mt-0.5 text-[11px] text-gray-500">
+                {componentsCount > 0 ? 'Observed behind port' : 'No stack fingerprinted'}
+              </div>
+            </button>
+          </div>
+
+          {/* Linked active findings — immediately actionable */}
+          <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Linked active findings</h4>
+              {service.findings.length > 5 && (
+                <button type="button" onClick={() => setTab('weaknesses')} className="text-xs text-blue-300 hover:underline">
+                  View all {service.findings.length} →
+                </button>
+              )}
+            </div>
+            {service.findings.length === 0 ? (
+              <p className="text-xs text-gray-500">No active finding is linked specifically to this listener.</p>
+            ) : (
+              <ul className="divide-y divide-gray-800/70">
+                {service.findings.slice(0, 5).map((finding) => (
+                  <li key={finding.id} className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
+                    <Link href={`/findings/${encodeURIComponent(finding.id)}`} className="min-w-0 flex-1 truncate text-sm text-blue-300 hover:underline">
+                      {finding.title}
+                    </Link>
+                    <span className="flex shrink-0 items-center gap-1.5 text-xs">
+                      <span className={`rounded-sm px-1.5 py-0.5 uppercase ${SEVERITY_STYLE[finding.severity] || 'bg-gray-800 text-gray-300'}`}>
+                        {finding.severity}
+                      </span>
+                      <span className="text-gray-500">{finding.proof_state || finding.last_verification_verdict || 'unverified'}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* Top CVE candidates — highest-priority version matches */}
+          {topCandidates.length > 0 && (
+            <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Top CVE candidates</h4>
+                <button type="button" onClick={() => setTab('weaknesses')} className="text-xs text-blue-300 hover:underline">
+                  Review all {weaknessesCount} in Weaknesses →
+                </button>
+              </div>
+              <div className="space-y-2">
+                {topCandidates.map((candidate) => (
+                  <div key={candidate.id} className="rounded-md border border-gray-800/80 bg-gray-950/60 p-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {safeHttpUrl(candidate.advisory_url) ? (
+                        <a href={safeHttpUrl(candidate.advisory_url)!} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold text-blue-300 hover:underline">
+                          {candidate.id}
+                        </a>
+                      ) : (
+                        <span className="text-xs font-semibold text-gray-200">{candidate.id}</span>
+                      )}
+                      <span className={`rounded-sm px-1.5 py-0.5 text-[11px] uppercase ${SEVERITY_STYLE[candidate.severity] || 'bg-gray-800 text-gray-300'}`}>
+                        {candidate.severity}{typeof candidate.cvss_score === 'number' ? ` · ${candidate.cvss_score.toFixed(1)}` : ''}
+                      </span>
+                      {candidate.known_exploited && (
+                        <span className="rounded-sm bg-red-500/15 px-1.5 py-0.5 text-[11px] font-medium text-red-200">CISA KEV</span>
+                      )}
+                      {candidate.verification?.status === 'available' && (
+                        <span className="rounded-sm bg-teal-500/15 px-1.5 py-0.5 text-[11px] text-teal-200">Check available</span>
+                      )}
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-xs text-gray-300">{candidate.title}</p>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-gray-500">Banner/version matches stay candidates until verified by a check or Hunt.</p>
+            </div>
+          )}
+
+          {/* Observed stack chips */}
+          {componentsCount > 0 && (
+            <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Observed software</h4>
+                <button type="button" onClick={() => setTab('components')} className="text-xs text-blue-300 hover:underline">
+                  Component evidence →
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(service.components || []).map((component) => (
+                  <span
+                    key={component.id}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${component.product_status === 'identified' ? 'border-teal-500/30 bg-teal-500/10 text-teal-100' : 'border-gray-800 bg-gray-900 text-gray-300'}`}
+                  >
+                    <span className="font-medium">{component.product}{component.version ? ` ${component.version}` : ''}</span>
+                    <span className="text-[11px] text-gray-400">{ROLE[component.role] || readable(component.role)}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Quick next actions */}
+          {(service.hunt_href || latestScanEvidence?.scan_id || latestHuntEvidence?.hunt_id) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {service.hunt_href && !managed && (
+                <Link href={service.hunt_href} className="inline-flex items-center rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500">
+                  Prepare investigation in Hunt
+                </Link>
+              )}
+              {latestScanEvidence?.scan_id && (
+                <Link href={`/scans/${encodeURIComponent(latestScanEvidence.scan_id)}`} className="inline-flex items-center rounded-md border border-gray-700 bg-gray-900 px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-gray-800">
+                  Open latest source scan
+                </Link>
+              )}
+              {latestHuntEvidence?.hunt_id && (
+                <Link href={`/hunt?target=${encodeURIComponent(target.id)}&run=${encodeURIComponent(latestHuntEvidence.hunt_id)}`} className="inline-flex items-center rounded-md border border-gray-700 bg-gray-900 px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-gray-800">
+                  Open source Hunt
+                </Link>
+              )}
+            </div>
+          )}
+
+          {/* Compact signal-only context strip + optional raw metadata */}
+          <div className="rounded-lg border border-gray-800/80 bg-gray-900/30 p-3.5 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-gray-300">
+              <span>
+                <span className="text-gray-500">Status:</span> {readable(service.presence)} ({service.state})
+              </span>
+              {service.encrypted !== null && (
+                <span>
+                  <span className="text-gray-500">Transport:</span>{' '}
+                  <span className={service.encrypted ? 'text-emerald-300' : 'text-amber-300'}>
+                    {service.encrypted ? 'Encrypted' : 'Cleartext'}
+                  </span>
+                </span>
+              )}
+              <span>
+                <span className="text-gray-500">Last seen:</span> {ago(service.last_seen_at) || when(service.last_seen_at)}
+              </span>
+              {service.identity_stale && (
+                <span className="rounded-sm bg-amber-500/15 px-1.5 py-0.5 text-amber-200">Identity stale</span>
+              )}
+            </div>
+            {service.application_origin && (
+              <p className="break-all text-gray-300">
+                <span className="text-gray-500">Origin:</span> {service.application_origin}
+              </p>
+            )}
+            {service.cpes.length > 0 && (
+              <p className="break-all font-mono text-[11px] text-gray-400">
+                CPE: {service.cpes.join(', ')}
+              </p>
+            )}
+            <details className="pt-1 text-gray-400">
+              <summary className="cursor-pointer text-gray-500 hover:text-gray-300">Observation metadata</summary>
+              <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+                {[
+                  ['Identity evidence', readable(service.identity_basis)],
+                  ['Freshness', readable(service.freshness)],
+                  ['Detection', `${service.detection_method || 'Method not retained'}${service.detection_confidence !== null ? ` · Nmap ${service.detection_confidence}/10` : ''}`],
+                  ['Last observed', when(service.last_seen_at)],
+                  ['Identity observed', when(service.identity_observed_at)],
+                  ['Source execution', readable(service.observation_status)],
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded border border-gray-800/70 bg-gray-950/60 px-2.5 py-1.5">
+                    <dt className="text-[11px] text-gray-500">{label}</dt>
+                    <dd className="mt-0.5 wrap-break-word text-gray-300">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          </div>
         </>}
         {tab === 'components' && <ServiceComponents service={service} />}
         {tab === 'weaknesses' && <>
@@ -241,7 +555,6 @@ function ServiceDetails({ service, target, onClose }: { service: ServiceRecord; 
             <CandidateVerification candidate={candidate} />
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
               {managed ? (() => {
-                // The services API reports an inventory target as kind 'web' or 'device' (it does not mark host targets).
                 const cliCommand = seededHuntStartCommand({ targetId: target.id, targetKind: target.kind, seedAdvisoryIds: [candidate.id] })
                 return (
                   <span className="inline-flex items-center gap-1.5 text-gray-400">
@@ -287,8 +600,7 @@ function ServiceDetails({ service, target, onClose }: { service: ServiceRecord; 
           {service.history.map((item, index) => <p key={`${item.evidence_ref}:${index}`} className="text-gray-400">{when(item.observed_at)} · {item.service} {item.product || ''} {item.version || 'version unknown'} · {item.state}</p>)}
         </>}
       </div>
-    </Card>
-    </div>
+    </aside>
   )
 }
 
@@ -310,6 +622,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
   // Targets whose inconclusive listeners (UDP probes with no answer) are shown; hidden by default
   // unless a finding is linked, since a long list of them buries what was actually observed.
   const [showQuiet, setShowQuiet] = useState<Set<string>>(new Set())
+  const [showEmptyTargets, setShowEmptyTargets] = useState(false)
   useEffect(() => { setSearch(query) }, [query])
   useEffect(() => {
     const controller = new AbortController()
@@ -326,8 +639,25 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
   const selectedTarget = data?.targets.find((target) => target.services.some((service) => service.id === selectedId))
   const selected = selectedTarget?.services.find((service) => service.id === selectedId)
   const updateFilters = (updates: Record<string, string | undefined>) => setFilters({ service_page: undefined, service_id: undefined, ...updates })
-  const listed = data ? data.targets.filter((target) => !repeatsListedTarget(target, data.targets)) : []
+  const listed = useMemo(() => (data ? data.targets.filter((target) => !repeatsListedTarget(target, data.targets)) : []), [data])
   const repeated = data ? data.targets.length - listed.length : 0
+  const activeTargets = listed.filter((target) => target.services.length > 0 || target.warnings.length > 0 || target.unlinked_findings_count > 0)
+  const emptyTargets = listed.filter((target) => target.services.length === 0 && target.warnings.length === 0 && target.unlinked_findings_count === 0)
+  const foldEmptyTargets = activeTargets.length > 0 && emptyTargets.length >= 4
+  const displayedTargets = foldEmptyTargets && !showEmptyTargets ? activeTargets : listed
+  const orderedServiceIds = useMemo(() => {
+    const ids: string[] = []
+    for (const target of listed) {
+      for (const group of groupsFor(target)) {
+        const isQuietGroup = group.quiet && !showQuiet.has(target.id) && !group.service_ids.includes(selectedId)
+        if (!isQuietGroup && group.primary_service_id) ids.push(group.primary_service_id)
+      }
+    }
+    return ids
+  }, [listed, showQuiet, selectedId])
+  const selectedIdx = selected ? orderedServiceIds.indexOf(selected.id) : -1
+  const prevServiceId = selectedIdx > 0 ? orderedServiceIds[selectedIdx - 1] : undefined
+  const nextServiceId = selectedIdx >= 0 && selectedIdx < orderedServiceIds.length - 1 ? orderedServiceIds[selectedIdx + 1] : undefined
   return (
     <section className="space-y-4" aria-label="Service Intelligence">
       <Card className="p-4">
@@ -348,8 +678,8 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
         <details className="rounded-sm border border-gray-800 p-3 text-xs text-gray-400"><summary className="cursor-pointer">Intelligence: {data.intelligence.status} · {data.intelligence.record_count} records · {data.intelligence.source === 'external_bundle' ? `signed bundle v${data.intelligence.bundle?.bundle_version ?? '?'}` : data.intelligence.source === 'operator_pinned' ? 'operator-pinned snapshot' : 'built-in snapshot'} · generated {when(data.intelligence.generated_at)}</summary><div className="mt-2 space-y-1">{data.intelligence.bundle && !['absent', 'verified'].includes(data.intelligence.bundle.status) && <p className="text-amber-200">An installed intelligence bundle is not in use: {readable(data.intelligence.bundle.status)}.</p>}{[...data.intelligence.limitations, ...data.limitations].map((item) => <p key={item}>{item}</p>)}</div></details>
         {data.intelligence.status !== 'available' && <p role="status" className="text-sm text-amber-200">Intelligence is unavailable or failed integrity checks. Empty candidate lists must not be read as a clean result.</p>}
         {listed.length === 0 && <EmptyState message="No targets on this page" hint="Clear a filter or return to the first page. Missing service evidence is not a clean scan." />}
-        {listed.map((target) => <Card key={`${target.kind}:${target.id}`} className="overflow-hidden" data-testid="service-target">
-          <div className="border-b border-gray-800 p-4"><h3 className="wrap-break-word font-medium text-white">{target.root_domain ? `${target.root_domain} → ` : ''}{target.label}</h3><p className="mt-1 wrap-anywhere text-xs text-gray-500">{[target.kind, target.locator, `${target.source_count} evidence source${target.source_count === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</p>{target.warnings.map((warning) => <p key={warning} className="mt-2 text-xs text-amber-200">{warning}</p>)}{target.unlinked_findings_count > 0 && <p role="status" className="mt-2 rounded-sm border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200"><strong className="font-semibold">{target.unlinked_findings_count} active findings are not shown below.</strong> They are scoped to this target but could not be tied to one listener, so the table understates what is known. Open Findings for this target to see them.</p>}{target.findings_truncated && <p className="mt-2 text-xs text-amber-200">Active-finding association window is truncated.</p>}</div>
+        {displayedTargets.map((target) => <Card key={`${target.kind}:${target.id}`} className="overflow-hidden" data-testid="service-target">
+          <div className="border-b border-gray-800 p-4"><h3 className="wrap-break-word font-medium text-white">{target.root_domain ? `${target.root_domain} → ` : ''}{target.label}</h3><p className="mt-1 wrap-anywhere text-xs text-gray-500">{[target.kind, target.locator, `${target.source_count} evidence source${target.source_count === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</p>{target.warnings.map((warning) => <p key={warning} className="mt-2 text-xs text-amber-200">{warning}</p>)}{target.unlinked_findings_count > 0 && <p role="status" className="mt-2 rounded-sm border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-amber-200"><strong className="font-semibold">{target.unlinked_findings_count} active finding{target.unlinked_findings_count === 1 ? '' : 's'} not shown below.</strong> Scoped to this target but not tied to one listener. Open Findings for this target to see them.</p>}{target.findings_truncated && <p className="mt-2 text-xs text-amber-200">Active-finding association window is truncated.</p>}</div>
           {target.services.length === 0 ? <p className="p-4 text-sm text-gray-500">No positive service evidence retained in this window. Run an authorized Scan or Hunt with the relevant discovery policy to collect evidence.</p> : (() => {
             const byId = new Map(target.services.map((service) => [service.id, service]))
             const all = groupsFor(target)
@@ -360,25 +690,53 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
             const notable = groups.filter((group) => group.finding_count > 0 || group.candidate_count > 0).length
             const addressed = target.services.filter((service) => service.address).length
             return <>
-              <p className="border-b border-gray-800 px-4 py-2 text-xs text-gray-400">{groups.length} listeners{notable > 0 ? <> · <span className="text-amber-200">{notable} with linked findings or candidates</span></> : ' · nothing linked to any of them'}{addressed === 0 && ' · no network address retained for this target'}{quietCount > 0 && <> · <button type="button" onClick={() => setShowQuiet((current) => { const next = new Set(current); if (next.has(target.id)) next.delete(target.id); else next.add(target.id); return next })} className="text-blue-300 hover:underline">{showingQuiet ? `hide ${quietCount} inconclusive` : `show ${quietCount} inconclusive`}</button></>}</p>
+              <p className="border-b border-gray-800 px-4 py-2 text-xs text-gray-400">{groups.length} listener{groups.length === 1 ? '' : 's'}{notable > 0 ? <> · <span className="text-amber-200">{notable} with linked findings or candidates</span></> : ' · nothing linked to any of them'}{addressed === 0 && ' · no network address retained for this target'}{quietCount > 0 && <> · <button type="button" onClick={() => setShowQuiet((current) => { const next = new Set(current); if (next.has(target.id)) next.delete(target.id); else next.add(target.id); return next })} className="text-blue-300 hover:underline">{showingQuiet ? `hide ${quietCount} inconclusive` : `show ${quietCount} inconclusive`}</button></>}</p>
               <div className="overflow-x-auto"><table className="w-full min-w-[40rem] text-left text-sm"><thead className="border-b border-gray-800 text-xs text-gray-500"><tr>{['Listener', 'Identity', 'Severity', 'Linked', 'Last seen', ''].map((label, index) => <th key={index} scope="col" className="px-4 py-3">{label || 'Details'}</th>)}</tr></thead><tbody className="divide-y divide-gray-800">{groups.map((group) => {
                 const primary = byId.get(group.primary_service_id)
-                const quiet = group.finding_count === 0 && group.candidate_count === 0
+                const findingCount = Math.max(group.finding_count, primary?.findings.length ?? 0)
+                const quiet = findingCount === 0 && group.candidate_count === 0
                 const seen = ago(group.last_seen_at)
                 const selectedHere = group.service_ids.includes(selectedId)
-                return <tr key={group.key} className={selectedHere ? 'bg-teal-500/10' : 'hover:bg-gray-800/40'} data-testid="listener-row">
+                return <tr
+                  key={group.key}
+                  onClick={() => setFilters({ service_id: selectedHere ? undefined : group.primary_service_id })}
+                  className={`cursor-pointer transition-colors ${selectedHere ? 'bg-teal-500/10' : 'hover:bg-gray-800/50'}`}
+                  data-testid="listener-row"
+                >
                   <td className="px-4 py-3"><p className={quiet ? 'text-gray-400' : 'font-medium text-gray-100'}>{group.transport.toUpperCase()}/{group.port} · {group.service}</p><p className="mt-1 text-xs text-gray-500">{primary ? readable(primary.presence) : ''}{primary?.address && <> · {primary.address}</>}{group.service_ids.length > 1 && <> · {group.service_ids.length} observations</>}</p></td>
                   <td className="px-4 py-3 text-gray-300">{group.product ? <>{group.product}{group.version && <> {group.version}</>}</> : <span className="text-gray-600">&mdash;</span>}<p className="mt-1 text-xs text-gray-500">{primary ? readable(primary.identity_basis) : ''}{group.identity_stale && <> · <span className="text-gray-400">identity stale</span></>}</p></td>
                   <td className="px-4 py-3">{group.max_severity ? <span className={`rounded-sm px-2 py-1 text-xs ${SEVERITY_STYLE[group.max_severity] || ''}`}>{group.max_severity}</span> : <span className="text-gray-600">&mdash;</span>}</td>
-                  <td className="px-4 py-3">{group.finding_count > 0 ? <span className="font-medium text-amber-200">{group.finding_count} finding{group.finding_count === 1 ? '' : 's'}</span> : <span className="text-gray-600">&mdash;</span>}<p className="mt-1 text-xs text-gray-500">{group.candidate_count > 0 ? `${group.candidate_count} CVE candidate${group.candidate_count === 1 ? '' : 's'}` : ''}{(group.distribution_build_candidates ?? 0) > 0 && <span data-testid="distribution-build-candidates"> · {group.distribution_build_candidates === group.candidate_count ? 'all' : group.distribution_build_candidates} probable: distribution build, check vendor backports</span>}{group.known_exploited > 0 && <span className="text-red-300"> · {group.known_exploited} known exploited</span>}{group.checks_available > 0 && <span> · {group.checks_available} with a check</span>}{group.check_matched > 0 && <span className="text-red-300"> · {group.check_matched} check matched</span>}</p></td>
+                  <td className="px-4 py-3">{findingCount > 0 ? <span className="font-medium text-amber-200">{findingCount} finding{findingCount === 1 ? '' : 's'}</span> : <span className="text-gray-600">&mdash;</span>}<p className="mt-1 text-xs text-gray-500">{group.candidate_count > 0 ? `${group.candidate_count} CVE candidate${group.candidate_count === 1 ? '' : 's'}` : ''}{(group.distribution_build_candidates ?? 0) > 0 && <span data-testid="distribution-build-candidates"> · {group.distribution_build_candidates === group.candidate_count ? 'all' : group.distribution_build_candidates} probable: distribution build, check vendor backports</span>}{group.known_exploited > 0 && <span className="text-red-300"> · {group.known_exploited} known exploited</span>}{group.checks_available > 0 && <span> · {group.checks_available} with a check</span>}{group.check_matched > 0 && <span className="text-red-300"> · {group.check_matched} check matched</span>}</p></td>
                   <td className="px-4 py-3 text-gray-400">{seen || (primary ? readable(primary.freshness) : '')}<p className="mt-1 text-xs text-gray-500">{primary ? readable(primary.observation_status) : ''}</p></td>
-                  <td className="px-4 py-3"><button type="button" aria-label={`Inspect ${group.transport}/${group.port} on ${target.label}`} aria-expanded={selectedHere} onClick={() => setFilters({ service_id: selectedHere ? undefined : group.primary_service_id })} className="rounded-sm px-2 py-1 text-blue-300 hover:bg-gray-700 focus-visible:outline-solid focus-visible:outline-2">Inspect</button></td>
+                  <td className="px-4 py-3"><button type="button" aria-label={`Inspect ${group.transport}/${group.port} on ${target.label}`} aria-expanded={selectedHere} onClick={(event) => { event.stopPropagation(); setFilters({ service_id: selectedHere ? undefined : group.primary_service_id }) }} className={`rounded-sm px-2.5 py-1 text-xs font-medium focus-visible:outline-solid focus-visible:outline-2 ${selectedHere ? 'bg-teal-500/20 text-teal-200 ring-1 ring-inset ring-teal-500/40' : 'text-blue-300 hover:bg-gray-700'}`}>{selectedHere ? 'Inspecting' : 'Inspect'}</button></td>
                 </tr>
               })}</tbody></table></div>
             </>
           })()}
         </Card>)}
-        {selected && selectedTarget && <ServiceDetails key={selected.id} service={selected} target={selectedTarget} onClose={() => setFilters({ service_id: undefined })} />}
+        {foldEmptyTargets && (
+          <div className="flex items-center justify-between rounded-lg border border-gray-800/80 bg-gray-900/40 px-4 py-2.5 text-xs text-gray-400">
+            <span>{emptyTargets.length} target{emptyTargets.length === 1 ? '' : 's'} on this page have no retained listeners in this window.</span>
+            <button
+              type="button"
+              onClick={() => setShowEmptyTargets((curr) => !curr)}
+              className="font-medium text-blue-300 hover:underline"
+            >
+              {showEmptyTargets ? 'Hide empty targets' : `Show ${emptyTargets.length} empty target${emptyTargets.length === 1 ? '' : 's'}`}
+            </button>
+          </div>
+        )}
+        {selected && selectedTarget && (
+          <ServiceDetails
+            key={selected.id}
+            service={selected}
+            target={selectedTarget}
+            onClose={() => setFilters({ service_id: undefined })}
+            onPrev={prevServiceId ? () => setFilters({ service_id: prevServiceId }) : undefined}
+            onNext={nextServiceId ? () => setFilters({ service_id: nextServiceId }) : undefined}
+            positionLabel={selectedIdx >= 0 ? `${selectedIdx + 1} / ${orderedServiceIds.length}` : undefined}
+          />
+        )}
         {selectedId && !selected && <p role="status" className="text-sm text-amber-200">The selected service is not in this evidence window. Refresh or inspect its owning target; no stale details are displayed.</p>}
         <div className="flex items-center justify-between"><Button variant="secondary" disabled={page <= 1} onClick={() => setFilters({ service_page: page <= 2 ? undefined : String(page - 1), service_id: undefined })}>Previous</Button><span className="text-sm text-gray-400">Target page {page}</span><Button variant="secondary" disabled={!data.has_more} onClick={() => setFilters({ service_page: String(page + 1), service_id: undefined })}>Next</Button></div>
       </>}

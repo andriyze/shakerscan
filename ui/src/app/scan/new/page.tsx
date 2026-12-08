@@ -299,6 +299,11 @@ export default function NewScanPage() {
     // Drop the previous selection's answer so the local fallback shows the new preset at once;
     // the line an operator reads to confirm what will run must never lag the radio.
     setContractPreview(null)
+    if (familyPreset === 'custom' && includeFamilies.length === 0) {
+      setContractPreviewLoading(false)
+      setContractPreviewError('Select at least one check family below to preview.')
+      return () => { cancelled = true }
+    }
     setContractPreviewLoading(true)
     const timer = window.setTimeout(() => {
       const advanced = JSON.parse(previewCeilingsKey) as Record<string, number>
@@ -745,7 +750,7 @@ export default function NewScanPage() {
         <Card className="p-5">
           <h2 className="font-medium text-white">Budget</h2>
           <p className="mt-1 text-xs text-gray-500">Budgets are hard ceilings, not separate scan modes.</p>
-          <div className="mt-4 grid gap-3 md:grid-cols-3" role="group" aria-label="Scan budget">
+          <div className={`mt-4 grid gap-3 ${featureEnabled('deep_scan') ? 'sm:grid-cols-2 xl:grid-cols-4' : 'md:grid-cols-3'}`} role="group" aria-label="Scan budget">
             {BUDGETS.filter(budget => budget.value !== 'deep' || featureEnabled('deep_scan')).map((budget) => {
               const serverLimits = scanContract?.budget_profiles[budget.value]
               return (

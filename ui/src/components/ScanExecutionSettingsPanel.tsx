@@ -136,7 +136,7 @@ export default function ScanExecutionSettingsPanel() {
             Safe defaults for parallel scans and Continuous ASM. Per-scan Normal/Parallel and per-target ASM policy still override these defaults.
           </p>
         </div>
-        <Button variant="ghost" size="sm" onClick={load} disabled={loading || saving}>
+        <Button variant="secondary" size="sm" onClick={load} disabled={loading || saving}>
           Refresh
         </Button>
       </div>
