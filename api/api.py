@@ -3807,6 +3807,15 @@ def _int_env(name: str, default: int) -> int:
 
 
 
+async def _exposure_rank_warmup(pool: Any) -> None:
+    """Rank the Exposure inventory in the background (the default, risk-ordered view reads it)."""
+    try:
+        from exposure.service_store import warm_rank_in_background
+    except ModuleNotFoundError:
+        from api.exposure.service_store import warm_rank_in_background
+    await warm_rank_in_background(pool)
+
+
 def _set_database_pool(pool: Any) -> None:
     """Publish the one live pool to legacy helpers during router extraction."""
     global db_pool
@@ -3840,6 +3849,7 @@ lifespan = create_api_lifespan(ApiLifecycleDependencies(
         ("retention_indexes", lambda pool: build_retention_indexes_in_background(pool)),
         ("findings_severity_rank_repair", lambda pool: repair_severity_rank_in_background(pool)),
         ("scans_assessment_projection", lambda pool: project_scan_assessment_in_background(pool)),
+        ("exposure_rank_warmup", lambda pool: _exposure_rank_warmup(pool)),
     ),
 ))
 

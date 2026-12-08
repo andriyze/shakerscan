@@ -247,3 +247,26 @@ test('exposure defaults to risk order and forwards explicit order and intelligen
   await expect(page).not.toHaveURL(/service_sort=/)
   await expect.poll(() => seen.at(-1)?.get('sort')).toBe('risk')
 })
+
+test('while the server is still ranking, exposure says so and refreshes once ranking completes', async ({ page }) => {
+  let calls = 0
+  await pinMockApiOrigin(page)
+  await page.route(`${MOCK_API_ORIGIN}/**`, async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname === '/exposure/services') {
+      calls += 1
+      const ranking = calls === 1 ? { state: 'warming', ranked: 750, total: 6000 } : { state: 'complete', ranked: 6000, total: 6000 }
+      return route.fulfill({ json: { ...fixture, ranking } })
+    }
+    if (url.pathname === '/domains') return route.fulfill({ json: { domains: ['example.test'] } })
+    return route.fulfill({ json: { status: 'healthy', workers: [], targets: [], devices: [], total: 0 } })
+  })
+  await page.goto('/exposure')
+  const notice = page.getByTestId('ranking-notice')
+  await expect(notice).toContainText('Ranking 750 of 6000 assets')
+  await expect(notice).toContainText('showing inventory order')
+  await expect(page.getByTestId('service-target').first()).toBeVisible()
+  await expect(notice).toBeHidden({ timeout: 10_000 })
+  expect(calls).toBe(2)
+  await expect(page.getByTestId('service-target').first()).toBeVisible()
+})

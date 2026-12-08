@@ -12,11 +12,18 @@ few numbers a rank or filter reads, never the inventories, so memory stays bound
 """
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import functools
 import hashlib
 import json
+import logging
 import re
+import time
 from typing import Any, Iterable, Mapping
 import uuid
 
@@ -24,6 +31,7 @@ from .advisory_lookup import advisory_evaluation
 from .hunt_service_sources import (
     HUNT_SOURCES_SQL, MAX_HUNT_SOURCES, MAX_RECEIPT_BYTES, SERVICE_OBSERVATION_KINDS, validated_hunt_source,
 )
+from .intel_sources import load_intel_sources
 from .service_intel import enrich_service
 from .service_inventory import attach_findings, build_inventory
 from . import service_sources as store
@@ -31,6 +39,8 @@ from .service_rows import (
     MAX_VERIFY_FINDINGS, MAX_VERIFY_SCANS, VERIFY_ACTIONS_SQL, VERIFY_FINDINGS_SQL, VERIFY_SCANS_SQL,
     attach_verification, candidate_check_ids, listener_groups, severity_counts,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Targets whose change tokens are read together. Bounds one step, not the scope.
 RANK_CHUNK = 250
@@ -276,11 +286,8 @@ def _summary(target: Mapping[str, Any], services: list[dict[str, Any]], snapshot
     }
 
 
-async def rank_summaries(conn: Any, targets: list[dict[str, Any]], snapshot: Mapping[str, Any], matcher: Any,
-                         intel_sources: Mapping[str, bool], *, advisory_id: str | None = None,
-                         scan_id: str | None = None, cache: RankCache | None = None) -> list[dict[str, Any]]:
-    """One rank summary per target, in ``targets`` order (rows of ``page_targets_sql``)."""
-    statements = {
+def _statements() -> dict[str, Any]:
+    return {
         "scan_meta": scan_meta_batch_sql(store.SCAN_SOURCES_SQL),
         "scan": scan_sources_batch_sql(store.SCAN_SOURCES_SQL),
         "device": device_sources_batch_sql(store.DEVICE_SOURCES_SQL),
@@ -288,138 +295,324 @@ async def rank_summaries(conn: Any, targets: list[dict[str, Any]], snapshot: Map
         "findings": {owner: findings_batch_sql(store.findings_sql(owner))
                      for owner in ("target_id", "device_target_id")},
     }
-    matcher = _memoized(matcher)
-    context = [_snapshot_key(snapshot), sorted((intel_sources or {}).items()), advisory_id, scan_id,
-               datetime.now(timezone.utc).date().isoformat()]
-    out: list[dict[str, Any]] = []
-    for start in range(0, len(targets), RANK_CHUNK):
-        out.extend(await _chunk(conn, targets[start:start + RANK_CHUNK], snapshot, matcher, intel_sources,
-                                statements, context, CACHE if cache is None else cache,
-                                advisory_id=advisory_id, scan_id=scan_id))
-    return out
 
 
-async def _chunk(conn: Any, targets: list[dict[str, Any]], snapshot: Mapping[str, Any], matcher: Any,
-                 intel_sources: Mapping[str, bool], statements: Mapping[str, Any], context: list[Any],
-                 cache: RankCache, *, advisory_id: str | None, scan_id: str | None) -> list[dict[str, Any]]:
+def _context(snapshot: Mapping[str, Any], intel_sources: Mapping[str, bool], advisory_id: str | None,
+             scan_id: str | None) -> list[Any]:
+    return [_snapshot_key(snapshot), sorted((intel_sources or {}).items()), advisory_id, scan_id,
+            datetime.now(timezone.utc).date().isoformat()]
+
+
+#: The rank's CPU work (validating stored evidence, rebuilding inventories, advisory matching)
+#: runs here, never on the API event loop; one thread, so a rank never takes more than one core.
+_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="exposure-rank")
+
+
+async def _off_loop(function: Any, *args: Any) -> Any:
+    return await asyncio.get_running_loop().run_in_executor(_EXECUTOR, functools.partial(function, *args))
+
+
+@dataclass
+class _Chunk:
+    """One chunk's change tokens and cheap evidence rows, and which summaries are fresh."""
+    targets: list[dict[str, Any]]
+    ids: dict[int, uuid.UUID]
+    scan_meta: dict[Any, list[dict[str, Any]]]
+    device_rows: dict[Any, list[dict[str, Any]]]
+    hunt_meta: dict[Any, list[dict[str, Any]]]
+    finding_rows: dict[str, dict[Any, list[dict[str, Any]]]]
+    tokens: dict[int, str]
+    fresh: dict[int, dict[str, Any]] = field(default_factory=dict)
+    misses: list[dict[str, Any]] = field(default_factory=list)
+
+    def own(self, rows: Mapping[Any, list[dict[str, Any]]], key: Any) -> list[dict[str, Any]]:
+        return rows.get(key, [])
+
+
+async def _read_chunk(conn: Any, targets: list[dict[str, Any]], statements: Mapping[str, Any], context: list[Any],
+                      cache: RankCache, *, advisory_id: str | None, scan_id: str | None) -> _Chunk:
     ids = {id(target): uuid.UUID(str(target["id"])) for target in targets}
     web = [ids[id(t)] for t in targets if t["kind"] == "web"]
     devices = [t for t in targets if t["kind"] == "device"]
     device_ids = [ids[id(t)] for t in devices]
-    # The change token: every evidence row the rank reads, without the stored evidence itself.
-    scan_meta = _owner_rows(await conn.fetch(statements["scan_meta"], web, store.MAX_SOURCES + 1)) if web else {}
-    device_rows = _owner_rows(await conn.fetch(
-        statements["device"], device_ids, [t.get("locator_changed_at") for t in devices], store.MAX_SERVICES + 1,
-    )) if devices else {}
-    hunt_meta = _owner_rows(await conn.fetch(
-        HUNT_META_BATCH_SQL, [t["kind"] for t in targets], [ids[id(t)] for t in targets],
-        MAX_RECEIPT_BYTES, list(SERVICE_OBSERVATION_KINDS), MAX_HUNT_SOURCES + 1,
-    ), key=lambda row: (row["__owner_kind"], row["__owner_id"])) if targets else {}
-    finding_rows: dict[str, dict[Any, list[dict[str, Any]]]] = {"web": {}, "device": {}}
-    if web:
-        finding_rows["web"] = _owner_rows(await conn.fetch(
-            statements["findings"]["target_id"], web, store.MAX_FINDINGS + 1))
-    if devices:
-        finding_rows["device"] = _owner_rows(await conn.fetch(
-            statements["findings"]["device_target_id"], device_ids, store.MAX_FINDINGS + 1))
-
-    def own(rows: Mapping[Any, list[dict[str, Any]]], key: Any) -> list[dict[str, Any]]:
-        return rows.get(key, [])
-
-    tokens: dict[int, str] = {}
+    chunk = _Chunk(
+        targets=targets, ids=ids,
+        scan_meta=_owner_rows(await conn.fetch(statements["scan_meta"], web, store.MAX_SOURCES + 1)) if web else {},
+        device_rows=_owner_rows(await conn.fetch(
+            statements["device"], device_ids, [t.get("locator_changed_at") for t in devices],
+            store.MAX_SERVICES + 1)) if devices else {},
+        hunt_meta=_owner_rows(await conn.fetch(
+            HUNT_META_BATCH_SQL, [t["kind"] for t in targets], [ids[id(t)] for t in targets],
+            MAX_RECEIPT_BYTES, list(SERVICE_OBSERVATION_KINDS), MAX_HUNT_SOURCES + 1,
+        ), key=lambda row: (row["__owner_kind"], row["__owner_id"])) if targets else {},
+        finding_rows={
+            "web": _owner_rows(await conn.fetch(
+                statements["findings"]["target_id"], web, store.MAX_FINDINGS + 1)) if web else {},
+            "device": _owner_rows(await conn.fetch(
+                statements["findings"]["device_target_id"], device_ids, store.MAX_FINDINGS + 1)) if devices else {},
+        },
+        tokens={},
+    )
     hits: dict[int, tuple] = {}
     for target in targets:
         target_id, kind = ids[id(target)], target["kind"]
-        tokens[id(target)] = _digest([
+        chunk.tokens[id(target)] = _digest([
             context, kind, target_id, target.get("locator"), target.get("root_domain"),
             target.get("locator_generation"), target.get("locator_changed_at"),
-            [_strip(row) for row in own(scan_meta, target_id)] if kind == "web" else None,
-            [_strip(row) for row in own(device_rows, target_id)] if kind == "device" else None,
-            [_strip(row) for row in own(hunt_meta, (kind, target_id))],
-            _unordered(own(finding_rows[kind], target_id)),
+            [_strip(row) for row in chunk.own(chunk.scan_meta, target_id)] if kind == "web" else None,
+            [_strip(row) for row in chunk.own(chunk.device_rows, target_id)] if kind == "device" else None,
+            [_strip(row) for row in chunk.own(chunk.hunt_meta, (kind, target_id))],
+            _unordered(chunk.own(chunk.finding_rows[kind], target_id)),
         ])
         entry = cache.get((kind, target_id, advisory_id, scan_id))
-        if entry is not None and entry[0] == tokens[id(target)]:
+        if entry is not None and entry[0] == chunk.tokens[id(target)]:
             hits[id(target)] = entry
-
-    async def assess(group: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
-        """Services of ``group`` from its stored evidence, read in byte-bounded batches."""
-        services: dict[int, list[dict[str, Any]]] = {}
-        batch: list[dict[str, Any]] = []
-        size = 0
-
-        def weight(target: Mapping[str, Any]) -> int:
-            target_id, kind = ids[id(target)], target["kind"]
-            scans = sum(int(row["size_bytes"] or 0) for row in own(scan_meta, target_id)
-                        if (row["size_bytes"] or 0) <= store.MAX_SOURCE_BYTES) if kind == "web" else 0
-            return scans + sum(int(row["receipt_bytes"]) for row in own(hunt_meta, (kind, target_id)))
-
-        async def flush() -> None:
-            if not batch:
-                return
-            batch_web = [ids[id(t)] for t in batch if t["kind"] == "web"]
-            scan_rows = _owner_rows(await conn.fetch(
-                statements["scan"], batch_web, store.MAX_SOURCES + 1, store.MAX_SOURCE_BYTES,
-                store.MAX_SERVICES * 4)) if batch_web else {}
-            hunt_rows = _owner_rows(await conn.fetch(
-                HUNT_SOURCES_BATCH_SQL, [t["kind"] for t in batch], [ids[id(t)] for t in batch],
-                MAX_RECEIPT_BYTES, list(SERVICE_OBSERVATION_KINDS), MAX_HUNT_SOURCES + 1,
-            ), key=lambda row: (row["__owner_kind"], row["__owner_id"]))
-            for target in batch:
-                services[id(target)] = await _services(
-                    store, target, ids[id(target)], own(scan_rows, ids[id(target)]),
-                    own(device_rows, ids[id(target)]), own(hunt_rows, (target["kind"], ids[id(target)])),
-                    own(finding_rows[target["kind"]], ids[id(target)]), snapshot, matcher, intel_sources,
-                    scan_id=scan_id)
-            batch.clear()
-
-        for target in group:
-            cost = weight(target)
-            if batch and size + cost > CONTENT_BATCH_BYTES:
-                await flush()
-                size = 0
-            batch.append(target)
-            size += cost
-        await flush()
-        return services
-
-    misses = [target for target in targets if id(target) not in hits]
-    assessed = await assess(misses)
-    wanted: dict[uuid.UUID, list[str]] = {}
-    for target in targets:
-        checks = list(hits[id(target)][1]) if id(target) in hits else _checks(assessed[id(target)])
-        if target["kind"] == "web" and checks:
-            wanted[ids[id(target)]] = checks
+    # A cached summary that looked up checks is fresh only while their verification records are.
+    wanted = {ids[key]: list(entry[1]) for key, entry in hits.items() if entry[1]}
     records = await _verification(conn, wanted)
-    empty = {"scans": [], "actions": {}, "findings": []}
-
-    def verify_token(target: Mapping[str, Any]) -> str | None:
-        target_id = ids[id(target)]
-        return _records_digest(records[target_id]) if target_id in wanted else None
-
-    stale = [target for target in targets if id(target) in hits and hits[id(target)][2] != verify_token(target)]
-    assessed.update(await assess(stale))
-    out = []
     for target in targets:
-        key = id(target)
-        target_id = ids[key]
-        if key in hits and key not in assessed:
-            out.append(dict(hits[key][3], severity_counts=dict(hits[key][3]["severity_counts"])))
-            continue
-        services = assessed[key]
-        checks = _checks(services)
-        if target["kind"] == "web" and checks and checks != wanted.get(target_id):
-            # Same inputs give the same checks; read their records if that ever does not hold.
-            wanted[target_id] = checks
-            records.update(await _verification(conn, {target_id: checks}))
-        own_records = records.get(target_id, empty) if target["kind"] == "web" and checks else empty
-        attach_verification(target, services, own_records)
-        summary = _summary(target, services, snapshot, intel_sources, advisory_id)
-        cache.put((target["kind"], target_id, advisory_id, scan_id), (
-            tokens[key], tuple(checks if target["kind"] == "web" else ()),
-            _records_digest(own_records) if target["kind"] == "web" and checks else None, summary))
-        out.append(dict(summary, severity_counts=dict(summary["severity_counts"])))
+        entry = hits.get(id(target))
+        if entry is not None and entry[2] == (_records_digest(records[ids[id(target)]]) if entry[1] else None):
+            chunk.fresh[id(target)] = entry[3]
+        else:
+            chunk.misses.append(target)
+    return chunk
+
+
+def _assess_batch(batch: list[tuple[dict[str, Any], uuid.UUID, list, list, list, list]], snapshot: Mapping[str, Any],
+                  matcher: Any, intel_sources: Mapping[str, bool], scan_id: str | None) -> list[list[dict[str, Any]]]:
+    """In the rank thread: each target's services from its prefetched rows (no database)."""
+    async def run() -> list[list[dict[str, Any]]]:
+        return [await _services(store, target, target_id, scans, devices, hunts, findings, snapshot, matcher,
+                                intel_sources, scan_id=scan_id)
+                for target, target_id, scans, devices, hunts, findings in batch]
+    return asyncio.run(run())
+
+
+def _finish_batch(items: list[tuple[dict[str, Any], list[dict[str, Any]], Mapping[str, Any]]],
+                  snapshot: Mapping[str, Any], intel_sources: Mapping[str, bool],
+                  advisory_id: str | None) -> list[dict[str, Any]]:
+    """In the rank thread: verification attached, then each target's summary."""
+    out = []
+    for target, services, records in items:
+        attach_verification(target, services, records)
+        out.append(_summary(target, services, snapshot, intel_sources, advisory_id))
     return out
+
+
+async def _compute_chunk(conn: Any, chunk: _Chunk, statements: Mapping[str, Any], snapshot: Mapping[str, Any],
+                         matcher: Any, intel_sources: Mapping[str, bool], cache: RankCache, *,
+                         advisory_id: str | None, scan_id: str | None) -> None:
+    """Summaries of the chunk's misses into ``chunk.fresh`` and the cache. Stored evidence is read
+    in byte-bounded batches; the CPU work runs in the rank thread."""
+    ids = chunk.ids
+    services: dict[int, list[dict[str, Any]]] = {}
+
+    def weight(target: Mapping[str, Any]) -> int:
+        target_id, kind = ids[id(target)], target["kind"]
+        scans = sum(int(row["size_bytes"] or 0) for row in chunk.own(chunk.scan_meta, target_id)
+                    if (row["size_bytes"] or 0) <= store.MAX_SOURCE_BYTES) if kind == "web" else 0
+        return scans + sum(int(row["receipt_bytes"]) for row in chunk.own(chunk.hunt_meta, (kind, target_id)))
+
+    async def assess(batch: list[dict[str, Any]]) -> None:
+        batch_web = [ids[id(t)] for t in batch if t["kind"] == "web"]
+        scan_rows = _owner_rows(await conn.fetch(
+            statements["scan"], batch_web, store.MAX_SOURCES + 1, store.MAX_SOURCE_BYTES,
+            store.MAX_SERVICES * 4)) if batch_web else {}
+        hunt_rows = _owner_rows(await conn.fetch(
+            HUNT_SOURCES_BATCH_SQL, [t["kind"] for t in batch], [ids[id(t)] for t in batch],
+            MAX_RECEIPT_BYTES, list(SERVICE_OBSERVATION_KINDS), MAX_HUNT_SOURCES + 1,
+        ), key=lambda row: (row["__owner_kind"], row["__owner_id"]))
+        work = [(target, ids[id(target)], chunk.own(scan_rows, ids[id(target)]),
+                 chunk.own(chunk.device_rows, ids[id(target)]),
+                 chunk.own(hunt_rows, (target["kind"], ids[id(target)])),
+                 chunk.own(chunk.finding_rows[target["kind"]], ids[id(target)])) for target in batch]
+        for target, result in zip(batch, await _off_loop(_assess_batch, work, snapshot, matcher, intel_sources,
+                                                          scan_id)):
+            services[id(target)] = result
+
+    batch: list[dict[str, Any]] = []
+    size = 0
+    for target in chunk.misses:
+        cost = weight(target)
+        if batch and size + cost > CONTENT_BATCH_BYTES:
+            await assess(batch)
+            batch, size = [], 0
+        batch.append(target)
+        size += cost
+    if batch:
+        await assess(batch)
+
+    checks = {id(t): _checks(services[id(t)]) if t["kind"] == "web" else [] for t in chunk.misses}
+    records = await _verification(conn, {ids[key]: value for key, value in checks.items() if value})
+    empty = {"scans": [], "actions": {}, "findings": []}
+    items = [(t, services[id(t)], records.get(ids[id(t)], empty) if checks[id(t)] else empty) for t in chunk.misses]
+    summaries = await _off_loop(_finish_batch, items, snapshot, intel_sources, advisory_id)
+    for (target, _services_, own_records), summary in zip(items, summaries):
+        key = id(target)
+        cache.put((target["kind"], ids[key], advisory_id, scan_id), (
+            chunk.tokens[key], tuple(checks[key]),
+            _records_digest(own_records) if checks[key] else None, summary))
+        chunk.fresh[key] = summary
+
+
+def _copy(summary: Mapping[str, Any]) -> dict[str, Any]:
+    return dict(summary, severity_counts=dict(summary["severity_counts"]))
+
+
+async def rank_summaries(conn: Any, targets: list[dict[str, Any]], snapshot: Mapping[str, Any], matcher: Any,
+                         intel_sources: Mapping[str, bool], *, advisory_id: str | None = None,
+                         scan_id: str | None = None, cache: RankCache | None = None) -> list[dict[str, Any]]:
+    """One rank summary per target, in ``targets`` order (rows of ``page_targets_sql``), every
+    miss computed now. The API's list route uses ``ranked_within`` (a time budget) instead."""
+    cache = CACHE if cache is None else cache
+    statements, matcher = _statements(), _memoized(matcher)
+    context = _context(snapshot, intel_sources, advisory_id, scan_id)
+    out: list[dict[str, Any]] = []
+    for start in range(0, len(targets), RANK_CHUNK):
+        chunk = await _read_chunk(conn, targets[start:start + RANK_CHUNK], statements, context, cache,
+                                  advisory_id=advisory_id, scan_id=scan_id)
+        if chunk.misses:
+            await _compute_chunk(conn, chunk, statements, snapshot, matcher, intel_sources, cache,
+                                 advisory_id=advisory_id, scan_id=scan_id)
+        out.extend(_copy(chunk.fresh[id(target)]) for target in chunk.targets)
+    return out
+
+
+async def cached_summaries(conn: Any, targets: list[dict[str, Any]], snapshot: Mapping[str, Any],
+                           intel_sources: Mapping[str, bool], *, advisory_id: str | None = None,
+                           scan_id: str | None = None, cache: RankCache | None = None,
+                           ) -> tuple[list[dict[str, Any] | None], list[tuple[tuple, str]]]:
+    """The fresh cached summary of each target (None where there is none yet), computing nothing,
+    and each target's (cache key, token) to look the rest up again later (``refill``)."""
+    cache = CACHE if cache is None else cache
+    statements = _statements()
+    context = _context(snapshot, intel_sources, advisory_id, scan_id)
+    out: list[dict[str, Any] | None] = []
+    keys: list[tuple[tuple, str]] = []
+    for start in range(0, len(targets), RANK_CHUNK):
+        chunk = await _read_chunk(conn, targets[start:start + RANK_CHUNK], statements, context, cache,
+                                  advisory_id=advisory_id, scan_id=scan_id)
+        for target in chunk.targets:
+            summary = chunk.fresh.get(id(target))
+            out.append(_copy(summary) if summary is not None else None)
+            keys.append(((target["kind"], chunk.ids[id(target)], advisory_id, scan_id), chunk.tokens[id(target)]))
+    return out, keys
+
+
+def refill(summaries: list[dict[str, Any] | None], keys: list[tuple[tuple, str]],
+           cache: RankCache | None = None) -> list[dict[str, Any] | None]:
+    """``summaries`` with each missing one taken from the cache when it was since computed under
+    the same token (by the warm job)."""
+    cache = CACHE if cache is None else cache
+    out = []
+    for summary, (key, token) in zip(summaries, keys):
+        if summary is None:
+            entry = cache.get(key)
+            summary = _copy(entry[3]) if entry is not None and entry[0] == token else None
+        out.append(summary)
+    return out
+
+
+class RankWarmer:
+    """Single-flight background ranking. One job at a time per process; a request for a scope
+    (and ``advisory_id``/``scan_id``) already being warmed joins that job instead of starting
+    another. A job writes each chunk's summaries to the cache as it finishes them, so waiting
+    requests and later pages reuse them. A failure is logged, never raised into a request."""
+
+    def __init__(self, cache: RankCache):
+        self.cache = cache
+        self.jobs_started = 0
+        self._jobs: dict[tuple, asyncio.Task] = {}
+        self._lock: asyncio.Lock | None = None
+        self._loop: Any = None
+
+    def _bind(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:  # a new event loop (tests, a restarted app): no stale tasks
+            self._loop, self._lock, self._jobs = loop, asyncio.Lock(), {}
+
+    def running(self, key: tuple) -> asyncio.Task | None:
+        self._bind()
+        task = self._jobs.get(key)
+        return task if task is not None and not task.done() else None
+
+    def ensure(self, pool: Any, key: tuple, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, *,
+               advisory_id: str | None = None, scan_id: str | None = None) -> asyncio.Task:
+        task = self.running(key)
+        if task is None:
+            task = asyncio.get_running_loop().create_task(self._run(
+                pool, rows_reader, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id))
+            self._jobs[key] = task
+        return task
+
+    async def _run(self, pool: Any, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, *,
+                   advisory_id: str | None, scan_id: str | None) -> int:
+        assert self._lock is not None
+        async with self._lock:
+            self.jobs_started += 1
+            started = time.monotonic()
+            try:
+                return await self._warm(pool, rows_reader, snapshot, matcher, started,
+                                        advisory_id=advisory_id, scan_id=scan_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # never into a request or the API's startup
+                logger.warning("exposure rank warm-up stopped: %s", type(exc).__name__)
+                return 0
+
+    async def _warm(self, pool: Any, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, started: float,
+                    *, advisory_id: str | None, scan_id: str | None) -> int:
+        statements, matcher = _statements(), _memoized(matcher)
+        computed = 0
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                targets = await rows_reader(conn)
+                intel_sources = await load_intel_sources(conn)
+            context = _context(snapshot, intel_sources, advisory_id, scan_id)
+            for start in range(0, len(targets), RANK_CHUNK):
+                async with conn.transaction(isolation="repeatable_read", readonly=True):
+                    chunk = await _read_chunk(conn, targets[start:start + RANK_CHUNK], statements, context,
+                                              self.cache, advisory_id=advisory_id, scan_id=scan_id)
+                    if chunk.misses:
+                        await _compute_chunk(conn, chunk, statements, snapshot, matcher, intel_sources,
+                                             self.cache, advisory_id=advisory_id, scan_id=scan_id)
+                computed += len(chunk.misses)
+                if chunk.misses:
+                    logger.info("exposure rank warm-up: %d/%d targets checked, %d computed, %.1fs",
+                                min(start + RANK_CHUNK, len(targets)), len(targets), computed,
+                                time.monotonic() - started)
+        logger.info("exposure rank warm-up done: %d targets, %d computed, %.1fs",
+                    len(targets), computed, time.monotonic() - started)
+        return computed
+
+
+WARMER = RankWarmer(CACHE)
+#: How long a list request waits for missing summaries before it answers with what is ranked.
+RANK_REQUEST_BUDGET_SECONDS = 10.0
+
+
+async def ranked_within(conn: Any, pool: Any, targets: list[dict[str, Any]], rows_reader: Any, scope_key: tuple,
+                        snapshot: Mapping[str, Any], matcher: Any, intel_sources: Mapping[str, bool], *,
+                        advisory_id: str | None = None, scan_id: str | None = None,
+                        budget: float | None = None, warmer: RankWarmer | None = None,
+                        ) -> list[dict[str, Any] | None]:
+    """Each target's summary, or None where it is not ranked yet. Missing ones are computed by the
+    single-flight warm job (started here unless one is running for this scope), waited for at
+    most ``budget`` seconds from the call; the job keeps going after the request answers."""
+    warmer = WARMER if warmer is None else warmer
+    deadline = time.monotonic() + (RANK_REQUEST_BUDGET_SECONDS if budget is None else budget)
+    summaries, keys = await cached_summaries(conn, targets, snapshot, intel_sources, advisory_id=advisory_id,
+                                             scan_id=scan_id, cache=warmer.cache)
+    if all(summary is not None for summary in summaries):
+        return summaries
+    job = warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
+                        advisory_id=advisory_id, scan_id=scan_id)
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
+            await asyncio.wait_for(asyncio.shield(job), remaining)
+    return refill(summaries, keys, warmer.cache)
 
 
 def _checks(services: list[dict[str, Any]]) -> list[str]:
