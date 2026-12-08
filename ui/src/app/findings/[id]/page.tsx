@@ -756,7 +756,7 @@ function FindingDetailContent() {
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-400">
               {hostLabel && (
                 finding.target_id
-                  ? <Link href={`/targets/${finding.target_id}/graph`} className="text-gray-200 hover:text-white" title="Open target">{hostLabel}</Link>
+                  ? <Link href={`/targets/${finding.target_id}/asset`} className="text-gray-200 hover:text-white" title="Open target asset">{hostLabel}</Link>
                   : <span className="text-gray-200">{hostLabel}</span>
               )}
               {primaryUrl && (

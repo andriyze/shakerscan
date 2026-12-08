@@ -172,7 +172,7 @@ function GraphContent() {
   const summary = graph.summary
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 w-full space-y-6 overflow-x-hidden">
       <div className="flex items-center gap-3">
         <Link
           href="/targets"

@@ -870,7 +870,7 @@ function FindingsContent() {
                 onClick={() => toggleColumnSort('last_seen')}
                 aria-label={`Sort by last seen (${sortBy === 'last_seen' && sortOrder === 'desc' ? 'currently newest first' : sortBy === 'last_seen' ? 'currently oldest first' : 'inactive'})`}
                 className={cn(
-                  'inline-flex w-20 items-center justify-end gap-1 rounded px-1 py-0.5 transition-colors hover:text-gray-200',
+                  'inline-flex w-24 shrink-0 items-center justify-end gap-1 whitespace-nowrap rounded px-1 py-0.5 transition-colors hover:text-gray-200',
                   sortBy === 'last_seen' && 'text-blue-300'
                 )}
               >

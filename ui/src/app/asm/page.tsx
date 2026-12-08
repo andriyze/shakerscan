@@ -1471,14 +1471,6 @@ function ActivityCard({
                     )}
                   </div>
                   <div className="mt-1 text-xs text-gray-500">{event.detail || 'No detail recorded.'}</div>
-                  {event.campaign_id && (
-                    <Link
-                      href={`/campaigns/${event.campaign_id}`}
-                      className="mt-1 inline-flex text-[11px] text-blue-400 hover:text-blue-300"
-                    >
-                      Open related campaign
-                    </Link>
-                  )}
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-2 text-right text-xs text-gray-500">
                   <span>{event.timestamp ? formatDate(event.timestamp) : '—'}</span>
@@ -1487,11 +1479,11 @@ function ActivityCard({
                       <Sparkles className={`h-3.5 w-3.5 ${improving ? 'animate-pulse' : ''}`} />
                       {action.label}
                     </Button>
-                  ) : actionHref ? (
+                  ) : actionHref && actionHref !== `/asm?target_id=${targetId}` ? (
                     <Link href={actionHref} className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300">
                       {action?.label || 'Open remediation'} <ExternalLink className="h-3 w-3" />
                     </Link>
-                  ) : event.href ? (
+                  ) : event.href && event.href !== `/asm?target_id=${targetId}` ? (
                     <Link href={event.href} className="text-blue-400 hover:text-blue-300">Open</Link>
                   ) : null}
                 </div>
@@ -1572,8 +1564,8 @@ function HypothesisLeadsCard({
           <Crosshair className="h-5 w-5 text-amber-300" />
           <h2 className="text-sm font-medium text-gray-300">Proof leads</h2>
         </div>
-        <Link href={`/settings/arsenal?target_id=${targetId}`} className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300">
-          Hypothesis Board <ExternalLink className="h-3.5 w-3.5" />
+        <Link href="/findings/candidates" className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300">
+          Investigation candidates <ExternalLink className="h-3.5 w-3.5" />
         </Link>
       </div>
       {!report || report.summary.considered_count === 0 ? (

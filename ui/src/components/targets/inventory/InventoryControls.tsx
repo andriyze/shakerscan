@@ -80,7 +80,7 @@ export function InventoryToolbar({ filters, facets, onChange, searchRef }: {
           : <kbd className="pointer-events-none absolute right-2.5 top-2 hidden rounded border border-gray-700 px-1.5 text-[11px] leading-5 text-gray-500 sm:block">/</kbd>}
       </div>
       <div className="flex shrink-0 items-center gap-3">
-        <Select aria-label="Sort targets" value={filters.sort} onChange={event => onChange({ sort: event.target.value })} className={`${selectClass} sm:w-52`}>
+        <Select fullWidth={false} aria-label="Sort targets" value={filters.sort} onChange={event => onChange({ sort: event.target.value })} className={`${selectClass} sm:w-52`}>
           <option value="name">Sort: Name</option>
           <option value="risk">Sort: Highest risk</option>
           <option value="recent">Sort: Recently scanned</option>
@@ -94,33 +94,33 @@ export function InventoryToolbar({ filters, facets, onChange, searchRef }: {
     </div>
     <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-gray-800/70 pt-3">
       <span className="mr-1 text-xs font-medium text-gray-500">Filter</span>
-      <Select aria-label="Environment" value={filters.environment} onChange={event => onChange({ environment: event.target.value })} className={filterClass}>
+      <Select fullWidth={false} aria-label="Environment" value={filters.environment} onChange={event => onChange({ environment: event.target.value })} className={filterClass}>
         <option value="">All environments</option>
         {environments.map(([name, total]) => <option key={name} value={name}>{withCount(name.charAt(0).toUpperCase() + name.slice(1), total, facets)}</option>)}
       </Select>
-      <Select aria-label="Authorization" value={filters.authorization} onChange={event => onChange({ authorization: event.target.value })} className={filterClass}>
+      <Select fullWidth={false} aria-label="Authorization" value={filters.authorization} onChange={event => onChange({ authorization: event.target.value })} className={filterClass}>
         <option value="">Any authorization</option>
         <option value="authorized">{withCount('Authorized', facets?.authorization.authorized, facets)}</option>
         <option value="unauthorized">{withCount('Not authorized', facets?.authorization.unauthorized, facets)}</option>
       </Select>
-      <Select aria-label="Findings" value={filters.findings} onChange={event => onChange({ findings: event.target.value })} className={filterClass}>
+      <Select fullWidth={false} aria-label="Findings" value={filters.findings} onChange={event => onChange({ findings: event.target.value })} className={filterClass}>
         <option value="">Any findings</option>
         <option value="critical_high">{withCount('Critical or high', facets?.findings.critical_high, facets)}</option>
         <option value="any">{withCount('Has open findings', facets?.findings.any, facets)}</option>
         <option value="none">{withCount('No open findings', facets?.findings.none, facets)}</option>
       </Select>
-      <Select aria-label="Scan activity" value={filters.activity} onChange={event => onChange({ activity: event.target.value })} className={filterClass}>
+      <Select fullWidth={false} aria-label="Scan activity" value={filters.activity} onChange={event => onChange({ activity: event.target.value })} className={filterClass}>
         <option value="">Any scan activity</option>
         <option value="scanned">{withCount('Scanned', facets?.activity.scanned, facets)}</option>
         <option value="never">{withCount('Never scanned', facets?.activity.never, facets)}</option>
         <option value="scanning">{withCount('Scanning now', facets?.activity.scanning, facets)}</option>
       </Select>
-      <Select aria-label="Surface" value={filters.asset_type} onChange={event => onChange({ asset_type: event.target.value })} className={filterClass}>
+      <Select fullWidth={false} aria-label="Surface" value={filters.asset_type} onChange={event => onChange({ asset_type: event.target.value })} className={filterClass}>
         <option value="">Web and network</option>
         <option value="web">{withCount('Web apps', facets?.asset_type.web, facets)}</option>
         <option value="network">{withCount('Network & devices', facets?.asset_type.network, facets)}</option>
       </Select>
-      <Select aria-label="Liveness" value={filters.liveness} onChange={event => onChange({ liveness: event.target.value })} className={filterClass}>
+      <Select fullWidth={false} aria-label="Liveness" value={filters.liveness} onChange={event => onChange({ liveness: event.target.value })} className={filterClass}>
         <option value="">Any liveness</option>
         {LIVENESS_OPTIONS.map(([value, label]) => <option key={value} value={value}>{withCount(label, facets?.liveness?.[value], facets)}</option>)}
       </Select>

@@ -403,7 +403,7 @@ function HuntContent() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="mx-auto min-w-0 w-full max-w-6xl space-y-6 overflow-x-hidden">
       {!hunt && !searchParams.get('run') && (
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">

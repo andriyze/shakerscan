@@ -863,7 +863,7 @@ export default function AIGateSettingsPage() {
             Agent boundary workflow
           </Link>
           <Button onClick={() => setShowAddTarget((value) => !value)}>
-            <Plus className="h-4 w-4" aria-hidden="true" />
+            {!showAddTarget && <Plus className="h-4 w-4" aria-hidden="true" />}
             {showAddTarget ? 'Close' : 'Add Target'}
           </Button>
         </div>
@@ -911,7 +911,9 @@ export default function AIGateSettingsPage() {
               <div className="mt-2 flex flex-wrap gap-2 text-xs text-gray-400">
                 <span className="rounded-sm bg-gray-950 px-2 py-1">{inventory.summary.asset_count} assets</span>
                 <span className="rounded-sm bg-gray-950 px-2 py-1">{inventory.summary.candidate_count} corroborated candidates</span>
-                <span className="rounded-sm bg-gray-950 px-2 py-1">{inventory.summary.lead_count || 0} speculative leads</span>
+                <span className="rounded-sm bg-gray-950 px-2 py-1">
+                  {inventory.summary.lead_count || 0} speculative {(inventory.summary.lead_count || 0) === 1 ? 'lead' : 'leads'}
+                </span>
                 {!!inventory.summary.quarantined_scan_count && (
                   <span className="rounded-sm bg-gray-950 px-2 py-1">{inventory.summary.quarantined_scan_count} fixture scans quarantined</span>
                 )}

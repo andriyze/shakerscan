@@ -49,7 +49,7 @@ export function PageHeader({
             {description && <p className="mt-1 max-w-3xl text-sm text-gray-400">{description}</p>}
           </div>
         </div>
-        {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+        {actions && <div className="flex min-w-0 flex-wrap items-center gap-2">{actions}</div>}
       </div>
     </div>
   )

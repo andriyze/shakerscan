@@ -640,8 +640,8 @@ function buildCohortActions(exposure: ExposureAssetsResponse | null): DashboardA
   const severe = severeFindingsAction({ critical: metrics.active_critical, high: metrics.active_high })
   if (severe) items.push(severe)
   if ((metrics.failed_scans || 0) > 0) items.push({ id: 'cohort-failures', priority: 'high', category: 'Reliability', title: 'Review failed assessments', detail: `${metrics.failed_scans} scoped asset${metrics.failed_scans === 1 ? ' has' : 's have'} a failed latest assessment.`, href: '/scans?status=failed', action_label: 'Review failures', count: metrics.failed_scans })
-  if ((metrics.active_needs_verification || 0) > 0) items.push({ id: 'cohort-unverified', priority: 'high', category: 'Evidence', title: 'Reduce unverified risk noise', detail: `${metrics.active_needs_verification} active scoped finding${metrics.active_needs_verification === 1 ? '' : 's'} still need deterministic verification.`, href: '/exposure?posture=needs_verification', action_label: 'Review evidence', count: metrics.active_needs_verification })
-  if ((metrics.stale_assets || 0) > 0) items.push({ id: 'cohort-stale', priority: 'medium', category: 'Freshness', title: 'Refresh stale assets', detail: `${metrics.stale_assets} scoped asset${metrics.stale_assets === 1 ? '' : 's'} have stale evidence.`, href: '/exposure?posture=stale', action_label: 'Review stale assets', count: metrics.stale_assets })
+  if ((metrics.active_needs_verification || 0) > 0) items.push({ id: 'cohort-unverified', priority: 'high', category: 'Evidence', title: 'Reduce unverified risk noise', detail: `${metrics.active_needs_verification} active scoped finding${metrics.active_needs_verification === 1 ? '' : 's'} still need deterministic verification.`, href: '/findings?status=active&proof_state=suspected', action_label: 'Review evidence', count: metrics.active_needs_verification })
+  if ((metrics.stale_assets || 0) > 0) items.push({ id: 'cohort-stale', priority: 'medium', category: 'Freshness', title: 'Refresh stale assets', detail: `${metrics.stale_assets} scoped asset${metrics.stale_assets === 1 ? '' : 's'} have stale evidence.`, href: '/targets?sort=recent', action_label: 'Review stale assets', count: metrics.stale_assets })
   return items
 }
 
@@ -823,9 +823,9 @@ function SecurityPosture({ exposure, state, onRetry, outOfScope = false, onShowA
   const proofTotal = verified + needsVerification
   const verifiedWidth = proofTotal ? Math.max(2, (verified / proofTotal) * 100) : 0
   const primary = verified > 0
-    ? { href: '/exposure?posture=verified', label: 'Review proven risk' }
+    ? { href: '/findings?status=active&proof_state=verified', label: 'Review proven risk' }
     : p1 > 0
-      ? { href: '/exposure?posture=p1', label: 'Review P1 assets' }
+      ? { href: '/targets?findings=critical_high', label: 'Review P1 assets' }
       : assetCount > 0
         ? { href: '/scan/new', label: 'Start a scan' }
         : { href: '/targets', label: 'Add a target' }
@@ -858,9 +858,9 @@ function SecurityPosture({ exposure, state, onRetry, outOfScope = false, onShowA
       ) : (
         <>
           <div className="grid divide-y divide-gray-800 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4">
-            <PostureStat href="/exposure?posture=verified" icon={<CheckCircle2 className="h-4 w-4" />} label="Proven active risk" value={verified} hint={`${metrics?.verified_assets || 0} affected ${pluralize(metrics?.verified_assets || 0, 'asset')}`} tone="emerald" />
-            <PostureStat href="/exposure?posture=needs_verification" icon={<CircleHelp className="h-4 w-4" />} label="Needs verification" value={needsVerification} hint={`${metrics?.unverified_high_assets || 0} high-impact ${pluralize(metrics?.unverified_high_assets || 0, 'asset')}`} tone="amber" />
-            <PostureStat href="/exposure?posture=p1" icon={<ShieldAlert className="h-4 w-4" />} label="P1 assets" value={p1} hint="highest action priority" tone="red" />
+            <PostureStat href="/findings?status=active&proof_state=verified" icon={<CheckCircle2 className="h-4 w-4" />} label="Proven active risk" value={verified} hint={`${metrics?.verified_assets || 0} affected ${pluralize(metrics?.verified_assets || 0, 'asset')}`} tone="emerald" />
+            <PostureStat href="/findings?status=active&proof_state=suspected" icon={<CircleHelp className="h-4 w-4" />} label="Needs verification" value={needsVerification} hint={`${metrics?.unverified_high_assets || 0} high-impact ${pluralize(metrics?.unverified_high_assets || 0, 'asset')}`} tone="amber" />
+            <PostureStat href="/targets?findings=critical_high" icon={<ShieldAlert className="h-4 w-4" />} label="P1 assets" value={p1} hint="highest action priority" tone="red" />
             <PostureStat href="/exposure" icon={<Target className="h-4 w-4" />} label="Freshly assessed" value={fresh} hint={`of ${assetCount} known ${pluralize(assetCount, 'asset')}`} tone="blue" />
           </div>
           <div className="border-t border-gray-800 px-4 py-3">

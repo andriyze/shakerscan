@@ -176,12 +176,12 @@ export function HuntRunView({ hunt, onChange, target }: {
       : 'Waiting for a decision in the terminal'
   const stoppable = !hunt.completed_at && ['active', 'awaiting_planner', 'budget_exhausted'].includes(hunt.status)
 
-  return <div className="space-y-5">
+  return <div className="min-w-0 w-full space-y-5 overflow-x-hidden">
     <div className="space-y-3">
       <Link href="/hunt" className="inline-flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-200"><ArrowLeft className="h-4 w-4" aria-hidden="true" />Hunts</Link>
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1 basis-96">
-          <h1 className={`text-xl font-semibold leading-snug text-white sm:text-2xl ${objectiveOpen ? '' : 'line-clamp-2'}`}>{hunt.objective || 'Hunt'}</h1>
+        <div className="min-w-0 flex-1 basis-72">
+          <h1 className={`wrap-break-word text-xl font-semibold leading-snug text-white sm:text-2xl ${objectiveOpen ? '' : 'line-clamp-2'}`}>{hunt.objective || 'Hunt'}</h1>
           {(hunt.objective || '').length > 160 && (
             <button type="button" onClick={() => setObjectiveOpen((open) => !open)} aria-expanded={objectiveOpen} className="mt-1 text-xs text-blue-300 hover:text-blue-200">
               {objectiveOpen ? 'Show less' : 'Show full objective'}
@@ -194,7 +194,7 @@ export function HuntRunView({ hunt, onChange, target }: {
             <span className="text-gray-600">·</span><span>{hunt.budget_profile}{(hunt.budget_revision ?? 0) > 0 ? ' (amended)' : ''}</span>
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium ring-1 ring-inset ${huntStatusClass(hunt.status)}`}>
             {live && <span className="h-2 w-2 animate-pulse rounded-full bg-current" aria-hidden="true" />}
             {huntStatusLabel(hunt.status)}

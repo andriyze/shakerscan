@@ -301,7 +301,7 @@ export default function NewScanPage() {
     setContractPreview(null)
     if (familyPreset === 'custom' && includeFamilies.length === 0) {
       setContractPreviewLoading(false)
-      setContractPreviewError('Select at least one check family below to preview.')
+      setContractPreviewError('Select at least one check family above to preview.')
       return () => { cancelled = true }
     }
     setContractPreviewLoading(true)
