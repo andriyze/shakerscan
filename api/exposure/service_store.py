@@ -368,18 +368,36 @@ async def _ranked_scope(
     summaries = await rank_summaries(conn, rows, snapshot, matcher, sources,
                                      advisory_id=advisory_id, scan_id=scan_id)
     counts = _advisory_counts(summaries) if advisory_id else None
-    wanted_status = set(advisory_status or ())
-    wanted_intel = set(intel or ())
-    ranked = []
-    for row, summary in zip(rows, summaries):
-        if wanted_status and summary["advisory_status"] not in wanted_status:
-            continue
-        if wanted_intel and not (("kev" in wanted_intel and summary["kev"] > 0)
-                                 or ("briefed" in wanted_intel and summary["briefed"] > 0)):
-            continue
-        ranked.append(((*_rank_key(summary, sort), uuid.UUID(str(row["id"]))), row))
+    ranked = [((*_rank_key(summaries[index], sort), uuid.UUID(str(rows[index]["id"]))), rows[index])
+              for index in _selected(summaries, advisory_status=advisory_status, intel=intel)]
     ranked.sort(key=lambda entry: entry[0])
     return ranked, counts, sources
+
+
+def _selected(summaries: list[dict[str, Any]], *, advisory_status: list[str] | None,
+              intel: list[str] | None) -> list[int]:
+    """The positions of the summaries an ``advisory_status``/``intel`` filter keeps."""
+    wanted_status = set(advisory_status or ())
+    wanted_intel = set(intel or ())
+    return [
+        index for index, summary in enumerate(summaries)
+        if not (wanted_status and summary["advisory_status"] not in wanted_status)
+        and not (wanted_intel and not (("kev" in wanted_intel and summary["kev"] > 0)
+                                       or ("briefed" in wanted_intel and summary["briefed"] > 0)))
+    ]
+
+
+def _post_process_targets(
+    items: list[dict[str, Any]], *, advisory_id: str | None, advisory_status: list[str] | None,
+    intel: list[str] | None, sort: str,
+) -> tuple[list[dict[str, Any]], dict[str, int] | None]:
+    """Filter and order already-built inventories with the rules the estate rank applies."""
+    summaries = [summary_of(item) for item in items]
+    counts = _advisory_counts(summaries) if advisory_id else None
+    kept = _selected(summaries, advisory_status=advisory_status, intel=intel)
+    if sort == "risk":
+        kept.sort(key=lambda index: (*_rank_key(summaries[index], sort), str(items[index].get("id"))))
+    return [items[index] for index in kept], counts
 
 
 def _ranked_cursor_row(position: tuple[Any, ...]) -> dict[str, Any]:
