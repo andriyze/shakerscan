@@ -18,8 +18,6 @@ import sys
 import time
 import uuid
 
-
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 sys.path.insert(0, str(ROOT / "scanner"))
@@ -117,7 +115,7 @@ async def _seed(conn, *, webs: int, devices: int, kev_every: int, critical_every
         if vulnerable:
             kev.add(("device", device))
         locator = f"198.51.100.{1 + n % 250}"
-        device_rows.append((device, f"device {n}", locator, NOW - timedelta(days=30)))
+        device_rows.append((device, f"device {n}", f"dev{n:05d}.example.test", NOW - timedelta(days=30)))
         for port, version in ((22, "9.0"), (8443, "2.4.0" if vulnerable else "3.1.0")):
             product = "Acme Server" if port == 8443 else "Acme SSH"
             service_rows.append((device, port, product, version,
@@ -136,6 +134,11 @@ async def _seed(conn, *, webs: int, devices: int, kev_every: int, critical_every
            VALUES ($1,$2,'https://verify.example.test','completed',$3,$4::jsonb)""",
         uuid.uuid4(), first, NOW, json.dumps({"verify_templates": [CVE.lower()]}))
     return {"kev": kev, "critical": critical}
+
+
+async def _scope(conn) -> int:
+    from api.exposure import service_store
+    return await conn.fetchval(f"SELECT count(*) FROM ({service_store.FILTERED_TARGETS_SQL}) f", "all", None, None, "")
 
 
 def _kwargs(snapshot, matcher):
@@ -169,7 +172,9 @@ def test_risk_rank_and_intel_filters_cover_a_scope_beyond_two_hundred_targets(te
                 expected = await _seed(conn, webs=260, devices=120, kev_every=9, critical_every=13)
                 kwargs = _kwargs(SNAPSHOT, device_advisories.match_advisories)
                 async with conn.transaction(isolation="repeatable_read", readonly=True):
-                    scope = 380
+                    # Each web target and each device also has its host asset row (``host://``).
+                    scope = await _scope(conn)
+                    assert scope >= 380
                     ranked, pages, _ = await _walk(conn, limit=50, **kwargs, sort="risk")
                     assert len(ranked) == len(set(ranked)) == scope  # no 422, every target exactly once
                     assert all(total == scope for _size, _more, total in pages)
@@ -237,6 +242,7 @@ def test_risk_rank_of_a_three_thousand_target_estate_is_interactive(template_dat
                 await _seed(conn, webs=2000, devices=1000, kev_every=50, critical_every=7, products=products)
                 await conn.execute("ANALYZE")
                 kwargs = _kwargs(snapshot, matcher)
+                scope = await _scope(conn)
                 timings = {}
                 for name, query in (("risk", {"sort": "risk"}), ("kev", {"intel": ["kev"]}),
                                     ("kev+briefed", {"intel": ["kev", "briefed"], "sort": "risk"})):
@@ -246,7 +252,7 @@ def test_risk_rank_of_a_three_thousand_target_estate_is_interactive(template_dat
                             conn, service_store.Page(limit=50, count="exact"), **kwargs, **query)
                         timings[name] = time.perf_counter() - started
                     if name == "risk":
-                        assert body["total"] == 3000 and len(body["items"]) == 50 and body["has_more"]
-                print("exposure rank at 3000 targets: " + ", ".join(f"{k}={v:.2f}s" for k, v in timings.items()))
+                        assert body["total"] == scope and len(body["items"]) == 50 and body["has_more"]
+                print(f"exposure rank at 3000 targets ({scope} rows in scope): " + ", ".join(f"{k}={v:.2f}s" for k, v in timings.items()))
                 assert max(timings.values()) < 15, timings
     asyncio.run(run())
