@@ -8,7 +8,10 @@ import socket
 from api.capabilities import tls as tls_capability
 from api.capabilities.tls import inspect_tls_binding, inspect_tls_origin
 from api.capabilities.tls_legacy_probe import PROBE_COUNT as LEGACY_PROBES
+from api.capabilities.tls_pqc_probe import PQC_PROBE_COUNT as PQC_PROBES
 from api.runtime.models import TargetBinding
+
+RAW_PROBES = LEGACY_PROBES + PQC_PROBES
 
 
 def _target(*, origin: str = "https://app.example.test") -> TargetBinding:
@@ -92,11 +95,11 @@ def test_shared_tls_capability_runs_typed_protocol_and_trust_handshakes(monkeypa
         timeout_seconds=15,
     ))
 
-    # Three stdlib handshakes (TLS 1.2, TLS 1.3, trust) plus the raw legacy probes, which open
-    # plain TCP connections to the same frozen address.
+    # Three stdlib handshakes (TLS 1.2, TLS 1.3, trust) plus the raw legacy and PQC probes, which
+    # open plain TCP connections to the same frozen address.
     handshakes = [call for call in calls if "ssl" in call]
     assert len(handshakes) == 3
-    assert len(calls) == 3 + LEGACY_PROBES
+    assert len(calls) == 3 + RAW_PROBES
     assert {call["host"] for call in calls} == {"192.0.2.10"}
     assert {call["server_hostname"] for call in handshakes} == {"app.example.test"}
     assert result["status"] == "success"
@@ -110,7 +113,7 @@ def test_shared_tls_capability_runs_typed_protocol_and_trust_handshakes(monkeypa
     assert result["observation"]["connected_addresses"] == ["192.0.2.10"]
     assert result["observation"]["address_policy"]["no_runtime_resolution"] is True
     assert result["budget_consumed"] == {
-        "tcp_ports_attempted": 3 + LEGACY_PROBES,
+        "tcp_ports_attempted": 3 + RAW_PROBES,
         "tool_wall_seconds": 1,
     }
     assert writer.closed is True
@@ -196,8 +199,8 @@ def test_tls_binding_inspects_every_frozen_origin_and_address(monkeypatch):
         for origin in target.allowed_origins
         for address in target.allowed_addresses
     }
-    assert len(calls) == 4 * (3 + LEGACY_PROBES)
-    assert result["budget_consumed"]["tcp_ports_attempted"] == 4 * (3 + LEGACY_PROBES)
+    assert len(calls) == 4 * (3 + RAW_PROBES)
+    assert result["budget_consumed"]["tcp_ports_attempted"] == 4 * (3 + RAW_PROBES)
 
 
 def test_shared_tls_capability_blocks_origin_outside_binding(monkeypatch):
@@ -291,8 +294,8 @@ def test_addresses_the_worker_cannot_route_do_not_make_a_cdn_target_partial(
     # A locally refused connect is not retried per protocol profile.
     assert calls.count("2001:db8::10") == 1
     assert calls.count("2001:db8::11") == 1
-    # The locally unroutable addresses get no legacy probes either.
-    assert result["budget_consumed"]["tcp_ports_attempted"] == 2 * (3 + LEGACY_PROBES) + 1 + 1
+    # The locally unroutable addresses get no legacy or PQC probes either.
+    assert result["budget_consumed"]["tcp_ports_attempted"] == 2 * (3 + RAW_PROBES) + 1 + 1
 
 
 def test_a_remote_unreachable_answer_stays_a_partial_failure(monkeypatch):

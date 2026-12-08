@@ -16,6 +16,7 @@ from runtime.capability_settlement import terminalize_capability_reservation
 from runtime.models import ScanPolicy, TargetBinding
 from scan.capability_execution import (
     CANONICAL_SCAN_NETWORK_PORTS,
+    TLS_CONNECTIONS_PER_PAIR,
     ScanCapabilityContractError,
     fit_prepared_scan_capability,
     scan_budget_ledger_limits,
@@ -393,10 +394,11 @@ def test_scan_process_reserves_only_remaining_report_wall_time():
 
 
 def test_tls_capability_owns_tcp_budget_outside_report_process():
-    allocation = scan_tls_capability_allocation(_budget())
-    # One pair: four handshakes plus the legacy-protocol/weak-suite probes (2.11).
+    tls_budget = _budget(max_tcp_ports=TLS_CONNECTIONS_PER_PAIR)
+    allocation = scan_tls_capability_allocation(tls_budget)
+    # One pair: four handshakes plus the legacy-protocol/weak-suite and PQC probes.
     assert allocation == {
-        "tcp_ports_attempted": 10,
+        "tcp_ports_attempted": TLS_CONNECTIONS_PER_PAIR,
         "tool_wall_seconds": 15,
     }
     prepared = prepare_scan_inline_capability(
@@ -411,10 +413,10 @@ def test_tls_capability_owns_tcp_budget_outside_report_process():
         policy=ScanPolicy(scope_receipt_id="scope-1"),
     )
     prepared = fit_prepared_scan_capability(
-        prepared, ledger_limits=scan_budget_ledger_limits(_budget()),
+        prepared, ledger_limits=scan_budget_ledger_limits(tls_budget),
     )
     assert prepared.estimated_budget == {
-        "tcp_ports_attempted": 10,
+        "tcp_ports_attempted": TLS_CONNECTIONS_PER_PAIR,
         "tool_wall_seconds": 15,
     }
     assert {
