@@ -274,7 +274,7 @@ async def inspect_tls_origin(
         code = _socket_errno(exc)
         protocol_results.append({
             "protocol": label,
-            "supported": False,
+            "supported": False if getattr(exc, "reason", None) == "TLSV1_ALERT_PROTOCOL_VERSION" else None,
             "error_type": type(exc).__name__,
             **(
                 {"error_errno": errno.errorcode.get(code, str(code))}
@@ -530,7 +530,12 @@ async def inspect_tls_origin(
         # stdlib handshakes' modern ones. Listing only the latter showed a server that accepts
         # TLS 1.0 as offering TLS 1.2 alone, next to a finding that says it accepts TLS 1.0.
         "supported_protocols": supported_protocols,
-        "tls_13_supported": "TLSv1.3" in supported_protocols,
+        "tls_13_supported": (
+            True if "TLSv1.3" in supported_protocols else next(
+                (row["supported"] for row in protocol_results if row["protocol"] == "TLSv1.3"),
+                None,
+            )
+        ),
         "protocol_attempts": protocol_results,
         "cipher": cipher[0] if cipher else None,
         "cipher_protocol": cipher[1] if cipher else None,

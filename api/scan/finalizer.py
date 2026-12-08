@@ -2118,7 +2118,7 @@ def _findings_for_action(
                 (item.get("weak_dh_params") is True,
                  "TLS uses weak Diffie-Hellman parameters", "medium", "CWE-326", "tls_weak_dh_params"),
                 (bool(item.get("cbc_ciphers_supported")),
-                 "TLS accepts deprecated CBC/SHA-1 cipher suites", "low", "CWE-327", "tls_cbc_cipher"),
+                 "TLS accepts deprecated CBC cipher suites", "low", "CWE-327", "tls_cbc_cipher"),
                 (item.get("tls_13_supported") is False,
                  "TLS 1.3 is not supported", "low", "CWE-326", "tls_13_not_supported"),
                 (pqc_status in {"not_supported", "draft_only"},

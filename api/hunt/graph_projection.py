@@ -57,6 +57,11 @@ _TOKEN_SEGMENT_RE = re.compile(
 _LONG_RUN_RE = re.compile(r"^[A-Za-z0-9_~-]{20,}$")
 _TEMPLATE_RE = re.compile(r"^(?:\{[^/{}]{1,64}\}|:[A-Za-z_][A-Za-z0-9_]{0,63})$")
 REDACTED_SEGMENT = "{redacted}"
+_SECRET_ROUTE_NAMES = frozenset({
+    "token", "tokens", "api-key", "api-keys", "reset-password", "password-reset",
+    "reset-token", "invite", "invitation", "magic-link", "verify-email", "session-token",
+})
+
 
 
 def _token_like(segment: str) -> bool:
@@ -77,7 +82,15 @@ def _token_like(segment: str) -> bool:
 
 def mask_path(path: str) -> str:
     """``path`` with every token-like segment replaced by ``{redacted}``."""
-    return "/".join(REDACTED_SEGMENT if _token_like(segment) else segment for segment in path.split("/"))
+    parts = path.split("/")
+    return "/".join(
+        REDACTED_SEGMENT if segment and (
+            _token_like(segment)
+            or (index > 0 and parts[index - 1].lower().replace("_", "-") in _SECRET_ROUTE_NAMES
+                and not _TEMPLATE_RE.fullmatch(segment))
+        ) else segment
+        for index, segment in enumerate(parts)
+    )
 
 
 def _safe_structural_value(key: str, value: Any) -> Any:

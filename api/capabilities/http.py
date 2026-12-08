@@ -675,6 +675,8 @@ async def execute_bound_http_request(
         headers["User-Agent"] = agent_tools.traffic_attribution.with_user_agent(
             f"python-httpx/{httpx.__version__}")
     query = args.get("query") if isinstance(args.get("query"), dict) else None
+    if isinstance(args.get("json_body"), list):
+        return {"ok": False, "error": "invalid_input: this HTTP sender does not support JSON arrays"}
     json_body = (
         args.get("json_body")
         if isinstance(args.get("json_body"), dict) else None

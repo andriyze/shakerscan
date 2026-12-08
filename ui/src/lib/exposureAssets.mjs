@@ -9,11 +9,12 @@
 import { LIST_V1_MAX_LIMIT, isListV1, listV1Params } from './listPage.mjs'
 
 /** Query values for the first page of the risk-ranked list (list/v1 opt-in, at most 200). */
-export function exposureAssetsParams({ limit, root_domain, kind, cohort } = {}) {
+export function exposureAssetsParams({ limit, root_domain, kind, cohort, action_reason } = {}) {
   const params = listV1Params({ limit: Math.min(LIST_V1_MAX_LIMIT, limit || 50), count: 'none' })
   if (root_domain) params.root_domain = root_domain
   if (kind) params.kind = kind
   if (cohort) params.cohort = cohort
+  if (action_reason) params.action_reason = action_reason
   return params
 }
 

@@ -1,8 +1,11 @@
 """Bounded read model over existing target, device and Scan evidence stores."""
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 import uuid
+
+from fastapi import HTTPException
 
 try:
     from list_contract import ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
@@ -20,6 +23,9 @@ MAX_SOURCES = 12
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_SERVICES = 500
 MAX_FINDINGS = 300
+# An estate-wide rank evaluates each target's retained evidence and advisory
+# matches. Reject overly broad scopes before reading those inventories.
+MAX_RANKED_TARGETS = 200
 
 # The filtered inventory without the device locator-change time, which only the page's rows need
 # (``page_targets_sql``): the count and the page order never compute it per skipped row.
@@ -52,7 +58,13 @@ FROM ({page_sql}) page"""
 
 SERVICES_V1 = ListSpec(
     scope="exposure_services",
-    sorts={"kind": SortKey("f.kind", "text")},
+    sorts={
+        "kind": SortKey("f.kind", "text"),
+        "risk": SortKey("kev_rank", "int", then=(
+            ("briefed_rank", "int"), ("critical_rank", "int"), ("high_rank", "int"),
+            ("medium_rank", "int"), ("service_rank", "int"), ("kind", "text"),
+        )),
+    },
     default_sort="kind",
     fields={"id": "f.id"},
     id_expr="f.id",
@@ -354,6 +366,7 @@ def _risk_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
         -int(sev.get("high") or 0),
         -int(sev.get("medium") or 0),
         -len(item.get("services") or ()),
+        str(item.get("kind") or ""),
         str(item.get("id") or ""),
     )
 
@@ -387,6 +400,45 @@ def _post_process_targets(
     return items, counts
 
 
+async def _ranked_inventory(
+    conn: Any, params: tuple, snapshot: dict[str, Any], matcher: Any, registry: Any, *,
+    advisory_id: str | None, scan_id: str | None, advisory_status: list[str] | None,
+    intel: list[str] | None, sort: str,
+) -> tuple[list[dict[str, Any]], dict[str, int] | None, dict[str, bool]]:
+    rows = await conn.fetch(
+        page_targets_sql(FILTERED_TARGETS_SQL + f" ORDER BY kind,id LIMIT {MAX_RANKED_TARGETS + 1}")
+        + " ORDER BY page.kind,page.id",
+        *params,
+    )
+    if len(rows) > MAX_RANKED_TARGETS:
+        raise HTTPException(422, detail=(
+            f"Risk ranking and intelligence filters require a scope of at most {MAX_RANKED_TARGETS} targets. "
+            "Narrow the target selection, domain, or search."
+        ))
+    sources = await load_intel_sources(conn)
+    scoped = _scoped(advisory_id, scan_id)
+    items = [
+        await target_inventory(conn, dict(row), snapshot, matcher, registry, intel_sources=sources, **scoped)
+        for row in rows
+    ]
+    items, counts = _post_process_targets(
+        items, advisory_id=advisory_id, advisory_status=advisory_status, intel=intel, sort=sort,
+    )
+    return items, counts, sources
+
+
+def _ranked_position(item: dict[str, Any], sort: str) -> tuple:
+    keys = _risk_sort_key(item)[:-1] if sort == "risk" else (item["kind"],)
+    return (*keys, uuid.UUID(str(item["id"])))
+
+
+def _ranked_cursor_row(item: dict[str, Any], sort: str) -> dict[str, Any]:
+    *keys, target_id = _ranked_position(item, sort)
+    row = {"id": target_id, "__list_id": target_id, "__list_sort": keys[0]}
+    row.update({f"__list_sort_{index}": value for index, value in enumerate(keys[1:], 1)})
+    return row
+
+
 async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id: list[uuid.UUID] | None,
                           root_domain: str | None, search: str, snapshot: dict[str, Any], matcher: Any,
                           registry: Any, advisory_id: str | None = None, scan_id: str | None = None,
@@ -395,12 +447,39 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
     """One list/v1 page of targets (keyset by kind, then id), each with its service inventory."""
     target_id = _target_ids(target_id)
     params = (target_kind, target_id, root_domain.lower().rstrip(".") if root_domain else None, search.lower().strip())
+    ranked = bool(advisory_status or intel or sort == "risk")
+    if sort == "risk":
+        page = replace(page, sort="risk")
     plan = SERVICES_V1.plan(page, filters={
         "target_kind": target_kind, "target_id": target_id,
         "root_domain": params[2], "search": params[3],
         "advisory_id": advisory_id, "advisory_status": advisory_status,
         "intel": intel, "sort": sort, "scan_id": scan_id,
     })
+    if ranked:
+        generated_at = await snapshot_time(conn)
+        items, status_counts, sources = await _ranked_inventory(
+            conn, params, snapshot, matcher, registry, advisory_id=advisory_id, scan_id=scan_id,
+            advisory_status=advisory_status, intel=intel, sort=sort,
+        )
+        total = len(items)
+        if plan.position is not None:
+            items = [item for item in items if _ranked_position(item, sort) > plan.position]
+        page_items = items[:plan.fetch_limit]
+        body = plan.envelope(
+            [_ranked_cursor_row(item, sort) for item in page_items],
+            total=total,
+            total_kind="exact" if page.count != "none" else "none",
+            generated_at=generated_at,
+        )
+        body["items"] = page_items[:page.limit]
+        if not include_candidates:
+            _strip_service_candidates(body["items"])
+        body.update(_intelligence_fields(snapshot))
+        if advisory_id:
+            body["advisory"] = advisory_header(snapshot, advisory_id, sources)
+            body["advisory_status_counts"] = status_counts
+        return body
     sql_params = SqlParams(params)
     keyset = plan.keyset_clauses(sql_params)
     inner = (f"SELECT f.*, {plan.keyset_select} FROM ({FILTERED_TARGETS_SQL}) f"
@@ -446,6 +525,25 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
                        intel: list[str] | None = None, sort: str = "default") -> dict[str, Any]:
     target_id = _target_ids(target_id)
     params = (target_kind, target_id, root_domain.lower().rstrip(".") if root_domain else None, search.lower().strip())
+    if advisory_status or intel or sort == "risk":
+        targets, status_counts, sources = await _ranked_inventory(
+            conn, params, snapshot, matcher, registry, advisory_id=advisory_id, scan_id=scan_id,
+            advisory_status=advisory_status, intel=intel, sort=sort,
+        )
+        total = len(targets)
+        targets = targets[offset:offset + limit]
+        if not include_candidates:
+            _strip_service_candidates(targets)
+        fields = _intelligence_fields(snapshot)
+        body = {
+            "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,
+            "limit": limit, "offset": offset, "has_more": offset + len(targets) < total,
+            "intelligence": fields["intelligence"], "limitations": fields["limitations"],
+        }
+        if advisory_id:
+            body["advisory"] = advisory_header(snapshot, advisory_id, sources)
+            body["advisory_status_counts"] = status_counts
+        return body
     total = int(await conn.fetchval(f"SELECT count(*) FROM ({FILTERED_TARGETS_SQL}) filtered", *params) or 0)
     rows = await conn.fetch(
         page_targets_sql(FILTERED_TARGETS_SQL + " ORDER BY kind,id LIMIT $5 OFFSET $6") + " ORDER BY page.kind, page.id",

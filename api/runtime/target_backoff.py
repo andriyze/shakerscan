@@ -530,6 +530,9 @@ class TargetBackoff:
         async def run() -> None:
             try:
                 answer = await asyncio.wait_for(prober(target), PROBE_TIMEOUT_SECONDS)
+            except asyncio.CancelledError:
+                state.probing = False
+                raise
             except Exception:  # noqa: BLE001 - an unanswered probe is retried
                 answer = None
             self._resolve_probe(origin, state, answer, {"method": "GET", "target": target})

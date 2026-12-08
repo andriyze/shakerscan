@@ -48,7 +48,7 @@ function profileToForm(profile: PolicyProfile): ProfileFormState {
   return {
     id: profile.id,
     name: profile.name || '',
-    product_area: profile.product_area === 'ai_gate' ? 'ai_gate' : 'dast',
+    product_area: profile.product_area || 'dast',
     environment: profile.environment || 'production',
     minimum_block_severity: profile.minimum_block_severity || 'high',
     expires_days: String(profile.expires_days ?? 30),
@@ -131,17 +131,25 @@ export default function PolicyProfilesPanel() {
     setForm((prev) => ({ ...prev, [key]: value }))
   }
 
+  async function policyOperatorToken() {
+    if (operatorToken.trim()) return operatorToken.trim()
+    const response = await fetch('/api/policy-profiles/operator-credential', { cache: 'no-store' })
+    const session = response.ok ? await response.json() : null
+    if (session?.available && typeof session.token === 'string') return session.token
+    throw new Error('Enter a policy operator credential to make changes on this deployment.')
+  }
+
   async function saveProfile(event: React.FormEvent) {
     event.preventDefault()
     setSaving(true)
     try {
       const payload = formToPayload(form)
       if (form.id) {
-        const updated = await updatePolicyProfile(form.id, payload, operatorToken.trim())
+        const updated = await updatePolicyProfile(form.id, payload, await policyOperatorToken())
         setProfiles((prev) => prev.map((profile) => (profile.id === updated.id ? updated : profile)))
         toast.success('Policy profile updated')
       } else {
-        const created = await createPolicyProfile(payload, operatorToken.trim())
+        const created = await createPolicyProfile(payload, await policyOperatorToken())
         setProfiles((prev) => [created, ...prev])
         toast.success('Policy profile created')
       }
@@ -159,7 +167,7 @@ export default function PolicyProfilesPanel() {
   async function confirmDelete() {
     if (!deleteTarget) return
     try {
-      await deletePolicyProfile(deleteTarget.id, operatorToken.trim())
+      await deletePolicyProfile(deleteTarget.id, await policyOperatorToken())
       setProfiles((prev) => prev.filter((profile) => profile.id !== deleteTarget.id))
       toast.success('Policy profile deleted')
       if (form.id === deleteTarget.id) setForm(EMPTY_FORM)
@@ -221,6 +229,7 @@ export default function PolicyProfilesPanel() {
           <label className="grid gap-1 text-sm text-gray-300">
             Product
             <Select value={form.product_area} onChange={(e) => updateForm('product_area', e.target.value)}>
+              {!PRODUCT_AREAS.includes(form.product_area) && <option value={form.product_area}>{form.product_area.replace(/_/g, ' ')}</option>}
               {PRODUCT_AREAS.map((area) => <option key={area} value={area}>{area.replace(/_/g, ' ')}</option>)}
             </Select>
           </label>

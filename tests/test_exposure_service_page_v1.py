@@ -184,3 +184,31 @@ async def test_candidates_read_only_to_rank_or_filter_leave_no_trace_without_inc
         assert all(group["candidate_count"] == 0 and group["known_exploited"] == 0
                    for group in item["listener_groups"])
         assert item["severity_counts"]["critical"] == 0
+
+
+@pytest.mark.asyncio
+async def test_exposure_ranks_and_filters_before_paging(monkeypatch):
+    rows = [HOST_ROW, WEB_ROW]
+
+    async def inventory(conn, target, snapshot, matcher, registry, **kwargs):
+        return {
+            "id": str(target["id"]), "kind": target["kind"],
+            "services": [{"cve_candidates": [{"known_exploited": target["id"] == WEB}]}],
+        }
+
+    monkeypatch.setattr(service_store, "target_inventory", inventory)
+    ranked = await service_store.service_page_v1(
+        Conn(rows), service_store.Page(limit=1, count="exact"), **ARGS, sort="risk",
+    )
+    assert [row["id"] for row in ranked["items"]] == [str(WEB)]
+    assert ranked["total"] == 2
+    next_page = await service_store.service_page_v1(
+        Conn(rows), service_store.Page(limit=1, cursor=ranked["next_cursor"]), **ARGS, sort="risk",
+    )
+    assert [row["id"] for row in next_page["items"]] == [str(DEVICE)]
+    filtered = await service_store.service_page(
+        Conn(rows), **ARGS, limit=1, offset=0, intel=["kev"],
+    )
+    assert [row["id"] for row in filtered["targets"]] == [str(WEB)]
+    assert filtered["total_targets"] == 1
+    assert filtered["has_more"] is False

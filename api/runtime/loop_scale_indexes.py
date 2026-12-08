@@ -72,6 +72,13 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
         "scans ((COALESCE(created_at, '-infinity'::timestamptz)) DESC, id DESC)",
     ),
     ("idx_scans_changed_at", "scans", "scans ((COALESCE(updated_at, created_at)))"),
+    ("idx_targets_changed_at", "targets", "targets ((COALESCE(updated_at, created_at)))"),
+    ("idx_hunt_runs_changed_at", "hunt_runs", "hunt_runs ((COALESCE(updated_at, created_at)))"),
+    ("idx_findings_changed_at", "findings", "findings ((COALESCE(updated_at, last_seen_at, created_at)))"),
+    (
+        "idx_investigation_candidates_changed_at", "investigation_candidates",
+        "investigation_candidates ((COALESCE(updated_at, last_seen_at, first_seen_at)))",
+    ),
     # "Is anything queued or running on this asset" (inventory activity facet and filter).
     ("idx_scans_active_target", "scans", "scans (target_id) WHERE status IN ('pending', 'queued', 'running')"),
     # The dashboard's latest completed scan per URL (the latest_scans view) as an index-only scan.

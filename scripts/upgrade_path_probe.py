@@ -162,7 +162,10 @@ def select_baselines(
         older = sorted(v for v in versions if v < candidate_v)
         if not older:
             raise ValueError(f"no published release older than {candidate} to upgrade from")
-        return [".".join(map(str, older[-1]))]
+        baselines = [".".join(map(str, older[-1]))]
+        if (2, 15, 1) in older and candidate_v >= (2, 18, 0) and baselines != ["2.15.1"]:
+            baselines.append("2.15.1")
+        return baselines
     if candidate_v is not None and stable_v >= candidate_v:
         raise ValueError(f"stable {stable} is not older than the candidate {candidate}")
     newer = sorted(
@@ -171,6 +174,10 @@ def select_baselines(
     baselines = [".".join(map(str, stable_v))]
     if newer:
         baselines.append(".".join(map(str, newer[-1])))
+    # Verify extraction-era upgrades with a release that shipped Model Intake in-process.
+    if candidate_v is not None and candidate_v >= (2, 18, 0) and (2, 15, 1) in versions:
+        if "2.15.1" not in baselines:
+            baselines.append("2.15.1")
     return baselines
 
 

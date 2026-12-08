@@ -683,7 +683,8 @@ async def _open_candidates(
         cand_idx += 1
     if updated_after is not None:
         candidate_query += f" AND COALESCE(c.updated_at, c.last_seen_at, c.first_seen_at) >= ${cand_idx}"
-        candidate_params.append(updated_after)
+        candidate_params.append(updated_after.replace(tzinfo=timezone.utc)
+                                if updated_after.tzinfo is None else updated_after)
         cand_idx += 1
     if sort_by == "first_seen":
         cand_order = f"c.first_seen_at {order_dir} NULLS LAST"

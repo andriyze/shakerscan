@@ -603,11 +603,13 @@ ORDER_SQL = "action_score DESC, risk_score DESC, is_new_rank DESC, id DESC"
 
 def offset_page_sql(params: SqlParams, *, root_domain: str | None, kind: str | None, cohort: str | None,
                     now: datetime, adjustments: Mapping[tuple[str, str], Mapping[str, int]],
-                    limit: int, offset: int) -> str:
+                    limit: int, offset: int, action_reason: str | None = None) -> str:
     """One statement: the metrics and cohort counts (on every row; one row when the page is empty)
     and the requested limit/offset page in rank order."""
     ranked = _ranked_sql(params, root_domain=root_domain, kind=kind, now=now, adjustments=adjustments)
     where = _cohort_filter(params, cohort)
+    if action_reason:
+        where += f" AND {params.add(action_reason)}::text = ANY(r.action_reasons)"
     p_limit, p_offset = params.add(limit), params.add(offset)
     return f"""WITH {ranked},
     selected AS (SELECT * FROM ranked r WHERE {where}),
@@ -651,11 +653,14 @@ ASSETS_LIST = ListSpec(
 
 def keyset_page_sql(params: SqlParams, plan: Any, *, root_domain: str | None, kind: str | None,
                     cohort: str | None, now: datetime,
-                    adjustments: Mapping[tuple[str, str], Mapping[str, int]]) -> str:
+                    adjustments: Mapping[tuple[str, str], Mapping[str, int]],
+                    action_reason: str | None = None) -> str:
     """The list/v1 statement: metrics and cohort counts, then ``plan.fetch_limit`` rows after the
     cursor in the plan's order (keyset over the ranked set)."""
     ranked = _ranked_sql(params, root_domain=root_domain, kind=kind, now=now, adjustments=adjustments)
     where = _cohort_filter(params, cohort)
+    if action_reason:
+        where += f" AND {params.add(action_reason)}::text = ANY(r.action_reasons)"
     keyset = plan.keyset_clauses(params)
     page_where = " AND ".join(keyset) if keyset else "TRUE"
     return f"""WITH {ranked},

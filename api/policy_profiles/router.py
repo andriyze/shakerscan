@@ -1,32 +1,29 @@
-"""Policy profile CRUD routes.
-
-Extracted verbatim from the api.py monolith. Policy profiles are the deployment
-gate shared by AI Gate, Model Intake, and DAST decisions. Mutations require a
-server-derived Model Intake operator identity, validate that any required trust
-anchors are active, and fail active Model Intake admissions closed when the
-profile they were admitted under changes.
-
-The database pool is supplied by the composition root through
-``configure_policy_profile_router`` rather than imported from ``api.api``, so
-this module depends only on shared helpers and the domain services it uses.
-"""
+"""Deployment policy profiles and a loopback-only browser session bootstrap."""
 
 from __future__ import annotations
 
 import json
+import os
+import secrets
 from typing import Any, Callable, Optional
 import uuid
 
 import asyncpg
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 try:
-    from operator_auth import _model_intake_authenticated_subject
-    from serialization import _str_list, row_to_dict
+    from operator_auth import (
+        _mint_model_intake_local_session, _model_intake_authenticated_subject,
+        _model_intake_local_session_allowed,
+    )
+    from serialization import row_to_dict
 except ModuleNotFoundError:  # package import in host-side tests
-    from ..operator_auth import _model_intake_authenticated_subject
-    from ..serialization import _str_list, row_to_dict
+    from ..operator_auth import (
+        _mint_model_intake_local_session, _model_intake_authenticated_subject,
+        _model_intake_local_session_allowed,
+    )
+    from ..serialization import row_to_dict
 
 
 router = APIRouter()
@@ -89,10 +86,12 @@ POLICY_PRODUCT_AREAS = {"ai_gate", "dast"}
 POLICY_SEVERITIES = {"critical", "high", "medium", "low", "info"}
 
 
-def _validate_policy_profile_request(req: PolicyProfileRequest) -> None:
+def _validate_policy_profile_request(
+    req: PolicyProfileRequest, *, existing_area: str | None = None,
+) -> None:
     if not req.name.strip():
         raise HTTPException(status_code=422, detail="name is required")
-    if req.product_area not in POLICY_PRODUCT_AREAS:
+    if req.product_area not in POLICY_PRODUCT_AREAS and req.product_area != existing_area:
         raise HTTPException(status_code=422, detail="product_area must be ai_gate or dast")
     if req.minimum_block_severity not in POLICY_SEVERITIES:
         raise HTTPException(status_code=422, detail="minimum_block_severity is invalid")
@@ -124,6 +123,21 @@ async def list_policy_profiles():
     return {"policy_profiles": [row_to_dict(r) for r in rows]}
 
 
+@router.get("/policy-profiles/operator-session")
+async def policy_profile_operator_session(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    if not _model_intake_local_session_allowed():
+        return {"available": False, "reason": "manual_required"}
+    secret = os.environ.get("MODEL_INTAKE_LOCAL_SESSION_SECRET", "").strip()
+    if len(secret) < 32:
+        return {"available": False, "reason": "not_configured"}
+    presented = request.headers.get("x-shakerscan-local-session-secret", "").strip()
+    if not secrets.compare_digest(presented.encode(), secret.encode()):
+        raise HTTPException(status_code=403, detail="Policy operator session bootstrap failed")
+    token, _ = _mint_model_intake_local_session()
+    return {"available": True, "token": token}
+
+
 @router.post("/policy-profiles")
 async def create_policy_profile(req: PolicyProfileRequest, http_request: Request):
     _model_intake_authenticated_subject(http_request)
@@ -152,8 +166,7 @@ async def create_policy_profile(req: PolicyProfileRequest, http_request: Request
 
 @router.patch("/policy-profiles/{profile_id}")
 async def update_policy_profile(profile_id: str, req: PolicyProfileRequest, http_request: Request):
-    actor = _model_intake_authenticated_subject(http_request)
-    _validate_policy_profile_request(req)
+    _model_intake_authenticated_subject(http_request)
     async with _pool().acquire() as conn, conn.transaction():
         previous = await conn.fetchrow(
             "SELECT * FROM policy_profiles WHERE id=$1 FOR UPDATE",
@@ -161,19 +174,19 @@ async def update_policy_profile(profile_id: str, req: PolicyProfileRequest, http
         )
         if not previous:
             raise HTTPException(status_code=404, detail="Policy profile not found")
-        required_anchor_ids = await _validate_policy_profile_required_anchor_ids(conn, req)
+        _validate_policy_profile_request(req, existing_area=previous["product_area"])
+        # Historical Model Intake columns are read-only and stay in the row unchanged.
         try:
             row = await conn.fetchrow(
                 """
                 UPDATE policy_profiles SET
                     name=$2, product_area=$3, environment=$4, minimum_block_severity=$5,
-                    expires_days=$6, strict_model_intake=$7, allow_active_exceptions=$8,
-                    required_trust_anchor_ids=$9, owner=$10, version=$11, is_active=$12, updated_at=NOW()
+                    expires_days=$6, allow_active_exceptions=$7,
+                    owner=$8, version=$9, is_active=$10, updated_at=NOW()
                 WHERE id=$1 RETURNING *
                 """,
                 uuid.UUID(profile_id), req.name, req.product_area, req.environment.strip().lower(),
-                req.minimum_block_severity, req.expires_days, req.strict_model_intake,
-                req.allow_active_exceptions, json.dumps(required_anchor_ids),
+                req.minimum_block_severity, req.expires_days, req.allow_active_exceptions,
                 req.owner, req.version, req.is_active,
             )
         except asyncpg.UniqueViolationError:

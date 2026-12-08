@@ -29,10 +29,13 @@ release candidate always run both (``--all``).
 from __future__ import annotations
 
 import argparse
+import ast
+from collections import defaultdict, deque
 import fnmatch
 import json
 import shlex
 import subprocess
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -450,6 +453,66 @@ def _impact_tokens(paths: Iterable[str]) -> set[str]:
     return {token for token in tokens if token}
 
 
+def _import_dependents(repo_root: Path, changed: set[str]) -> dict[str, int]:
+    """Find local Python files that import a changed file, directly or through helpers."""
+    changed = {
+        name for name in changed if Path(name).parts[0] in {"api", "scanner", "scripts", "client", "tests"}
+        and not Path(name).name.startswith("test_")
+    }
+    if not changed:
+        return {}
+    paths = [
+        path.relative_to(repo_root).as_posix()
+        for directory in ("api", "scanner", "scripts", "client", "tests")
+        for path in (repo_root / directory).rglob("*.py")
+    ]
+    modules: dict[str, set[str]] = defaultdict(set)
+    for name in set(paths) | changed:
+        parts = Path(name).with_suffix("").parts
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        modules[".".join(parts)].add(name)
+        if len(parts) > 1 and parts[0] in {"api", "scanner", "scripts", "tests"}:
+            modules[".".join(parts[1:])].add(name)
+        if parts[:2] == ("client", "src"):
+            modules[".".join(parts[2:])].add(name)
+
+    dependents: dict[str, set[str]] = defaultdict(set)
+    for name in paths:
+        package = Path(name).parent.parts
+        source = (repo_root / name).read_text(encoding="utf-8", errors="replace")
+        try:
+            tree = ast.parse(source, filename=name)
+        except SyntaxError:
+            continue  # the syntax check and textual matcher still see this file
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imports = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > len(package):
+                    continue
+                prefix = package[:len(package) - node.level + 1] if node.level else ()
+                module = ".".join(p for p in (*prefix, node.module) if p)
+                imports = [module, *(f"{module}.{alias.name}".lstrip(".") for alias in node.names)]
+            else:
+                continue
+            for module in imports:
+                parts = module.split(".")
+                for index in range(1, len(parts) + 1):
+                    for dependency in modules.get(".".join(parts[:index]), ()):
+                        dependents[dependency].add(name)
+
+    distance = dict.fromkeys(changed, 0)
+    pending = deque(changed)
+    while pending:
+        current = pending.popleft()
+        for item in dependents[current]:
+            if item not in distance:
+                distance[item] = distance[current] + 1
+                pending.append(item)
+    return distance
+
+
 def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, list[str]]:
     """Select the Python unit and PostgreSQL test files impacted by ``paths`` for fast PR runs.
 
@@ -479,7 +542,12 @@ def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, li
     core = {path for path in IMPACTED_CORE_TESTS if (repo_root / path).is_file()}
     tokens = _impact_tokens(changed)
 
-    matched: set[str] = set()
+    imported = _import_dependents(repo_root, {path for path in changed if path.endswith(".py")})
+    matched = {
+        path for path in imported
+        if path.startswith("tests/") and Path(path).name.startswith("test_") and (repo_root / path).is_file()
+    } - direct - core
+    literal_matches = set()
     if tokens:
         for test in sorted((repo_root / "tests").rglob("test_*.py")):
             rel = test.relative_to(repo_root).as_posix()
@@ -488,6 +556,7 @@ def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, li
             source = test.read_text(encoding="utf-8", errors="replace")
             if any(token in source for token in tokens):
                 matched.add(rel)
+                literal_matches.add(rel)
 
     # Always keep direct + core tests; fill remaining budget with matched tests (shortest/fastest
     # recorded durations first when available so PRs stay under the ~3-4 min budget).
@@ -498,11 +567,21 @@ def impacted_python_tests(paths: Iterable[str], repo_root: Path) -> dict[str, li
 
     unit_fixed = sorted((direct | core) - db_files)
     pg_fixed = sorted((direct | core) & db_files)
-    unit_extra = sorted(matched - db_files, key=lambda name: (float(py_dur.get(name, 10.0)), name))
-    pg_extra = sorted(matched & db_files, key=lambda name: (float(pg_dur.get(name, 20.0)), name))
+    def priority(name, durations, default):
+        distance = imported.get(name, float("inf"))
+        if name in literal_matches:
+            distance = min(distance, 1)
+        return distance, float(durations.get(name, default)), name
+
+    unit_extra = sorted(matched - db_files, key=lambda name: priority(name, py_dur, 10.0))
+    pg_extra = sorted(matched & db_files, key=lambda name: priority(name, pg_dur, 20.0))
 
     unit = sorted(set(unit_fixed) | set(unit_extra[:max(0, MAX_IMPACTED_UNIT_FILES - len(unit_fixed))]))
     postgres = sorted(set(pg_fixed) | set(pg_extra[:max(0, MAX_IMPACTED_POSTGRES_FILES - len(pg_fixed))]))
+    dropped = sorted(matched - set(unit) - set(postgres))
+    if dropped:
+        print(f"::warning::{len(dropped)} impacted Python files exceeded the PR job caps: "
+              + ", ".join(dropped[:8]), file=sys.stderr)
     return {"unit": unit, "postgres": postgres}
 
 

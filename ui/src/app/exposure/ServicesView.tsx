@@ -1,6 +1,8 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useModalA11y } from '@/components/ui/useModalA11y'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import Link from '@/components/WorkspaceLink'
 import { getServiceIntelligence, submitVerifyScan, type ListenerGroup, type ServiceCandidate, type ServiceComponent, type ServicePage, type ServiceRecord, type ServiceTarget } from '@/lib/serviceIntelligence'
@@ -200,22 +202,11 @@ function ServiceDetails({
   const panel = useRef<HTMLDivElement>(null)
   const scrollBody = useRef<HTMLDivElement>(null)
 
+  useModalA11y(true, panel, onClose)
   useEffect(() => {
-    // Focus the drawer without scrolling the underlying page, and reset the drawer's own scroll top.
-    panel.current?.focus({ preventScroll: true })
+    setTab('overview')
     if (scrollBody.current) scrollBody.current.scrollTop = 0
   }, [service.id])
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
 
   const tabs = ['overview', 'components', 'weaknesses', 'activities', 'evidence'] as const
   const componentsCount = (service.components || []).length
@@ -241,11 +232,13 @@ function ServiceDetails({
     .slice(0, 3)
   const latestScanEvidence = service.evidence.find((item) => item.scan_id)
   const latestHuntEvidence = service.evidence.find((item) => item.hunt_id)
-  return (
+  if (typeof document === 'undefined') return null
+  return createPortal(
     <aside
       ref={panel}
       tabIndex={-1}
-      role="region"
+      role="dialog"
+      aria-modal="true"
       aria-label="Selected service"
       data-testid="service-details"
       className="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col border-l border-gray-800 bg-gray-950 shadow-2xl shadow-black/80 outline-hidden"
@@ -605,14 +598,15 @@ function ServiceDetails({
           {service.history.map((item, index) => <p key={`${item.evidence_ref}:${index}`} className="text-gray-400">{when(item.observed_at)} · {item.service} {item.product || ''} {item.version || 'version unknown'} · {item.state}</p>)}
         </>}
       </div>
-    </aside>
+    </aside>,
+    document.body,
   )
 }
 
 export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomain?: string; revision: number; onBusyChange: (busy: boolean) => void }) {
   const { filters, setFilters } = useUrlFilters()
   const kind = filters.service_kind === 'web' || filters.service_kind === 'device' ? filters.service_kind : 'all'
-  const sort: 'risk' | 'default' = filters.service_sort === 'default' ? 'default' : 'risk'
+  const sort: 'risk' | 'default' = filters.service_sort === 'risk' ? 'risk' : 'default'
   const intelFilter = filters.service_intel === 'kev' || filters.service_intel === 'briefed' || filters.service_intel === 'any' ? filters.service_intel : 'all'
   const intelTags: Array<'briefed' | 'kev'> | undefined = intelFilter === 'any' ? ['kev', 'briefed'] : intelFilter === 'kev' ? ['kev'] : intelFilter === 'briefed' ? ['briefed'] : undefined
   const query = typeof filters.service_query === 'string' ? filters.service_query : ''
@@ -670,7 +664,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
         <p className="mt-1 text-sm text-gray-400">Domain → target → listener → service/version → candidate weaknesses → investigation activities.</p>
         <form className="mt-4 flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); updateFilters({ service_query: search.trim() || undefined }) }}>
           <label className="text-xs text-gray-400">Target kind<span className="mt-1 block"><Select fullWidth={false} aria-label="Service target kind" value={kind} onChange={(event) => updateFilters({ service_kind: event.target.value === 'all' ? undefined : event.target.value })} className="min-w-[10.5rem]"><option value="all">Web and devices</option><option value="web">Web targets</option><option value="device">Devices</option></Select></span></label>
-          <label className="text-xs text-gray-400">Order<span className="mt-1 block"><Select fullWidth={false} aria-label="Service target sort order" value={sort} onChange={(event) => updateFilters({ service_sort: event.target.value === 'risk' ? undefined : event.target.value })} className="min-w-[10.5rem]"><option value="risk">Highest risk first</option><option value="default">Default order</option></Select></span></label>
+          <label className="text-xs text-gray-400">Order<span className="mt-1 block"><Select fullWidth={false} aria-label="Service target sort order" value={sort} onChange={(event) => updateFilters({ service_sort: event.target.value === 'default' ? undefined : event.target.value })} className="min-w-[10.5rem]"><option value="risk">Highest risk first</option><option value="default">Default order</option></Select></span></label>
           <label className="text-xs text-gray-400">Threat intel<span className="mt-1 block"><Select fullWidth={false} aria-label="Filter by threat intelligence" value={intelFilter} onChange={(event) => updateFilters({ service_intel: event.target.value === 'all' ? undefined : event.target.value })} className="min-w-[11rem]"><option value="all">All targets</option><option value="any">KEV or briefed</option><option value="kev">Known exploited (KEV)</option><option value="briefed">Briefed (Zero Wire)</option></Select></span></label>
           <label className="text-xs text-gray-400">Target name or locator<input aria-label="Search service targets" value={search} maxLength={200} onChange={(event) => setSearch(event.target.value)} className="mt-1 block w-64 rounded-sm border border-gray-700 bg-gray-900 p-2 text-sm text-white" placeholder="Search targets" /></label>
           <Button type="submit">Search</Button>
@@ -733,7 +727,6 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
         )}
         {selected && selectedTarget && (
           <ServiceDetails
-            key={selected.id}
             service={selected}
             target={selectedTarget}
             onClose={() => setFilters({ service_id: undefined })}

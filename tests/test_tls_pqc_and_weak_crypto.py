@@ -182,10 +182,15 @@ def test_pqc_probe_classifications():
     assert classical["probe_connections"] == 2
 
     # 4. Server only supports deprecated pre-FIPS Kyber draft 0x6399 -> draft_only
-    draft = run_with_server_groups([0x001D, 0x6399])
+    draft = run_with_server_groups([0x6399, 0x001D])
     assert draft["status"] == "draft_only"
     assert draft["pqc_supported"] is False
     assert draft["draft_pqc_groups_supported"] == ["X25519Kyber768Draft00"]
+
+    mixed = run_with_server_groups([0x001D, 0x6399, 0x11EC])
+    assert mixed["status"] == "supported_not_preferred"
+    assert mixed["pqc_groups_supported"] == ["X25519MLKEM768"]
+    assert mixed["probe_connections"] == 2
 
     # 5. Server does not support TLS 1.3 -> tls13_required with 0 connections
     no_13 = run_with_server_groups([0x001D], tls13_supported=False)

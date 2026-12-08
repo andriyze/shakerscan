@@ -342,9 +342,11 @@ async def probe_tls13_key_exchange(
             status = "negotiated"
             pqc_supported = True
             pqc_groups.append(preferred_name)
-        elif preferred_category == "pqc_draft":
-            draft_groups.append(preferred_name)
-            # Check whether standardized NIST FIPS 203 ML-KEM is also supported.
+        else:
+            if preferred_category == "pqc_draft":
+                draft_groups.append(preferred_name)
+            # Isolate the standardized groups: a server that prefers the draft
+            # could select it even though it supports both.
             connections += 1
             second = await send_tls13_probe(
                 address, port,
@@ -359,36 +361,9 @@ async def probe_tls13_key_exchange(
                 status = "supported_not_preferred"
                 pqc_supported = True
                 pqc_groups.append(sec_name)
-            else:
-                status = "draft_only"
-                pqc_supported = False
-        else:
-            # Server preferred a classical group; test PQC-only groups (FIPS 203 + legacy draft).
-            connections += 1
-            second = await send_tls13_probe(
-                address, port,
-                tls13_client_hello(PQC_ONLY_GROUPS, server_name),
-                offered_groups=PQC_ONLY_GROUPS,
-                timeout=timeout,
-                connect=connect,
-            )
-            probes.append(_probe_row("pqc_only", second))
-            sec_name, sec_cat = _group_info(second.selected_group)
-            if second.outcome == "accepted" and sec_name is not None:
-                if sec_cat in {"pqc_hybrid", "pqc_standalone"}:
-                    status = "supported_not_preferred"
-                    pqc_supported = True
-                    pqc_groups.append(sec_name)
-                elif sec_cat == "pqc_draft":
-                    status = "draft_only"
-                    pqc_supported = False
-                    draft_groups.append(sec_name)
             elif second.outcome in {"refused", "downgraded"}:
-                status = "not_supported"
+                status = "draft_only" if draft_groups else "not_supported"
                 pqc_supported = False
-            else:
-                status = "inconclusive"
-                pqc_supported = None
     elif first.outcome in {"refused", "downgraded"}:
         status = "inconclusive"
         pqc_supported = None

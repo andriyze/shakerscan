@@ -267,6 +267,7 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("GET", "/metrics/v2", "Get V2 Operational Metrics"),
     ("GET", "/policy-profiles", "List Policy Profiles"),
     ("POST", "/policy-profiles", "Create Policy Profile"),
+    ("GET", "/policy-profiles/operator-session", "Policy Profile Operator Session"),
     ("PATCH", "/policy-profiles/{profile_id}", "Update Policy Profile"),
     ("DELETE", "/policy-profiles/{profile_id}", "Delete Policy Profile"),
     ("POST", "/public/check", "Public Check"),

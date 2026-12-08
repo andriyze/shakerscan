@@ -64,9 +64,10 @@ def get_pooled_redis(
         client = _CLIENTS.get(key)
         if client is not None:
             return client
-        pool = redis.ConnectionPool.from_url(
+        pool = redis.BlockingConnectionPool.from_url(
             url,
             max_connections=pool_limit,
+            timeout=1.0,
             health_check_interval=health_check_interval,
             **kwargs,
         )

@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 434 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 361 | `api/**/*.py` |
+| Public REST operations | 435 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 362 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2090,7 +2090,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
 | Runtime environment keys | 373 | Python sources + Compose manifests |
-| Internal compatibility scanner modules | 110 | `scanner/scanner_tools/` |
+| Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
 | Canonical slash commands | 14 | `.claude/commands/` |
@@ -2367,6 +2367,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/metrics/v2` | `get_v2_operational_metrics` |
 | `GET` | `/policy-profiles` | `list_policy_profiles` |
 | `POST` | `/policy-profiles` | `create_policy_profile` |
+| `GET` | `/policy-profiles/operator-session` | `policy_profile_operator_session` |
 | `DELETE` | `/policy-profiles/{profile_id}` | `delete_policy_profile` |
 | `PATCH` | `/policy-profiles/{profile_id}` | `update_policy_profile` |
 | `POST` | `/public/check` | `public_check` |
@@ -2841,7 +2842,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `MINIO_PORT` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `MINIO_ROOT_PASSWORD` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `MINIO_ROOT_USER` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `MODEL_INTAKE_LOCAL_SESSION_SECRET` | `api/operator_auth.py` |
+| `MODEL_INTAKE_LOCAL_SESSION_SECRET` | `api/operator_auth.py`, `api/policy_profiles/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `MODEL_INTAKE_OPERATOR_CREDENTIALS_JSON` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `MODEL_INTAKE_OPERATOR_ROLES` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `MODEL_INTAKE_OPERATOR_TOKEN` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
@@ -2989,7 +2990,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_HUNT_PLANNER_GRANT_FILE` | `api/hunt/planner_gateway.py` |
 | `SHAKERSCAN_INSTALL_KIND` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_INTEL_BUNDLE_DIR` | `scanner/scanner_tools/intel_bundle.py` |
-| `SHAKERSCAN_INTEL_TRUSTED_KEYS` | `scanner/scanner_tools/intel_bundle.py` |
+| `SHAKERSCAN_INTEL_TRUSTED_KEYS` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/intel_bundle.py` |
 | `SHAKERSCAN_KATANA_MAX_RATE` | `api/agent_tools.py` |
 | `SHAKERSCAN_MAX_ACTIVE_SCANS` | `api/api.py`, `api/worker.py` |
 | `SHAKERSCAN_MAX_SHARDS` | `api/parallel_scan.py` |
@@ -3146,7 +3147,7 @@ Implementation modules below are inventory only. The immutable action graph and 
 capability registry define execution authority; module presence does not advertise a public
 Scan feature or a second orchestration engine.
 
-`access_control_checks.py`, `active_checks.py`, `active_enrichment_policy.py`, `active_prioritization.py`, `adaptive_throttle.py`, `address_classes.py`, `ai_classifier.py`, `api_auth.py`, `api_security.py`, `approval_checks.py`, `asn_discovery.py`, `attack_chains.py`, `attempt_telemetry.py`, `auth_session.py`, `authz_replay_routing.py`, `benchmark_summary.py`, `bola_comparison.py`, `bounded_exec.py`, `browser_profile.py`, `build_fingerprint.py`, `cancellation.py`, `cdn_edges.py`, `client_side.py`, `common.py`, `completion_status.py`, `copy_commands.py`, `corporate_identity.py`, `credential_check.py`, `credential_redirects.py`, `ct_monitor.py`, `data_exposure.py`, `deduplication_engine.py`, `destination_guard.py`, `device_advisories.py`, `device_application.py`, `device_control_plane.py`, `device_evidence.py`, `device_postman.py`, `device_posture.py`, `device_probe.py`, `device_protocols.py`, `device_reachability.py`, `device_request_formats.py`, `device_safety.py`, `device_scan_scope.py`, `device_service_identity.py`, `device_shell.py`, `device_web.py`, `discovered_names.py`, `discovery.py`, `discovery_policy.py`, `domain_intel.py`, `exposure_markers.py`, `finding_validator.py`, `form_login.py`, `frontend_http.py`, `graphql_schema_recovery.py`, `grpc_discovery.py`, `gungnir.py`, `har_discovery.py`, `hash_routes.py`, `health_check.py`, `host_names.py`, `http_archive_capture.py`, `http_pool.py`, `http_scanner.py`, `infrastructure_checks.py`, `intel_bundle.py`, `ip_reputation.py`, `log_text.py`, `network_services.py`, `nmap.py`, `nuclei.py`, `oauth_auth.py`, `process_memory.py`, `proof_of_exploit.py`, `registrable.py`, `remediation_kb.py`, `remediation_kb_devices.py`, `remediation_kb_findings.py`, `remediation_kb_tls.py`, `report_gating.py`, `request_collections.py`, `request_meter.py`, `request_replay.py`, `sarif_output.py`, `scan_delta.py`, `service_identity.py`, `service_protocols.py`, `shell_words.py`, `signal_types.py`, `smtp_scanner.py`, `ssh_scanner.py`, `subdomain_discovery.py`, `subfinder.py`, `subfinder_providers.py`, `surface_hints.py`, `tls_scanner.py`, `tool_wire_log.py`, `traffic_attribution.py`, `unsafe_actions.py`, `url_redaction.py`, `v2_fingerprint_hardening.py`, `v2_request_replay_hardening.py`, `vendor_risk.py`, `verification_engine.py`, `verification_phase.py`, `web_identity.py`, `webhook_checks.py`, `xss_evidence.py`
+`access_control_checks.py`, `active_checks.py`, `active_enrichment_policy.py`, `active_prioritization.py`, `adaptive_throttle.py`, `address_classes.py`, `ai_classifier.py`, `api_auth.py`, `api_security.py`, `approval_checks.py`, `asn_discovery.py`, `attack_chains.py`, `attempt_telemetry.py`, `auth_session.py`, `authz_replay_routing.py`, `benchmark_summary.py`, `bola_comparison.py`, `bounded_exec.py`, `browser_profile.py`, `build_fingerprint.py`, `cancellation.py`, `cdn_edges.py`, `client_side.py`, `common.py`, `completion_status.py`, `copy_commands.py`, `corporate_identity.py`, `credential_check.py`, `credential_redirects.py`, `ct_monitor.py`, `data_exposure.py`, `deduplication_engine.py`, `destination_guard.py`, `device_advisories.py`, `device_application.py`, `device_control_plane.py`, `device_evidence.py`, `device_postman.py`, `device_posture.py`, `device_probe.py`, `device_protocols.py`, `device_reachability.py`, `device_request_formats.py`, `device_safety.py`, `device_scan_scope.py`, `device_service_identity.py`, `device_shell.py`, `device_web.py`, `discovered_names.py`, `discovery.py`, `discovery_policy.py`, `domain_intel.py`, `exposure_markers.py`, `finding_validator.py`, `form_login.py`, `frontend_http.py`, `graphql_schema_recovery.py`, `grpc_discovery.py`, `gungnir.py`, `har_discovery.py`, `hash_routes.py`, `health_check.py`, `host_names.py`, `http_archive_capture.py`, `http_scanner.py`, `infrastructure_checks.py`, `intel_bundle.py`, `ip_reputation.py`, `log_text.py`, `network_services.py`, `nmap.py`, `nuclei.py`, `oauth_auth.py`, `process_memory.py`, `proof_of_exploit.py`, `registrable.py`, `remediation_kb.py`, `remediation_kb_devices.py`, `remediation_kb_findings.py`, `remediation_kb_tls.py`, `report_gating.py`, `request_collections.py`, `request_meter.py`, `request_replay.py`, `sarif_output.py`, `scan_delta.py`, `service_identity.py`, `service_protocols.py`, `shell_words.py`, `signal_types.py`, `smtp_scanner.py`, `ssh_scanner.py`, `subdomain_discovery.py`, `subfinder.py`, `subfinder_providers.py`, `surface_hints.py`, `tls_scanner.py`, `tool_wire_log.py`, `traffic_attribution.py`, `unsafe_actions.py`, `url_redaction.py`, `v2_fingerprint_hardening.py`, `v2_request_replay_hardening.py`, `vendor_risk.py`, `verification_engine.py`, `verification_phase.py`, `web_identity.py`, `webhook_checks.py`, `xss_evidence.py`
 
 ### Durable Storage Inventory
 
