@@ -80,12 +80,14 @@ deterministic replay, principal/control comparison, and linked evidence.
 | Goal | UI area |
 |---|---|
 | Maintain endpoint inventory and close coverage gaps | **Coverage** (Continuous ASM) |
-| Review assets, relationships, and attack paths | **Exposure** |
+| Review observed listeners, software, CVE candidates, KEV, and Zero Wire briefings | **Exposure** |
 | Test chat, RAG, agent, widget, or MCP endpoints | **AI Gate** (preview) |
-| Check a model artifact before deployment | **Model Intake** (preview) |
-| Review evidence cleanup or exports | **Evidence** |
-| Follow scans, scheduled work, investigations, and exports | **Timeline** |
+| Review evidence cleanup or exports | **Settings → Evidence & retention** (`/evidence`) |
+| Follow scans, scheduled work, investigations, and exports | **Dashboard → Recent activity** (`/timeline`) |
 | Start an AI-driven investigation with bounded active testing | **Hunt** |
+
+Model artifact scanning was extracted in v2.18.0 to the standalone
+[shakerscan-model-intake](https://github.com/andriyze/shakerscan-model-intake) repository.
 
 The **Campaigns** page is a read-only mission-action ledger. Start an investigation from **Hunt**,
 then continue its keyless turn loop from the coding-agent session. The UI shows the current
@@ -102,7 +104,7 @@ Explain the proof and coverage gaps for scan <id>.
 Show active Hunt findings for this target.
 What should Continuous ASM test next?
 Run Hunt on this authorized registered target.
-Check this model artifact without executing it.
+Seed a Hunt from CVE-2024-6387 on this authorized target.
 ```
 
 See the [README](README.md) for installation, workflow selection, CLI, and troubleshooting. The

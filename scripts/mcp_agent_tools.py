@@ -926,8 +926,14 @@ ASM = Tool(
 def _cred_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
     def read(client: Any, arguments: dict[str, Any]) -> Any:
         profile = _seg(arguments.get("profile_id") or "")
+        if kind == "profiles" and (arguments.get("target_id") is None) != (arguments.get("target_kind") is None):
+            raise _mcp(client).MCPError(
+                -32602,
+                "action=profiles requires target_id and target_kind together (or neither for the full library)",
+            )
         path, query = {
             "profiles": ("/credential-profiles", {"target_id": arguments.get("target_id"),
+                                                  "target_kind": arguments.get("target_kind"),
                                                   "limit": arguments.get("limit") or 20}),
             "profile": (f"/credential-profiles/{profile}", {}),
             "grants": (f"/credential-profiles/{profile}/grants", {}),
@@ -943,16 +949,20 @@ def _cred_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
 CREDENTIALS = Tool(
     "shakerscan_credentials",
     "Credential profiles and saved logins, metadata only (never values): profiles, profile, grants, saved_logins, "
-    "saved_login, saved_login_history. Creating or rotating one carries a secret: the person does it in the UI or "
-    "CLI. A Hunt asks to use one with a credential.use permission request.",
-    {"profile_id": UUID, "target_id": UUID, "limit": LIMIT},
-    {"profiles": (("target_id", "limit"), _cred_read("profiles")), "profile": (("profile_id",), _cred_read("profile")),
-     "grants": (("profile_id",), _cred_read("grants")), "saved_logins": (("target_id",), _cred_read("saved_logins")),
+    "saved_login, saved_login_history. For action=profiles, pass target_id and target_kind together to filter to one "
+    "target, or omit both to list the library. Creating or rotating one carries a secret: the person does it in the UI "
+    "or CLI. A Hunt asks to use one with a credential.use permission request.",
+    {"profile_id": UUID, "target_id": UUID,
+     "target_kind": {"type": "string", "enum": ["web", "api", "network", "device"]}, "limit": LIMIT},
+    {"profiles": (("target_id", "target_kind", "limit"), _cred_read("profiles")),
+     "profile": (("profile_id",), _cred_read("profile")),
+     "grants": (("profile_id",), _cred_read("grants")),
+     "saved_logins": (("target_id",), _cred_read("saved_logins")),
      "saved_login": (("profile_id",), _cred_read("saved_login")),
      "saved_login_history": (("profile_id", "limit"), _cred_read("saved_login_history"))},
     _annotations(read_only=True, idempotent=True), "/credential-profiles",
-    required={"profile": ("profile_id",), "grants": ("profile_id",), "saved_login": ("profile_id",),
-              "saved_login_history": ("profile_id",)},
+    required={"profile": ("profile_id",), "grants": ("profile_id",), "saved_logins": ("target_id",),
+              "saved_login": ("profile_id",), "saved_login_history": ("profile_id",)},
 )
 
 

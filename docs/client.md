@@ -374,7 +374,7 @@ record a person's decision and sends nothing: allowing or denying a Hunt permiss
 target (or registering one with its authorization), raising a Hunt's budget, dismissing a finding
 or accepting its risk, recording or revoking an approval receipt, executing a deletion, revealing,
 granting or promoting a discovered secret, sharing a saved credential, accepting or rejecting an
-instruction proposal, approving an access-control contract or a Model Intake submission, fleet
+instruction proposal, approving an access-control contract, fleet
 tokens, and operator settings. The full list is `scripts/person_decision_routes.py`. It exits 3
 with one line: the decision, how to read the outcome once the person decided, and last the
 command the person runs in their own terminal (the dedicated one, such as `shakerscan approve
@@ -788,7 +788,8 @@ shakerscan hunt --url https://scanner.example.com --token-file ./token start --h
 `shakerscan hunt` forwards everything except its connection options to the runtime's product CLI
 (`scripts/v2_cli.py … hunt`), so the subcommands are the runtime's: `start`, `get`, `list`,
 `query`, `call`, `candidate`, `verify`, `finish`, `cancel`, `resume`, `permissions` and the
-`skill-*` commands.
+`skill-*` commands. `hunt start` also accepts `--seed-advisory CVE-…` and `--seed-finding <id>`
+(repeatable) to seed the Hunt lead board directly from advisories or existing findings.
 The connection options (`--url`, `--token-file`, `--timeout`) may come before or after the
 subcommand, and everything after a `--` is forwarded untouched. `--timeout` is the seconds to
 wait for each API answer (default 60). `shakerscan hunt --help`, or `hunt` with nothing after

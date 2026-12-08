@@ -75,7 +75,7 @@ Understanding these helps you deploy ShakerScan safely and helps reporters focus
   the chosen private network or tailnet and add no authentication, so use them only on networks
   whose users you trust, and restrict the ports with a firewall. Do not expose them to the
   Internet.
-- **The API container can reach the Docker socket** to stage scanner images and manage workers.
+- **The API container can reach the Docker socket** to inspect and manage scanner workers.
   Reaching the API is therefore equivalent to administrative access on the Docker host. This is
   a further reason to keep the API on loopback or a trusted network.
 - **SSH, saved actions and device scans run commands on remote hosts.** A Hunt's `ssh.exec`,

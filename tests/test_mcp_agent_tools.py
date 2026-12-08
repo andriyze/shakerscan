@@ -286,7 +286,8 @@ def test_exports_asm_credentials_access_control_and_devices_read_the_existing_ro
         call(engine, "shakerscan_asm", action=view, target_id=TARGET)
     call(engine, "shakerscan_asm", action="exposure_assets", root_domain="example.test")
     call(engine, "shakerscan_asm", action="discovery_start", root_domain="example.test")
-    call(engine, "shakerscan_credentials", action="profiles", target_id=TARGET)
+    call(engine, "shakerscan_credentials", action="profiles", target_id=TARGET, target_kind="web")
+    call(engine, "shakerscan_credentials", action="profiles")
     call(engine, "shakerscan_credentials", action="saved_login_history", profile_id=PROFILE)
     call(engine, "shakerscan_access_control", action="contracts", target_id=TARGET)
     drafted = call(engine, "shakerscan_access_control", action="draft", target_id=TARGET,
@@ -296,6 +297,9 @@ def test_exports_asm_credentials_access_control_and_devices_read_the_existing_ro
     assert ("GET", f"/scans/{SCAN}/result") in sent(engine) and ("GET", "/hunts/hunt-1/record") in sent(engine)
     assert ("GET", f"/targets/{TARGET}/asm/endpoints") in sent(engine)
     assert ("POST", "/discovery") in sent(engine)
+    cred_calls = [c for c in engine.calls if c[1] == "/credential-profiles"]
+    assert cred_calls[0][2] == {"target_id": TARGET, "target_kind": "web", "limit": "20"}
+    assert cred_calls[1][2] == {"limit": "20"}
     assert ("GET", f"/authenticated-scan-profiles/{PROFILE}/history") in sent(engine)
     compile_call = [c for c in engine.calls if c[1].endswith("/invariants/compile")][0]
     assert compile_call[3]["persist_drafts"] is False and drafted["saved"] is False
@@ -303,14 +307,29 @@ def test_exports_asm_credentials_access_control_and_devices_read_the_existing_ro
     assert all(method == "GET" for method, path in sent(engine) if not path.endswith(("/compile", "/discovery")))
 
 
+def test_credentials_profiles_requires_paired_target_id_and_target_kind():
+    engine = Engine()
+    with pytest.raises(mcp.MCPError) as only_id:
+        engine.call_tool("shakerscan_credentials", {"action": "profiles", "target_id": TARGET})
+    assert only_id.value.code == -32602
+    assert "target_kind" in only_id.value.message
+    with pytest.raises(mcp.MCPError) as only_kind:
+        engine.call_tool("shakerscan_credentials", {"action": "profiles", "target_kind": "web"})
+    assert only_kind.value.code == -32602
+    with pytest.raises(mcp.MCPError) as missing_saved_login_target:
+        engine.call_tool("shakerscan_credentials", {"action": "saved_logins"})
+    assert missing_saved_login_target.value.code == -32602
+    assert "target_id" in missing_saved_login_target.value.message
+
+
 # --- Every tool, every action: never a person's decision ---------------------------------------------
 
-FILLER = {"scan_id": SCAN, "target_id": TARGET, "finding_id": FINDING, "schedule_id": SCHEDULE, "profile_id": PROFILE,
-          "device_id": PROFILE, "contract_id": PROFILE, "discovery_id": PROFILE, "hunt_id": "hunt-1",
-          "target": "https://app.example.test", "url": "https://app.example.test", "verdict": "false_positive",
-          "policy": {"active_testing": True}, "frequency": "daily", "root_domain": "example.test",
-          "rule_text": "A user reads only their own invoices", "reason": "needed", "is_active": True,
-          "advisory_id": "CVE-2024-6387"}
+FILLER = {"scan_id": SCAN, "target_id": TARGET, "target_kind": "web", "finding_id": FINDING, "schedule_id": SCHEDULE,
+          "profile_id": PROFILE, "device_id": PROFILE, "contract_id": PROFILE, "discovery_id": PROFILE,
+          "hunt_id": "hunt-1", "target": "https://app.example.test", "url": "https://app.example.test",
+          "verdict": "false_positive", "policy": {"active_testing": True}, "frequency": "daily",
+          "root_domain": "example.test", "rule_text": "A user reads only their own invoices", "reason": "needed",
+          "is_active": True, "advisory_id": "CVE-2024-6387"}
 
 
 @pytest.mark.parametrize("authorized", [False, True])

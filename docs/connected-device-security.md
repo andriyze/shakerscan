@@ -23,10 +23,12 @@ operator remedy. Target pages refresh readiness automatically and keep diagnosti
 
 ## Product boundary
 
-Hunt can create targets, rename its asset, and manage its instructions by default, without
-network-testing permission or repeated prompts. Target detail includes **Hunt permissions** to
-disable these edits. Planner confirmation flags cannot override that opt-out or grant sharing. Instruction edits retain
-their author and the previous 20 revisions; each running Hunt keeps its admission snapshot.
+Hunt can create targets and manage target metadata (such as renaming its asset) by default, without
+network-testing permission or repeated prompts. Editing effective target instructions or Saved Hunt
+actions is **opt-in / off by default**; without opt-in, Hunt files proposals for review via
+`shakerscan knowledge review`. Target detail includes **Hunt permissions** to configure both
+settings. Planner confirmation flags cannot override that policy or grant sharing. Instruction edits
+retain their author and the previous 20 revisions; each running Hunt keeps its admission snapshot.
 
 Select exact credential profile IDs for one-time sharing and exact collection IDs for revocable
 sharing. Same-asset service reuse remains automatic. Revoking collection sharing blocks visibility

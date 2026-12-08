@@ -28,14 +28,8 @@ curl -fsSL https://install.shakerscan.com | sh
 ```
 
 The installer downloads a tagged release, verifies every file against the release manifest, and
-pulls digest-pinned images. To read it first:
-`curl -fsSL https://install.shakerscan.com -o install.sh`.
-
-Targets groups root domains with expandable subdomains and keeps discovery on each domain.
-Use **Web** and **IP / network** filters to focus the inventory; an IP with a web service can appear
-in both views while retaining one target identity. Hunt can manage target metadata and instructions
-by default. Target detail includes **Hunt permissions** to disable these edits, approve specific
-shared inputs, and save SSH host trust once.
+pulls digest-pinned images (`shakerscan-scanner`, `shakerscan-api`, `shakerscan-ui`). To read it
+first: `curl -fsSL https://install.shakerscan.com -o install.sh`.
 
 Then open:
 
@@ -81,16 +75,28 @@ commands explicitly and Pi drives the instance through `shakerscan api`, `scan`,
 
 ## What to use
 
-- **Scan** — reproducible web/API assessment with `fast`, `balanced`, and `thorough` ceilings.
-- **Hunt** — adaptive investigation of an authorized web, API, network, or device target.
-- **Connected Devices** — inventory and assess network targets with dedicated scanning capacity started automatically. Use `shakerscan devices stop` to disable that capacity on smaller installations, and `shakerscan devices start` to re-enable it.
+- **Scan** — reproducible web/API assessment with `fast`, `balanced`, `thorough`, and `deep` ceilings,
+  passive DNS/HTTP/TLS posture (including NIST FIPS 203 post-quantum hybrid ML-KEM and weak-crypto
+  checks), and opt-in bounded active testing.
+- **Hunt** — adaptive investigation of an authorized web, API, network, or device target, optionally
+  seeded from a CVE/advisory (`--seed-advisory`) or finding (`--seed-finding`).
+- **Exposure & Coverage** — service and listener inventory with CVE candidates, CISA KEV, EPSS,
+  curated Zero Wire briefings, signed offline threat-intel bundle updates, slide-over service
+  inspector, and Continuous ASM endpoint coverage.
+- **Connected Devices** — network-oriented view of canonical host/device targets with dedicated
+  scanning capacity started automatically. Use `shakerscan devices stop` to disable that capacity on
+  smaller installations, and `shakerscan devices start` to re-enable it.
+- **AI Gate** — test chat, RAG, agent, and MCP application surfaces (preview).
 
-The Targets inventory groups root domains with their subdomains and keeps IP addresses and internal
-hosts independently selectable. Add a bare domain or IP with optional port hints, or an application
-URL. Domain grouping is navigation only; it does not share authorization or credentials across hosts.
-- **AI Gate** — test chat, RAG, agent, and MCP application surfaces.
-- **Model Intake** — inspect model artifacts before deployment.
-- **ASM** — maintain attack-surface inventory and coverage.
+The **Targets** inventory groups root domains with expandable subdomains while keeping IP addresses
+and internal hosts independently selectable. Add a bare domain or IP with optional port hints, or an
+application URL; an IP with a web service can appear in both **Web** and **IP / network** filters
+while retaining one target identity. Domain grouping is navigation only; it does not share
+authorization or credentials across hosts. Target detail includes **Hunt permissions** to configure
+metadata edits (on by default), opt-in instruction and Saved Hunt action edits (off by default;
+without opt-in, Hunt files proposals for review), approved shared inputs, and pinned SSH host trust.
+Model artifact scanning was extracted in v2.18.0 to the standalone
+[shakerscan-model-intake](https://github.com/andriyze/shakerscan-model-intake) repository.
 
 ## How it works
 
@@ -117,8 +123,10 @@ Architecture details are in the
 
 Each target can store instructions, learned knowledge and named **Saved Hunt actions**. Actions
 compose canonical tool calls or a remote SSH command with typed parameters; saving one performs
-no testing. Hunt loads their index at startup and can read, create, update and delete them when
-target metadata edits are enabled. The **Live SSH** tab streams command output with the selected
+no testing. Hunt loads their index at startup and can read them directly; creating, updating, or
+deleting instructions or Saved Hunt actions requires the target's opt-in **instruction changes**
+permission (off by default—otherwise Hunt files proposals for human review via
+`shakerscan knowledge review`). The **Live SSH** tab streams command output with the selected
 stored identity, supports cancellation and can save a useful command as an action.
 
 Hunt can watch SSH logs while checking the same asset's web services. Its agent worker runs bounded
@@ -165,9 +173,10 @@ Read [SECURITY.md](SECURITY.md) for the full trust boundaries and how to report 
 
 ## Your data
 
-- **Delete** targets, domains, credentials, request collections, scans, Hunts, AI targets and Model
-  Intake submissions from the UI or API. Deletion previews what it removes, asks for confirmation,
-  and removes the stored secrets with the records.
+- **Delete** targets, domains, credentials, request collections, scans, Hunts, and AI targets from
+  the UI or API (historical Model Intake database rows from earlier versions can still be deleted
+  via API). Deletion previews what it removes, asks for confirmation, and removes the stored secrets
+  with the records.
 - **Back up** with `shakerscan backup`, list with `shakerscan backup list`, and remove with
   `shakerscan backup delete <name|all>`. The newest five backups are kept
   (`SHAKERSCAN_BACKUP_KEEP`). The encryption key is left out unless you pass `--include-key`, so
@@ -209,7 +218,7 @@ ShakerScan is built on outstanding open-source security work, including ProjectD
 nuclei, httpx, katana, subfinder, naabu and tlsx; sqlmap by Bernardo Damele A. G. and Miroslav
 Stampar; Nmap by Gordon Lyon and the Nmap Project; testssl.sh by Dirk Wetter; dalfox by hahwul;
 ffuf by Joona Hoikkala; meg by Tom Hudson; gungnir by g0lden; SecLists by Daniel Miessler and
-contributors; Retire.js; Playwright; Trivy; and many more. The full list of components, authors
+contributors; Retire.js; Playwright; and many more. The full list of components, authors
 and licences is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Contributing

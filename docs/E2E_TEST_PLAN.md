@@ -1,15 +1,13 @@
 # ShakerScan End-to-End Test Plan
 
-**Status (reconciled 2026-08-29):** this is the E2E coverage contract, not a current pass report.
+**Status (reconciled 2026-12-07):** this is the E2E coverage contract, not a current pass report.
 Historical `10/10`, `12/12`, and `12/12` totals were produced by an older harness/fleet and are not
 release evidence. The change-aware PR smoke workflow runs the platform regression lane,
-deterministic MI-1/MI-2–MI-6, and AI-1–AI-4 coverage. The manual full release workflow additionally
-runs D-1–D-4; MI-1-HF remains
-explicitly opt-in. Rows marked **Planned** below are not implemented in
-`tests/e2e/run_e2e.py` and must not be included in pass totals. `make e2e` skips the external
-Hugging Face row; `make e2e-model-intake` enables it, while `make e2e-model-intake-fixture` is the
-explicit offline path. The worker-fingerprint preflight rejects a stale/non-uniform fleet. Slow
-authenticated crAPI BOLA recall remains in the benchmark harness rather than the E2E workflows.
+AI-1–AI-4, DAST, and Hunt coverage according to changed paths. Rows marked **Planned** below are
+not implemented in `tests/e2e/run_e2e.py` and must not be included in pass totals. Model Intake E2E
+cases moved with Model Intake to `andriyze/shakerscan-model-intake` in v2.18.0. The
+worker-fingerprint preflight rejects a stale/non-uniform fleet. Slow authenticated crAPI BOLA recall
+remains in the benchmark harness rather than the E2E workflows.
 
 ## Why this exists
 
@@ -26,7 +24,7 @@ Every recent escaped bug lived at an **integration seam that unit tests mocked o
 
 ## Harness (Phase 0)
 
-`tests/e2e/` — a runner invoked as `python -m tests.e2e.run_e2e --area {all|platform|model_intake|ai_gate|dast|hunt}`:
+`tests/e2e/` — a runner invoked as `python -m tests.e2e.run_e2e --area {all|platform|ai_gate|dast|hunt}`:
 
 1. **Preflight** — assert `/health` and a current, uniform worker fleet. Target failures then surface
    as real scan failures; optional external prerequisites are enabled explicitly.
@@ -37,18 +35,10 @@ Every recent escaped bug lived at an **integration seam that unit tests mocked o
 
 ## Test matrices
 
-### Model Intake (Phase 1)
-| # | Harness status | Real submit | Assertion | Catches |
-|---|---|---|---|---|
-| MI-1 | Implemented | deterministic local large-artifact partial response | `checksum_status == known_unverified_truncated`; no `sha256_mismatch` | the 206 bug without external-network variance |
-| MI-1-HF | Implemented, opt-in external | real `nex-agi/Nex-N2-mini` shard 1 (`make e2e-model-intake`) | capped checksum is unverified; header offsets validate against the 4.74 GB declared size; no false mismatch/malformed finding | the real registry/range-fetch path |
-| MI-2 | Implemented | small fully-downloadable artifact, correct digest | `checksum_status == verified`, `sha256_scope == full_artifact` | regression guard |
-| MI-3 | Implemented | same, deliberately wrong `expected_sha256` | critical `sha256_mismatch` + `decision == block` | real tamper detection |
-| MI-4 | Implemented | crafted `.pkl`/`.pt` with dangerous opcode | unsafe-serialization finding | serialization detector |
-| MI-5 | Implemented | self-signed, no trust anchor | `signature_verification_status == untrusted_root` | trust root |
-| MI-6 | Implemented | caller-supplied trust rejection plus operator-created expired-correct, active-wrong, active-correct, and deactivated durable anchors | caller cannot self-trust; expired/wrong/deactivated keys are `untrusted_key`; exact active key is `verified` with `signature_trusted_root == true` | trust authority, positive crypto path, expiry, wrong-key, revocation |
-| MI-7 | Implemented | forged `intake_mode=admission` request through the compatibility scan endpoint | HTTP 409, controlled-workflow pointer, and no queued scan | accidental second admission-authority path |
-| MI-8 | **Planned** | Model-Intake deployment decision with an active policy/exception | decision honors the active policy (stays `block` when a required control/exception applies) | policy/exception-wiring regression |
+### Model Intake (extracted in v2.18.0)
+
+Model Intake E2E suites (`MI-1`–`MI-8`) moved out of core ShakerScan when Model Intake was extracted
+to the standalone `andriyze/shakerscan-model-intake` repository in v2.18.0.
 
 ### AI Gate (Phase 2)
 | # | Harness status | Scenario (honey `secure-rag-agent`) | Assertion | Catches |
@@ -120,14 +110,13 @@ frozen startup snapshots, deletion/recreation tombstones, and desktop/mobile lay
 uses metadata-only disposable targets and performs no network testing.
 
 ## Every recent bug → the e2e test that catches it
-Implemented: MI-1 (206) · AI-2 (redaction) · AI-3 (prod bypass) · AI-4 (confirm) ·
-MI-5/6 (trust root) · D-4 (phantom chains).
+Implemented: AI-2 (redaction) · AI-3 (prod bypass) · AI-4 (confirm) · D-4 (phantom chains).
 
-Planned: AI-5 (judge guard) · D-5 (truncation + crash) · AI-6 / MI-8 (policy wiring).
+Planned: AI-5 (judge guard) · D-5 (truncation + crash) · AI-6 (policy wiring).
 
 ## Workflow split
 - `.github/workflows/e2e-pr.yml` runs on every pull request so it can be a required check, but starts
-  the stack and executes the platform, deterministic Model Intake, and AI Gate cases only when backend, database,
+  the stack and executes the platform, AI Gate, DAST, and Hunt cases only when backend, database,
   Compose, harness, or workflow code changed. Documentation/UI-only PRs pass without starting Docker.
   Its work runs in parallel shards on separate stacks built from the same source (`dast`, `core` for
   the other areas, `browser`, `images`); the required `smoke` job merges the shard scorecards with

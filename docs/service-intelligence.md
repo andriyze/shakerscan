@@ -1,19 +1,21 @@
 # Service Intelligence
 
 **Status:** maintained service-intelligence and Hunt-integration reference.
-**Reconciled:** 2026-09-23. This document describes current behavior and known coverage gaps.
+**Reconciled:** 2026-12-07. This document describes current behavior and known coverage gaps.
 
 ## Purpose and operator workflow
 
 Open **Exposure → Services** (`/exposure?lens=services`). Browse matching web targets
-and devices, then inspect a listener/application context. The view shows the relationship
-from domain/target to address, transport/port, service/product/version, candidate advisories,
-public exploit references, investigation activities, and retained evidence.
+and devices, then click any listener row to open the slide-over Service Inspector drawer. The view
+shows the relationship from domain/target to address, transport/port, service/product/version,
+candidate advisories, CISA KEV / EPSS signals, curated Zero Wire briefings, public exploit
+references, investigation activities, and retained evidence.
 
-The four detail tabs are Overview, Weaknesses, Activities, and Evidence/history. Filters,
-target-page position and selected service are URL-backed. Search matches **target name or
-locator**, not a truncated global service list. Web/AI/model posture scores are deliberately
-not reused as service-inventory metrics. A service relationship is not a proven attack path.
+The four detail tabs in the slide-over drawer are Overview, Weaknesses, Components, and
+Evidence/history. Filters, target-page position and selected service are URL-backed. Search matches
+**target name or locator**, not a truncated global service list. Web/AI posture scores are
+deliberately not reused as service-inventory metrics. A service relationship is not a proven attack
+path.
 
 “Prepare investigation in Hunt” opens the existing Hunt draft with the owning target and a
 server-derived service reference. It does not start a run, attach credentials, approve network
@@ -221,12 +223,20 @@ Application origins strip paths, query strings and fragments and reject embedded
 
 ## API
 
-`GET /exposure/services` accepts `target_kind=all|web|device`, an optional exact `target_id`,
-`root_domain`, `search` (target label/locator), `limit` (1–25, default 10), `offset`, `scan_id` and
-`advisory_id`.
+`GET /exposure/services` accepts `target_kind=all|web|device`, optional repeatable `target_id` (up
+to 500 UUIDs), `root_domain`, `search` (target label/locator), `limit` (1–200, default 10),
+`offset`, `scan_id`, `advisory_id`, `advisory_status`, `include_candidates`, `intel` (`briefed`,
+`kev`), and `sort` (`risk`).
 The response contract is `service-intelligence/v1`. Pagination totals refer to matching **targets**,
 including targets with no retained service observations. Domain filtering and finding linkage must
 never be used as scope authorization. Registry risk/approval fields are descriptive, not approval receipts.
+
+Additional threat-intelligence routes:
+- `GET /exposure/briefings` — lists curated Zero Wire briefings from the loaded intelligence snapshot.
+- `GET /exposure/intel/status` — reports the active snapshot source (`builtin` vs. installed offline
+  bundle), version, generation timestamp, SHA-256, signing key ID, and record count.
+- `POST /exposure/intel/install` — hot-installs an Ed25519-signed offline threat-intelligence bundle
+  (`.tar.gz`) without restarting the stack or contacting external services.
 
 `scan_id` keeps only the listeners that Scan observed, on the Scan's own target (404 for an unknown
 Scan, 422 when `target_id` or `target_kind` names another target). The evidence window is the same, so
@@ -257,7 +267,7 @@ about whether the CVE exists or applies.
 The optional sources apply as they do to candidates: with vendor-declared ranges off, `cna` records are
 left out of `records` and counted in `withheld`; with curated briefings off, `briefing` is null.
 
-`GET /exposure/services?advisory_id=CVE-…` keeps the same target pagination (`limit` 1–25, `offset`,
+`GET /exposure/services?advisory_id=CVE-…` keeps the same target pagination (`limit` 1–200, `offset`,
 or list/v1 `cursor`) and adds, per target, `advisory_evaluation`: that CVE evaluated for every listener,
 and at the page level `advisory` (`in_snapshot`, `evaluated`, `withheld_reason`). The evaluation runs
 the engine's matcher over that one CVE's records, so it is not subject to the 30-candidate cap: a CVE

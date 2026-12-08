@@ -1,6 +1,6 @@
 # Control an OSS engine from another machine on a trusted LAN
 
-**Status:** implemented on this branch. The server launcher and client changes must be released before the latest installer/pipx/Homebrew packages include them. This does not deploy the separate public lookup backend.
+**Status:** shipped. This does not deploy the separate public lookup backend.
 
 ## Server: install the full engine, then opt into LAN access
 
