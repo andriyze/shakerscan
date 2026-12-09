@@ -21,12 +21,11 @@ from typing import Any, Mapping
 
 SCHEMA_VERSION = "hunt-prior-knowledge/v1"
 
-#: The query kinds a census advertises, per plane. Agents query what the census names, so these
-#: lists are the discoverable surface of cross-Hunt memory: ``notes`` (earlier Hunts' notes) and
-#: ``attempts`` (what any Hunt already ran here) must stay listed, or agents redo earlier work.
+#: Query kinds the census advertises, per plane. Current knowledge notes are interpretations.
+#: The legacy notes query remains available for old receipts.
 #: Every entry is a ``HuntQueryRequest.kind`` (tests/test_hunt_prior_knowledge.py checks both).
 WEB_QUERY_KINDS: tuple[str, ...] = (
-    "summary", "notes", "attempts", "endpoints", "endpoint_groups", "findings", "candidates",
+    "summary", "attempts", "endpoints", "endpoint_groups", "findings", "candidates",
     "principals", "hypotheses", "interpretations", "negative_results", "changes", "continue",
     "traffic", "traffic_body", "coverage", "coverage_gaps", "receipts", "scans", "collections",
     "graph_nodes", "graph_edges", "service_intelligence", "activity",

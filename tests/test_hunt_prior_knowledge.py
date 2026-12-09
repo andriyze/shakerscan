@@ -274,10 +274,9 @@ def _declared_query_kinds() -> set[str]:
 
 
 def test_census_advertises_cross_hunt_memory_kinds():
-    # Agents query what the census names. Dropping notes or attempts from the list hid earlier
-    # Hunts' notes and the record of what was already run, so later Hunts redid the work.
     pack = asyncio.run(prior_knowledge.web_prior_knowledge(_web_conn(), "t1"))
-    assert {"notes", "attempts", "hypotheses", "interpretations", "negative_results", "continue"} <= set(pack["query_kinds"])
+    assert {"attempts", "hypotheses", "interpretations", "negative_results", "continue"} <= set(pack["query_kinds"])
+    assert "notes" not in pack["query_kinds"]
 
 
 def test_device_census_advertises_only_kinds_a_device_query_answers():

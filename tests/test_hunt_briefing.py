@@ -104,6 +104,69 @@ def test_a_section_that_cannot_be_read_is_reported_not_raised():
     assert result["briefing"]["live"]["included"] is True
 
 
+def test_retained_memory_is_rechecked_on_each_read(monkeypatch):
+    source = uuid.uuid4()
+    digest = "b" * 64
+    row = _row(advisory={"methodology": "Earlier advisory note", "body_sha256": digest,
+                         "written_by": f"hunt:{source}"})
+    saved = json.loads(row["context_pack"])
+    saved["continuation"] = {"available": True, "source_hunt_id": str(source),
+                             "source_status": "completed", "summary": "Earlier debrief",
+                             "next_actions": ["Earlier observation"]}
+    row["context_pack"] = json.dumps(saved)
+
+    async def live_sections(*args):
+        return {"knowledge": {"counts": {}}}
+
+    monkeypatch.setattr(hunt_briefing, "live_sections", live_sections)
+
+    class Conn:
+        retracted = False
+        digest_withheld = False
+        unavailable = False
+
+        async def fetchval(self, query, *args):
+            if self.unavailable:
+                raise RuntimeError("Database unavailable")
+            if "SELECT EXISTS" in query:
+                assert args == (source, row["target_id"])
+                return not self.retracted
+            assert args == (source,)
+            return self.retracted
+
+        async def fetch(self, query, ids):
+            assert ids == [row["target_id"]]
+            return [{"id": row["target_id"],
+                     "withheld": {"body_sha256": digest} if self.digest_withheld else {}}]
+
+    conn = Conn()
+    projected = public_hunt_run(row)
+    assert "Earlier" not in json.dumps(projected, default=str)
+
+    async def read():
+        return await hunt_briefing.with_live_briefing(conn, public_hunt_run(row), row)
+
+    live = asyncio.run(read())
+    handoff = live["context_pack"]["continuation"]
+    assert "summary" not in handoff
+    assert handoff["untrusted_data"]["summary"] == "Earlier debrief"
+    assert live["target_skill"]["advisory"]["methodology"] == "Earlier advisory note"
+
+    conn.digest_withheld = True
+    live = asyncio.run(read())
+    assert live["briefing"]["knowledge"]["advisory_notes"] == {"available": False}
+    assert "Earlier advisory note" not in json.dumps(live, default=str)
+
+    conn.digest_withheld = False
+    for flag in ("retracted", "unavailable"):
+        setattr(conn, flag, True)
+        live = asyncio.run(read())
+        assert live["context_pack"]["continuation"]["available"] is False
+        assert "Earlier" not in json.dumps(live, default=str)
+        assert "prior_handoff" not in shakerscan_mcp._compact_hunt(live)
+        setattr(conn, flag, False)
+
+
 def _record(briefing):
     return {"hunt_id": str(uuid.uuid4()), "status": "active", "capabilities": [],
             "context_pack": {"big": "z" * 50_000}, "briefing": briefing, "other": "w" * 10_000}
