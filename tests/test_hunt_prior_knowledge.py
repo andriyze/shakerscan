@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import sys
+import ast
 from pathlib import Path
 
 import pytest
@@ -259,3 +260,38 @@ def test_device_plane_degrades_the_same_way():
 
     pack = asyncio.run(prior_knowledge.safe_prior_knowledge(_Broken(), "d1", device=True))
     assert pack["available"] is False and pack["reason"] == "LookupError"
+
+
+def _declared_query_kinds() -> set[str]:
+    router = Path("api/hunt/interaction_router.py").read_text(encoding="utf-8")
+    for node in ast.walk(ast.parse(router)):
+        if isinstance(node, ast.ClassDef) and node.name == "HuntQueryRequest":
+            for stmt in node.body:
+                if isinstance(stmt, ast.AnnAssign) and getattr(stmt.target, "id", "") == "kind":
+                    return {element.value for element in stmt.annotation.slice.elts
+                            if isinstance(element, ast.Constant)}
+    raise AssertionError("HuntQueryRequest.kind not found")
+
+
+def test_census_advertises_cross_hunt_memory_kinds():
+    # Agents query what the census names. Dropping notes or attempts from the list hid earlier
+    # Hunts' notes and the record of what was already run, so later Hunts redid the work.
+    pack = asyncio.run(prior_knowledge.web_prior_knowledge(_web_conn(), "t1"))
+    assert {"notes", "attempts", "hypotheses", "interpretations", "negative_results", "continue"} <= set(pack["query_kinds"])
+
+
+def test_device_census_advertises_only_kinds_a_device_query_answers():
+    from api.hunt.knowledge_scope import DEVICE_KINDS, QUERIES
+    conn = _FakeConn(
+        {"severity, count(*)": []},
+        {"device_services": 0, "last_verification_verdict='exploited'": 0, "investigation_candidates": 0},
+        {"FROM scans": None},
+    )
+    pack = asyncio.run(prior_knowledge.device_prior_knowledge(conn, "d1"))
+    kinds = set(pack["query_kinds"])
+    assert kinds <= _declared_query_kinds()
+    assert "attempts" in kinds and "services" in kinds
+    # A table-backed kind a device does not support answers ``supported: false``: never listed.
+    assert not {kind for kind in kinds if kind in QUERIES and kind not in DEVICE_KINDS}
+    # Web-only reports (endpoint groups, the web coverage ledger, the auth-boundary graph).
+    assert not kinds & {"endpoint_groups", "coverage", "coverage_gaps"}
