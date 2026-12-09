@@ -2114,7 +2114,7 @@ def _findings_for_action(
                 (item.get("certificate_weak_public_key") is True,
                  "TLS certificate uses a weak public key", "high", "CWE-326", "tls_certificate_weak_public_key"),
                 (item.get("no_forward_secrecy_supported") is True,
-                 "TLS accepts ciphers without forward secrecy (static RSA)", "medium", "CWE-326", "tls_no_forward_secrecy"),
+                 "TLS accepts ciphers without forward secrecy (static RSA)", "low", "CWE-326", "tls_no_forward_secrecy"),
                 (item.get("weak_dh_params") is True,
                  "TLS uses weak Diffie-Hellman parameters", "medium", "CWE-326", "tls_weak_dh_params"),
                 (bool(item.get("cbc_ciphers_supported")),

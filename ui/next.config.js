@@ -39,6 +39,7 @@ const nextConfig = {
     // Keep old links working; query strings are preserved.
     return [
       { source: '/model-intake', destination: '/findings?source_type=model_intake', permanent: false },
+      { source: '/settings/model-intake', destination: '/findings?source_type=model_intake', permanent: false },
       { source: '/settings/ai-gate', destination: '/ai-gate', permanent: false },
       // The AI Investigator (Deep Hunt) moved from /settings/research-agent to
       // the top-level /deep-hunt. Keep old links + backend-emitted deep-links

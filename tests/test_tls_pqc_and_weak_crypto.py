@@ -323,7 +323,7 @@ def test_tls_finalizer_severity_evidence_detail_and_remediation():
     }
 
     for check, expected_sev in (
-        ("tls_no_forward_secrecy", "medium"),
+        ("tls_no_forward_secrecy", "low"),
         ("tls_weak_dh_params", "high"),  # 768-bit < 1024 escalates to high
         ("tls_cbc_cipher", "low"),
         ("tls_pqc_not_supported", "info"),

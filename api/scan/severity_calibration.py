@@ -95,7 +95,7 @@ CLASS_RULES: Mapping[str, tuple[str, str]] = {
         "The certificate's RSA key is under 1024 bits, within reach of public factoring work.",
     ),
     "tls_no_forward_secrecy": (
-        "medium",
+        "low",
         "The server accepts static RSA key-exchange suites without Perfect Forward Secrecy: "
         "compromise or future cryptanalysis of the server's RSA private key decrypts all "
         "previously captured traffic.",

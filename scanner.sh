@@ -2202,6 +2202,7 @@ prepare_runtime_files() {
     mkdir -p .shakerscan-fleet
     ensure_directory_mode .shakerscan-fleet 700
     ensure_runtime_datastore_credentials
+    ensure_model_intake_operator_credential
     ensure_model_intake_local_session_secret
 
     if [ "$USE_PREBUILT" -eq 1 ]; then
