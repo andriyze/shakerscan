@@ -404,6 +404,10 @@ def test_hunt_run_service_get_includes_canonical_action_ledger():
             return _row(id=uuid.UUID(hunt_id))
 
         async def fetch(self, query, *args):
+            if "SELECT private_http_result FROM hunt_actions" in query:
+                return []
+            if "FROM credential_profiles" in query or "FROM credential_profile_versions" in query or "FROM hunt_saved_logins" in query or "FROM hunt_credential_grants" in query:
+                return []
             if "FROM hunt_skill_events" in query:
                 return []
             if "FROM findings" in query or "FROM investigation_candidates" in query:
@@ -715,9 +719,15 @@ def test_hunt_record_combines_explicit_trace_debrief_and_redacted_http_archive()
         async def fetchval(self, query, *args):
             if query.startswith("SELECT COUNT(*) FROM http_transactions"):
                 return 0
+            if "credential_refs" in query:
+                return None
             raise AssertionError(query)
 
         async def fetch(self, query, *args):
+            if "SELECT private_http_result FROM hunt_actions" in query:
+                return []
+            if "FROM credential_profiles" in query or "FROM credential_profile_versions" in query or "FROM hunt_saved_logins" in query or "FROM hunt_credential_grants" in query:
+                return []
             if "FROM hunt_skill_events" in query:
                 return []
             if "FROM hunt_actions WHERE hunt_run_id=$1" in query:
