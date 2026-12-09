@@ -783,7 +783,7 @@ def public_hunt_run(
     # Retained memory text requires a live retraction check before being returned.
     context.pop("continuation", None)
     if include_context and isinstance(context.get("target_skill"), Mapping):
-        context["target_skill"] = {key: value for key, value in context["target_skill"].items() if key != "advisory"}
+        context["target_skill"] = {**context["target_skill"], "advisory": None}
     # Surfaced beside capabilities rather than only inside the pack: a client listing runs
     # needs to see which methodology a hunt was run under without parsing the whole pack.
     bound_skills = (context.get("skills") or {}).get("bound")

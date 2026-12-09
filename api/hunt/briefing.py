@@ -458,11 +458,12 @@ async def with_live_briefing(conn: Any, result: dict[str, Any], row: Mapping[str
         target_skill = context.get("target_skill")
         saved_skill = saved.get("target_skill")
         if isinstance(target_skill, dict) and isinstance(saved_skill, Mapping):
+            # Always present (None when there is none, or it was withheld or retracted): readers
+            # index target_skill["advisory"] as the start contract has always returned it.
             advisory = await visible_advisory(conn, target_id, saved_skill.get("advisory"))
-            if advisory is not None:
-                target_skill = {**target_skill, "advisory": advisory}
-                context["target_skill"] = target_skill
-                result["target_skill"] = target_skill
+            target_skill = {**target_skill, "advisory": advisory}
+            context["target_skill"] = target_skill
+            result["target_skill"] = target_skill
     briefing = dict(briefing)
     knowledge = live.get("knowledge") or {}
     if isinstance(knowledge, dict) and isinstance(knowledge.get("counts"), dict):

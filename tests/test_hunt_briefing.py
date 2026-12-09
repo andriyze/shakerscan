@@ -167,6 +167,31 @@ def test_retained_memory_is_rechecked_on_each_read(monkeypatch):
         setattr(conn, flag, False)
 
 
+def test_start_and_read_keep_target_skill_advisory_key_when_there_is_none(monkeypatch):
+    # The start contract always returned target_skill.advisory (None when there is no learned
+    # knowledge or it was withheld); the live recheck must not drop the key.
+    row = _row()
+    saved = json.loads(row["context_pack"])
+    assert saved["target_skill"].get("advisory") is None
+    projected = public_hunt_run(row)
+    assert "advisory" in projected["target_skill"] and projected["target_skill"]["advisory"] is None
+
+    async def live_sections(*args):
+        return {"knowledge": {"counts": {}}}
+
+    class Conn:
+        async def fetchval(self, query, *args):
+            return False
+
+        async def fetch(self, query, ids):
+            return []
+
+    monkeypatch.setattr(hunt_briefing, "live_sections", live_sections)
+    live = asyncio.run(hunt_briefing.with_live_briefing(Conn(), public_hunt_run(row), row))
+    assert "advisory" in live["target_skill"] and live["target_skill"]["advisory"] is None
+    assert live["context_pack"]["target_skill"]["advisory"] is None
+
+
 def _record(briefing):
     return {"hunt_id": str(uuid.uuid4()), "status": "active", "capabilities": [],
             "context_pack": {"big": "z" * 50_000}, "briefing": briefing, "other": "w" * 10_000}

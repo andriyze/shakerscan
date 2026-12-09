@@ -40,7 +40,8 @@ async def visible_handoff(conn, target_id, saved):
             SELECT 1 FROM hunt_runs WHERE id=$1 AND (target_id=$2 OR device_target_id=$2)
             AND NOT (COALESCE(notes,'[]'::jsonb) @> '[{"kind":"entries_retracted"}]'::jsonb)
         )""", source_id, target_id)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - withheld (fail closed), but never silently
+        print(f"[hunt] handoff retraction check failed for target {target_id}: {type(exc).__name__}", flush=True)
         return {"available": False, "reason": "retraction_check_unavailable"}
     if not valid:
         return {"available": False, "reason": "source_unavailable_or_retracted"}
@@ -68,7 +69,8 @@ async def visible_advisory(conn, target_id, saved):
             return None
         if source_id and await hunt_quarantined(conn, source_id):
             return None
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - withheld (fail closed), but never silently
+        print(f"[hunt] advisory recheck failed for target {target_id}: {type(exc).__name__}", flush=True)
         return None
     return dict(saved)
 
