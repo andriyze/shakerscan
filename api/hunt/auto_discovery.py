@@ -886,19 +886,16 @@ def _spec_routes(specs: Sequence[tuple[str, Mapping[str, Any]]], *, origin: str)
 
 
 def _wall_left(run: Mapping[str, Any] | None) -> float:
-    """Seconds of tool-wall budget left for this Hunt (``MAX_DISCOVERY_SECONDS`` without one)."""
+    """Wall-clock seconds until the Hunt's duration budget runs out (``MAX_DISCOVERY_SECONDS`` without one).
+
+    Uses elapsed wall time since ``created_at`` rather than cumulative ``budget_used.tool_wall_seconds``,
+    because concurrent worker actions accumulate tool_wall_seconds faster than real clock time."""
     budget = _json((run or {}).get("budget_json"), {})
-    raw_used = (run or {}).get("budget_used_json")
-    used = _json(raw_used, {}) if raw_used is not None else None
     limit = budget.get("max_duration_seconds")
-    if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
-        if isinstance(used, Mapping):
-            remaining = limit - int(used.get("tool_wall_seconds") or 0)
-            return max(60.0, min(float(MAX_DISCOVERY_SECONDS), float(remaining)))
-        created = (run or {}).get("created_at")
-        if hasattr(created, "timestamp"):
-            import time
-            return max(60.0, min(float(MAX_DISCOVERY_SECONDS), limit - (time.time() - created.timestamp())))
+    created = (run or {}).get("created_at")
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 and hasattr(created, "timestamp"):
+        import time
+        return max(60.0, min(float(MAX_DISCOVERY_SECONDS), limit - (time.time() - created.timestamp())))
     return float(MAX_DISCOVERY_SECONDS)
 
 

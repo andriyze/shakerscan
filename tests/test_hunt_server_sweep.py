@@ -958,8 +958,9 @@ def test_a_call_the_engine_dropped_unsent_is_sent_once_more_and_a_lost_one_is_no
     assert server_sweep.MAX_CALLS_IN_FLIGHT >= 1
 
 
-def test_sweep_uses_form_body_email_login_quote_reflection_and_blind_sqli_escalation():
-    # Blind SQLi returning HTTP 200 with a distinct body digest escalates to sqli.verify.
+def test_sweep_uses_form_body_email_login_quote_reflection_and_bounded_sqli_escalation():
+    # A body-only SHA-256 change with identical HTTP 200 status and no database error must NOT
+    # escalate to sqli.verify (dynamic/echoed pages would saturate the shared long-job worker queue).
     assert server_sweep.sql_screen_escalates({
         "action_result": {"observations": [{
             "kind": "sqli_proof",
@@ -969,6 +970,15 @@ def test_sweep_uses_form_body_email_login_quote_reflection_and_blind_sqli_escala
                 "control_status": 200, "payload_status": 200,
                 "control_response_sha256": "aaa", "payload_response_sha256": "bbb",
             }],
+        }]},
+    }) is False
+    # Status differential or explicit database error still escalates to sqli.verify.
+    assert server_sweep.sql_screen_escalates({
+        "action_result": {"observations": [{
+            "kind": "sqli_proof",
+            "proof_state": "observation_only",
+            "finding_verdict": "not_vulnerable",
+            "response_pairs": [{"control_status": 200, "payload_status": 500}],
         }]},
     }) is True
 

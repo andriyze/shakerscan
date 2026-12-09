@@ -337,22 +337,26 @@ def test_a_control_lost_once_is_asked_for_again_and_a_catch_all_maps_nothing():
     auto_discovery._STATE.clear()
 
 
-def test_wall_left_uses_tool_wall_seconds_and_state_cache_prunes_completed_runs():
+def test_wall_left_uses_wall_clock_elapsed_and_state_cache_prunes_completed_runs():
     from datetime import datetime, timedelta, timezone
 
-    old_created = datetime.now(timezone.utc) - timedelta(hours=3)
+    recent_created = datetime.now(timezone.utc) - timedelta(seconds=300)
+    # Cumulative concurrent tool_wall_seconds (e.g. 5000s across parallel workers) must not
+    # prematurely clamp the wall-clock discovery timeout below real remaining duration.
     run = {
-        "created_at": old_created,
+        "created_at": recent_created,
+        "budget_json": {"max_duration_seconds": 3600},
+        "budget_used_json": {"tool_wall_seconds": 5000},
+    }
+    wall_left = auto_discovery._wall_left(run)
+    assert 3250.0 <= wall_left <= 3310.0
+
+    expired = {
+        "created_at": datetime.now(timezone.utc) - timedelta(hours=3),
         "budget_json": {"max_duration_seconds": 3600},
         "budget_used_json": {"tool_wall_seconds": 300},
     }
-    assert auto_discovery._wall_left(run) == 3300.0
-    tight = {
-        "created_at": old_created,
-        "budget_json": {"max_duration_seconds": 3600},
-        "budget_used_json": {"tool_wall_seconds": 3480},
-    }
-    assert auto_discovery._wall_left(tight) == 120.0
+    assert auto_discovery._wall_left(expired) == 60.0
 
     auto_discovery._STATE.clear()
     try:
