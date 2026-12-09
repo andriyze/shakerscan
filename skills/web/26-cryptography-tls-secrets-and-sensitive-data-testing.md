@@ -19,13 +19,19 @@ capabilities:
 - browser.navigate
 - auth.session.establish
 - artifact.inspect
-optional_capabilities: []
+optional_capabilities:
+- request.verify
 missing_capabilities: []
 server_enforced:
 - policy.evaluate
 routing:
   triggers:
   - TLS_endpoint
+  - pqc
+  - ml_kem
+  - post_quantum
+  - weak_cipher
+  - cleartext_http
   - sensitive_data_flow
   - cookie_or_storage
   - secret_candidate
@@ -132,6 +138,15 @@ Start from retained evidence and the operator's current objective; do not rebuil
 request copied approval receipts, or impose the example budgets as additional run limits.
 
 Declared capability names: `tls.inspect`, `http.request`, `browser.navigate`, `auth.session.establish`, `artifact.inspect`.
+
+Optional techniques may use `request.verify` when available (`check=exposure` and
+`check=security_headers` verify exposed secret/config documents and missing transport/header
+hardening deterministically). `tls.inspect` includes pure-Python NIST FIPS 203 / RFC 10024
+post-quantum hybrid ML-KEM key-exchange probes (`X25519MLKEM768`, `SecP256r1MLKEM768`,
+`SecP384r1MLKEM1024`), TLS 1.0–1.3 negotiation, forward-secrecy, weak DH parameter, CBC cipher, and
+scope-aware cleartext HTTP checks. When `http.request`, `artifact.inspect`, or static analysis
+withholds a leaked secret, test its validity server-side via its opaque `withheld_ref` in
+`request_bindings` rather than requesting or printing raw secret values.
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

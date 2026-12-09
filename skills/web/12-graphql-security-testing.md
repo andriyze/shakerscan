@@ -16,7 +16,8 @@ capabilities:
 - http.request
 - authz.verify
 - candidate.verify
-optional_capabilities: []
+optional_capabilities:
+- request.verify
 missing_capabilities:
 - graphql.execute
 server_enforced:
@@ -125,8 +126,13 @@ request copied approval receipts, or impose the example budgets as additional ru
 
 Declared capability names: `http.request`, `authz.verify`, `candidate.verify`.
 
-Declared implementation gaps: `graphql.execute`. These are not callable
-operations. Continue the compatible techniques and report the specific untested portion.
+Optional techniques may use `request.verify` when available (`check=graphql` deterministically
+verifies introspection exposure, alias/batching limits, and field-suggestion leaks on the exact
+GraphQL endpoint).
+
+Declared implementation gaps: `graphql.execute`. Arbitrary GraphQL subscription/schema-driven
+operation execution remains unimplemented; continue the compatible techniques above and report the
+specific untested portion as a coverage gap.
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

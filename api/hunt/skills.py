@@ -36,9 +36,12 @@ BINDABLE_SUPPORT = frozenset({"supported", "partial"})
 MAX_SKILLS_PER_HUNT = 12
 MAX_CONTEXT_SKILL_SUGGESTIONS = 3
 _SUGGESTION_STOP_WORDS = frozenset({
-    "and", "application", "authorized", "comprehensive", "for", "from", "hunt",
-    "investigate", "security", "target", "test", "testing", "the", "this", "web",
-    "with", "page", "single", "app", "site", "server",
+    "and", "application", "authorized", "binding", "check", "checks", "comprehensive",
+    "endpoint", "endpoints", "finding", "findings", "for", "from", "hunt", "investigate",
+    "loading", "method", "methodology", "passive", "probe", "progressive", "query",
+    "queries", "reading", "review", "scan", "security", "skill", "skills", "target",
+    "test", "testing", "the", "this", "usage", "verification", "verify", "web", "with",
+    "workflow", "page", "single", "app", "site", "server",
 })
 # A signal that names what a skill is about (its title, or one primary trigger, as a whole
 # phrase) outranks any number of single words a broad skill happens to share with the signals.
@@ -517,6 +520,12 @@ class HuntSkillLibrary:
 
         ranked.sort(key=lambda item: (-item[0], item[1].skill_id))
         selected = [item for item in ranked if item[0] > 0]
+        if signal_terms:
+            # When explicit signals matched at least one methodology, do not pad the
+            # remaining slots with unrelated skills that only shared generic goal words.
+            signal_matched = [item for item in selected if item[3]]
+            if signal_matched:
+                selected = signal_matched
         if not selected:
             # A broad objective still benefits from an explicit baseline. Never silently bind it.
             baseline_order = (

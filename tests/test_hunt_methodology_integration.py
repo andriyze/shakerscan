@@ -114,4 +114,34 @@ def test_installer_downloads_native_methodology_and_current_core_guides():
     from scripts.generate_install_manifest import installer_paths
     paths = installer_paths((ROOT / "install/index.sh").read_text())
     assert "skills/web/32-service-protocol-and-device-investigation.md" in paths
+    assert "skills/web/38-advisory-and-cve-seeded-investigation.md" in paths
     assert {path.relative_to(ROOT).as_posix() for path in (ROOT / "skills/web/core").glob("*.md")} <= set(paths)
+
+
+def test_integration_check_rejects_unknown_or_undeclared_request_verify_checks(tmp_path):
+    path = tmp_path / "skills" / "web" / "sample.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "---\n"
+        "id: skill.web.sample\n"
+        "capabilities:\n- http.request\n"
+        "optional_capabilities: []\n"
+        "missing_capabilities: []\n"
+        "---\n"
+        "## ShakerScan execution contract\n"
+        "Declared capability names: `http.request`.\n"
+        "Use `check=not_a_real_check` and `check=jwt`.\n",
+        encoding="utf-8",
+    )
+    errors = check(tmp_path)
+    assert any("unknown request.verify check" in err for err in errors)
+    assert any("without declaring request.verify" in err for err in errors)
+
+
+def test_every_request_verify_check_is_documented_in_shipped_methodologies():
+    import re
+    from api.runtime.request_verify_contract import CHECKS
+    found: set[str] = set()
+    for path in (ROOT / "skills" / "web").glob("[0-9]*.md"):
+        found.update(re.findall(r"\bcheck\s*=\s*[`\"']?([a-z][a-z0-9_]*)[`\"']?", path.read_text(encoding="utf-8")))
+    assert sorted(set(CHECKS) - found) == []

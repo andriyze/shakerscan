@@ -17,6 +17,7 @@ capabilities:
 - authz.verify
 optional_capabilities:
 - candidate.verify
+- request.verify
 missing_capabilities:
 - dns.resolve
 - oob.allocate
@@ -137,7 +138,8 @@ request copied approval receipts, or impose the example budgets as additional ru
 
 Declared capability names: `http.request`, `authz.verify`.
 
-Optional techniques may use `candidate.verify` when available.
+Optional techniques may use `candidate.verify`, `request.verify` when available (`check=ssrf`
+proves in-band loopback SSRF through a GET `parameter` deterministically without OOB callbacks).
 
 Declared implementation gaps: `dns.resolve`, `oob.allocate`, `oob.observe`. These are not callable
 operations. Continue the compatible techniques and report the specific untested portion.

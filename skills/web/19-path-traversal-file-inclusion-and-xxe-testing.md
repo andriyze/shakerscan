@@ -16,7 +16,8 @@ capabilities:
 - http.request
 - authz.verify
 - candidate.verify
-optional_capabilities: []
+optional_capabilities:
+- request.verify
 missing_capabilities:
 - file.generate_canary
 - file.upload
@@ -135,6 +136,10 @@ Start from retained evidence and the operator's current objective; do not rebuil
 request copied approval receipts, or impose the example budgets as additional run limits.
 
 Declared capability names: `http.request`, `authz.verify`, `candidate.verify`.
+
+Optional techniques may use `request.verify` when available (`check=path_traversal` on a GET
+request with exact `parameter`, and `check=xxe` with the endpoint's `xml_body` prove traversal and
+in-band XXE deterministically).
 
 Declared implementation gaps: `file.generate_canary`, `file.upload`, `oob.allocate`, `oob.observe`. These are not callable
 operations. Continue the compatible techniques and report the specific untested portion.

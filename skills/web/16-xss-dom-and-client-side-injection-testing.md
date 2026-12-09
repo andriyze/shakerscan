@@ -19,6 +19,7 @@ capabilities:
 - browser.interact
 optional_capabilities:
 - xss.verify
+- request.verify
 missing_capabilities: []
 server_enforced:
 - policy.evaluate
@@ -127,7 +128,9 @@ request copied approval receipts, or impose the example budgets as additional ru
 
 Declared capability names: `http.request`, `authz.verify`, `browser.navigate`, `browser.interact`.
 
-Optional techniques may use `xss.verify` when available.
+Optional techniques may use `xss.verify`, `request.verify` when available (`check=open_redirect`
+and `check=crlf_injection` with exact `parameter` verify open redirects and header/CRLF injection
+deterministically).
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

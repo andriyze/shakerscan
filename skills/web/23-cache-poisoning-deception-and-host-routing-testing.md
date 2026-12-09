@@ -19,6 +19,7 @@ capabilities:
 - candidate.verify
 optional_capabilities:
 - tls.inspect
+- request.verify
 missing_capabilities: []
 server_enforced:
 - policy.evaluate
@@ -132,7 +133,9 @@ request copied approval receipts, or impose the example budgets as additional ru
 
 Declared capability names: `http.request`, `authz.verify`, `browser.navigate`, `candidate.verify`.
 
-Optional techniques may use `tls.inspect` when available.
+Optional techniques may use `tls.inspect`, `request.verify` when available
+(`check=host_header_injection` proves host-header reflection/poisoning deterministically on the
+exact target request).
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

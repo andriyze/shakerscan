@@ -130,3 +130,30 @@ def test_previous_suggestions_are_not_reinterpreted_as_observations():
     signals = _skill_signal_values({"skills": {"target": {"technologies": ["Cloudflare"]}},
                                   "target": {"technologies": ["JWT"]}})
     assert signals == ("JWT",)
+
+
+def test_signal_matched_suggestions_are_not_padded_with_unrelated_goal_words(library):
+    suggestions = library.suggest(
+        goal="Passive QA check of progressive skill loading, reading, binding, and usage.",
+        target_kind="web",
+        signals=["sqli", "nosql"],
+    )
+    ids = [item["skill_id"] for item in suggestions]
+    assert ids == ["skill.web.sql-nosql-orm-and-ldap-injection-testing"]
+
+
+@pytest.mark.parametrize("kind", ["web", "api", "network", "device"])
+def test_advisory_and_cve_signals_suggest_seeded_advisory_methodology(library, kind):
+    suggestions = library.suggest(goal="Investigate seeded advisory", target_kind=kind, signals=["cve", "advisory"])
+    assert suggestions[0]["skill_id"] == "skill.web.advisory-and-cve-seeded-investigation"
+    assert suggestions[0]["execution"]["missing_capabilities"] == []
+
+
+def test_seed_advisories_in_context_pack_emit_advisory_signals():
+    signals = _skill_signal_values({"seed_advisories": {"items": [{"advisory_id": "CVE-2024-6387", "product": "OpenSSH"}]}})
+    assert "advisory" in signals and "cve" in signals and "OpenSSH" in signals
+
+
+def test_pqc_and_ml_kem_signals_suggest_cryptography_methodology(library):
+    suggestions = library.suggest(goal="Inspect TLS posture", target_kind="web", signals=["pqc", "ml_kem"])
+    assert suggestions[0]["skill_id"] == "skill.web.cryptography-tls-secrets-and-sensitive-data-testing"

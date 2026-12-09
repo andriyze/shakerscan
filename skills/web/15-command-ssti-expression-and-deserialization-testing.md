@@ -18,6 +18,7 @@ capabilities:
 optional_capabilities:
 - templates.scan
 - candidate.verify
+- request.verify
 missing_capabilities:
 - oob.allocate
 - oob.observe
@@ -141,7 +142,9 @@ request copied approval receipts, or impose the example budgets as additional ru
 
 Declared capability names: `http.request`, `authz.verify`.
 
-Optional techniques may use `templates.scan`, `candidate.verify` when available.
+Optional techniques may use `templates.scan`, `candidate.verify`, `request.verify` when available
+(`check=command_injection` and `check=template_injection` with exact `parameter` prove OS command
+injection and SSTI deterministically via fresh random canaries and negative controls).
 
 Declared implementation gaps: `oob.allocate`, `oob.observe`. These are not callable
 operations. Continue the compatible techniques and report the specific untested portion.

@@ -19,6 +19,7 @@ capabilities:
 - candidate.verify
 optional_capabilities:
 - auth.session.establish
+- request.verify
 missing_capabilities: []
 server_enforced:
 - policy.evaluate
@@ -129,7 +130,10 @@ request copied approval receipts, or impose the example budgets as additional ru
 
 Declared capability names: `browser.navigate`, `browser.interact`, `http.request`, `candidate.verify`.
 
-Optional techniques may use `auth.session.establish` when available.
+Optional techniques may use `auth.session.establish`, `request.verify` when available (`check=cors`
+tests reflected/null/wildcard+credentials origins deterministically; `check=csrf` verifies a
+signed-in write request with anti-CSRF fields omitted or emptied when state-changing HTTP is
+permitted).
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

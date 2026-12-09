@@ -20,6 +20,7 @@ optional_capabilities:
 - templates.scan
 - tls.inspect
 - candidate.verify
+- request.verify
 missing_capabilities:
 - log.observe
 server_enforced:
@@ -138,7 +139,10 @@ request copied approval receipts, or impose the example budgets as additional ru
 
 Declared capability names: `http.request`, `authz.verify`, `browser.navigate`.
 
-Optional techniques may use `templates.scan`, `tls.inspect`, `candidate.verify` when available.
+Optional techniques may use `templates.scan`, `tls.inspect`, `candidate.verify`, `request.verify`
+when available (`check=security_headers`, `check=directory_listing`, `check=exposure`, and
+`check=unauthenticated_api` prove missing security headers, open directory listings, exposed
+config/debug/metrics files, and anonymous management APIs deterministically).
 
 Declared implementation gaps: `log.observe`. These are not callable
 operations. Continue the compatible techniques and report the specific untested portion.

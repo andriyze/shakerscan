@@ -1223,6 +1223,14 @@ def _compact_hunt(record: Any) -> Any:
             ]
             reduced[key] = f"the last {min(len(value), 3)} of {len(value)} as recent_skill_activity"
         elif key == "context_pack":
+            if isinstance(value, Mapping):
+                skills_ctx = value.get("skills")
+                suggested = skills_ctx.get("suggested") if isinstance(skills_ctx, Mapping) else None
+                if isinstance(suggested, list) and suggested:
+                    compact["suggested_skills"] = [
+                        _pick(item, ("skill_id", "title", "reason", "execution"))
+                        for item in suggested[:3] if isinstance(item, Mapping)
+                    ]
             omitted.append(key)
             continue
         elif key == "briefing":

@@ -20,6 +20,7 @@ capabilities:
 - candidate.verify
 optional_capabilities:
 - collections.inspect
+- request.verify
 missing_capabilities: []
 server_enforced:
 - policy.evaluate
@@ -132,7 +133,9 @@ request copied approval receipts, or impose the example budgets as additional ru
 
 Declared capability names: `auth.session.establish`, `http.request`, `authz.verify`, `browser.navigate`, `candidate.verify`.
 
-Optional techniques may use `collections.inspect` when available.
+Optional techniques may use `collections.inspect`, `request.verify` when available
+(`check=mass_assignment` on a sign-up POST with `parameter`, `privilege_value`, `login_path`, and
+`profile_path` when `allow_account_creation` and state-changing HTTP are permitted).
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

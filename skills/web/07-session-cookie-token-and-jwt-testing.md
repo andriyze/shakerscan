@@ -18,7 +18,8 @@ capabilities:
 - auth.session.establish
 - browser.navigate
 - candidate.verify
-optional_capabilities: []
+optional_capabilities:
+- request.verify
 missing_capabilities: []
 server_enforced:
 - policy.evaluate
@@ -126,6 +127,12 @@ Start from retained evidence and the operator's current objective; do not rebuil
 request copied approval receipts, or impose the example budgets as additional run limits.
 
 Declared capability names: `http.request`, `authz.verify`, `auth.session.establish`, `browser.navigate`, `candidate.verify`.
+
+Optional techniques may use `request.verify` when available (`check=jwt` on a bearer request with
+`as_principal`, `session_ref`, or a captured token in `request_bindings` with `Authorization` /
+`Bearer ` prefix — tests altered signature, `alg: none`, and weak signing secrets deterministically).
+Capture login cookies/tokens with `capture` and reuse them via `request_bindings` rather than
+printing secret values.
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;
