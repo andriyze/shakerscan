@@ -673,7 +673,7 @@ async def record_event(
 # Requests.
 
 def hunt_deadline(run: Mapping[str, Any]) -> datetime | None:
-    """The Hunt's duration deadline: created_at plus its max_duration_seconds."""
+    """The Hunt's wall-clock duration estimate when tool-wall usage is not present."""
     created = run.get("created_at")
     budget = _json(run.get("budget_json"), {})
     seconds = int((budget or {}).get("max_duration_seconds") or 0)
@@ -684,9 +684,28 @@ def hunt_deadline(run: Mapping[str, Any]) -> datetime | None:
     return created + timedelta(seconds=seconds)
 
 
-def request_expiry(run: Mapping[str, Any], now: datetime) -> datetime | None:
-    """24 h, or the Hunt's duration deadline if earlier; None when that deadline has passed."""
+def _remaining_tool_wall_seconds(run: Mapping[str, Any]) -> int | None:
+    budget = _json(run.get("budget_json"), {})
+    used = _json(run.get("budget_used_json"), None)
+    seconds = int((budget or {}).get("max_duration_seconds") or 0)
+    if seconds <= 0 or not isinstance(used, Mapping):
+        return None
+    return seconds - int(used.get("tool_wall_seconds") or 0)
+
+
+def request_expiry(run: Mapping[str, Any], now: datetime, *, kind: str | None = None) -> datetime | None:
+    """24 h while the Hunt has tool-wall headroom (or for ``budget.raise``); None once exhausted.
+
+    Duration is cumulative ``tool_wall_seconds`` rather than wall-clock elapsed time since
+    ``created_at``, so reasoning or approval waits never expire requests prematurely and
+    ``budget.raise`` can always be requested to extend an exhausted duration clock.
+    """
     expiry = now + REQUEST_LIFETIME
+    if kind == "budget.raise":
+        return expiry
+    remaining_wall = _remaining_tool_wall_seconds(run)
+    if remaining_wall is not None:
+        return expiry if remaining_wall > 0 else None
     deadline = hunt_deadline(run)
     if deadline is not None:
         if deadline <= now:
@@ -802,7 +821,7 @@ async def raise_request(
         hunt_uuid,
     )
     now = datetime.now(timezone.utc)
-    expires = request_expiry(run, now)
+    expires = request_expiry(run, now, kind=kind)
     if int(pending or 0) >= MAX_PENDING_PER_HUNT or expires is None:
         return None, False
     row = await conn.fetchrow(

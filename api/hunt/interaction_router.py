@@ -2777,52 +2777,85 @@ async def _execute_hunt_capability_lifecycle(
                 status_code=500,
                 detail="Hunt capability reservation was not initialized",
             )
+        pre_dispatch_terminal_status: str | None = None
         async with _pool().acquire() as conn:
             async with conn.transaction():
                 dispatch_run = await _hunt_run_or_404(conn, hunt_id, for_update=True)
-                if dispatch_run["status"] not in {
-                    "active", "awaiting_planner", "budget_exhausted"
-                }:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Hunt is {dispatch_run['status']}",
-                    )
                 latest_reservation = await durable_store.load(
                     conn,
                     durable_reservation.record.reservation_id,
                     for_update=True,
                 )
-                if (
-                    latest_reservation is None
-                    or latest_reservation.record.state_digest
-                    != durable_reservation.record.state_digest
-                    or latest_reservation.record.status != "reserved"
-                ):
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Hunt capability reservation changed before dispatch",
+                if dispatch_run["status"] not in {
+                    "active", "awaiting_planner", "budget_exhausted"
+                }:
+                    pre_dispatch_terminal_status = str(dispatch_run["status"])
+                    if (
+                        latest_reservation is not None
+                        and latest_reservation.record.status == "reserved"
+                    ):
+                        released = latest_reservation.record.release(
+                            proof_not_started=True,
+                            reason=f"hunt_{pre_dispatch_terminal_status}_before_dispatch",
+                        )
+                        await durable_store.persist_transition(
+                            conn, previous=latest_reservation, current=released,
+                        )
+                        current_used = _hunt_json(dispatch_run["budget_used_json"], {})
+                        current_ledger = {
+                            key: int(current_used.get(key) or 0) for key in limits
+                        }
+                        reconciled_ledger = reconcile_budget_snapshot(
+                            current_ledger, charges, {key: 0 for key in charges},
+                        )
+                        current_used.update(reconciled_ledger)
+                        await conn.execute(
+                            "UPDATE hunt_runs SET budget_used_json=$2, updated_at=NOW() WHERE id=$1",
+                            dispatch_run["id"], json.dumps(current_used),
+                        )
+                        await conn.execute(
+                            """UPDATE hunt_actions
+                               SET status='cancelled', completed_at=NOW()
+                               WHERE id=$1 AND hunt_run_id=$2 AND status='reserved'""",
+                            action_id, dispatch_run["id"],
+                        )
+                else:
+                    if (
+                        latest_reservation is None
+                        or latest_reservation.record.state_digest
+                        != durable_reservation.record.state_digest
+                        or latest_reservation.record.status != "reserved"
+                    ):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Hunt capability reservation changed before dispatch",
+                        )
+                    running_reservation = latest_reservation.record.start(
+                        worker_id=durable_worker_id,
+                        lease_seconds=durable_lease_seconds,
                     )
-                running_reservation = latest_reservation.record.start(
-                    worker_id=durable_worker_id,
-                    lease_seconds=durable_lease_seconds,
-                )
-                durable_reservation = await durable_store.persist_transition(
-                    conn,
-                    previous=latest_reservation,
-                    current=running_reservation,
-                )
-                updated_action = await conn.execute(
-                    """UPDATE hunt_actions
-                       SET status='running', timeline_at=COALESCE(timeline_at, started_at), started_at=NOW()
-                       WHERE id=$1 AND hunt_run_id=$2 AND status='reserved'""",
-                    action_id,
-                    dispatch_run["id"],
-                )
-                if not str(updated_action).endswith(" 1"):
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Hunt capability action changed before dispatch",
+                    durable_reservation = await durable_store.persist_transition(
+                        conn,
+                        previous=latest_reservation,
+                        current=running_reservation,
                     )
+                    updated_action = await conn.execute(
+                        """UPDATE hunt_actions
+                           SET status='running', timeline_at=COALESCE(timeline_at, started_at), started_at=NOW()
+                           WHERE id=$1 AND hunt_run_id=$2 AND status='reserved'""",
+                        action_id,
+                        dispatch_run["id"],
+                    )
+                    if not str(updated_action).endswith(" 1"):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Hunt capability action changed before dispatch",
+                        )
+        if pre_dispatch_terminal_status is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Hunt is {pre_dispatch_terminal_status}",
+            )
 
     lifecycle.advance("dispatching")
     context = _hunt_json(run["context_pack"], {})
@@ -3909,6 +3942,11 @@ async def _execute_hunt_capability_lifecycle(
                         )
                 # The worker has already persisted the exact action outcome and
                 # receipt atomically with its reservation. Do not replace them.
+            elif worker_managed_budget:
+                # The replay worker owns the durable reservation, receipt, and hunt_actions
+                # transition. An API wait timeout leaves the live row untouched so the worker
+                # (or stale reservation recovery) settles it without an unguarded API overwrite.
+                settlement_status = "worker_managed"
             elif worker_durable_budget:
                 if (
                     isinstance(receipt_payload, dict)
@@ -4045,7 +4083,9 @@ async def _execute_hunt_capability_lifecycle(
                     action_id, status, json.dumps(_arsenal_routes._redact_agent_payload(receipt_payload), default=str),
                     _optional_uuid(receipt_id) if receipt_id else None,
                 )
-        if not worker_durable_budget or (isinstance(receipt_payload, Mapping) and receipt_payload.get("durable_budget_settled") is True):
+        if not (worker_durable_budget or worker_managed_budget) or (
+            isinstance(receipt_payload, Mapping) and receipt_payload.get("durable_budget_settled") is True
+        ):
             lifecycle.advance("settled")
         else:
             lifecycle.mark_failure(RuntimeError("worker settlement is incomplete"))

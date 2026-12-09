@@ -357,3 +357,23 @@ def test_extend_now_resume_later_uses_current_limits_without_another_amendment(m
             conn.row.update(status="cancelled", completed_at=NOW)
             assert (await client.post(path + "/resume")).status_code == 409
     asyncio.run(send())
+
+
+def test_ssh_selected_allows_tcp_port_and_host_budget_raises_without_network_discovery():
+    from api.hunt.budget_amendments import amendable_dimensions, budget_limits_after
+
+    row = run_row("web", status="active", stop_reason=None)
+    row["policy_json"] = {**row["policy_json"], "active_testing": True, "network_discovery": False}
+    row["context_pack"] = {
+        **row["context_pack"],
+        "credential_refs": {"ssh_credential_profile_id": "11111111-1111-1111-1111-111111111111"},
+    }
+    permitted = amendable_dimensions(row)
+    assert "max_tcp_ports" in permitted and "max_hosts" in permitted
+    # Historical rows missing additive max_verifier_write_requests still amend cleanly.
+    row["budget_json"] = {k: v for k, v in row["budget_json"].items() if k != "max_verifier_write_requests"}
+    next_tcp = row["budget_json"]["max_tcp_ports"] + 5000
+    next_hosts = row["budget_json"]["max_hosts"] + 50
+    after = budget_limits_after(row, request(limits={"max_tcp_ports": next_tcp, "max_hosts": next_hosts}, resume=False))
+    assert after["max_tcp_ports"] == next_tcp and after["max_hosts"] == next_hosts
+    assert after["max_verifier_write_requests"] == 0

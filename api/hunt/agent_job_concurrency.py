@@ -61,6 +61,7 @@ _CAPABILITY_JOB_TYPES = frozenset({
 _tasks: set[asyncio.Task] = set()
 _waiting = 0  # long jobs leased while the long slots were taken, waiting for one
 _long_running = 0
+_long_dispatched = 0  # long jobs already dispatched to this worker (running or starting)
 _wakers: list[asyncio.Future] = []
 
 
@@ -195,10 +196,10 @@ def _long_lane(queue_name: str, base_queue: str) -> bool:
 
 
 async def lease_by_lane(lease, queue_names, *, base_queue: str, enabled: bool):
-    """Lease the next job, short lanes first. A slot must be free, as for ``lease_when_ready``;
-    while ``MAX_WAITING_LONG_AGENT_JOBS`` long jobs wait for a long slot only the short lanes are
-    leased, so short calls keep starting whatever is queued in the long lane. ``lease`` takes the
-    queue names to lease from, in order."""
+    """Lease the next job, short lanes first. Once every local long slot is occupied, only the
+    short lanes are leased so excess long jobs stay in Redis for idle sibling workers instead of
+    hoarding un-heartbeated reservations in local RAM, while short calls keep starting immediately.
+    ``lease`` takes the queue names to lease from, in order."""
     names = list(queue_names)
     if not enabled:
         return await asyncio.to_thread(lease, names)
@@ -206,19 +207,31 @@ async def lease_by_lane(lease, queue_names, *, base_queue: str, enabled: bool):
         await _next_change()
     short = [name for name in names if not _long_lane(name, base_queue)]
     long = [name for name in names if _long_lane(name, base_queue)]
-    return await asyncio.to_thread(lease, short if _waiting >= MAX_WAITING_LONG_AGENT_JOBS else [*short, *long])
+    long_busy = (
+        _long_dispatched >= MAX_CONCURRENT_LONG_AGENT_JOBS
+        or _long_running >= MAX_CONCURRENT_LONG_AGENT_JOBS
+        or _waiting >= MAX_WAITING_LONG_AGENT_JOBS
+    )
+    return await asyncio.to_thread(lease, short if long_busy else [*short, *long])
 
 
 async def dispatch(redis, lease, job, *, execute, enabled):
+    global _long_dispatched
     if not enabled:
         return await execute(redis, lease, job)
     # A free slot only: the cap on waiting long jobs is applied when leasing (``lease_when_ready``,
     # ``lease_by_lane``), and a short call leased past it must run.
     while _slots_full():
         await _next_change()
+    is_long = long_job(job)
+    if is_long:
+        _long_dispatched += 1
     task = asyncio.create_task(execute(redis, lease, job))
     _tasks.add(task)
     def done(finished):
+        global _long_dispatched
+        if is_long:
+            _long_dispatched = max(0, _long_dispatched - 1)
         _tasks.discard(finished)
         _wake()
         if not finished.cancelled():
@@ -359,11 +372,11 @@ async def require_long_action_slot(
 
 
 async def close():
-    global _waiting, _long_running
+    global _waiting, _long_running, _long_dispatched
     running = tuple(_tasks)
     for task in running:
         task.cancel()
     await asyncio.gather(*running,return_exceptions=True)
     _tasks.clear()
-    _waiting = _long_running = 0
+    _waiting = _long_running = _long_dispatched = 0
     _wake()

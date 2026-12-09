@@ -335,3 +335,32 @@ def test_a_control_lost_once_is_asked_for_again_and_a_catch_all_maps_nothing():
     assert fake.recorded == []  # and every one of them answered like it: nothing is a route
     assert runner.state["probes"] == "done" and runner.state["probe_hits"] == 0
     auto_discovery._STATE.clear()
+
+
+def test_wall_left_uses_tool_wall_seconds_and_state_cache_prunes_completed_runs():
+    from datetime import datetime, timedelta, timezone
+
+    old_created = datetime.now(timezone.utc) - timedelta(hours=3)
+    run = {
+        "created_at": old_created,
+        "budget_json": {"max_duration_seconds": 3600},
+        "budget_used_json": {"tool_wall_seconds": 300},
+    }
+    assert auto_discovery._wall_left(run) == 3300.0
+    tight = {
+        "created_at": old_created,
+        "budget_json": {"max_duration_seconds": 3600},
+        "budget_used_json": {"tool_wall_seconds": 3480},
+    }
+    assert auto_discovery._wall_left(tight) == 120.0
+
+    auto_discovery._STATE.clear()
+    try:
+        for idx in range(auto_discovery._MAX_RETAINED_STATES + 10):
+            auto_discovery._STATE[f"done-{idx}"] = {"running": False}
+        auto_discovery._STATE["active-1"] = {"running": True}
+        auto_discovery._prune_state()
+        assert len(auto_discovery._STATE) <= auto_discovery._MAX_RETAINED_STATES
+        assert "active-1" in auto_discovery._STATE
+    finally:
+        auto_discovery._STATE.clear()

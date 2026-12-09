@@ -78,6 +78,8 @@ def budget_limits_after(run: Mapping[str, Any], request: HuntBudgetAmendmentRequ
     if unknown:
         raise HTTPException(422, "Unknown Hunt budget dimensions: " + ", ".join(sorted(unknown)))
     before = _object(run["budget_json"])
+    if "max_verifier_write_requests" not in before and "max_verifier_write_requests" in BUDGET_FIELDS:
+        before["max_verifier_write_requests"] = 0
     if set(before) != BUDGET_FIELDS or any(type(value) is not int or value < 0 for value in before.values()):
         raise HTTPException(409, "Saved Hunt budget is incomplete or invalid")
     permitted = frozenset(amendable_dimensions(run))
@@ -102,11 +104,18 @@ def budget_limits_after(run: Mapping[str, Any], request: HuntBudgetAmendmentRequ
 def amendable_dimensions(run: Mapping[str, Any]) -> list[str]:
     """The UI and validator use the same permission-owned dimension rules."""
     policy = _object(run.get("policy_json") or {})
+    context = _object(run.get("context_pack") or {})
+    cred_refs = _object(context.get("credential_refs") or {})
+    if not cred_refs:
+        start_contract = _object(context.get("hunt_start_contract") or {})
+        cred_refs = _object(start_contract.get("credential_refs") or {})
     saved_policy = HuntStartPolicy(**{
         field.name: policy[field.name] for field in fields(HuntStartPolicy) if field.name in policy
     })
     forbidden = saved_policy.forbidden_budget_dimensions(
-        target_kind=str(run.get("target_kind") or "web"), credentials_requested=policy.get("credential_access") is True,
+        target_kind=str(run.get("target_kind") or "web"),
+        credentials_requested=policy.get("credential_access") is True,
+        ssh_selected=bool(cred_refs.get("ssh_credential_profile_id")),
     )
     return sorted(BUDGET_FIELDS - forbidden)
 
