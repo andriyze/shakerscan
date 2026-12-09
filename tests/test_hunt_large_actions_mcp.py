@@ -370,3 +370,16 @@ def test_status_hunt_preserves_completed_at() -> None:
     }
     status_view = mcp._status_hunt(record)
     assert status_view["completed_at"] == "2026-12-08T00:10:00Z"
+
+
+def test_bounded_answer_clears_next_cursor_when_slicing_oversized_list() -> None:
+    oversized = {
+        "rows": [{"id": i, "detail": "x" * 2_000} for i in range(60)],
+        "next_cursor": "cursor-page-2",
+        "has_more": True,
+    }
+    bounded = mcp._bounded_answer(oversized, tool="shakerscan_findings")
+    assert bounded["mcp_view"]["truncated"] is True
+    assert bounded["mcp_view"]["cursor_cleared"] is True
+    assert bounded["next_cursor"] is None
+    assert len(bounded["rows"]) < 60

@@ -1657,11 +1657,20 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
     }
     if sliced:
         view["sliced"] = dict(sorted(sliced.items()))
+    list_dropped = any("kept" in meta for meta in sliced.values()) or any(
+        isinstance(result.get(name), list) and result.get(name) for name in omitted
+    )
+    if list_dropped and kept.get("next_cursor") is not None:
+        # Clearing next_cursor prevents callers from skipping rows dropped when the page was cut.
+        kept["next_cursor"] = None
+        view["cursor_cleared"] = True
     parts: list[str] = []
     if sliced:
         parts.append("the fields in sliced were trimmed to a leading prefix to fit")
     if omitted:
         parts.append("the fields in omitted (with their sizes) were left out whole")
+    if view.get("cursor_cleared"):
+        parts.append("next_cursor was cleared because advancing it would skip dropped rows")
     summary_clause = "; ".join(parts) if parts else "some fields were reduced"
     view["note"] = (
         f"This answer was larger than one tool answer ({MCP_ANSWER_BYTES} bytes); "
