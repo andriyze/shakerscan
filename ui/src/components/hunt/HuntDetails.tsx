@@ -1,10 +1,20 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import Link from '@/components/WorkspaceLink'
 import { Button, Card } from '@/components/ui'
 import type { DeviceAgentShellPlan } from '@/lib/api'
 import { HUNT_BUDGET_DIMENSIONS } from '@/lib/huntContract.generated'
-import type { HuntV2 } from '@/lib/huntV2'
+import {
+  getHuntBudgetAmendments,
+  getHuntCoverage,
+  listHuntPermissionGrants,
+  revokeHuntPermissionGrant,
+  type HuntBudgetAmendmentRow,
+  type HuntCoverageReport,
+  type HuntPermissionGrantRow,
+  type HuntV2,
+} from '@/lib/huntV2'
 import { budgetUsage, huntStopReasonText } from '@/lib/huntRunModel.mjs'
 import HuntBudgetEditor from './HuntBudgetEditor'
 import { formatHuntDuration } from './huntFormat'
@@ -25,6 +35,17 @@ const AUTHORITIES: Array<[key: string, label: string]> = [
 
 function seconds(value: number): string {
   return formatHuntDuration(new Date(0).toISOString(), new Date(value * 1000).toISOString()) || `${value}s`
+}
+
+function amendmentDiffs(row: HuntBudgetAmendmentRow): Array<{ name: string; label: string; before: number; after: number }> {
+  const diffs: Array<{ name: string; label: string; before: number; after: number }> = []
+  for (const [name, after] of Object.entries(row.limits_after || {})) {
+    const before = Number(row.limits_before?.[name] ?? 0)
+    if (Number(after) !== before) {
+      diffs.push({ name, label: BUDGET_LABELS[name] || name.replace(/^max_/, '').replaceAll('_', ' '), before, after: Number(after) })
+    }
+  }
+  return diffs
 }
 
 /** One exact SSH command plan; only a proposed plan can be confirmed. */
@@ -64,6 +85,46 @@ export function HuntDetails({ hunt, shellPlans, confirmingPlanId, onConfirmPlan,
   const usage = budgetUsage(hunt, BUDGET_LABELS)
   const pastPlans = shellPlans.filter(plan => plan.status !== 'proposed')
   const capabilities = hunt.capabilities || []
+  const [coverage, setCoverage] = useState<HuntCoverageReport | null>(null)
+  const [amendments, setAmendments] = useState<HuntBudgetAmendmentRow[]>([])
+  const [grants, setGrants] = useState<HuntPermissionGrantRow[]>([])
+  const [revokingGrantId, setRevokingGrantId] = useState<string | null>(null)
+  const [grantError, setGrantError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    if (hunt.target_kind === 'web' || hunt.target_kind === 'api') {
+      getHuntCoverage(hunt.hunt_id, 10)
+        .then((report) => { if (active) setCoverage(report) })
+        .catch(() => { if (active) setCoverage(null) })
+    } else {
+      setCoverage(null)
+    }
+    if ((hunt.budget_revision ?? 0) > 0) {
+      getHuntBudgetAmendments(hunt.hunt_id)
+        .then((rows) => { if (active) setAmendments(rows) })
+        .catch(() => { if (active) setAmendments([]) })
+    } else {
+      setAmendments([])
+    }
+    listHuntPermissionGrants(hunt.hunt_id)
+      .then((rows) => { if (active) setGrants(rows) })
+      .catch(() => { if (active) setGrants([]) })
+    return () => { active = false }
+  }, [hunt.hunt_id, hunt.target_kind, hunt.budget_revision, hunt.status, hunt.actions_total])
+
+  async function revokeGrant(grantId: string) {
+    setRevokingGrantId(grantId)
+    setGrantError(null)
+    try {
+      const updated = await revokeHuntPermissionGrant(hunt.hunt_id, grantId)
+      setGrants((prev) => prev.map((row) => (row.id === grantId ? updated : row)))
+    } catch (cause) {
+      setGrantError(cause instanceof Error ? cause.message : 'Could not revoke permission grant')
+    } finally {
+      setRevokingGrantId(null)
+    }
+  }
   return <div className="grid gap-5 lg:grid-cols-2">
     <div className="space-y-5">
       <Card className="p-5">
@@ -123,9 +184,134 @@ export function HuntDetails({ hunt, shellPlans, confirmingPlanId, onConfirmPlan,
         {usage.disabled.length > 0 && <p className="mt-3 text-xs text-gray-500">Off for this run: {usage.disabled.join(', ')}</p>}
       </Card>
       <HuntBudgetEditor hunt={hunt} onChanged={onChanged} />
+
+      {amendments.length > 0 && (
+        <Card className="p-5">
+          <h2 className="font-medium text-white">Budget amendment history</h2>
+          <ul className="mt-3 space-y-2.5 text-xs">
+            {amendments.map((row) => {
+              const diffs = amendmentDiffs(row)
+              return (
+                <li key={row.amendment_id} className="rounded-sm border border-gray-800 p-2.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-medium text-gray-200">Revision {row.revision}</span>
+                    <span className="text-gray-500">{new Date(row.created_at).toLocaleString()}</span>
+                  </div>
+                  {diffs.length > 0 && (
+                    <ul className="mt-1.5 space-y-1 font-mono text-gray-300">
+                      {diffs.map((diff) => (
+                        <li key={diff.name}>
+                          {diff.label}: {diff.before.toLocaleString()} → {diff.after.toLocaleString()}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {row.reason && <p className="mt-1.5 text-gray-400">{row.reason}</p>}
+                </li>
+              )
+            })}
+          </ul>
+        </Card>
+      )}
+
+      {grants.length > 0 && (
+        <Card className="p-5">
+          <h2 className="font-medium text-white">Permission grants</h2>
+          <p className="mt-1 text-xs text-gray-500">Operator grants issued for this Hunt. Revoking a grant blocks further use without erasing audit history.</p>
+          {grantError && <p role="alert" className="mt-2 text-xs text-red-300">{grantError}</p>}
+          <ul className="mt-3 space-y-2.5 text-xs">
+            {grants.map((grant) => {
+              const revoked = Boolean(grant.revoked_at)
+              return (
+                <li key={grant.id} className="rounded-sm border border-gray-800 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-gray-200">{grant.kind} <span className="text-gray-500">· {grant.scope}</span></span>
+                    {revoked
+                      ? <span className="rounded bg-gray-800 px-1.5 py-0.5 text-[11px] text-gray-400">Revoked</span>
+                      : (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          loading={revokingGrantId === grant.id}
+                          disabled={revokingGrantId !== null}
+                          onClick={() => revokeGrant(grant.id)}
+                        >
+                          Revoke
+                        </Button>
+                      )}
+                  </div>
+                  <div className="mt-1 text-gray-500">
+                    Granted by {grant.created_by}{grant.created_at ? ` · ${new Date(grant.created_at).toLocaleString()}` : ''}
+                    {revoked && grant.revoked_by ? ` · revoked by ${grant.revoked_by}` : ''}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </Card>
+      )}
     </div>
 
     <div className="space-y-5">
+      {coverage && (
+        <Card className="p-5">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="font-medium text-white">Coverage overview</h2>
+            <span className="font-mono text-xs text-gray-400">
+              {coverage.pairs_total > 0
+                ? `${Math.max(0, coverage.pairs_total - coverage.pairs_open).toLocaleString()} / ${coverage.pairs_total.toLocaleString()} checks closed`
+                : 'No endpoints mapped yet'}
+            </span>
+          </div>
+          <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+            <div className="rounded-sm border border-gray-800 p-2">
+              <dt className="text-gray-500">Known routes</dt>
+              <dd className="mt-0.5 font-mono text-sm text-gray-200">{coverage.endpoints.toLocaleString()}</dd>
+            </div>
+            <div className="rounded-sm border border-gray-800 p-2">
+              <dt className="text-gray-500">Requested</dt>
+              <dd className="mt-0.5 font-mono text-sm text-gray-200">{coverage.endpoints_requested.toLocaleString()}</dd>
+            </div>
+            <div className="rounded-sm border border-gray-800 p-2">
+              <dt className="text-gray-500">Open checks</dt>
+              <dd className="mt-0.5 font-mono text-sm text-amber-200">{coverage.pairs_open.toLocaleString()}</dd>
+            </div>
+          </dl>
+          {coverage.discovery?.steps && Object.keys(coverage.discovery.steps).length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
+              {Object.entries(coverage.discovery.steps).map(([step, status]) => (
+                <span key={step} className="rounded border border-gray-800 bg-gray-950 px-2 py-0.5 font-mono text-gray-300">
+                  {step}: <span className={status === 'done' ? 'text-emerald-300' : status === 'running' ? 'text-blue-300' : 'text-gray-500'}>{status}</span>
+                </span>
+              ))}
+            </div>
+          )}
+          {Object.keys(coverage.open_by_class || {}).length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
+              {Object.entries(coverage.open_by_class).map(([klass, count]) => (
+                <span key={klass} className="rounded bg-gray-800/80 px-2 py-0.5 text-gray-300">
+                  {klass}: <span className="font-mono text-amber-200">{count}</span>
+                </span>
+              ))}
+            </div>
+          )}
+          {coverage.open.length > 0 && (
+            <details className="mt-3 text-xs">
+              <summary className="cursor-pointer text-gray-400 hover:text-gray-200">
+                Top {coverage.open.length} open routes
+              </summary>
+              <ul className="mt-2 space-y-1.5">
+                {coverage.open.map((item) => (
+                  <li key={item.endpoint} className="rounded bg-gray-950 px-2.5 py-1.5">
+                    <div className="break-all font-mono text-gray-200">{item.endpoint}</div>
+                    <div className="mt-0.5 text-gray-500">{item.untested.join(', ')}</div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </Card>
+      )}
       <Card className="p-5">
         <h2 className="font-medium text-white">Context it started with</h2>
         <dl className="mt-3 space-y-2 text-sm">

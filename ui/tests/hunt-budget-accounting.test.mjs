@@ -37,3 +37,18 @@ test('Hunt debrief leads with immutable action and evidence facts', () => {
   assert.match(source, /Planner debrief:/)
   assert.match(source, /total_capability_calls/)
 })
+
+test('Hunt details surface coverage overview, budget amendment history, and revocable permission grants', () => {
+  const details = fs.readFileSync(path.join(root, 'src/components/hunt/HuntDetails.tsx'), 'utf8')
+  const editor = fs.readFileSync(path.join(root, 'src/components/hunt/HuntBudgetEditor.tsx'), 'utf8')
+  assert.match(details, /getHuntCoverage\(hunt\.hunt_id/)
+  assert.match(details, /getHuntBudgetAmendments\(hunt\.hunt_id\)/)
+  assert.match(details, /listHuntPermissionGrants\(hunt\.hunt_id\)/)
+  assert.match(details, /revokeHuntPermissionGrant\(hunt\.hunt_id, grantId\)/)
+  assert.match(details, /Coverage overview/)
+  assert.match(details, /Budget amendment history/)
+  assert.match(details, /Permission grants/)
+  assert.match(editor, /used: \$\{currentUsed\.toLocaleString\(\)\} \/ current limit:/)
+  assert.match(editor, />\+50%<\/Button>/)
+  assert.match(editor, />2×<\/Button>/)
+})

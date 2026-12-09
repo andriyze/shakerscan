@@ -420,6 +420,93 @@ export async function amendHuntBudget(huntId: string, request: HuntBudgetAmendme
   return response.json()
 }
 
+export interface HuntBudgetAmendmentRow {
+  amendment_id: string
+  revision: number
+  limits_before: Record<string, number>
+  limits_after: Record<string, number>
+  used_snapshot: Record<string, number>
+  reason: string
+  status_before: string
+  status_after: string
+  created_at: string
+}
+
+export async function getHuntBudgetAmendments(huntId: string, limit = 50): Promise<HuntBudgetAmendmentRow[]> {
+  const params = new URLSearchParams({ limit: String(limit) })
+  const response = await fetch(`${API_URL}/hunts/${pathSegment(huntId)}/budget-amendments${queryString(params)}`, { cache: 'no-store' })
+  if (!response.ok) throw new Error(await getApiErrorMessage(response, `Failed to load budget amendments (${response.status})`))
+  const body = await response.json()
+  return Array.isArray(body?.amendments) ? body.amendments : []
+}
+
+export interface HuntCoverageOpenItem {
+  endpoint: string
+  untested: string[]
+  params?: string[]
+  requested?: boolean
+  sources?: string[]
+}
+
+export interface HuntCoverageReport {
+  schema_version?: string
+  endpoints: number
+  endpoints_requested: number
+  pairs_total: number
+  pairs_open: number
+  endpoints_open: number
+  open_by_class: Record<string, number>
+  discovery?: {
+    steps?: Record<string, string>
+    pending?: string[]
+    not_run?: string[]
+    products?: string[]
+    sweep_checks?: Record<string, number>
+  }
+  open: HuntCoverageOpenItem[]
+}
+
+export async function getHuntCoverage(huntId: string, limit = 15): Promise<HuntCoverageReport | null> {
+  const params = new URLSearchParams({ limit: String(limit) })
+  const response = await fetch(`${API_URL}/hunts/${pathSegment(huntId)}/coverage${queryString(params)}`, { cache: 'no-store' })
+  if (response.status === 404 || response.status === 400) return null
+  if (!response.ok) throw new Error(await getApiErrorMessage(response, `Failed to load Hunt coverage (${response.status})`))
+  const body = await response.json()
+  if (!body || typeof body.endpoints !== 'number') return null
+  return body
+}
+
+export interface HuntPermissionGrantRow {
+  id: string
+  hunt_id: string
+  request_id: string
+  kind: string
+  subject?: Record<string, unknown>
+  scope: string
+  effect?: Record<string, unknown>
+  created_by: string
+  created_at?: string | null
+  revoked_at?: string | null
+  revoked_by?: string | null
+}
+
+export async function listHuntPermissionGrants(huntId: string): Promise<HuntPermissionGrantRow[]> {
+  const response = await fetch(`${API_URL}/hunts/${pathSegment(huntId)}/permission-grants`, { cache: 'no-store' })
+  if (!response.ok) throw new Error(await getApiErrorMessage(response, `Failed to load permission grants (${response.status})`))
+  const body = await response.json()
+  return Array.isArray(body?.grants) ? body.grants : []
+}
+
+export async function revokeHuntPermissionGrant(huntId: string, grantId: string, revokedBy = 'ui-operator'): Promise<HuntPermissionGrantRow> {
+  const response = await fetch(`${API_URL}/hunts/${pathSegment(huntId)}/permission-grants/${pathSegment(grantId)}/revoke`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revoked_by: revokedBy }),
+  })
+  if (!response.ok) throw new Error(await getApiErrorMessage(response, `Failed to revoke permission grant (${response.status})`))
+  return response.json()
+}
+
 export async function confirmHuntShellPlan(huntId: string, plan: DeviceAgentShellPlan): Promise<HuntV2> {
   const response = await fetch(
     `${API_URL}/hunts/${pathSegment(huntId)}/shell-plans/${pathSegment(plan.plan_id)}/confirm`,
