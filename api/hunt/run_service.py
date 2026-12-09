@@ -104,6 +104,15 @@ except ModuleNotFoundError:  # package import layout
         read_transactions,
     )
 
+try:
+    from runtime.archive_body_masking import withhold_in_document
+    from runtime.hunt_http_exchange import hunt_saved_login_secrets
+    from runtime.scan_archive_secrets import hunt_credential_secrets
+except ModuleNotFoundError:  # package import layout
+    from ..runtime.archive_body_masking import withhold_in_document
+    from ..runtime.hunt_http_exchange import hunt_saved_login_secrets
+    from ..runtime.scan_archive_secrets import hunt_credential_secrets
+
 agent_tools = importlib.import_module(
     "agent_tools" if __package__ == "hunt" else "api.agent_tools"
 )
@@ -1667,25 +1676,30 @@ class HuntRunService:
         return await self.get(hunt_id, include_actions=include_actions)
 
     async def _withhold_hunt_secrets(self, hunt_id: str, content: bytes) -> bytes:
-        """Withhold echoed Hunt saved-login and credential secrets, matching /http-transactions."""
-        try:
-            from runtime.archive_body_masking import withhold_in_document
-            from runtime.hunt_http_exchange import hunt_saved_login_secrets
-            from runtime.scan_archive_secrets import hunt_credential_secrets
-        except ModuleNotFoundError:  # package import layout
-            from ..runtime.archive_body_masking import withhold_in_document
-            from ..runtime.hunt_http_exchange import hunt_saved_login_secrets
-            from ..runtime.scan_archive_secrets import hunt_credential_secrets
-        secrets: list[str] = []
+        """Withhold echoed Hunt saved-login and credential secrets, matching /http-transactions.
+
+        Fails closed with a retryable 503 whenever secret lookup or redaction cannot complete,
+        matching the sibling HTTP archive and traffic_body paths.
+        """
         try:
             async with self._pool().acquire() as connection:
                 secrets = [
                     *await hunt_saved_login_secrets(connection, hunt_id),
                     *await hunt_credential_secrets(connection, hunt_id),
                 ]
-        except Exception:  # unit-test stub connections without secret tables degrade safely
+        except Exception as exc:  # noqa: BLE001 - fail closed: never return unredacted bytes
+            logger.warning(
+                "Hunt record export secret lookup failed for %s: %s",
+                hunt_id,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Hunt record export is temporarily unavailable while redacting secrets; retry.",
+            ) from exc
+        if not secrets:
             return content
-        return withhold_in_document(content, secrets)
+        return await asyncio.to_thread(withhold_in_document, content, secrets)
 
     async def export_record(
         self, hunt_id: str, *, caller: str | None = None, include_http_archive: bool = True,

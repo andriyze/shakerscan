@@ -312,6 +312,8 @@ def test_record_export_includes_bounded_budget_history(monkeypatch):
     monkeypatch.setattr(run_service, "count_transactions", zero)
     monkeypatch.setattr(run_service, "read_transactions", empty)
     monkeypatch.setattr(run_service, "read_archive_stats", stats)
+    monkeypatch.setattr(run_service, "hunt_saved_login_secrets", empty)
+    monkeypatch.setattr(run_service, "hunt_credential_secrets", empty)
     conn = ExportConnection()
     apply(conn)
     apply(conn, request(expected_revision=1, idempotency_key="another", limits={"max_tcp_ports": 70000}))
@@ -325,6 +327,15 @@ def test_record_export_includes_bounded_budget_history(monkeypatch):
     # include_http_archive=False skips heavy HTTP archive export while preserving decision_trace.
     lite = asyncio.run(HuntRunService(lambda: Pool(conn)).export_record(str(conn.row["id"]), include_http_archive=False))
     assert lite["http_archive"] is None and lite["hunt"]["budget_revision"] == 2
+
+    # Secret-lookup failure must fail closed with retryable 503 rather than returning unredacted bytes.
+    async def boom(*args, **kwargs):
+        raise RuntimeError("secret pool timeout")
+
+    monkeypatch.setattr(run_service, "hunt_saved_login_secrets", boom)
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(HuntRunService(lambda: Pool(conn)).export_record(str(conn.row["id"]), include_http_archive=False))
+    assert exc_info.value.status_code == 503
 
 
 @pytest.mark.parametrize("kind", ["web", "api", "network", "device"])

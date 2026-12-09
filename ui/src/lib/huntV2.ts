@@ -504,7 +504,8 @@ export async function revokeHuntPermissionGrant(huntId: string, grantId: string,
     body: JSON.stringify({ revoked_by: revokedBy }),
   })
   if (!response.ok) throw new Error(await getApiErrorMessage(response, `Failed to revoke permission grant (${response.status})`))
-  return response.json()
+  const body = await response.json()
+  return (body && typeof body === 'object' && 'grant' in body ? body.grant : body) as HuntPermissionGrantRow
 }
 
 export async function confirmHuntShellPlan(huntId: string, plan: DeviceAgentShellPlan): Promise<HuntV2> {

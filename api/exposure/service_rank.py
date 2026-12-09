@@ -670,25 +670,43 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     cache = warmer.cache_for(advisory_id, scan_id)
     statements = _statements()
     context = _context(snapshot, intel_sources, advisory_id, scan_id)
-    chunks = [await _read_chunk(conn, targets[start:start + RANK_CHUNK], statements, context, cache,
-                                advisory_id=advisory_id, scan_id=scan_id, serve_past_day=True)
-              for start in range(0, len(targets), RANK_CHUNK)]
-    missing = sum(len(chunk.misses) for chunk in chunks)
-    if missing and missing <= warmer.inline_targets:
-        deadline = time.monotonic() + warmer.inline_seconds
-        memo = _memoized(matcher)
-        for chunk in chunks:
-            while chunk.misses and time.monotonic() < deadline:
-                step, chunk.misses = chunk.misses[:INLINE_RANK_STEP], chunk.misses[INLINE_RANK_STEP:]
-                # The step shares ``chunk.fresh``: what it computes is the request's answer too.
-                await _compute_chunk(conn, replace(chunk, misses=step), statements, snapshot, memo, intel_sources,
-                                     cache, advisory_id=advisory_id, scan_id=scan_id)
+    inline_remaining = max(0, int(warmer.inline_targets))
+    deadline = time.monotonic() + warmer.inline_seconds
+    memo: Any = None
     summaries: list[dict[str, Any] | None] = []
-    for chunk in chunks:
+    any_missing = False
+    any_past_day = False
+    # Stream one chunk at a time so peak request memory stays O(RANK_CHUNK) instead of
+    # retaining raw scan/device/Hunt/finding metadata for the entire estate at once.
+    for start in range(0, len(targets), RANK_CHUNK):
+        chunk = await _read_chunk(
+            conn, targets[start:start + RANK_CHUNK], statements, context, cache,
+            advisory_id=advisory_id, scan_id=scan_id, serve_past_day=True,
+        )
+        if chunk.past_day:
+            any_past_day = True
+        if chunk.misses:
+            if len(chunk.misses) <= inline_remaining and time.monotonic() < deadline:
+                if memo is None:
+                    memo = _memoized(matcher)
+                while chunk.misses and time.monotonic() < deadline:
+                    step, chunk.misses = chunk.misses[:INLINE_RANK_STEP], chunk.misses[INLINE_RANK_STEP:]
+                    # The step shares ``chunk.fresh``: what it computes is the request's answer too.
+                    await _compute_chunk(
+                        conn, replace(chunk, misses=step), statements, snapshot, memo,
+                        intel_sources, cache, advisory_id=advisory_id, scan_id=scan_id,
+                    )
+                    inline_remaining = max(0, inline_remaining - len(step))
+            else:
+                inline_remaining = 0
         for target in chunk.targets:
             summary = chunk.fresh.get(id(target))
-            summaries.append(_copy(summary) if summary is not None else None)
-    if any(summary is None for summary in summaries) or any(chunk.past_day for chunk in chunks):
+            if summary is None:
+                any_missing = True
+                summaries.append(None)
+            else:
+                summaries.append(_copy(summary))
+    if any_missing or any_past_day:
         warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
                       advisory_id=advisory_id, scan_id=scan_id)
     return summaries

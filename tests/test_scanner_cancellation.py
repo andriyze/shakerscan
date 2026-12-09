@@ -62,7 +62,11 @@ def test_shared_runner_cancellation_reaps_child_process_group(monkeypatch, tmp_p
         if os.path.exists(proc_stat):
             # A killed grandchild may remain as a short-lived zombie until the
             # container init reaps it; it is no longer executing probes.
-            if open(proc_stat, encoding="utf-8").read().split()[2] == "Z":
+            try:
+                with open(proc_stat, encoding="utf-8") as handle:
+                    if handle.read().split()[2] == "Z":
+                        break
+            except (FileNotFoundError, ProcessLookupError):
                 break
         try:
             os.kill(child_pid, 0)

@@ -519,23 +519,21 @@ def test_short_calls_are_leased_under_a_long_backlog():
     async def run():
         loop = asyncio.create_task(worker())
         try:
-            await until(lambda: len(started) == jobs.MAX_CONCURRENT_LONG_AGENT_JOBS)
+            await until(lambda: jobs._waiting == jobs.MAX_WAITING_LONG_AGENT_JOBS)
             assert started == ["long-0", "long-1"]
-            assert jobs._waiting == 0
-            # Excess long jobs stay in Redis for idle sibling workers instead of hoarding in RAM.
-            assert len(lanes.queues[BASE]) == 12 - jobs.MAX_CONCURRENT_LONG_AGENT_JOBS
-            # While every local long slot is busy the worker asks the short lane only.
+            assert len(lanes.queues[BASE]) == 12 - 2 - jobs.MAX_WAITING_LONG_AGENT_JOBS
+            # At the cap the worker asks the short lane only.
             await until(lambda: lanes.asked and lanes.asked[-1] == [jobs.short_lane(BASE)])
             for index in range(3):
                 lanes.enqueue(_job(f"short-{index}", "http.request"))
                 await until(lambda index=index: f"short-{index}" in started)
                 gates[f"short-{index}"].set()
             # The long backlog has not moved meanwhile.
-            assert len(lanes.queues[BASE]) == 12 - jobs.MAX_CONCURRENT_LONG_AGENT_JOBS
-            # A long slot frees: the worker immediately pulls the next long job from Redis.
+            assert len(lanes.queues[BASE]) == 12 - 2 - jobs.MAX_WAITING_LONG_AGENT_JOBS
+            # A long slot frees: a waiting one starts, and the worker takes long work again.
             gates["long-0"].set()
             await until(lambda: sum(label.startswith("long-") for label in started) == 3
-                        and len(lanes.queues[BASE]) == 12 - 3)
+                        and len(lanes.queues[BASE]) == 1)
         finally:
             for gate in gates.values():
                 gate.set()
