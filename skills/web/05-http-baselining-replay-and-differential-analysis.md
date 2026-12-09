@@ -120,6 +120,11 @@ request copied approval receipts, or impose the example budgets as additional ru
 
 Declared capability names: `http.request`, `authz.verify`, `browser.navigate`, `candidate.verify`.
 
+Capture session cookies or tokens from a login response via `capture` and pass them into later
+calls via `request_bindings`; use opaque `withheld_ref` bindings to test leaked credentials without
+printing secret values. Track materially distinct tests on `POST /hunts/{hunt_id}/coverage-angles`
+(naming `hypothesis_id` when working a board lead).
+
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;
 match the actual operation, request shape and evidence requirements to the live schema.

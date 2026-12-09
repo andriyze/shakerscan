@@ -15,12 +15,13 @@ target_kinds:
 capabilities:
 - http.request
 - sqli.verify
+- request.verify
 optional_capabilities:
 - templates.scan
 missing_capabilities: []
 deferred_techniques:
-- technique: NoSQL, ORM-specific operator, and LDAP mutation
-  requires: planner-visible typed query-language mutation capability
+- technique: Non-NoSQL ORM-specific selector mutation
+  requires: planner-visible ORM-aware query mutation capability
 - technique: Out-of-band confirmation
   requires: target-bound OOB allocation and observation capabilities
 server_enforced:
@@ -66,36 +67,42 @@ source: web-security-agent-skills v2.0.0 14-sql-nosql-orm-and-ldap-injection-tes
 # Query-language injection testing
 
 Use stable controls to distinguish interpreter behavior from normal search semantics, WAF blocks,
-generic errors, and latency noise. Only the bounded SQL subset is executable through this skill;
-NoSQL/ORM-specific operator mutation, LDAP, and OOB confirmation remain deferred where no
-planner-visible typed capability supports them.
+generic errors, and latency noise. ShakerScan deterministically verifies SQL, NoSQL, and LDAP
+injection through `request.verify` and full SQL verification through `sqli.verify`; non-NoSQL ORM
+selector mutations and OOB confirmation remain deferred where no planner-visible capability
+supports them.
 
-## Supported SQL workflow
+## Supported SQL, NoSQL, and LDAP workflow
 
 1. Query existing endpoints, candidates, and findings. Establish a stable baseline with
-   `http.request` and identify the exact query parameter and concrete route from evidence.
-2. Confirm active testing is already authorized and `sqli.verify` appears in the run manifest.
-   Inspect its live schema and request/wall-time reservation. Skill budget values are guidance;
-   they cannot lower or enlarge the runtime's executable reservation.
-3. Invoke `sqli.verify` for that target-bound path. Supply only supported semantic inputs.
-   Never request table dumps, filesystem access, stacked destructive statements, shell execution,
-   or an unscoped URL. Use managed principal bindings only as supported by the returned schema.
+   `http.request` and identify the exact parameter and concrete route from evidence.
+2. Confirm active testing is already authorized (and state-changing HTTP when testing POST/PUT/PATCH
+   body parameters) and check `request.verify` / `sqli.verify` in the run manifest.
+3. Choose the smallest deterministic verifier:
+   - **Quick SQL differential:** invoke `request.verify` with `check=sql_injection` and `parameter`
+     (non-login endpoints; runs repeated error/boolean/delay differential with negative control).
+   - **Full SQL verification:** invoke `sqli.verify` for deeper sqlmap-backed verification. Never
+     request table dumps, filesystem access, stacked destructive statements, or shell execution.
+   - **NoSQL operator injection:** invoke `request.verify` with `check=nosql_injection` and
+     `parameter` (query, form, or JSON field path).
+   - **LDAP filter injection:** invoke `request.verify` with `check=ldap_injection` and `parameter`
+     on a sign-in or directory POST request.
 4. Compare the returned observations with baseline/control evidence. Syntax errors, a DBMS guess,
    response-length changes, and one delayed response are not automatically proof of injection.
 5. Preserve server receipts, exact locus, controls, and returned proof state. Report verified only
    when a server-owned deterministic contract explicitly returns that verdict. Otherwise retain
    an evidence-backed candidate and name the missing proof.
 
-The generic `candidate.verify` bridge is not a SQL verifier. Do not route an SQL candidate there
-merely because that capability exists. `sqli.request_verify` and batch capabilities are internal
-worker operations, not planner-callable tools.
+The generic `candidate.verify` bridge is not a SQL/NoSQL/LDAP verifier. Do not route query-injection
+candidates there merely because that capability exists. `sqli.request_verify` and batch capabilities
+are internal worker operations, not planner-callable tools.
 
 ## Deferred techniques
 
 Do not invent `oob.allocate`, `oob.observe`, `http.differential_replay`, or upstream schema paths.
-Record NoSQL/ORM operator shapes and LDAP filter clues as leads. Execute those techniques only
-when a future live manifest provides the required typed capability and the operator has granted
-its authority. A missing optional technique must not prevent the supported SQL investigation.
+Record non-NoSQL ORM selector clues as leads; use `request.verify` for SQL, NoSQL, and LDAP
+verification whenever active testing is authorized. A missing optional technique must not prevent
+the supported SQL/NoSQL/LDAP investigation.
 
 For timing signals, require interleaved controls and repeatability; stop when confirmation would
 require resource stress or extracting real data. Normal search/filter behavior is not sufficient

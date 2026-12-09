@@ -38,6 +38,7 @@ additional executors. They do not label ordinary port discovery as an implementa
 | [35. Camera assessment](35-camera-network-and-management-assessment.md) | IP cameras, NVRs/DVRs, management authentication and streaming-service evidence |
 | [36. Router assessment](36-router-network-and-management-assessment.md) | Routers, gateways, firewalls and access-point management exposure |
 | [37. Managed SSH assessment](37-managed-ssh-authentication-and-host-review.md) | Stored SSH identities, port 22/custom ports, host-key checks and optional host review |
+| [38. Advisory, CVE, and finding-seeded investigation](38-advisory-and-cve-seeded-investigation.md) | Triage, confirm, or refute seeded CVEs, Zero Wire briefings, KEV signals, and findings across web, API, network, and device targets |
 
 Frontmatter declares real planner-visible capabilities, missing implementations and advisory
 budget hints. Server-enforced labels describe responsibilities, not planner-callable operations.

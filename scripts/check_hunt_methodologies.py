@@ -8,6 +8,7 @@ Capability validity remains owned by the Hunt library loader.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 from pathlib import Path
 import re
 from urllib.parse import unquote, urlsplit
@@ -15,6 +16,22 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_request_verify_checks(root: Path) -> frozenset[str]:
+    contract_path = root / "api" / "runtime" / "request_verify_contract.py"
+    if not contract_path.is_file():
+        contract_path = ROOT / "api" / "runtime" / "request_verify_contract.py"
+    spec = importlib.util.spec_from_file_location("_request_verify_contract", contract_path)
+    if spec is None or spec.loader is None:
+        return frozenset()
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return frozenset(getattr(module, "CHECKS", ()))
+
+
+REQUEST_VERIFY_CHECKS = _load_request_verify_checks(ROOT)
+
 RETIRED = (
     "../schemas/", "../core/", "**Allowed adapters**", "**Default budget**",
     "The strictest applicable value wins", "the strictest applicable value still wins",
@@ -23,6 +40,7 @@ RETIRED = (
     "this skill cannot be bound to a hunt yet",
     "Bind this methodology only when its required",
 )
+_RV_CHECK_RE = re.compile(r"\bcheck\s*=\s*[`\"']?([a-z][a-z0-9_]*)[`\"']?")
 
 
 def check(root: Path = ROOT) -> list[str]:
@@ -61,6 +79,17 @@ def check(root: Path = ROOT) -> list[str]:
         if documented != expected:
             failures.append(f"{label}: execution names differ from declaration: "
                             f"missing={sorted(expected - documented)}, extra={sorted(documented - expected)}")
+        for check_name in sorted(set(_RV_CHECK_RE.findall(section))):
+            if check_name not in REQUEST_VERIFY_CHECKS:
+                failures.append(f"{label}: unknown request.verify check in execution contract: {check_name}")
+            elif "request.verify" not in declared:
+                failures.append(f"{label}: references request.verify check={check_name} without declaring request.verify")
+    installer = root / "install" / "index.sh"
+    if installer.is_file():
+        installer_text = installer.read_text(encoding="utf-8")
+        for path in sorted(library.glob("[0-9]*.md")):
+            if path.name not in installer_text:
+                failures.append(f"install/index.sh: missing shipped methodology {path.name}")
     return failures
 
 

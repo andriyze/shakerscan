@@ -332,3 +332,29 @@ def test_full_view_paged_read_reports_capped_credential_and_secret_uses() -> Non
     assert record["mcp_actions_page"]["actions_returned"] > 0
     assert record["mcp_actions_page"]["has_more"] is True
     assert "*_truncated" in record["mcp_actions_page"]["note"]
+
+
+def test_compact_hunt_surfaces_suggested_skills_from_omitted_context_pack() -> None:
+    record = {
+        "hunt_id": HUNT,
+        "capabilities": [{"name": "http.request", "risk_tier": "safe", "input_schema": {"properties": {}}}],
+        "skills": [],
+        "context_pack": {
+            "skills": {
+                "suggested": [
+                    {
+                        "skill_id": "skill.web.advisory-and-cve-seeded-investigation",
+                        "title": "38. Advisory, CVE, and Finding-Seeded Investigation",
+                        "reason": "Observed signals: advisory, cve",
+                        "execution": {"fully_executable": True, "unavailable_capabilities": [], "missing_capabilities": []},
+                        "methodology": "SHOULD NOT LEAK",
+                    }
+                ]
+            }
+        },
+    }
+    compact = mcp._compact_hunt(record)
+    assert "context_pack" not in compact
+    assert len(compact["suggested_skills"]) == 1
+    assert compact["suggested_skills"][0]["skill_id"] == "skill.web.advisory-and-cve-seeded-investigation"
+    assert "methodology" not in compact["suggested_skills"][0]

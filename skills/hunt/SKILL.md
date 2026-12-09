@@ -192,10 +192,12 @@ See `docs/hunt-http-writes.md` for the reference-only HTTP pairing sequence and 
 
 Choose the next smallest action that can answer or falsify a useful hypothesis:
 
-- After discovery reveals a material technology or surface, call
-  `POST /hunts/{hunt_id}/skills/suggestions` with only concise signals such as `graphql`, `jwt`,
-  `wordpress`, `file upload`, or `multiple principals`. The response contains at most three
-  advisory entries and loads no methodology body.
+- Check `suggested_skills` on the `shakerscan_hunt_start` response when present (metadata-only, at
+  most three entries — for example `skill.web.advisory-and-cve-seeded-investigation` when starting
+  from `seed_advisory_ids` or `seed_finding_ids`). After discovery reveals a new technology or
+  surface, call `POST /hunts/{hunt_id}/skills/suggestions` with concise signals such as `graphql`,
+  `jwt`, `pqc`, `wordpress`, `file upload`, or `multiple principals`. The response contains at most
+  three advisory entries and loads no methodology body.
 - If one suggestion is relevant, load exactly that one with
   `POST /hunts/{hunt_id}/skills/{skill_id}/read`, review its prerequisites, then bind it with
   `/bind`. Never read the whole catalog. Binding reports `withheld_capabilities` per bound skill,

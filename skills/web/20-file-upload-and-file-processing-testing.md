@@ -17,7 +17,8 @@ capabilities:
 - browser.navigate
 - candidate.verify
 - artifact.inspect
-optional_capabilities: []
+optional_capabilities:
+- request.verify
 missing_capabilities:
 - file.generate_canary
 - file.upload
@@ -135,10 +136,16 @@ methodology contributes hypotheses and controls, not another execution engine or
 Start from retained evidence and the operator's current objective; do not rebuild scope policy,
 request copied approval receipts, or impose the example budgets as additional run limits.
 
-Declared capability names: `http.request`, `browser.navigate`, `candidate.verify`.
+Declared capability names: `http.request`, `browser.navigate`, `candidate.verify`, `artifact.inspect`.
 
-Declared implementation gaps: `artifact.inspect`, `file.generate_canary`, `file.upload`. These are not callable
-operations. Continue the compatible techniques and report the specific untested portion.
+Optional techniques may use `request.verify` when available (`check=file_upload` on a POST or PUT
+multipart upload endpoint with `parameter` naming the file field and `retrieve_path` containing
+`{filename}` verifies unsafe upload handling deterministically when state-changing HTTP is
+permitted).
+
+Declared implementation gaps: `file.generate_canary`, `file.upload`. General polyglot/canary
+artifact generation and arbitrary multi-step upload workflows remain unimplemented; continue the
+compatible techniques above and report the specific untested portion as a coverage gap.
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

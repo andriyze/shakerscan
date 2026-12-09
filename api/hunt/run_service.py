@@ -208,6 +208,14 @@ def _skill_signal_values(context: Mapping[str, Any]) -> tuple[str, ...]:
                 name = str(raw_key).strip().lower()
                 if name in {"skills", "capabilities", "policy", "budget"}:
                     continue  # Suggestions and schemas are not observed target evidence.
+                if name == "seed_advisories" and isinstance(child, Mapping):
+                    items = child.get("items") or child.get("advisories") or []
+                    if isinstance(items, (list, tuple)) and items:
+                        for token in ("advisory", "cve"):
+                            if token not in values and len(values) < 40:
+                                values.append(token)
+                        visit(items, key=name, depth=depth + 1)
+                    continue
                 if name in {"web_origin", "service_origin"} and isinstance(child, str):
                     if child.startswith(("http://", "https://")) and "http" not in values:
                         values.append("http")  # A surface signal, not a raw target URL.

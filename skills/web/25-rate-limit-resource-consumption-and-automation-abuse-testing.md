@@ -15,7 +15,8 @@ target_kinds:
 capabilities:
 - http.request
 - candidate.verify
-optional_capabilities: []
+optional_capabilities:
+- request.verify
 missing_capabilities:
 - http.concurrent_batch
 server_enforced:
@@ -135,6 +136,10 @@ Start from retained evidence and the operator's current objective; do not rebuil
 request copied approval receipts, or impose the example budgets as additional run limits.
 
 Declared capability names: `http.request`, `candidate.verify`.
+
+Optional techniques may use `request.verify` when available (`check=rate_limit` on a sign-in POST
+with `parameter` naming the password field runs bounded sign-in rate-limit observation when
+state-changing HTTP is permitted; returns an observation, never an unverified finding).
 
 Declared implementation gaps: `http.concurrent_batch`. These are not callable
 operations. Continue the compatible techniques and report the specific untested portion.
