@@ -101,9 +101,18 @@ async def verify_function_authorization(base_url,routes,*,target,primary_headers
             for row in rows:
                 if (value:=bfla_finding(row)) is not None and (comparison_kind, row.route_id) not in seen_bfla:
                     seen_bfla.add((comparison_kind, row.route_id))
+                    lead = dict(value)
+                    if comparison_kind == 'secondary_vs_primary':
+                        lead.pop('anonymous_status', None)
+                        lead.update({
+                            'proof_contract': 'authz_surface_secondary_access_lead/v1',
+                            'technique': 'secondary_equals_primary_repeated',
+                            'secondary_status': value.get('anonymous_status'),
+                            'principal_slot': 'secondary',
+                        })
                     # Equivalence proves access, not the application's intended role
                     # policy. Keep this a lead, as the shared Scan finalizer does.
-                    observations.append({**value,'kind':'authorization_matrix_observation',
+                    observations.append({**lead,'kind':'authorization_matrix_observation',
                         'mode':'function','comparison':comparison_kind,
                         'proof_state':'observation_only','finding_verdict':'suspected',
                         'entitlement_inferred':False})

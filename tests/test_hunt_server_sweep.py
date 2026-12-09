@@ -967,7 +967,7 @@ def test_sweep_uses_form_body_email_login_quote_reflection_and_blind_sqli_escala
             "finding_verdict": "not_vulnerable",
             "response_pairs": [{
                 "control_status": 200, "payload_status": 200,
-                "control_body_sha256": "aaa", "payload_body_sha256": "bbb",
+                "control_response_sha256": "aaa", "payload_response_sha256": "bbb",
             }],
         }]},
     }) is True

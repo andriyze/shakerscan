@@ -1154,7 +1154,7 @@ def _status_hunt(record: Any) -> Any:
         "hunt_id", "status", "target_id", "target_kind", "budget_profile",
         "budget", "budget_used", "budget_warnings", "stop_reason",
         "counts", "recent_actions", "in_flight_actions", "pending_permission_requests",
-        "next_action", "deferred_finish", "created_at", "updated_at", "finished_at",
+        "next_action", "deferred_finish", "created_at", "updated_at", "completed_at",
     )
     out = {key: compact[key] for key in keep if key in compact}
     out["mcp_view"] = {

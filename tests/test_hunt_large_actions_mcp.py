@@ -358,3 +358,15 @@ def test_compact_hunt_surfaces_suggested_skills_from_omitted_context_pack() -> N
     assert len(compact["suggested_skills"]) == 1
     assert compact["suggested_skills"][0]["skill_id"] == "skill.web.advisory-and-cve-seeded-investigation"
     assert "methodology" not in compact["suggested_skills"][0]
+
+
+def test_status_hunt_preserves_completed_at() -> None:
+    record = {
+        "hunt_id": HUNT,
+        "status": "completed",
+        "created_at": "2026-12-08T00:00:00Z",
+        "updated_at": "2026-12-08T00:10:00Z",
+        "completed_at": "2026-12-08T00:10:00Z",
+    }
+    status_view = mcp._status_hunt(record)
+    assert status_view["completed_at"] == "2026-12-08T00:10:00Z"

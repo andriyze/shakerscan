@@ -41,10 +41,12 @@ test('Hunt debrief leads with immutable action and evidence facts', () => {
 test('Hunt details surface coverage overview, budget amendment history, and revocable permission grants', () => {
   const details = fs.readFileSync(path.join(root, 'src/components/hunt/HuntDetails.tsx'), 'utf8')
   const editor = fs.readFileSync(path.join(root, 'src/components/hunt/HuntBudgetEditor.tsx'), 'utf8')
+  const client = fs.readFileSync(path.join(root, 'src/lib/huntV2.ts'), 'utf8')
   assert.match(details, /getHuntCoverage\(hunt\.hunt_id/)
   assert.match(details, /getHuntBudgetAmendments\(hunt\.hunt_id\)/)
   assert.match(details, /listHuntPermissionGrants\(hunt\.hunt_id\)/)
   assert.match(details, /revokeHuntPermissionGrant\(hunt\.hunt_id, grantId\)/)
+  assert.match(client, /'grant' in body \? body\.grant : body/)
   assert.match(details, /Coverage overview/)
   assert.match(details, /Budget amendment history/)
   assert.match(details, /Permission grants/)

@@ -3943,10 +3943,31 @@ async def _execute_hunt_capability_lifecycle(
                 # The worker has already persisted the exact action outcome and
                 # receipt atomically with its reservation. Do not replace them.
             elif worker_managed_budget:
-                # The replay worker owns the durable reservation, receipt, and hunt_actions
-                # transition. An API wait timeout leaves the live row untouched so the worker
-                # (or stale reservation recovery) settles it without an unguarded API overwrite.
-                settlement_status = "worker_managed"
+                # When the replay job was dispatched to the worker and the API wait timed out,
+                # the worker owns the durable reservation, receipt, and hunt_actions transition:
+                # leave the live row untouched so the worker (or stale recovery) settles it.
+                # When execution failed before any worker reservation was dispatched, transition
+                # hunt_actions to terminal status here so the row is not left stuck running.
+                if (
+                    isinstance(receipt_payload, Mapping)
+                    and receipt_payload.get("status") == "timeout"
+                    and receipt_payload.get("reservation_id")
+                ):
+                    settlement_status = "worker_managed"
+                else:
+                    settlement_status = "worker_managed"
+                    await conn.execute(
+                        """UPDATE hunt_actions
+                           SET status=$2, result_summary=$3, completed_at=NOW()
+                           WHERE id=$1 AND hunt_run_id=$4 AND status IN ('reserved', 'running')""",
+                        action_id,
+                        status,
+                        json.dumps(
+                            _arsenal_routes._redact_agent_payload(receipt_payload),
+                            default=str,
+                        ),
+                        run["id"],
+                    )
             elif worker_durable_budget:
                 if (
                     isinstance(receipt_payload, dict)

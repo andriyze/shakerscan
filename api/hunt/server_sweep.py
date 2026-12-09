@@ -1712,6 +1712,10 @@ def sql_screen_escalates(result: Any) -> bool:
         isinstance(pair, Mapping) and (
             pair.get("control_status") != pair.get("payload_status")
             or (
+                pair.get("control_response_sha256") and pair.get("payload_response_sha256")
+                and pair.get("control_response_sha256") != pair.get("payload_response_sha256")
+            )
+            or (
                 pair.get("control_body_sha256") and pair.get("payload_body_sha256")
                 and pair.get("control_body_sha256") != pair.get("payload_body_sha256")
             )
