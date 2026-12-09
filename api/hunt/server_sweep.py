@@ -1292,9 +1292,7 @@ class Sweep(EngineLogins):
             if method == "GET":
                 values["path"] = f"{concrete(route)}?" + urllib.parse.urlencode(marks)
             else:
-                login = self.logins.get(route)
-                use_form = route in self.form_routes or (login is not None and not login[3])
-                values["form_body" if use_form else "json_body"] = dict(marks)
+                values["form_body"] = dict(marks)
             result = await self._safe("http.request", values, sweep_key("reflect", key))
             answer = _response(result)
             if not isinstance(answer.get("status"), int):
