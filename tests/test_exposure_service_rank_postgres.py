@@ -495,19 +495,22 @@ def test_rank_warmer_queues_newer_snapshot_while_stale_pass_runs(monkeypatch):
 
     async def run():
         warmer = RankWarmer(RankCache(4), max_jobs=2)
-        started_v1 = asyncio.Event()
-        release_v1 = asyncio.Event()
+        started_other = asyncio.Event()
         release_other = asyncio.Event()
+        release_v1 = asyncio.Event()
+        release_v2 = asyncio.Event()
         seen_snapshots: list[str] = []
 
         async def warm(pool, rows_reader, snapshot, matcher, started, **kwargs):
             sha = snapshot.get("snapshot_sha256", "")
             seen_snapshots.append(sha)
-            if sha == "v1":
-                started_v1.set()
-                await release_v1.wait()
-            elif sha == "other":
+            if sha == "other":
+                started_other.set()
                 await release_other.wait()
+            elif sha == "v1":
+                await release_v1.wait()
+            elif sha == "v2":
+                await release_v2.wait()
             return 1
 
         monkeypatch.setattr(warmer, "_warm", warm)
@@ -515,9 +518,10 @@ def test_rank_warmer_queues_newer_snapshot_while_stale_pass_runs(monkeypatch):
         snap_v1 = {"snapshot_sha256": "v1"}
         snap_v2 = {"snapshot_sha256": "v2"}
 
-        first = warmer.ensure(None, key, None, snap_v1, None)
+        # Start `other` first so it holds `_lock` while `first` (v1) is registered in `_jobs`.
         other = warmer.ensure(None, ("other", None, None), None, {"snapshot_sha256": "other"}, None)
-        await started_v1.wait()
+        await started_other.wait()
+        first = warmer.ensure(None, key, None, snap_v1, None)
         # Same snapshot joins the running pass; a newly installed snapshot queues a follow-up pass.
         assert warmer.ensure(None, key, None, snap_v1, None) is first
         assert warmer.ensure(None, key, None, snap_v2, None) is None
@@ -533,12 +537,13 @@ def test_rank_warmer_queues_newer_snapshot_while_stale_pass_runs(monkeypatch):
         await asyncio.sleep(0)
         second = warmer.running(key)
         assert second is not None and not warmer.pending(key)
+        release_v2.set()
         await second
         await asyncio.sleep(0)
-        assert seen_snapshots == ["v1", "other", "v2"]
+        assert seen_snapshots == ["other", "v1", "v2"]
         assert not warmer._jobs and not warmer._pending and not warmer._job_snapshots
 
-    asyncio.run(run())
+    asyncio.run(asyncio.wait_for(run(), timeout=5))
 
 
 def _patched_warmer(monkeypatch, **options):
