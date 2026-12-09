@@ -104,11 +104,19 @@ def budget_limits_after(run: Mapping[str, Any], request: HuntBudgetAmendmentRequ
 def amendable_dimensions(run: Mapping[str, Any]) -> list[str]:
     """The UI and validator use the same permission-owned dimension rules."""
     policy = _object(run.get("policy_json") or {})
-    context = _object(run.get("context_pack") or {})
-    cred_refs = _object(context.get("credential_refs") or {})
+    raw_context = run.get("context_pack")
+    if isinstance(raw_context, str):
+        try:
+            raw_context = json.loads(raw_context)
+        except ValueError:
+            raw_context = {}
+    context = raw_context if isinstance(raw_context, Mapping) else {}
+    raw_refs = context.get("credential_refs")
+    cred_refs = raw_refs if isinstance(raw_refs, Mapping) else {}
     if not cred_refs:
-        start_contract = _object(context.get("hunt_start_contract") or {})
-        cred_refs = _object(start_contract.get("credential_refs") or {})
+        start_contract = context.get("hunt_start_contract")
+        if isinstance(start_contract, Mapping) and isinstance(start_contract.get("credential_refs"), Mapping):
+            cred_refs = start_contract["credential_refs"]
     saved_policy = HuntStartPolicy(**{
         field.name: policy[field.name] for field in fields(HuntStartPolicy) if field.name in policy
     })
