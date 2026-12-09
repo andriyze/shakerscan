@@ -802,6 +802,7 @@ for skill_file in \
     35-camera-network-and-management-assessment.md \
     36-router-network-and-management-assessment.md \
     37-managed-ssh-authentication-and-host-review.md \
+    38-advisory-and-cve-seeded-investigation.md \
     README.md; do
     download "$REPO_RAW_BASE/skills/web/$skill_file" "$INSTALL_DIR/skills/web/$skill_file"
 done

@@ -5,9 +5,13 @@ product vocabulary and support boundary of that release; do not rewrite old note
 current product. For current behavior use `../functionality-reference.md`, and for publication state
 use `../release-process.md` plus `RELEASES.md` at the repository root.
 
+## 2.20 line
+
+- [`2.20.0.md`](2.20.0.md) — candidate prepared on `main`; follows 2.19.1 (includes the unpublished 2.19.2 changes).
+
 ## 2.19 line
 
-- [`2.19.2.md`](2.19.2.md) — integration candidate on `release/2.19.2`; follows 2.19.1.
+- [`2.19.2.md`](2.19.2.md) — never published; its changes ship in 2.20.0.
 - [`2.19.1.md`](2.19.1.md) — published 2026-12-08; follows 2.19.0.
 - [`2.19.0.md`](2.19.0.md) — published 2026-12-08; first stable release of the 2.19 line.
 

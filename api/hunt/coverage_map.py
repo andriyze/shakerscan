@@ -725,7 +725,7 @@ def _default_credentials_on() -> bool:
 
 
 _LOGIN_USER_FIELDS = ("email", "e_mail", "mail", "user_email", "username", "user", "login", "account")
-_LOGIN_SECRET_FIELDS = ("password", "pass", "passwd", "pwd", "secret")
+_LOGIN_PASSWORD_PARAMS = ("password", "pass", "passwd", "pwd", "secret")
 
 
 def _is_form_content_type(content_type: Any) -> bool:
@@ -736,7 +736,7 @@ def _is_form_content_type(content_type: Any) -> bool:
 def _login_fields(params: Sequence[str]) -> tuple[str, str]:
     by_lower = {name.lower(): name for name in params}
     user_field = next((by_lower[key] for key in _LOGIN_USER_FIELDS if key in by_lower), "username")
-    secret_field = next((by_lower[key] for key in _LOGIN_SECRET_FIELDS if key in by_lower), "password")
+    secret_field = next((by_lower[key] for key in _LOGIN_PASSWORD_PARAMS if key in by_lower), "password")
     return user_field, secret_field
 
 
