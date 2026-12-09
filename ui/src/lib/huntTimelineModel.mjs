@@ -57,6 +57,20 @@ export function mergeActionRows(existing, incoming, after) {
 }
 
 /**
+ * Return the further settled resume point between `current` and `candidate` in `rows`.
+ * Both cursors name server-confirmed settled boundaries; when concurrent reads overlap, the
+ * later one in the merged history is always valid and prevents the cursor from stalling.
+ */
+export function advanceSettledCursor(rows, current, candidate) {
+  if (!candidate) return current ?? null
+  if (!current || current === candidate) return candidate
+  const currentIndex = rows.findIndex((row) => row.action_id === current)
+  const candidateIndex = rows.findIndex((row) => row.action_id === candidate)
+  if (candidateIndex < 0) return current
+  return candidateIndex > currentIndex ? candidate : current
+}
+
+/**
  * The page offsets a poll must re-read: every loaded page holding an unsettled row and, once the
  * operator has reached the end of the history, the tail page so new actions appear.
  */

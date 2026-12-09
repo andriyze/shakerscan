@@ -325,12 +325,13 @@ async def inspect_tls_origin(
     def record_failure(label: str, exc: BaseException) -> None:
         nonlocal route_gap
         code = _socket_errno(exc)
-        if isinstance(exc, ssl.SSLEOFError):
-            dropped_rows[len(protocol_results)] = "closed_after_peer_accepted_other_version"
-        elif isinstance(exc, ConnectionResetError) or (
-            isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ECONNRESET
-        ):
-            dropped_rows[len(protocol_results)] = "reset_after_peer_accepted_other_version"
+        if label != "default_negotiation":
+            if isinstance(exc, ssl.SSLEOFError):
+                dropped_rows[len(protocol_results)] = "closed_after_peer_accepted_other_version"
+            elif isinstance(exc, ConnectionResetError) or (
+                isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ECONNRESET
+            ):
+                dropped_rows[len(protocol_results)] = "reset_after_peer_accepted_other_version"
         protocol_results.append({
             "protocol": label,
             "supported": _protocol_refused(exc),
@@ -370,16 +371,6 @@ async def inspect_tls_origin(
                 "alpn_protocol": snapshot.get("alpn_protocol"),
             })
             successful.append((snapshot, certificate))
-
-    # A peer that completed one pinned handshake and then closed or reset the other is a
-    # TLS-intolerant implementation dropping a version it does not speak, not a network gap:
-    # the same address answered moments earlier. With no version accepted it stays unknown.
-    if successful:
-        for index, refusal in dropped_rows.items():
-            row = protocol_results[index]
-            if row.get("supported") is None:
-                row["supported"] = False
-                row["refusal"] = refusal
 
     # If the two supported modern profiles both fail, one default negotiation
     # distinguishes a reachable legacy-only endpoint from a non-TLS service.
@@ -444,6 +435,17 @@ async def inspect_tls_origin(
                 "certificate_chain_captured": True,
             }, chain[0]))
             legacy_only = True
+
+    # A peer that completed any TLS handshake (modern, default, or legacy) and closed or reset a
+    # pinned handshake is a TLS-intolerant implementation dropping a version it does not speak, not
+    # a network gap: the same address answered moments earlier. With no version accepted it stays
+    # unknown.
+    if successful:
+        for index, refusal in dropped_rows.items():
+            row = protocol_results[index]
+            if row.get("supported") is None:
+                row["supported"] = False
+                row["refusal"] = refusal
 
     trust = "not_evaluated"
     trust_error_type: str | None = None

@@ -222,6 +222,52 @@ async def test_intel_install_rejects_oversized_upload(monkeypatch):
         assert res.status_code == 413
 
 
+@pytest.mark.asyncio
+async def test_intel_install_offloads_snapshot_reload_off_event_loop(tmp_path, monkeypatch):
+    import threading
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    priv = Ed25519PrivateKey.generate().private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    archive, key_id, pub_b64 = _make_signed_archive(priv, bundle_version=2099020101)
+    monkeypatch.setenv("SHAKERSCAN_INTEL_BUNDLE_DIR", str(tmp_path / "intel"))
+    monkeypatch.setenv("SHAKERSCAN_INTEL_TRUSTED_KEYS", f"{key_id}={pub_b64}")
+    monkeypatch.delenv("DEVICE_INTEL_DB_PATH", raising=False)
+    monkeypatch.delenv("DEVICE_INTEL_DB_SHA256", raising=False)
+    monkeypatch.setattr(intel_bundle, "_PROCESS_HIGH_WATER", {})
+    monkeypatch.setattr(device_advisories, "_SNAPSHOT_CACHE", {})
+
+    loop_thread = threading.get_ident()
+    reload_threads: list[int] = []
+    warm_calls: list[tuple] = []
+    real_load = services_router.load_service_intelligence
+
+    def tracked_load():
+        reload_threads.append(threading.get_ident())
+        return real_load()
+
+    def tracked_warm(pool, snapshot=None, matcher=None):
+        warm_calls.append((pool, snapshot, matcher))
+        return None
+
+    monkeypatch.setattr(services_router, "load_service_intelligence", tracked_load)
+    monkeypatch.setattr(services_router, "warm_rank", tracked_warm)
+
+    app = _app(_FakeConn())
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await client.post("/exposure/intel/install", content=archive)
+        assert res.status_code == 200, res.text
+
+    assert reload_threads and reload_threads[0] != loop_thread
+    assert len(warm_calls) == 1
+    assert warm_calls[0][1] is not None and warm_calls[0][2] is not None
+
+
 class _TransactionalConn(_FakeConn):
     """Records the install's statements and transaction boundaries in order."""
 

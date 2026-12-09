@@ -531,3 +531,32 @@ def test_a_certificate_whose_key_cannot_be_read_still_reports_the_rest(monkeypat
     details = tls._certificate_details(leaf.public_bytes(serialization.Encoding.DER), hostname=HOST)
     assert details["certificate_parse_status"] == "parsed"
     assert HOST in details["certificate_subject"]
+
+
+def test_legacy_only_server_closing_modern_handshakes_still_reports_no_tls13(monkeypatch):
+    # A TLS 1.0-only server that closes/resets pinned TLS 1.2 and TLS 1.3 handshakes still spoke
+    # TLS during legacy probing; TLSv1.3 must resolve to False so "TLS 1.3 is not supported" fires.
+    async def fake_open_connection(**kwargs):
+        ctx = kwargs.get("ssl")
+        if ctx is not None:
+            if ctx.minimum_version == ssl.TLSVersion.TLSv1_3:
+                raise ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+            raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+        writer = _LegacyWriter({TLS10}, {0x002F})
+        return _LegacyReader(writer), writer
+
+    import errno
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+    observation = asyncio.run(tls.inspect_tls_origin("https://app.example.test", target=_target(),
+                                                     timeout_seconds=15))["observation"]
+    assert observation["supported_protocols"] == ["TLSv1"]
+    assert observation["tls_13_supported"] is False
+    attempts = {row["protocol"]: row for row in observation["protocol_attempts"]}
+    assert attempts["TLSv1.2"]["supported"] is False
+    assert attempts["TLSv1.3"]["supported"] is False
+    assert attempts["TLSv1.3"]["refusal"] == "reset_after_peer_accepted_other_version"
+    assert attempts["default_negotiation"]["supported"] is None
+    assert "refusal" not in attempts["default_negotiation"]
+    titles = [finding["title"] for finding in _findings(observation)]
+    assert "TLS 1.3 is not supported" in titles
