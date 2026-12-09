@@ -510,6 +510,7 @@ class CoverageFold:
                     "endpoint": f"{method} {route}",
                     "untested": open_classes,
                     "params": sorted(entry["params"])[:8],
+                    **({"content_type": entry["content_type"]} if entry["content_type"] else {}),
                     **({"untested_params": untested_params} if untested_params else {}),
                     **({"untested_injection_checks": injection_checks} if injection_checks else {}),
                     "requested": endpoint in ledger.requested,
@@ -723,6 +724,22 @@ def _default_credentials_on() -> bool:
     return enabled()
 
 
+_LOGIN_USER_FIELDS = ("email", "e_mail", "mail", "user_email", "username", "user", "login", "account")
+_LOGIN_SECRET_FIELDS = ("password", "pass", "passwd", "pwd", "secret")
+
+
+def _is_form_content_type(content_type: Any) -> bool:
+    lowered = str(content_type or "").lower()
+    return "form-urlencoded" in lowered or "multipart/form-data" in lowered
+
+
+def _login_fields(params: Sequence[str]) -> tuple[str, str]:
+    by_lower = {name.lower(): name for name in params}
+    user_field = next((by_lower[key] for key in _LOGIN_USER_FIELDS if key in by_lower), "username")
+    secret_field = next((by_lower[key] for key in _LOGIN_SECRET_FIELDS if key in by_lower), "password")
+    return user_field, secret_field
+
+
 def _next_call_options(item: Mapping[str, Any]):
     """Every ready call that would close an open class of the endpoint, best first."""
     method, _, route = str(item.get("endpoint") or "").partition(" ")
@@ -730,6 +747,8 @@ def _next_call_options(item: Mapping[str, Any]):
         return None
     path = _concrete(route)
     params = [str(name) for name in item.get("params") or () if str(name)]
+    form_body = _is_form_content_type(item.get("content_type"))
+    body_key = "form_body" if form_body else "json_body"
     identity = {"request_bindings": list(item["identity"])} if item.get("identity") else {}
     for klass in item.get("untested") or ():
         remaining = (item.get("untested_params") or {}).get(klass) or params
@@ -738,7 +757,7 @@ def _next_call_options(item: Mapping[str, Any]):
             pending = (item.get("untested_injection_checks") or {}).get(remaining[0])
             check = "sql_injection" if klass == "sqli" else (pending or ["command_injection"])[0]
             base = ({"query": {name: "1" for name in request_params[:10]}} if method == "GET"
-                    else {"json_body": {name: "1" for name in request_params[:20]}})
+                    else {body_key: {name: "1" for name in request_params[:20]}})
             yield {"capability": "request.verify", "why": f"{klass} on {method} {route} ({remaining[0]})",
                     "input": {"check": check, "method": method, "path": path, "parameter": remaining[0], **base, **identity}}
         if klass == "xss" and params and method == "GET":
@@ -749,11 +768,12 @@ def _next_call_options(item: Mapping[str, Any]):
                     "input": {"check": "exposure" if klass == "exposure" else "unauthenticated_api",
                               "method": "GET", "path": path}}
         if klass == "default_credentials" and method == "POST":
+            user_field, secret_field = _login_fields(params)
             yield {"capability": "http.request", "why": f"default credentials on POST {route}", "default_credential": True, "input": {
-                "method": "POST", "path": path, "json_body": {"username": "", "password": ""},
+                "method": "POST", "path": path, body_key: {user_field: "", secret_field: ""},
                 "request_bindings": [
-                    {"default_credential": "dc-01", "credential_field": "username", "body_pointer": "/username"},
-                    {"default_credential": "dc-01", "credential_field": "secret", "body_pointer": "/password"}]}}
+                    {"default_credential": "dc-01", "credential_field": "username", "body_pointer": f"/{user_field}"},
+                    {"default_credential": "dc-01", "credential_field": "secret", "body_pointer": f"/{secret_field}"}]}}
         if klass in {"review", "object_authz", "function_authz"} and method == "GET":
             yield {"capability": "http.request", "why": f"{klass}: read GET {route}" + (
                 " as the login that reached it" if identity else ""),

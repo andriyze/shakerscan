@@ -4,6 +4,7 @@ import { useRef, useState } from 'react'
 import { HUNT_BUDGET_DIMENSIONS } from '@/lib/huntContract.generated'
 import { createRandomUUID } from '@/lib/clientRandom'
 import { amendHuntBudget, getHuntV2, resumeHuntV2, type HuntV2 } from '@/lib/huntV2'
+import { budgetUsage } from '@/lib/huntRunModel.mjs'
 import { Button, Card, Field, Select } from '@/components/ui'
 
 /** An explicit operator edit, never an automatic retry that expands the budget. */
@@ -19,9 +20,12 @@ export default function HuntBudgetEditor({ hunt, onChanged, initialDimension }: 
   const canExtend = ['active', 'awaiting_planner', 'budget_exhausted'].includes(hunt.status) && !hunt.completed_at
   const options = HUNT_BUDGET_DIMENSIONS.filter((item) => (hunt.budget_amendable_dimensions || []).includes(item.name))
   const current = hunt.budget[dimension] ?? 0
+  const currentUsed = budgetUsage(hunt).rows.find((row) => row.name === dimension)?.used ?? 0
   const parsed = Number(total)
   const valid = /^\d+$/.test(total) && Number.isSafeInteger(parsed) && parsed > current
     && options.some((item) => item.name === dimension)
+  const plusFiftyTotal = Math.max(current + 1, Math.ceil(current * 1.5))
+  const doubleTotal = Math.max(current + 1, current * 2)
 
   async function extend() {
     if (!canExtend || !valid || busy) return
@@ -67,10 +71,14 @@ export default function HuntBudgetEditor({ hunt, onChanged, initialDimension }: 
           {options.map((item) => <option key={item.name} value={item.name}>{item.label}</option>)}
         </Select>
       </Field>
-      <Field label={`New total (current limit: ${current.toLocaleString()})`}>
-        <input aria-label="New total budget" type="number" min={current + 1} step="1" value={total} disabled={busy}
-          onChange={(event) => setTotal(event.target.value)}
-          className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-white" />
+      <Field label={`New total (used: ${currentUsed.toLocaleString()} / current limit: ${current.toLocaleString()})`}>
+        <div className="flex items-center gap-2">
+          <input aria-label="New total budget" type="number" min={current + 1} step="1" value={total} disabled={busy}
+            onChange={(event) => setTotal(event.target.value)}
+            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-white" />
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => setTotal(String(plusFiftyTotal))}>+50%</Button>
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => setTotal(String(doubleTotal))}>2×</Button>
+        </div>
       </Field>
       {hunt.status === 'budget_exhausted' && (
         <label className="flex items-start gap-2 text-xs text-gray-300">

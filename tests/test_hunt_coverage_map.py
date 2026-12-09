@@ -25,8 +25,8 @@ def _action(capability, status="completed", http_status=200, key_digest=None, **
             "idempotency_key_sha256": key_digest}
 
 
-def _endpoint(path, method="GET", params="", source="hunt_discovery"):
-    return {"method": method, "path": path, "param_shape": params, "content_type": None, "source": source}
+def _endpoint(path, method="GET", params="", source="hunt_discovery", content_type=None):
+    return {"method": method, "path": path, "param_shape": params, "content_type": content_type, "source": source}
 
 
 def _run(**extra):
@@ -372,3 +372,24 @@ def test_an_explained_finish_or_server_deferred_finish_can_leave_coverage_open()
     debrief = debrief_coverage(report, forced=False, reason=None, engine_deferred=True)
     assert debrief["engine_deferred"] is True and debrief["forced"] is False and "force_reason" not in debrief
     assert "engine_deferred" not in debrief_coverage(report, forced=False, reason=None)
+
+
+def test_next_calls_respect_form_content_type_and_email_login_fields():
+    report = build_coverage(actions=[], endpoints=[
+        _endpoint("/login", method="POST", params="email,passwd", content_type="application/x-www-form-urlencoded"),
+        _endpoint("/api/signin", method="POST", params="email,password", content_type="application/json"),
+        _endpoint("/feedback", method="POST", params="comment", content_type="application/x-www-form-urlencoded"),
+    ])
+    calls = {call["input"]["path"]: call for call in coverage_map.next_calls(report, limit=10)}
+    form_login = calls["/login"]["input"]
+    assert "form_body" in form_login and "json_body" not in form_login
+    assert form_login["form_body"] == {"email": "", "passwd": ""}
+    assert [binding["body_pointer"] for binding in form_login["request_bindings"]] == ["/email", "/passwd"]
+
+    json_login = calls["/api/signin"]["input"]
+    assert "json_body" in json_login and json_login["json_body"] == {"email": "", "password": ""}
+    assert [binding["body_pointer"] for binding in json_login["request_bindings"]] == ["/email", "/password"]
+
+    form_sqli = calls["/feedback"]["input"]
+    assert form_sqli["check"] == "sql_injection"
+    assert form_sqli["form_body"] == {"comment": "1"} and "json_body" not in form_sqli
