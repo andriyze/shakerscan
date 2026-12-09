@@ -8,6 +8,7 @@ import { HUNT_BUDGET_DIMENSIONS } from '@/lib/huntContract.generated'
 import {
   getHuntBudgetAmendments,
   getHuntCoverage,
+  getHuntV2,
   listHuntPermissionGrants,
   revokeHuntPermissionGrant,
   type HuntBudgetAmendmentRow,
@@ -119,6 +120,7 @@ export function HuntDetails({ hunt, shellPlans, confirmingPlanId, onConfirmPlan,
     try {
       const updated = await revokeHuntPermissionGrant(hunt.hunt_id, grantId)
       setGrants((prev) => prev.map((row) => (row.id === grantId ? updated : row)))
+      getHuntV2(hunt.hunt_id).then(onChanged).catch(() => {})
     } catch (cause) {
       setGrantError(cause instanceof Error ? cause.message : 'Could not revoke permission grant')
     } finally {

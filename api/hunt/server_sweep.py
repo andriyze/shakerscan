@@ -1695,7 +1695,12 @@ def _tool_job(capability: str, klass: str, method: str, route: str, params: Sequ
 
 def sql_screen_escalates(result: Any) -> bool:
     """Whether the SQL injection proof's answer calls for the full tool: it could not run, or a quote
-    changed the answer (status) or raised a database error without a repeatable proof."""
+    changed the answer (status) or raised a database error without a repeatable proof.
+
+    Body-only SHA-256 differentials with identical HTTP status are intentionally NOT escalated here:
+    any endpoint that echoes the input or renders dynamic tokens (CSRF, timestamps, search terms)
+    changes its body digest on every probe, which floods the shared long-job worker queue with
+    10-20 minute sqlmap runs and starves templates.scan coverage."""
     if not isinstance(result, Mapping):
         return True
     action = result.get("action_result") if isinstance(result.get("action_result"), Mapping) else {}
@@ -1708,24 +1713,8 @@ def sql_screen_escalates(result: Any) -> bool:
         return False
     if proof.get("database_error_signatures"):
         return True
-    return any(
-        isinstance(pair, Mapping) and (
-            pair.get("control_status") != pair.get("payload_status")
-            or (
-                pair.get("control_response_sha256") and pair.get("payload_response_sha256")
-                and pair.get("control_response_sha256") != pair.get("payload_response_sha256")
-            )
-            or (
-                pair.get("control_body_sha256") and pair.get("payload_body_sha256")
-                and pair.get("control_body_sha256") != pair.get("payload_body_sha256")
-            )
-            or (
-                pair.get("control_digest") and pair.get("payload_digest")
-                and pair.get("control_digest") != pair.get("payload_digest")
-            )
-        )
-        for pair in proof.get("response_pairs") or ()
-    )
+    return any(isinstance(pair, Mapping) and pair.get("control_status") != pair.get("payload_status")
+               for pair in proof.get("response_pairs") or ())
 
 
 def _distinct(answer: Mapping[str, Any], control: Mapping[str, Any]) -> bool:
