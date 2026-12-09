@@ -253,3 +253,45 @@ def test_the_mcp_server_instructions_carry_the_hunt_playbook():
     playbook = shakerscan_mcp.HUNT_PLAYBOOK
     assert "Map first" in playbook and "next_calls" in playbook and "sqli.verify" in playbook
     assert playbook.count(". ") <= 16 and len(playbook) < 1_200, "a few lines, always loaded"
+
+
+def test_compact_mcp_projects_prior_handoff_saved_actions_and_prior_knowledge():
+    briefing = public_hunt_run(_row("## Scope\nOnly /admin."))["briefing"]
+    record = {
+        "hunt_id": str(uuid.uuid4()),
+        "status": "active",
+        "capabilities": [],
+        "briefing": briefing,
+        "context_pack": {
+            "continuation": {
+                "available": True,
+                "source_hunt_id": "prior-hunt-1",
+                "source_status": "completed",
+                "summary": "Found admin API on /api/v2/admin; user alice created.",
+                "next_actions": ["Compare alice vs bob on /api/v2/orders"],
+            },
+            "target_actions": {
+                "actions": [
+                    {"id": "act-1", "name": "login-alice", "trust": "operator", "capabilities": ["http.request"]},
+                ],
+            },
+            "prior_knowledge": {
+                "available": True,
+                "endpoints": {"total": 40, "untested": 12},
+                "findings": {"active": 5, "already_verified": 3},
+                "open_candidates": 2,
+                "last_completed_scan": {"id": "scan-1", "completed_at": "2026-12-08T00:00:00Z"},
+            },
+        },
+    }
+    compact = shakerscan_mcp._compact_hunt(record)
+    assert "context_pack" in compact["mcp_view"]["omitted"]
+    assert compact["prior_handoff"]["source_hunt_id"] == "prior-hunt-1"
+    assert compact["prior_handoff"]["advisory_only"] is True
+    assert compact["prior_handoff"]["authority_granted"] is False
+    assert compact["saved_actions"] == [
+        {"id": "act-1", "name": "login-alice", "trust": "operator", "capabilities": ["http.request"]}
+    ]
+    assert compact["prior_knowledge"]["endpoints_untested"] == 12
+    assert compact["prior_knowledge"]["findings_already_verified"] == 3
+    assert compact["prior_knowledge"]["open_candidates"] == 2

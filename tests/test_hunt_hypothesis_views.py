@@ -59,3 +59,31 @@ def test_has_falsifier_needs_a_falsifier_not_just_a_test_record():
 def test_every_move_has_reasons_and_every_reason_fits_a_move():
     assert set(REASONS_BY_STATE) == set(HUNT_TARGET_STATES)
     assert {reason for reasons in REASONS_BY_STATE.values() for reason in reasons} == set(REASON_CODES)
+
+
+def test_advisory_metadata_and_no_signal_count_surface_unless_withheld():
+    row = _row(metadata_json={
+        "advisory": {
+            "cve": "CVE-2025-1234",
+            "checks": ["http-check-1"],
+            "known_exploited": True,
+            "briefed": True,
+            "listener": "https://app:443",
+        },
+        "tests": {
+            "hunt:11111111-1111-1111-1111-111111111111": {"outcome": "no_signal"},
+            "hunt:22222222-2222-2222-2222-222222222222": {"outcome": "inconclusive"},
+        },
+    })
+    view = hunt_view(row, owner=OWNER)
+    assert view["advisory"]["cve"] == "CVE-2025-1234"
+    assert view["advisory"]["checks"] == ["http-check-1"]
+    assert view["advisory"]["known_exploited"] is True
+    assert view["no_signal_count"] == 2
+    paged = page_row(row)
+    assert paged["advisory"]["checks"] == ["http-check-1"]
+    assert paged["no_signal_count"] == 2
+    assert paged["effective_status"] == "open" and paged["claimable"] is True
+    withheld = _row(metadata_json={"hunt_withheld": {"by": "op"}, "advisory": {"cve": "CVE-2025-1234"}})
+    assert "advisory" not in hunt_view(withheld, owner=OWNER)
+    assert "advisory" not in page_row(withheld)

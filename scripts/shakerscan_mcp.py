@@ -1231,6 +1231,40 @@ def _compact_hunt(record: Any) -> Any:
                         _pick(item, ("skill_id", "title", "reason", "execution"))
                         for item in suggested[:3] if isinstance(item, Mapping)
                     ]
+                cont = value.get("continuation")
+                if isinstance(cont, Mapping) and cont.get("available") is True:
+                    compact["prior_handoff"] = {
+                        "source_hunt_id": cont.get("source_hunt_id"),
+                        "source_status": cont.get("source_status"),
+                        "summary": str(cont.get("summary") or "")[:1_000],
+                        "next_actions": [str(item)[:240] for item in (cont.get("next_actions") or ())[:5]],
+                        "advisory_only": True,
+                        "authority_granted": False,
+                    }
+                actions_pack = value.get("target_actions")
+                if isinstance(actions_pack, Mapping) and isinstance(actions_pack.get("actions"), list) and actions_pack["actions"]:
+                    compact["saved_actions"] = [
+                        {
+                            "id": item.get("id"),
+                            "name": item.get("name"),
+                            "trust": item.get("trust"),
+                            "capabilities": list(item.get("capabilities") or ())[:8],
+                        }
+                        for item in actions_pack["actions"][:10]
+                        if isinstance(item, Mapping)
+                    ]
+                prior = value.get("prior_knowledge")
+                if isinstance(prior, Mapping) and prior.get("available") is True:
+                    ep = prior.get("endpoints") if isinstance(prior.get("endpoints"), Mapping) else {}
+                    fd = prior.get("findings") if isinstance(prior.get("findings"), Mapping) else {}
+                    compact["prior_knowledge"] = {
+                        **({"endpoints_total": ep.get("total"), "endpoints_untested": ep.get("untested")} if ep else {}),
+                        **({"open_services": prior.get("open_services")} if "open_services" in prior else {}),
+                        "findings_active": fd.get("active", 0),
+                        "findings_already_verified": fd.get("already_verified", 0),
+                        "open_candidates": prior.get("open_candidates", 0),
+                        "last_completed_scan": prior.get("last_completed_scan"),
+                    }
             omitted.append(key)
             continue
         elif key == "briefing":
@@ -2653,6 +2687,37 @@ class ArsenalClient:
         # call with the same key collects them. Calls run concurrently, hence the lock.
         self._uncollected: dict[tuple[str, str], dict[str, Any]] = {}
         self._uncollected_lock = threading.Lock()
+        # Bounded cache of each Hunt's capability manifest + status so sequential capability calls
+        # skip redundant uncached 200 KB GET /hunts/{id}?include_actions=false round-trips.
+        self._hunt_manifest_cache: dict[str, dict[str, Any]] = {}
+
+    def _cache_hunt_manifest(self, hunt_id: str, record: Mapping[str, Any]) -> None:
+        manifest = record.get("capabilities")
+        if not hunt_id or not isinstance(manifest, list):
+            return
+        entry = {"status": str(record.get("status") or ""), "capabilities": manifest}
+        with self._uncollected_lock:
+            self._hunt_manifest_cache.pop(hunt_id, None)
+            self._hunt_manifest_cache[hunt_id] = entry
+            while len(self._hunt_manifest_cache) > 32:
+                self._hunt_manifest_cache.pop(next(iter(self._hunt_manifest_cache)))
+
+    def _cached_hunt_manifest(self, hunt_id: str, *, capability_name: str | None = None) -> dict[str, Any] | None:
+        with self._uncollected_lock:
+            entry = self._hunt_manifest_cache.get(str(hunt_id))
+        if entry is None:
+            return None
+        if entry.get("status") not in {"active", "awaiting_planner"}:
+            return None
+        if capability_name is not None:
+            manifest = entry.get("capabilities") or ()
+            if not any(isinstance(item, Mapping) and item.get("name") == capability_name for item in manifest):
+                return None
+        return entry
+
+    def _invalidate_hunt_manifest(self, hunt_id: str) -> None:
+        with self._uncollected_lock:
+            self._hunt_manifest_cache.pop(str(hunt_id), None)
 
     def _note_capability_answer(
         self, hunt_id: str, capability_name: str, payload: Mapping[str, Any], result: Mapping[str, Any],
@@ -2740,7 +2805,9 @@ class ArsenalClient:
     def _fetch_hunt_without_actions(self, hunt_id: str) -> dict[str, Any]:
         """Fetch Hunt status and manifest without the unbounded actions history."""
         quoted = urllib.parse.quote(str(hunt_id), safe="")
-        return self.request_json("GET", f"/hunts/{quoted}?include_actions=false")
+        record = self.request_json("GET", f"/hunts/{quoted}?include_actions=false")
+        self._cache_hunt_manifest(str(hunt_id), record)
+        return record
 
     def _fetch_full_hunt(self, path: str, actions_offset: int | None) -> dict[str, Any]:
         """The full Hunt record: whole when it fits one server answer and no ``actions_offset``
@@ -3185,7 +3252,12 @@ class ArsenalClient:
                     # error even when a permissive capability schema allows additional fields.
                     for key in ("hunt_id", "capability_name"):
                         self._validate_argument(key, arguments[key], hunt_tool.properties[key])
-                    normalization_hunt = self._fetch_hunt_without_actions(arguments["hunt_id"])
+                    normalization_hunt = (
+                        self._cached_hunt_manifest(
+                            str(arguments["hunt_id"]), capability_name=str(arguments["capability_name"]),
+                        )
+                        or self._fetch_hunt_without_actions(arguments["hunt_id"])
+                    )
                     manifest = normalization_hunt.get("capabilities")
                     capability = next((
                         item for item in manifest or () if isinstance(item, dict)
@@ -3312,7 +3384,10 @@ class ArsenalClient:
                 hunt = (
                     normalization_hunt
                     if normalization_hunt is not None
-                    else self._fetch_hunt_without_actions(hunt_id)
+                    else (
+                        self._cached_hunt_manifest(hunt_id, capability_name=capability_name)
+                        or self._fetch_hunt_without_actions(hunt_id)
+                    )
                 )
                 caller_key = str(payload.get("idempotency_key") or "").strip()
                 if str(hunt.get("status") or "") not in {"active", "awaiting_planner"} and not caller_key:
@@ -3421,6 +3496,8 @@ class ArsenalClient:
                         "attempt": _verify_attempt(arguments),
                     }
                     raise _capability_failure(exc, identity) from exc
+                if isinstance(exc, MCPError) and exc.http_status in {403, 409}:
+                    self._invalidate_hunt_manifest(hunt_id)
                 identity = {
                     "hunt_id": hunt_id,
                     "capability_name": capability_name,
@@ -3483,6 +3560,10 @@ class ArsenalClient:
                 and isinstance(result, Mapping)
                 else None
             )
+            if isinstance(result, Mapping) and isinstance(result.get("capabilities"), list) and result.get("hunt_id"):
+                self._cache_hunt_manifest(str(result["hunt_id"]), result)
+            elif name in {"shakerscan_hunt_finish", "shakerscan_hunt_cancel"} and arguments.get("hunt_id"):
+                self._invalidate_hunt_manifest(str(arguments["hunt_id"]))
             if name == "shakerscan_hunt_get" and view == "status":
                 result = _status_hunt(result)
             elif view != "full":

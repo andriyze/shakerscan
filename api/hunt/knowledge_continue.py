@@ -613,11 +613,10 @@ async def _continue_report(conn: Any, target_id: Any, *, device: bool, audience:
             buckets["needs_revalidation"].append(view)
             add("revalidate_changed", _conclusion_order(row) * 10 + _cause_order(view), row["created_at"],
                 view["id"], _suggest_entry(row), {**basis, "caused_by": view["caused_by"]}, True)
-        elif current == "applicable" and await _reobserved(observer, row, anchor):
+        elif current == "applicable" and (anchor is None or await _reobserved(observer, row, anchor)):
             buckets["still_applicable"].append(view)
         else:
-            why = ("no release point to compare with" if anchor is None else
-                   "a dependency is unknown (never treated as unchanged)" if current == "unknown" else
+            why = ("a dependency is unknown (never treated as unchanged)" if current == "unknown" else
                    "not observed again after the release")
             buckets["not_reobserved_since_release"].append({**view, "why": why})
             add("reobserve_since_release", _conclusion_order(row), row["created_at"], view["id"],

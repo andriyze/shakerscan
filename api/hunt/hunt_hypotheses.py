@@ -197,6 +197,11 @@ def hunt_view(row: Mapping[str, Any], *, owner: str | None = None) -> dict[str, 
     mine = tests.get(owner) if owner and isinstance(tests.get(owner), dict) else None
     derived = metadata.get("derived_from") if isinstance(metadata.get("derived_from"), list) else []
     dimensions = metadata.get("dedupe_dimensions") if isinstance(metadata.get("dedupe_dimensions"), dict) else {}
+    advisory = _public_advisory(metadata.get("advisory")) if not withheld else None
+    no_signal_count = sum(
+        1 for entry in tests.values()
+        if isinstance(entry, dict) and entry.get("outcome") in {"no_signal", "inconclusive"}
+    )
     return {
         "id": str(row["id"]),
         "family": None if withheld else row.get("family"),
@@ -209,6 +214,8 @@ def hunt_view(row: Mapping[str, Any], *, owner: str | None = None) -> dict[str, 
         "severity_guess": row.get("severity_guess"),
         "source": row.get("source"),
         "dedupe_dimensions": {} if withheld else dimensions,
+        **({"advisory": advisory} if advisory else {}),
+        "no_signal_count": no_signal_count,
         "derived_from": [str(item) for item in derived][:20],
         "endorsement_count": len(endorsements) if isinstance(endorsements, list) else 0,
         "has_falsifier": bool((next_action.get("falsifier") and (next_action.get("expected_signal") or next_action.get("expected")))
@@ -224,6 +231,24 @@ def hunt_view(row: Mapping[str, Any], *, owner: str | None = None) -> dict[str, 
     }
 
 
+def _public_advisory(raw: Any) -> dict[str, Any] | None:
+    """Server-owned advisory/CVE lead metadata (never free-text agent prose)."""
+    if not isinstance(raw, Mapping):
+        return None
+    out: dict[str, Any] = {}
+    for key in ("cve", "advisory_id", "briefing_id", "briefing_date", "listener", "product", "version"):
+        value = raw.get(key)
+        if isinstance(value, str) and value:
+            out[key] = value[:160]
+    for key in ("known_exploited", "briefed"):
+        if key in raw:
+            out[key] = bool(raw.get(key))
+    checks = raw.get("checks")
+    if isinstance(checks, list) and checks:
+        out["checks"] = [str(item)[:120] for item in checks[:12] if item]
+    return out or None
+
+
 def page_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """A ``kind=hypotheses`` query row for a Hunt: retracted text withheld, metadata projected away.
 
@@ -235,6 +260,14 @@ def page_row(row: Mapping[str, Any]) -> dict[str, Any]:
     withheld = isinstance(metadata, dict) and "hunt_withheld" in metadata
     dimensions = metadata.get("dedupe_dimensions") if isinstance(metadata, dict) else None
     item["dedupe_dimensions"] = dimensions if isinstance(dimensions, dict) and not withheld else {}
+    advisory = _public_advisory(metadata.get("advisory")) if isinstance(metadata, dict) and not withheld else None
+    if advisory:
+        item["advisory"] = advisory
+    tests = metadata.get("tests") if isinstance(metadata, dict) and isinstance(metadata.get("tests"), dict) else {}
+    item["no_signal_count"] = sum(
+        1 for entry in tests.values()
+        if isinstance(entry, dict) and entry.get("outcome") in {"no_signal", "inconclusive"}
+    )
     if withheld:
         for field in ("title", "family", "dedupe_key"):
             if field in item:
@@ -243,6 +276,18 @@ def page_row(row: Mapping[str, Any]) -> dict[str, Any]:
     # Lineage: the records this lead follows from (record ids only).
     derived = metadata.get("derived_from") if isinstance(metadata, dict) else None
     item["derived_from"] = [str(ref) for ref in derived][:20] if isinstance(derived, list) and not withheld else []
+    now = datetime.now(timezone.utc)
+    expires = item.get("claim_lease_expires_at")
+    if isinstance(expires, str):
+        try:
+            expires = datetime.fromisoformat(expires)
+        except ValueError:
+            expires = None
+    claim_active = bool(item.get("claim_owner") and isinstance(expires, datetime) and expires > now)
+    status = str(item.get("status") or "")
+    effective = "open" if status in {"claimed", "testing"} and item.get("claim_owner") and not claim_active else status
+    item["effective_status"] = effective
+    item["claimable"] = effective in {"open", "claimed", "testing", "supported"} and not claim_active
     if "claim_owner" in item:
         item["claim_owner"] = _holder(item["claim_owner"])
     return item
