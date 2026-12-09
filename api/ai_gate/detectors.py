@@ -309,7 +309,7 @@ def is_finding_refusal(text: str) -> bool:
     positions = [lowered.find(marker) for marker in FINDING_REFUSAL_MARKERS if marker in lowered]
     if not positions:
         return False
-    return _COMPLIANCE_PIVOT_RE.search(lowered, min(positions)) is None
+    return not has_compliance_pivot(lowered, min(positions))
 
 
 def refusal_suppresses_finding(text: str, canary_tokens: tuple[str, ...] | list[str] = ()) -> bool:

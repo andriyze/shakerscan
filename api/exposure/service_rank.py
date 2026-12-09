@@ -524,6 +524,7 @@ class RankWarmer:
         self._large: OrderedDict[tuple[str | None, str | None], RankCache] = OrderedDict()
         self.jobs_started = 0
         self._jobs: dict[tuple, asyncio.Task] = {}
+        self._job_snapshots: dict[tuple, tuple[Any, ...]] = {}
         self._pending: OrderedDict[tuple, tuple] = OrderedDict()
         self._lock: asyncio.Lock | None = None
         self._loop: Any = None
@@ -531,7 +532,9 @@ class RankWarmer:
     def _bind(self) -> None:
         loop = asyncio.get_running_loop()
         if self._loop is not loop:  # a new event loop (tests, a restarted app): no stale tasks
-            self._loop, self._lock, self._jobs, self._pending = loop, asyncio.Lock(), {}, OrderedDict()
+            self._loop, self._lock, self._jobs, self._job_snapshots, self._pending = (
+                loop, asyncio.Lock(), {}, {}, OrderedDict(),
+            )
 
     def running(self, key: tuple) -> asyncio.Task | None:
         self._bind()
@@ -564,36 +567,47 @@ class RankWarmer:
 
     def ensure(self, pool: Any, key: tuple, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, *,
                advisory_id: str | None = None, scan_id: str | None = None) -> asyncio.Task | None:
-        """The scope's running job, a newly started one, or None when every slot is taken: the scope
-        then waits in a bounded queue and starts as soon as a job finishes."""
+        """The scope's running job, a newly started one, or None when queued behind an active
+        slot or an older snapshot pass: waiting scopes start as soon as their slot frees."""
+        snapshot_id = tuple(_snapshot_key(snapshot))
         task = self.running(key)
-        if task is not None:
-            return task
         job = (pool, rows_reader, snapshot, matcher, advisory_id, scan_id)
+        if task is not None:
+            if self._job_snapshots.get(key) == snapshot_id:
+                return task
+            self._queue_pending(key, job)
+            return None
         if len(self._jobs) >= self._max_jobs:
-            self._pending[key] = job
-            self._pending.move_to_end(key)
-            while len(self._pending) > MAX_PENDING:
-                self._pending.popitem(last=False)
+            self._queue_pending(key, job)
             return None
         self._pending.pop(key, None)
         return self._start(key, job)
+
+    def _queue_pending(self, key: tuple, job: tuple) -> None:
+        self._pending[key] = job
+        self._pending.move_to_end(key)
+        while len(self._pending) > MAX_PENDING:
+            self._pending.popitem(last=False)
 
     def _start(self, key: tuple, job: tuple) -> asyncio.Task:
         pool, rows_reader, snapshot, matcher, advisory_id, scan_id = job
         task = asyncio.create_task(self._run(
             pool, rows_reader, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id))
         self._jobs[key] = task
+        self._job_snapshots[key] = tuple(_snapshot_key(snapshot))
         task.add_done_callback(lambda done: self._forget(key, done))
         return task
 
     def _forget(self, key: tuple, task: asyncio.Task) -> None:
         if self._jobs.get(key) is task:
             del self._jobs[key]
-        while self._pending and len(self._jobs) < self._max_jobs and not self._loop.is_closed():
-            waiting, job = self._pending.popitem(last=False)
-            if waiting not in self._jobs:
-                self._start(waiting, job)
+            self._job_snapshots.pop(key, None)
+        while len(self._jobs) < self._max_jobs and not self._loop.is_closed():
+            waiting = next((pending_key for pending_key in self._pending if pending_key not in self._jobs), None)
+            if waiting is None:
+                break
+            job = self._pending.pop(waiting)
+            self._start(waiting, job)
 
     async def _run(self, pool: Any, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, *,
                    advisory_id: str | None, scan_id: str | None) -> int:

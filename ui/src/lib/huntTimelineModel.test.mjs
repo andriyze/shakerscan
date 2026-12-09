@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  mergeActionRows, readActionsAfter, refreshActionsByCursor, refreshLoadedActions, refreshOffsets, timelineRecordKey,
+  advanceSettledCursor, mergeActionRows, readActionsAfter, refreshActionsByCursor, refreshLoadedActions,
+  refreshOffsets, timelineRecordKey,
 } from './huntTimelineModel.mjs'
 
 const PAGE = 100
@@ -181,4 +182,15 @@ test('a page without a settled row keeps the resume point', async () => {
   server.horizon = 1
   const later = await readActionsAfter(view.actions, { fetchAfter: server.fetchAfter, settled: 'a0' })
   assert.equal(later.settled, 'a0', 'an empty page after the resume point does not clear it')
+})
+
+test('ordered merge and settled cursor advance cleanly when overlapping reads include late-committed rows', () => {
+  const fromLoadMore = [row(1), row(2), row(4), row(5)]
+  const fromPoll = [row(1), row(2), row(3), row(4)]
+  const merged = mergeActionRows(fromLoadMore, fromPoll, null)
+  assert.deepEqual(ids(merged), ['a1', 'a2', 'a3', 'a4', 'a5'])
+  assert.equal(advanceSettledCursor(merged, 'a2', 'a4'), 'a4')
+  assert.equal(advanceSettledCursor(merged, 'a4', 'a2'), 'a4', 'an older settled cursor never regresses')
+  assert.equal(advanceSettledCursor(merged, null, 'a2'), 'a2')
+  assert.equal(advanceSettledCursor(merged, 'a2', null), 'a2')
 })

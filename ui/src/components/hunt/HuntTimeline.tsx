@@ -9,7 +9,7 @@ import { API_URL } from '@/lib/api'
 import { fetchRetryingBusy } from '@/lib/busyRetry.mjs'
 import { getHuntV2, type HuntV2 } from '@/lib/huntV2'
 import { actionOutcomes, callArguments, requestsByAction, type ActionOutcome } from '@/lib/huntRunModel.mjs'
-import { mergeActionRows, readActionsAfter, refreshActionsByCursor, refreshLoadedActions, timelineRecordKey } from '@/lib/huntTimelineModel.mjs'
+import { advanceSettledCursor, mergeActionRows, readActionsAfter, refreshActionsByCursor, refreshLoadedActions, timelineRecordKey } from '@/lib/huntTimelineModel.mjs'
 import { RequestRow, useExpandedSet, type HuntArchive, type HuntTransaction } from './HuntRequestsPanel'
 import { formatHuntDuration, huntActionStatusClass } from './huntFormat'
 
@@ -136,8 +136,12 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   actionsTotalRef.current = actionsTotal
   const expectedTotalRef = useRef<number>(expectedTotal)
   expectedTotalRef.current = expectedTotal
-  // One refresh at a time; a re-read of the run that lands meanwhile queues one more pass.
-  const syncRef = useRef<{ running: boolean; again: boolean }>({ running: false, again: false })
+  // Serialize timeline reads (live polls and "Load more") so they cannot interleave out of order;
+  // additional polls arriving while one is queued coalesce into a single follow-up pass.
+  const syncRef = useRef<{ tail: Promise<void>; pollQueued: boolean }>({
+    tail: Promise.resolve(),
+    pollQueued: false,
+  })
   const supportsActionCursor = useRef(false)
   // The server's settled resume point: every action up to it is loaded and final.
   const settledAfterRef = useRef<string | null>(null)
@@ -182,100 +186,107 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
       setActionsError(null)
     }
     const sync = syncRef.current
-    if (sync.running) { sync.again = true; return }
-    sync.running = true
-    void (async () => {
+    if (sync.pollQueued) return
+    sync.pollQueued = true
+    sync.tail = sync.tail.then(async () => {
+      sync.pollQueued = false
+      const readHuntId = loadedHuntIdRef.current
+      if (!readHuntId) return
+      const loaded = loadedActionsRef.current
+      const total = expectedTotalRef.current
       try {
-        do {
-          sync.again = false
-          const readHuntId = loadedHuntIdRef.current
-          if (!readHuntId) break
-          const loaded = loadedActionsRef.current
-          const total = expectedTotalRef.current
-          try {
-            const fetchAfter = (after: string | null) => fetchActionsAfter(readHuntId, after)
-            const hasMoreLoaded = loaded.length < actionsTotalRef.current
-            // The first page, then each poll: by cursor from the settled resume point when the
-            // server answers one (late-committed actions are not skipped), else by offset.
-            const result = loaded.length === 0 && total === 0
-              ? { actions: loaded, total: 0, hasMore: false }
-              : loaded.length === 0
-              ? await readActionsAfter(loaded, { fetchAfter, settled: null, maxPages: 1 })
-              : supportsActionCursor.current
-                ? await refreshActionsByCursor(loaded, {
-                  fetchAfter, settled: settledAfterRef.current, hasMore: hasMoreLoaded, total,
-                })
-                : await refreshLoadedActions(loaded, {
-                  fetchPage: (offset) => getHuntV2(readHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset }),
-                  pageSize: ACTIONS_PAGE_SIZE,
-                  hasMore: hasMoreLoaded,
-                  total,
-                })
-            if (loadedHuntIdRef.current !== readHuntId) continue
-            if ('settled' in result && loadedActionsRef.current === loaded) {
-              settledAfterRef.current = (result as { settled: string | null }).settled
-            }
-            const merged = loadedActionsRef.current === loaded
-              ? result.actions
-              : mergeActionRows(loadedActionsRef.current, result.actions)
-            loadedActionsRef.current = merged
-            actionsTotalRef.current = Math.max(result.total, merged.length)
-            setLoadedActions(merged)
-            setActionsTotal(actionsTotalRef.current)
-            setActionsError(null)
-          } catch (cause) {
-            if (loadedHuntIdRef.current === readHuntId) setActionsError(cause instanceof Error ? cause.message : 'Failed to load actions')
-          } finally {
-            // Only the first page read shows as loading; a poll's refresh never blocks "Load more".
-            if (loaded.length === 0 && loadedHuntIdRef.current === readHuntId) setLoadingActions(false)
-          }
-        } while (sync.again)
+        const fetchAfter = (after: string | null) => fetchActionsAfter(readHuntId, after)
+        const hasMoreLoaded = loaded.length < actionsTotalRef.current
+        // The first page, then each poll: by cursor from the settled resume point when the
+        // server answers one (late-committed actions are not skipped), else by offset.
+        const result = loaded.length === 0 && total === 0
+          ? { actions: loaded, total: 0, hasMore: false }
+          : loaded.length === 0
+          ? await readActionsAfter(loaded, { fetchAfter, settled: null, maxPages: 1 })
+          : supportsActionCursor.current
+            ? await refreshActionsByCursor(loaded, {
+              fetchAfter, settled: settledAfterRef.current, hasMore: hasMoreLoaded, total,
+            })
+            : await refreshLoadedActions(loaded, {
+              fetchPage: (offset) => getHuntV2(readHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset }),
+              pageSize: ACTIONS_PAGE_SIZE,
+              hasMore: hasMoreLoaded,
+              total,
+            })
+        if (loadedHuntIdRef.current !== readHuntId) return
+        const same = loadedActionsRef.current === loaded
+        const cursorMode = 'settled' in result
+        const merged = same
+          ? result.actions
+          : mergeActionRows(loadedActionsRef.current, result.actions, cursorMode ? null : undefined)
+        if (cursorMode) {
+          const candidate = (result as { settled: string | null }).settled
+          settledAfterRef.current = same
+            ? candidate
+            : advanceSettledCursor(merged, settledAfterRef.current, candidate)
+        }
+        loadedActionsRef.current = merged
+        actionsTotalRef.current = Math.max(result.total, merged.length)
+        setLoadedActions(merged)
+        setActionsTotal(actionsTotalRef.current)
+        setActionsError(null)
+      } catch (cause) {
+        if (loadedHuntIdRef.current === readHuntId) setActionsError(cause instanceof Error ? cause.message : 'Failed to load actions')
       } finally {
-        sync.running = false
+        // Only the first page read shows as loading; a poll's refresh never blocks "Load more".
+        if (loaded.length === 0 && loadedHuntIdRef.current === readHuntId) setLoadingActions(false)
       }
-    })()
+    })
     // Each read of the run is a new object; that is the refresh signal.
   }, [lazy, hunt])
 
   async function loadMoreActions() {
     if (loadingActions || !hasMore) return
     const requestHuntId = hunt.hunt_id
-    const offset = loadedActionsRef.current.length
     setLoadingActions(true)
     setActionsError(null)
-    try {
-      if (supportsActionCursor.current) {
-        // From the settled resume point, chaining past unsettled rows until a page of new ones.
-        const loaded = loadedActionsRef.current
-        const result = await readActionsAfter(loaded, {
-          fetchAfter: (after) => fetchActionsAfter(requestHuntId, after),
-          settled: settledAfterRef.current,
-          minNew: ACTIONS_PAGE_SIZE,
-        })
+    const sync = syncRef.current
+    const step = sync.tail.then(async () => {
+      try {
         if (loadedHuntIdRef.current !== requestHuntId) return
-        const same = loadedActionsRef.current === loaded
-        if (same) settledAfterRef.current = result.settled
-        const next = same ? result.actions : mergeActionRows(loadedActionsRef.current, result.actions)
+        const loaded = loadedActionsRef.current
+        if (loaded.length >= actionsTotalRef.current) return
+        if (supportsActionCursor.current) {
+          // From the settled resume point, chaining past unsettled rows until a page of new ones.
+          const result = await readActionsAfter(loaded, {
+            fetchAfter: (after) => fetchActionsAfter(requestHuntId, after),
+            settled: settledAfterRef.current,
+            minNew: ACTIONS_PAGE_SIZE,
+          })
+          if (loadedHuntIdRef.current !== requestHuntId) return
+          const same = loadedActionsRef.current === loaded
+          const next = same ? result.actions : mergeActionRows(loadedActionsRef.current, result.actions, null)
+          settledAfterRef.current = same
+            ? result.settled
+            : advanceSettledCursor(next, settledAfterRef.current, result.settled)
+          loadedActionsRef.current = next
+          actionsTotalRef.current = Math.max(result.total, next.length)
+          setLoadedActions(next)
+          setActionsTotal(actionsTotalRef.current)
+          return
+        }
+        const page = await getHuntV2(requestHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: loaded.length })
+        if (loadedHuntIdRef.current !== requestHuntId) return
+        const next = mergeActionRows(loadedActionsRef.current, page.actions || [])
         loadedActionsRef.current = next
-        actionsTotalRef.current = Math.max(result.total, next.length)
+        actionsTotalRef.current = Math.max(page.actions_total ?? next.length, next.length)
         setLoadedActions(next)
         setActionsTotal(actionsTotalRef.current)
-        return
+      } catch (cause) {
+        if (loadedHuntIdRef.current === requestHuntId) {
+          setActionsError(cause instanceof Error ? cause.message : 'Failed to load more actions')
+        }
+      } finally {
+        if (loadedHuntIdRef.current === requestHuntId) setLoadingActions(false)
       }
-      const page = await getHuntV2(requestHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset })
-      if (loadedHuntIdRef.current !== requestHuntId) return
-      const next = mergeActionRows(loadedActionsRef.current, page.actions || [])
-      loadedActionsRef.current = next
-      actionsTotalRef.current = Math.max(page.actions_total ?? next.length, next.length)
-      setLoadedActions(next)
-      setActionsTotal(actionsTotalRef.current)
-    } catch (cause) {
-      if (loadedHuntIdRef.current === requestHuntId) {
-        setActionsError(cause instanceof Error ? cause.message : 'Failed to load more actions')
-      }
-    } finally {
-      if (loadedHuntIdRef.current === requestHuntId) setLoadingActions(false)
-    }
+    })
+    sync.tail = step.catch(() => {})
+    await step
   }
 
   const actions = loadedActions

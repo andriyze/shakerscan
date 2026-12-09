@@ -358,7 +358,8 @@ async def exposure_intel_install(request: Request):
 
     service_intel.invalidate_service_intelligence_cache()
     try:  # re-rank against the new snapshot in the background; never fails the install
-        warm_rank(pool)
+        snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
+        warm_rank(pool, snapshot, matcher)
     except Exception as exc:
         logger.warning("exposure rank warm-up not started: %s", type(exc).__name__)
     return {
