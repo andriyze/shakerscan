@@ -616,10 +616,16 @@ async def get_hunt_checkpoint(hunt_id: str):
 
 
 @router.get("/hunts/{hunt_id}/record", tags=["Hunt"])
-async def export_hunt_record(hunt_id: str, request: Request):
-    """Download the redacted explicit decision trace plus archived HTTP calls."""
+async def export_hunt_record(
+    hunt_id: str,
+    request: Request,
+    include_http_archive: bool = Query(default=True),
+):
+    """Download the redacted explicit decision trace plus (by default) archived HTTP calls."""
     try:
-        content = await _service().export_record_json(hunt_id, caller=export_caller(request))
+        content = await _service().export_record_json(
+            hunt_id, caller=export_caller(request), include_http_archive=include_http_archive,
+        )
     except (ExportBusy, ExportUnavailable) as exc:
         raise HTTPException(
             status_code=503, detail="archive exports are busy; retry shortly",

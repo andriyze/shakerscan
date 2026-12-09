@@ -103,7 +103,8 @@ export function HuntRunView({ hunt, onChange, target }: {
 
   // A live run is re-read every 5 s (external planner proposals, new actions); the loop pauses in a
   // hidden tab, backs off on errors and stops once the run is no longer live.
-  const pollLive = ['active', 'awaiting_planner'].includes(hunt.status)
+  const pollLive = ['created', 'active', 'awaiting_planner'].includes(hunt.status)
+    || (hunt.status === 'budget_exhausted' && !hunt.completed_at)
   // The page has just read the run, so the loop's immediate first tick is skipped.
   const pollStarted = useRef<string | null>(null)
   usePoll(async (signal) => {
