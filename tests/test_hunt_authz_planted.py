@@ -50,6 +50,19 @@ def test_the_planted_field_value_and_creator_come_from_the_create_request():
     assert authz_planted.creator_slot({"request_bindings": [{"source_action_id": "login-c"}]}, values) is None
     assert authz_planted.creator_slot({"as_principal": "primary"}, {"primary_principal": "primary"}) == "primary"
     assert authz_planted.creator_slot({"as_principal": "primary"}, values) is None  # not this proof's principals
+    # Captured JWT/bearer logins bind via withheld_ref (not source_action_id).
+    jwt_values = {
+        "primary_bindings": [{"withheld_ref": "withheld://hunt/login-jwt-a/0"}],
+        "secondary_bindings": [{"withheld_ref": "withheld://hunt/login-jwt-b/0"}],
+    }
+    assert authz_planted.creator_slot(
+        {"request_bindings": [{"withheld_ref": "withheld://hunt/login-jwt-a/0"}]}, jwt_values,
+    ) == "primary"
+    assert authz_planted.creator_slot(
+        {"request_bindings": [{"withheld_ref": "withheld://hunt/login-jwt-b/0"}]}, jwt_values,
+    ) == "secondary"
+    for name in ("message", "content", "bio", "invoice_id", "order_details", "vin", "ticket_body"):
+        assert authz_planted.private_field(name), name
 
 
 def _app(*, owner_check=False, listing_shows_secret=False, anonymous_reads=False):

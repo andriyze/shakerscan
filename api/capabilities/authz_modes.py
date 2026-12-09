@@ -78,6 +78,7 @@ async def verify_function_authorization(base_url,routes,*,target,primary_headers
         return PrincipalProbe(response.status_code,keyed_body_digest(body),len(body),
             content_type=='application/json' or content_type.endswith('+json'),
             not result.get('ok') or not complete)
+    role_comparisons=[]
     for url in normalized:
         probes={slot:[] for slot in ('anonymous','primary','secondary')}
         for _ in range(2):
@@ -85,6 +86,7 @@ async def verify_function_authorization(base_url,routes,*,target,primary_headers
                 probes[slot].append(await send(url,slot,headers))
         identifier=hashlib.sha256(url.encode()).hexdigest()
         comparisons.append(RouteComparison(identifier,redact_url(url),tuple(probes['anonymous']),tuple(probes['primary'])))
+        role_comparisons.append(RouteComparison(identifier,redact_url(url),tuple(probes['secondary']),tuple(probes['primary'])))
         observations.append({'kind':'authorization_matrix_observation','mode':'function',
             'url':redact_url(url),'principal_contexts_distinct':True,'proof_state':'observation_only',
             'principals':{slot:[{'status':p.status,'body_sha256':p.body_sha256,'body_len':p.body_len,
@@ -93,14 +95,18 @@ async def verify_function_authorization(base_url,routes,*,target,primary_headers
         incomplete = incomplete or any(p.error for values in probes.values() for p in values)
         if time.monotonic()-started>=wall_seconds:
             break
-    if boundary_established(comparisons):
-        for row in comparisons:
-            if (value:=bfla_finding(row)) is not None:
-                # Equivalence proves access, not the application's intended role
-                # policy. Keep this a lead, as the shared Scan finalizer does.
-                observations.append({**value,'kind':'authorization_matrix_observation',
-                    'mode':'function','proof_state':'observation_only','finding_verdict':'suspected',
-                    'entitlement_inferred':False})
+    seen_bfla=set()
+    for comparison_kind, rows in (('anonymous_vs_primary', comparisons), ('secondary_vs_primary', role_comparisons)):
+        if boundary_established(rows):
+            for row in rows:
+                if (value:=bfla_finding(row)) is not None and (comparison_kind, row.route_id) not in seen_bfla:
+                    seen_bfla.add((comparison_kind, row.route_id))
+                    # Equivalence proves access, not the application's intended role
+                    # policy. Keep this a lead, as the shared Scan finalizer does.
+                    observations.append({**value,'kind':'authorization_matrix_observation',
+                        'mode':'function','comparison':comparison_kind,
+                        'proof_state':'observation_only','finding_verdict':'suspected',
+                        'entitlement_inferred':False})
     return {'ok':True,'status':'partial' if incomplete or len(comparisons)!=len(normalized) else 'success','observations':observations,
         'coverage_gaps':['Function comparisons incomplete'] if incomplete or len(comparisons)!=len(normalized) else [],
         'budget_consumed':{'http_requests':attempted,'tool_wall_seconds':math.ceil(time.monotonic()-started)}}
