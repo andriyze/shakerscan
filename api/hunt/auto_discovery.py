@@ -176,9 +176,22 @@ def probe_key_digests() -> frozenset[str]:
 # --- process state ------------------------------------------------------------------------------
 
 _STATE: dict[str, dict[str, Any]] = {}
+_MAX_RETAINED_STATES = 256
 _TASKS: set[asyncio.Task] = set()
 # The running discovery task per Hunt, so a finish can stop it (``stop``).
 _TASK_BY_HUNT: dict[str, asyncio.Task] = {}
+
+
+def _prune_state() -> None:
+    """Evict oldest completed Hunt discovery states so long-lived API processes stay bounded."""
+    if len(_STATE) <= _MAX_RETAINED_STATES:
+        return
+    evictable = [
+        key for key, value in _STATE.items()
+        if not value.get("running") and key not in _TASK_BY_HUNT
+    ]
+    for key in evictable[: max(0, len(_STATE) - _MAX_RETAINED_STATES)]:
+        _STATE.pop(key, None)
 
 
 def testing_authority(run: Mapping[str, Any] | None) -> bool:
@@ -873,13 +886,19 @@ def _spec_routes(specs: Sequence[tuple[str, Mapping[str, Any]]], *, origin: str)
 
 
 def _wall_left(run: Mapping[str, Any] | None) -> float:
-    """Seconds until the Hunt's own wall runs out (``MAX_DISCOVERY_SECONDS`` without one)."""
+    """Seconds of tool-wall budget left for this Hunt (``MAX_DISCOVERY_SECONDS`` without one)."""
     budget = _json((run or {}).get("budget_json"), {})
+    raw_used = (run or {}).get("budget_used_json")
+    used = _json(raw_used, {}) if raw_used is not None else None
     limit = budget.get("max_duration_seconds")
-    created = (run or {}).get("created_at")
-    if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 and hasattr(created, "timestamp"):
-        import time
-        return max(60.0, min(float(MAX_DISCOVERY_SECONDS), limit - (time.time() - created.timestamp())))
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+        if isinstance(used, Mapping):
+            remaining = limit - int(used.get("tool_wall_seconds") or 0)
+            return max(60.0, min(float(MAX_DISCOVERY_SECONDS), float(remaining)))
+        created = (run or {}).get("created_at")
+        if hasattr(created, "timestamp"):
+            import time
+            return max(60.0, min(float(MAX_DISCOVERY_SECONDS), limit - (time.time() - created.timestamp())))
     return float(MAX_DISCOVERY_SECONDS)
 
 
@@ -893,6 +912,7 @@ def start(hunt_id: str, *, runner: DiscoveryRunner | None = None) -> asyncio.Tas
         return None
     if str(hunt_id) in _STATE and _STATE[str(hunt_id)].get("running"):
         return None
+    _prune_state()
     worker = runner or DiscoveryRunner(str(hunt_id))
 
     async def _run() -> None:
@@ -915,6 +935,7 @@ def start(hunt_id: str, *, runner: DiscoveryRunner | None = None) -> asyncio.Tas
         if _TASK_BY_HUNT.get(str(hunt_id)) is finished:
             _TASK_BY_HUNT.pop(str(hunt_id), None)
         worker.state["running"] = False
+        _prune_state()
 
     task.add_done_callback(_done)
     return task

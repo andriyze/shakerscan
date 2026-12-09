@@ -418,6 +418,23 @@ def test_request_expiry_is_24_hours_or_the_hunt_duration_deadline_whichever_is_f
     assert request_expiry(short_run, now) == now + timedelta(minutes=10)
     ended = {"created_at": now - timedelta(hours=1), "budget_json": {"max_duration_seconds": 900}}
     assert request_expiry(ended, now) is None  # the refusal stays plain
+    # With tool_wall_seconds tracked, wall-clock thinking/approval waits past created_at +
+    # max_duration_seconds do not expire requests while tool-wall budget remains.
+    long_wall_with_headroom = {
+        "created_at": now - timedelta(hours=3),
+        "budget_json": {"max_duration_seconds": 3600},
+        "budget_used_json": {"tool_wall_seconds": 300},
+    }
+    assert request_expiry(long_wall_with_headroom, now) == now + timedelta(hours=24)
+    # Once tool_wall_seconds is genuinely exhausted, normal requests stop, but budget.raise stays
+    # open so the operator can extend max_duration_seconds.
+    clock_exhausted = {
+        "created_at": now - timedelta(hours=3),
+        "budget_json": {"max_duration_seconds": 3600},
+        "budget_used_json": {"tool_wall_seconds": 3600},
+    }
+    assert request_expiry(clock_exhausted, now) is None
+    assert request_expiry(clock_exhausted, now, kind="budget.raise") == now + timedelta(hours=24)
 
 
 def test_decisions_are_replay_safe_refuse_a_stale_digest_and_never_change_once_made(env):

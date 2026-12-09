@@ -2140,25 +2140,26 @@ class HuntRunService:
         running would let the next action spend budget that is already committed.
         """
         run_uuid = _uuid_or_400(hunt_id, "hunt id")
+        stop_engine_work(str(run_uuid), forced=True)
         cancelled_ids: list[str] = []
         durable_job_ids: list[str] = []
         async with self._pool().acquire() as connection:
             async with connection.transaction():
                 row = await cancel_hunt_rows(connection, run_uuid)
-            already_cancelled = not row
-            if not row:
-                row = await hunt_run_or_404(connection, run_uuid)
-                if row["status"] != "cancelled":
-                    # A finished Hunt cannot be cancelled; answering 200 with its record looked
-                    # like a successful cancellation. A repeated cancel still answers (and
-                    # re-signals the jobs below) and says it was already cancelled.
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Hunt is already {row['status']} and cannot be cancelled",
-                    )
-            else:
-                cancelled_ids = await cancel_hunt_scans(connection, run_uuid)
-            durable_job_ids = await request_hunt_job_cancellation(connection, run_uuid)
+                already_cancelled = not row
+                if not row:
+                    row = await hunt_run_or_404(connection, run_uuid)
+                    if row["status"] != "cancelled":
+                        # A finished Hunt cannot be cancelled; answering 200 with its record looked
+                        # like a successful cancellation. A repeated cancel still answers (and
+                        # re-signals the jobs below) and says it was already cancelled.
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"Hunt is already {row['status']} and cannot be cancelled",
+                        )
+                else:
+                    cancelled_ids = await cancel_hunt_scans(connection, run_uuid)
+                durable_job_ids = await request_hunt_job_cancellation(connection, run_uuid)
         signalled = await signal_hunt_jobs(self._pool, self._redis_provider, run_uuid, durable_job_ids)
         pending_job_ids = sorted(set(durable_job_ids).difference(signalled))
         payload = public_hunt_run(row)
