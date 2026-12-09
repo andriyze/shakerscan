@@ -149,6 +149,12 @@ async def device_prior_knowledge(conn: Any, device_target_id: Any) -> dict[str, 
         "ORDER BY completed_at DESC NULLS LAST LIMIT 1",
         device_target_id,
     )
+    candidates_open = await conn.fetchval(
+        "SELECT count(*) FROM investigation_candidates "
+        "WHERE target_id IN (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1) "
+        "AND COALESCE(status,'') NOT IN ('verified', 'refuted', 'expired')",
+        device_target_id,
+    )
     by_severity = _counts(findings_by_severity, "severity")
     pack = _pack(
         endpoint_total=0,
@@ -158,7 +164,7 @@ async def device_prior_knowledge(conn: Any, device_target_id: Any) -> dict[str, 
         findings_by_severity=by_severity,
         findings_active=sum(by_severity.values()),
         already_verified=int(verified or 0),
-        open_candidates=0,
+        open_candidates=int(candidates_open or 0),
         last_scan=last_scan,
     )
     pack.pop("endpoints", None)
@@ -204,8 +210,10 @@ def _pack(
         "open_candidates": open_candidates,
         "last_completed_scan": {"id": scan_id, "completed_at": completed_at},
         "query_kinds": [
-            "endpoints", "findings", "candidates", "principals", "notes", "receipts",
-            "hypotheses", "graph_nodes", "graph_edges", "service_intelligence",
+            "summary", "endpoints", "endpoint_groups", "findings", "candidates", "principals",
+            "hypotheses", "interpretations", "negative_results", "changes", "continue",
+            "traffic", "traffic_body", "coverage", "coverage_gaps", "receipts",
+            "graph_nodes", "graph_edges", "service_intelligence",
         ],
     }
 

@@ -23,7 +23,7 @@ QUERIES = {
     # metadata_json is read only to withhold retracted text and expose the dedupe dimensions; it is
     # projected away before a row leaves the page (hunt/hunt_hypotheses.py page_row). version and the
     # claim are what hypothesis.claim and hypothesis.transition need.
-    "hypotheses": QuerySpec("hypotheses", "family, title, status, version, claim_owner, claim_lease_expires_at, confidence, source, dedupe_key, metadata_json, updated_at", "updated_at", ("family", "status")),
+    "hypotheses": QuerySpec("hypotheses", "family, title, status, version, claim_owner, claim_lease_expires_at, confidence, severity_guess, source, dedupe_key, metadata_json, updated_at", "updated_at", ("family", "status")),
     "principals": QuerySpec("target_principals", "label, role, tenant_id, auth_state, is_active, updated_at", "updated_at", ("role", "auth_state")),
     "graph_nodes": QuerySpec("application_graph_nodes", "node_type, node_key, label, attributes, last_seen_at", "last_seen_at", ("node_type", "hunt_id")),
     "graph_edges": QuerySpec("application_graph_edges", "src_key, edge_type, dst_key, last_seen_at", "last_seen_at"),
@@ -36,7 +36,7 @@ QUERIES = {
     "candidates": QuerySpec("investigation_candidates", "family, canonical_locus, title, claim, claimed_severity, evidence_refs, verifier_contract_id, status, last_seen_at", "last_seen_at", ("family", "status")),
     # Attributed interpretations and recorded negative results (hunt/interpretations.py); rows are
     # projected for Hunts: retracted text withheld, target-quoted text inside an untrusted envelope.
-    "interpretations": QuerySpec("target_interpretations", "target_id, kind, negative_state, title, body, provenance, written_by, hunt_run_id, agent_label, model_label, observed_at, evidence_refs, conditions, conditions_sha256, experiment_key, subject, finding_id, dismissal_reason, supersedes, status, status_changed_by, status_changed_at, status_note, created_at", "created_at", ("kind", "status", "negative_state", "provenance", "hunt_id", "text_contains")),
+    "interpretations": QuerySpec("target_interpretations", "target_id, kind, negative_state, title, body, provenance, written_by, hunt_run_id, agent_label, model_label, observed_at, evidence_refs, conditions, conditions_sha256, experiment_key, subject, finding_id, dismissal_reason, supersedes, status, status_changed_by, status_changed_at, status_note, dependencies, applicability, applicability_reason, applicability_checked_at, applicability_changed_at, created_at", "created_at", ("kind", "status", "negative_state", "provenance", "hunt_id", "text_contains")),
     "services": QuerySpec("device_services", "transport, port, state, service_name, product, version, encrypted, web_origin, policy_disposition, last_seen_at", "last_seen_at", ("state",)),
 }
 

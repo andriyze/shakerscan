@@ -70,11 +70,18 @@ def test_prior_handoff_is_bounded_advisory_and_exact_target():
         'summary':'x'*5000,'next_actions':['inspect logs']*20})}
     class Conn:
         async def fetchrow(self,sql,identifier):
-            assert identifier=='exact-target' and 'target_id=$1' in sql
+            assert identifier=='exact-target' and 'target_id=$1' in sql and 'device_target_id=$1' in sql
             return deepcopy(row)
     result=asyncio.run(prior_handoff(Conn(),'exact-target'))
     assert result['source_hunt_id']=='prior-hunt' and result['advisory_only'] and not result['authority_granted']
     assert len(result['summary'])==2000 and len(result['next_actions'])==10
+
+
+def test_interpretations_query_spec_selects_applicability_and_dependency_columns():
+    from api.hunt.knowledge_scope import QUERIES
+    cols = {col.strip() for col in QUERIES["interpretations"].columns.split(",")}
+    assert {"dependencies", "applicability", "applicability_reason",
+            "applicability_checked_at", "applicability_changed_at"} <= cols
 
 
 def test_mcp_ssh_stream_emits_progress_and_never_replays_early_disconnect():

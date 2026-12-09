@@ -337,6 +337,9 @@ async def query_knowledge_page(
         except (KeyError, ValueError, TypeError) as exc:
             raise KnowledgeQueryError("Cursor does not match this knowledge query") from exc
         where.append(f"({', '.join(order)}) < ({', '.join(bind(key) for key in keys)})")
+    if kind == "interpretations":
+        from .knowledge_changes import safe_refresh
+        await safe_refresh(conn, target_id, device=device)
     rows = list(await conn.fetch(
         f"SELECT id, {spec.columns}, {timestamp} AS page_timestamp FROM {spec.table} "
         f"WHERE {' AND '.join(where)} ORDER BY {', '.join(key + ' DESC' for key in order)} "

@@ -157,6 +157,29 @@ def test_a_new_key_on_an_ended_hunt_is_the_servers_refusal():
     assert refused.value.data["outcome"] == "refused" and refused.value.data["http_status"] == 409
 
 
+def test_manifest_cache_skips_repeated_hunt_fetches_across_capability_calls():
+    path = f"/hunts/{HUNT}/capabilities/web.crawl"
+    ok = {"action_result": {"action_id": "a-1", "status": "completed"}}
+    get_count = 0
+
+    class CountingClient(mcp.ArsenalClient):
+        def request_json(self, method, req_path, payload=None):
+            nonlocal get_count
+            if method == "GET" and req_path.startswith(f"/hunts/{HUNT}"):
+                get_count += 1
+                return {**HUNT_RECORD, "status": "active"}
+            if method == "POST" and req_path == path:
+                return ok
+            raise AssertionError((method, req_path))
+
+    client = CountingClient("http://127.0.0.1:8080")
+    client.call_tool("shakerscan_hunt_get", {"hunt_id": HUNT})
+    assert get_count == 1
+    client.call_tool("shakerscan_hunt_capability", {"hunt_id": HUNT, "capability_name": "web.crawl", "input": {}})
+    client.call_tool("shakerscan_hunt_capability", {"hunt_id": HUNT, "capability_name": "web.crawl", "input": {}})
+    assert get_count == 1, "cached active Hunt manifest must skip redundant GET /hunts/{id}"
+
+
 def test_the_candidate_tool_names_locus_keys_evidence_forms_and_verifiable_families():
     tools = {tool.name: tool for tool in mcp._hunt_tools(CONTRACT)}
     candidate = tools["shakerscan_hunt_candidate"].descriptor()

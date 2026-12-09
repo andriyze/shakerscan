@@ -159,7 +159,7 @@ async def target_traffic(
     return {"kind": "traffic", "supported": True, "rows": page, "count": len(page),
             "has_more": has_more, "next_cursor": next_cursor, "is_proof": False,
             "note": ("Call metadata only: the URL is the masked origin and path. Follow next_cursor "
-                     "with the same filters to page older calls; use kind=traffic_body for redacted bodies.")}
+                     "with the same filters to page older calls; use kind=traffic_body for redacted bodies of this Hunt's calls.")}
 
 
 MAX_TRAFFIC_BODY_EXCERPT_CHARS = 8_192

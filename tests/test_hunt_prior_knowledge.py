@@ -121,7 +121,7 @@ def test_empty_target_reports_zeroes_rather_than_failing():
 def test_device_census_reports_services_instead_of_endpoints():
     conn = _FakeConn(
         {"severity, count(*)": [{"severity": "high", "count": 3}]},
-        {"device_services": 12, "last_verification_verdict='exploited'": 1},
+        {"device_services": 12, "last_verification_verdict='exploited'": 1, "investigation_candidates": 4},
         {"FROM scans": None},
     )
     pack = asyncio.run(prior_knowledge.device_prior_knowledge(conn, "d1"))
@@ -129,6 +129,7 @@ def test_device_census_reports_services_instead_of_endpoints():
     assert "endpoints" not in pack, "a device target has services, not an HTTP endpoint inventory"
     assert pack["findings"]["active"] == 3
     assert pack["findings"]["already_verified"] == 1
+    assert pack["open_candidates"] == 4
 
 
 # --- The census must be actionable, not just informative -------------------------------------
