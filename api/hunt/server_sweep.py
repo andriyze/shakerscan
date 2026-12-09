@@ -591,6 +591,7 @@ class Sweep(EngineLogins):
         # larger worker pool.
         self._in_flight = asyncio.Semaphore(MAX_CALLS_IN_FLIGHT)
         self.login_pages: dict[str, str] = {}  # a form login's action -> the page that showed it
+        self.form_routes: set[str] = set()  # POST/PUT/PATCH routes known to expect form-encoded bodies
         self.graphql_seen: list[tuple[str, str]] = []
         self.graphql_done: set[str] = set()
         self._init_engine_logins()
@@ -925,19 +926,30 @@ class Sweep(EngineLogins):
         targets = []
         # A POST sign-in outside an /api-style prefix (``/users/v1/login``): a JSON login unless a
         # page read below shows it as an HTML form.
-        json_logins: list[str] = []
+        json_logins: list[tuple[str, str]] = []
+
+        def _login_user_field(params: Any) -> str:
+            names = [str(p).strip() for p in (params or ()) if isinstance(p, str)]
+            for preferred in ("email", "mail", "username", "user", "login", "account"):
+                for name in names:
+                    if name.lower() == preferred:
+                        return name
+            return "username"
+
         for item in items[:MAX_READS]:
             method, _, route = str(item.get("endpoint") or "").partition(" ")
             if not route.startswith("/"):
                 continue
+            if method != "GET" and "form" in str(item.get("content_type") or "").lower():
+                self.form_routes.add(route)
             if method == "GET":
                 if route not in self.answers:  # an endpoint back for its new inputs was read already
                     targets.append(route)
             elif method == "POST" and "default_credentials" in (item.get("untested") or ()) and (
                     "/api" in route or _API_PREFIX.match(route)):
-                self.logins.setdefault(route, (route, "username", "password", True))
+                self.logins.setdefault(route, (route, _login_user_field(item.get("params")), "password", True))
             elif method == "POST" and _LOGIN_PATH.search(route) and "{" not in route:
-                json_logins.append(route)
+                json_logins.append((route, _login_user_field(item.get("params"))))
 
         async def look(path: str, principal: str | None) -> Mapping[str, Any]:
             values = {"method": "GET", "path": path, "follow_redirects": False,
@@ -953,7 +965,11 @@ class Sweep(EngineLogins):
             if form:
                 self.logins.setdefault(form[0], (form[0], form[1], form[2], False))
                 self.login_pages.setdefault(form[0], path.split("?", 1)[0])
-            links.extend(form_entries(response, path))
+            discovered_forms = form_entries(response, path)
+            for entry in discovered_forms:
+                if entry.startswith("POST ") and " form:" in entry:
+                    self.form_routes.add(entry.split(" ", 2)[1])
+            links.extend(discovered_forms)
             links.extend(hint_entries(response, path))
             signal = exposure_signal(response)
             action = _action_id(result)
@@ -1009,8 +1025,8 @@ class Sweep(EngineLogins):
                 links.extend(await self._probe_shape(route, slots if route in self.signed_in_only else ()))
 
         await asyncio.gather(*(self._guarded("read", read(route)) for route in targets))
-        for route in json_logins:
-            self.logins.setdefault(route, (route, "username", "password", True))
+        for route, user_field in json_logins:
+            self.logins.setdefault(route, (route, user_field, "password", True))
         return links
 
     async def _api_routes(self, items: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -1128,6 +1144,9 @@ class Sweep(EngineLogins):
                 if bindings:
                     self.adopt_login(f"default {pair} ({path})", bindings, refs=engine_accounts.own_refs(response))
             if verdict == "accepted" and action:
+                # Respect the per-login pace before invoking the deterministic proof verifier so
+                # default_credential_proof._admit never rejects the sweep's own hit as paced.
+                await asyncio.sleep(DEFAULT_CREDENTIAL_PACE_SECONDS)
                 await self._candidate_and_verify({
                     "family": "default_credentials",
                     "title": f"{path} accepts a built-in default credential pair",
@@ -1264,7 +1283,8 @@ class Sweep(EngineLogins):
         self.reflection_probed.add(key)
         names = list(params[:10]) if method == "GET" else list(params[:MAX_FIELDS_PER_BODY])
         tag = secrets.token_hex(3)
-        marks = {name: f"zsk{index}r{tag}<" for index, name in enumerate(names)}
+        prefixes = {name: f"zsk{index}r{tag}" for index, name in enumerate(names)}
+        marks = {name: f"{prefix}\"'<" for name, prefix in prefixes.items()}
 
         async def probe() -> None:
             values: dict[str, Any] = {"method": method, "path": concrete(route), "follow_redirects": False,
@@ -1272,7 +1292,9 @@ class Sweep(EngineLogins):
             if method == "GET":
                 values["path"] = f"{concrete(route)}?" + urllib.parse.urlencode(marks)
             else:
-                values["form_body"] = dict(marks)
+                login = self.logins.get(route)
+                use_form = route in self.form_routes or (login is not None and not login[3])
+                values["form_body" if use_form else "json_body"] = dict(marks)
             result = await self._safe("http.request", values, sweep_key("reflect", key))
             answer = _response(result)
             if not isinstance(answer.get("status"), int):
@@ -1281,8 +1303,8 @@ class Sweep(EngineLogins):
                                            None if method == "GET" else (names[0] if names else None), identity))
                 return
             text = str(answer.get("body_sample") or "")
-            for name, mark in marks.items():
-                if mark in text:
+            for name, prefix in prefixes.items():
+                if any(f"{prefix}{ch}" in text for ch in ("<", '"', "'")):
                     self._count("reflection_flagged")
                     self._queue_long(_tool_job("xss.verify", "xss", method, route, params,
                                                None if method == "GET" else name, identity))
@@ -1442,7 +1464,7 @@ class Sweep(EngineLogins):
                 names = params[:10]
             else:
                 login = self.logins.get(route)
-                body_key = "form_body" if login is not None and not login[3] else "json_body"
+                body_key = "form_body" if (route in self.form_routes or (login is not None and not login[3])) else "json_body"
                 base = {"method": method, "path": path, body_key: {name: "1" for name in params[:20]}}
                 names = params[:MAX_FIELDS_PER_BODY]
                 if _RESET_PATH.search(route):
@@ -1688,8 +1710,20 @@ def sql_screen_escalates(result: Any) -> bool:
         return False
     if proof.get("database_error_signatures"):
         return True
-    return any(isinstance(pair, Mapping) and pair.get("control_status") != pair.get("payload_status")
-               for pair in proof.get("response_pairs") or ())
+    return any(
+        isinstance(pair, Mapping) and (
+            pair.get("control_status") != pair.get("payload_status")
+            or (
+                pair.get("control_body_sha256") and pair.get("payload_body_sha256")
+                and pair.get("control_body_sha256") != pair.get("payload_body_sha256")
+            )
+            or (
+                pair.get("control_digest") and pair.get("payload_digest")
+                and pair.get("control_digest") != pair.get("payload_digest")
+            )
+        )
+        for pair in proof.get("response_pairs") or ()
+    )
 
 
 def _distinct(answer: Mapping[str, Any], control: Mapping[str, Any]) -> bool:

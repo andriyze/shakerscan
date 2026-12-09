@@ -26,6 +26,8 @@ _PRIVATE_WORDS = frozenset({
     "secret", "secrets", "password", "passwd", "pwd", "token", "tokens", "apikey", "private", "note", "notes",
     "ssn", "card", "cvv", "iban", "address", "phone", "mobile", "birth", "birthday", "birthdate", "dob",
     "salary", "medical", "diagnosis", "diagnoses", "email", "personal",
+    "content", "message", "messages", "body", "comment", "comments", "bio", "description", "details",
+    "memo", "vin", "invoice", "invoices", "order", "orders", "ticket", "tickets", "receipt", "receipts",
 })
 # Two words that are private only together.
 _PRIVATE_PAIRS = frozenset({("api", "key"), ("social", "security"), ("account", "number"), ("account", "no"),
@@ -101,6 +103,15 @@ def _archived_text(stored: Any) -> str:
     return text
 
 
+def _binding_source(item: Mapping[str, Any]) -> str | None:
+    if item.get("withheld_ref"):
+        parts = str(item["withheld_ref"]).split("/")
+        return parts[3] if len(parts) > 3 and parts[3] else None
+    if item.get("source_action_id"):
+        return str(item["source_action_id"])
+    return None
+
+
 def creator_slot(action_input: Mapping[str, Any], values: Mapping[str, Any]) -> str | None:
     """Which of the proof's two principals sent the create request, or None."""
     principal = str(action_input.get("as_principal") or "").lower()
@@ -111,12 +122,12 @@ def creator_slot(action_input: Mapping[str, Any], values: Mapping[str, Any]) -> 
         for slot in ("primary", "secondary"):
             if session == str(values.get(f"{slot}_session_ref") or ""):
                 return slot
-    sources = {str(item.get("source_action_id")) for item in action_input.get("request_bindings") or ()
-               if isinstance(item, Mapping) and item.get("source_action_id")}
+    sources = {src for item in action_input.get("request_bindings") or ()
+               if isinstance(item, Mapping) and (src := _binding_source(item))}
     if sources:
         for slot in ("primary", "secondary"):
-            login = {str(item.get("source_action_id")) for item in values.get(f"{slot}_bindings") or ()
-                     if isinstance(item, Mapping) and item.get("source_action_id")}
+            login = {src for item in values.get(f"{slot}_bindings") or ()
+                     if isinstance(item, Mapping) and (src := _binding_source(item))}
             if login and sources == login:
                 return slot
     return None

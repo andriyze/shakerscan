@@ -956,3 +956,34 @@ def test_a_call_the_engine_dropped_unsent_is_sent_once_more_and_a_lost_one_is_no
     assert asyncio.run(sweep._safe("http.request", {"method": "GET", "path": "/a"}, "auto-sweep:read:y")) is None
     assert len(engine.calls) == 1 and sweep.counts == {"http.request:lost": 1}
     assert server_sweep.MAX_CALLS_IN_FLIGHT >= 1
+
+
+def test_sweep_uses_form_body_email_login_quote_reflection_and_blind_sqli_escalation():
+    # Blind SQLi returning HTTP 200 with a distinct body digest escalates to sqli.verify.
+    assert server_sweep.sql_screen_escalates({
+        "action_result": {"observations": [{
+            "kind": "sqli_proof",
+            "proof_state": "observation_only",
+            "finding_verdict": "not_vulnerable",
+            "response_pairs": [{
+                "control_status": 200, "payload_status": 200,
+                "control_body_sha256": "aaa", "payload_body_sha256": "bbb",
+            }],
+        }]},
+    }) is True
+
+    # HTML POST forms use form_body (not json_body), and JSON logins with email param use email.
+    engine = _Engine()
+    sweep = Sweep(call=engine.call, create_candidate=engine.create, state={}, live=engine.live)
+    sweep.form_routes.add("/feedback")
+    sweep.request_verify = True
+    report = {
+        "open": [
+            {"endpoint": "POST /feedback", "untested": ["sqli"], "params": ["comment"], "content_type": "application/x-www-form-urlencoded"},
+            {"endpoint": "POST /api/login", "untested": ["default_credentials"], "params": ["email", "password"]},
+        ],
+    }
+    asyncio.run(sweep.run(_run(allowed=[*ALL, "request.verify"]), report))
+    assert sweep.logins["/api/login"][1] == "email"
+    feedback_checks = [v for cap, v, _ in engine.calls if cap == "request.verify" and v.get("path") == "/feedback"]
+    assert feedback_checks and all("form_body" in v and "json_body" not in v for v in feedback_checks)
