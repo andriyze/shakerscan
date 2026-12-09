@@ -269,7 +269,7 @@ export function agentHandoff(hunt) {
   const suffix = focus.length > 0 ? ` Start from the ${focus.join(' and ')} in its briefing.` : ''
   return {
     command: 'shakerscan agent',
-    prompt: `Drive ShakerScan Hunt ${id}. Read it with \`shakerscan hunt get ${id}\`, then work toward its objective using only the capabilities it allows, and finish with a debrief.${suffix}`,
+    prompt: `Drive ShakerScan Hunt ${id}. Read it with \`shakerscan hunt get ${id} --no-actions\`, then work toward its objective using only the capabilities it allows, and finish with a debrief.${suffix}`,
   }
 }
 

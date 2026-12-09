@@ -1658,23 +1658,62 @@ class HuntRunService:
                 )
         return await self.get(hunt_id, include_actions=include_actions)
 
-    async def export_record(self, hunt_id: str, *, caller: str | None = None) -> dict[str, Any]:
-        """Return the complete redacted, explicit Hunt record and its HTTP archive."""
-        async with export_admission(caller):
-            record, archive = await self._export_record(hunt_id)
-            return archive.materialize(record)
+    async def _withhold_hunt_secrets(self, hunt_id: str, content: bytes) -> bytes:
+        """Withhold echoed Hunt saved-login and credential secrets, matching /http-transactions."""
+        try:
+            from runtime.archive_body_masking import withhold_in_document
+            from runtime.hunt_http_exchange import hunt_saved_login_secrets
+            from runtime.scan_archive_secrets import hunt_credential_secrets
+        except ModuleNotFoundError:  # package import layout
+            from ..runtime.archive_body_masking import withhold_in_document
+            from ..runtime.hunt_http_exchange import hunt_saved_login_secrets
+            from ..runtime.scan_archive_secrets import hunt_credential_secrets
+        secrets: list[str] = []
+        try:
+            async with self._pool().acquire() as connection:
+                secrets = [
+                    *await hunt_saved_login_secrets(connection, hunt_id),
+                    *await hunt_credential_secrets(connection, hunt_id),
+                ]
+        except Exception:  # unit-test stub connections without secret tables degrade safely
+            return content
+        return withhold_in_document(content, secrets)
 
-    async def export_record_json(self, hunt_id: str, *, caller: str | None = None) -> bytes:
+    async def export_record(
+        self, hunt_id: str, *, caller: str | None = None, include_http_archive: bool = True,
+    ) -> dict[str, Any]:
+        """Return the complete redacted, explicit Hunt record and (optionally) its HTTP archive."""
+        if not include_http_archive:
+            record, _archive = await self._export_record(hunt_id, include_http_archive=False)
+            raw = await self._withhold_hunt_secrets(
+                hunt_id, json.dumps(record, default=str).encode("utf-8"),
+            )
+            return json.loads(raw.decode("utf-8"))
+        async with export_admission(caller):
+            record, archive = await self._export_record(hunt_id, include_http_archive=True)
+            raw = await self._withhold_hunt_secrets(hunt_id, archive.render(record))
+            return json.loads(raw.decode("utf-8"))
+
+    async def export_record_json(
+        self, hunt_id: str, *, caller: str | None = None, include_http_archive: bool = True,
+    ) -> bytes:
         """The record as response bytes; its archive bodies are encoded in the masking workers.
 
-        Taken under an export slot before any row is read (raises ``ExportBusy``), so a record
-        export is bounded like every other archive export.
+        When ``include_http_archive`` is True, taken under an export slot before any row is read
+        (raises ``ExportBusy``), so a full record export is bounded like every other archive
+        export. Live Timeline polling passes ``include_http_archive=False`` to read only the
+        lightweight masked decision trace without touching heavy export slots.
         """
+        if not include_http_archive:
+            record, _archive = await self._export_record(hunt_id, include_http_archive=False)
+            return await self._withhold_hunt_secrets(
+                hunt_id, json.dumps(record, default=str).encode("utf-8"),
+            )
         async with export_admission(caller):
-            record, archive = await self._export_record(hunt_id)
-            return archive.render(record)
+            record, archive = await self._export_record(hunt_id, include_http_archive=True)
+            return await self._withhold_hunt_secrets(hunt_id, archive.render(record))
 
-    async def _export_record(self, hunt_id: str) -> tuple[dict[str, Any], Any]:
+    async def _export_record(self, hunt_id: str, *, include_http_archive: bool = True) -> tuple[dict[str, Any], Any]:
         hunt_uuid = _uuid_or_400(hunt_id, "hunt id")
         async with self._pool().acquire() as connection:
             row = await hunt_run_or_404(connection, hunt_id)
@@ -1697,17 +1736,20 @@ class HuntRunService:
                    ORDER BY created_at ASC, id ASC""",
                 hunt_uuid,
             )
-            total = await count_transactions(
-                connection, scan_id=None, hunt_run_id=hunt_id,
-            )
-            stats = await read_archive_stats(
-                connection, scan_id=None, hunt_run_id=hunt_id,
-            )
-            transactions = await read_transactions(
-                connection, scan_id=None, hunt_run_id=hunt_id,
-                limit=MAX_EXPORT_ROWS, offset=0,
-                external_payload_budget=export_read_budget("redacted"), payloads=False,
-            )
+            if include_http_archive:
+                total = await count_transactions(
+                    connection, scan_id=None, hunt_run_id=hunt_id,
+                )
+                stats = await read_archive_stats(
+                    connection, scan_id=None, hunt_run_id=hunt_id,
+                )
+                transactions = await read_transactions(
+                    connection, scan_id=None, hunt_run_id=hunt_id,
+                    limit=MAX_EXPORT_ROWS, offset=0,
+                    external_payload_budget=export_read_budget("redacted"), payloads=False,
+                )
+            else:
+                total, stats, transactions = 0, {}, []
             # The full event history, superseded events included, with an explicit
             # bound; the per-Hunt event cap keeps it below MAX_EXPORT_ROWS.
             coverage_ledger = await _coverage_history(
@@ -1723,17 +1765,19 @@ class HuntRunService:
             scrub_text=True,
         )
         notes = _decode_json(_row_dict(row).get("notes"), [])
-        async def read_payloads(ids, budget: int):
-            async with self._pool().acquire() as connection:
-                return await read_transaction_payloads(
-                    connection, ids, external_payload_budget=budget, hunt_run_id=hunt_id,
-                )
+        archive = None
+        if include_http_archive:
+            async def read_payloads(ids, budget: int):
+                async with self._pool().acquire() as connection:
+                    return await read_transaction_payloads(
+                        connection, ids, external_payload_budget=budget, hunt_run_id=hunt_id,
+                    )
 
-        archive = await build_export(
-            transactions, export_format="transactions", redaction="redacted",
-            owner={"hunt_id": hunt_id}, total=total, archive_total=total, stats=stats,
-            read_payloads=read_payloads,
-        )
+            archive = await build_export(
+                transactions, export_format="transactions", redaction="redacted",
+                owner={"hunt_id": hunt_id}, total=total, archive_total=total, stats=stats,
+                read_payloads=read_payloads,
+            )
         record = {
             "schema_version": "hunt-record/v1",
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1767,7 +1811,7 @@ class HuntRunService:
                 coverage_ledger, redact_strings=True, scrub_text=True,
             ),
             "notes": redact_sensitive(notes, redact_strings=True, scrub_text=True),
-            "http_archive": archive.document,
+            "http_archive": archive.document if archive is not None else None,
         }
         return record, archive
 

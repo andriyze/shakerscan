@@ -305,7 +305,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
       return
     }
     let cancelled = false
-    fetchRetryingBusy(`${API_URL}/hunts/${pathSegment(hunt.hunt_id)}/record`, { cache: 'no-store' })
+    fetchRetryingBusy(`${API_URL}/hunts/${pathSegment(hunt.hunt_id)}/record?include_http_archive=false`, { cache: 'no-store' })
       .then(async response => {
         if (!response.ok) throw new Error(`Call details unavailable (${response.status})`)
         return response.json()

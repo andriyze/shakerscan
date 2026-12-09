@@ -322,6 +322,10 @@ def test_record_export_includes_bounded_budget_history(monkeypatch):
     assert len(result["budget_amendments"]["amendments"]) == 1
     assert "request_key_sha256" not in json.dumps(result, default=str)
 
+    # include_http_archive=False skips heavy HTTP archive export while preserving decision_trace.
+    lite = asyncio.run(HuntRunService(lambda: Pool(conn)).export_record(str(conn.row["id"]), include_http_archive=False))
+    assert lite["http_archive"] is None and lite["hunt"]["budget_revision"] == 2
+
 
 @pytest.mark.parametrize("kind", ["web", "api", "network", "device"])
 def test_multi_dimension_extension_keeps_disabled_permissions_and_original_snapshot(kind):
