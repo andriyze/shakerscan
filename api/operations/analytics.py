@@ -10,26 +10,28 @@ try:
     from finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL
     from list_contract import SqlParams
     from scan.assessment_columns import assessment_sql
-    from target_cohort_sql import cohort_filter_sql, fill_url_classes, view_cohorts
+    from scan.scoring import ASSURANCE_BANDS
+    from target_cohort_sql import CLASSIFIER_VERSION, cohort_filter_sql, fill_url_classes, url_hash_sql, view_cohorts
 except ModuleNotFoundError:
     from ..api_utils import _iso_or_none
     from ..finding_routes.intel import annotate_finding_rows_async
     from ..finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL
     from ..list_contract import SqlParams
     from ..scan.assessment_columns import assessment_sql
-    from ..target_cohort_sql import cohort_filter_sql, fill_url_classes, view_cohorts
+    from ..scan.scoring import ASSURANCE_BANDS
+    from ..target_cohort_sql import CLASSIFIER_VERSION, cohort_filter_sql, fill_url_classes, url_hash_sql, view_cohorts
 
 
-_ASSURANCE_BAND_SQL = """
-CASE
-    WHEN s.assurance_score IS NULL THEN 'none'
-    WHEN s.assurance_score >= 80 THEN 'strong'
-    WHEN s.assurance_score >= 60 THEN 'adequate'
-    WHEN s.assurance_score >= 35 THEN 'limited'
-    WHEN s.assurance_score > 0 THEN 'weak'
-    ELSE 'none'
-END
-"""
+def _build_assurance_band_sql() -> str:
+    clauses = "\n".join(
+        f"    WHEN s.assurance_score >= {threshold} THEN '{band}'"
+        for threshold, band in ASSURANCE_BANDS
+        if threshold > 0
+    )
+    return f"CASE\n    WHEN s.assurance_score IS NULL THEN 'none'\n{clauses}\n    ELSE 'none'\nEND"
+
+
+_ASSURANCE_BAND_SQL = _build_assurance_band_sql()
 
 _PROOF_SQL = PROOF_STATE_FILTER_SQL
 
@@ -38,6 +40,7 @@ def _active_target_cte(cohort: str, params: SqlParams) -> str:
     """CTE yielding active non-model-intake targets in ``cohort`` with resolved exposure/cohort."""
     cohorts = view_cohorts(cohort)
     cohort_clause = f" AND ({cohort_filter_sql('t', cohorts, params)})" if cohorts else ""
+    version_ref = params.add(CLASSIFIER_VERSION)
     return f"""
         scoped_targets AS (
             SELECT
@@ -52,7 +55,9 @@ def _active_target_cte(cohort: str, params: SqlParams) -> str:
                 COALESCE(etf.exposure_class, tuc.exposure_class, 'unknown') AS exposure_class
             FROM targets t
             LEFT JOIN exposure_target_facts etf ON etf.target_id = t.id
-            LEFT JOIN target_url_classes tuc ON tuc.url_hash = md5(t.url)
+            LEFT JOIN target_url_classes tuc
+              ON tuc.url_hash = {url_hash_sql('t.url')}
+             AND tuc.classifier_version = {version_ref}
             WHERE t.is_active = true
               AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
               {cohort_clause}
@@ -134,7 +139,8 @@ async def build_estate_analytics(
         for row in top_rows
     ]
     if top_items:
-        await annotate_finding_rows_async(top_items)
+        hints = [item.get("_intel_cve_hint") for item in top_items]
+        await annotate_finding_rows_async(top_items, hints=hints)
     for item in top_items:
         item.pop("_intel_cve_hint", None)
         item["known_exploited"] = bool(item.get("known_exploited"))
@@ -257,9 +263,13 @@ async def build_estate_analytics(
         """,
         *p_pos.values,
     )
+    p_arch = SqlParams()
+    arch_cohorts = view_cohorts(cohort)
+    arch_cohort_clause = f" AND ({cohort_filter_sql('t', arch_cohorts, p_arch)})" if arch_cohorts else ""
     archived_count = int(await conn.fetchval(
-        "SELECT count(*) FROM targets WHERE is_active = false AND asset_owner_id IS NULL "
-        "AND COALESCE(discovery_source, 'manual') <> 'model-intake'"
+        f"SELECT count(*) FROM targets t WHERE t.is_active = false AND t.asset_owner_id IS NULL "
+        f"AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'{arch_cohort_clause}",
+        *p_arch.values,
     ) or 0)
 
     # 4. Hunts summary (cohort-scoped where target_id matches scoped_targets).
@@ -275,8 +285,13 @@ async def build_estate_analytics(
             JOIN scoped_targets st ON st.id = h.target_id
         )
         SELECT
-            count(*) FILTER (WHERE status IN ('active', 'running'))::int AS active_count,
-            count(*) FILTER (WHERE status = 'awaiting_permission')::int AS awaiting_permission_count,
+            count(*) FILTER (WHERE status IN ('active', 'awaiting_planner'))::int AS active_count,
+            (
+                SELECT count(DISTINCT pr.hunt_run_id)::int
+                FROM hunt_permission_requests pr
+                JOIN scoped_hunts sh ON sh.id = pr.hunt_run_id
+                WHERE pr.status = 'pending' AND pr.expires_at > NOW()
+            ) AS awaiting_permission_count,
             count(*) FILTER (WHERE status = 'completed' AND completed_at >= {since_h})::int AS completed_window_count,
             count(*)::int AS total_hunts
         FROM scoped_hunts

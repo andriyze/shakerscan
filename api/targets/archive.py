@@ -114,10 +114,28 @@ async def _archive_one_in_conn(
         archived_by=archived_by,
         previous_liveness=previous_liveness,
     )
-    members = await conn.fetch("""SELECT id, is_active FROM targets
+    members = await conn.fetch("""SELECT id, is_active, metadata_json FROM targets
         WHERE id=$1 OR (asset_owner_id=$1 AND target_asset_access_owner(id)=$1)
         ORDER BY id FOR UPDATE""", target_id)
-    was_archived = any(row['id'] == target_id and row['is_active'] is False for row in members)
+    target_row = next((row for row in members if row['id'] == target_id), None)
+    was_archived = bool(target_row is not None and target_row.get('is_active') is False)
+    if was_archived and target_row is not None:
+        raw_meta = target_row.get('metadata_json')
+        if isinstance(raw_meta, str):
+            try:
+                raw_meta = json.loads(raw_meta)
+            except Exception:
+                raw_meta = None
+        existing_archive = raw_meta.get(ARCHIVE_META_KEY) if isinstance(raw_meta, dict) else None
+        if isinstance(existing_archive, dict):
+            # Re-archiving an already-archived target preserves its original timestamp/reason/actor
+            # unless the operator explicitly supplies a new reason or note.
+            merged = dict(existing_archive)
+            if reason is not None:
+                merged['reason'] = normalize_archive_reason(reason) or merged.get('reason') or 'manual'
+            if note is not None and str(note).strip():
+                merged['note'] = str(note).strip()[:500]
+            archive_meta = merged
     ids = [row['id'] for row in members]
     # Only services active now are archived *with* the host; one archived on its own keeps
     # its own state and is not brought back when the host is restored.
@@ -174,6 +192,7 @@ async def archive_bulk(
     target_ids: Sequence[UUID] | None = None,
     liveness: Sequence[str] | None = None,
     root_domain: str | None = None,
+    min_consecutive_failures: int = 1,
     reason: str | None = None,
     note: str | None = None,
     archived_by: str | None = None,
@@ -182,6 +201,7 @@ async def archive_bulk(
     """Archive up to ``limit`` targets by explicit IDs or liveness/domain filter."""
     normalized_reason = normalize_archive_reason(reason)
     bounded_limit = max(1, min(int(limit or 500), 500))
+    min_failures = max(1, min(int(min_consecutive_failures or 1), 100))
     chosen_ids: list[UUID] = []
     if target_ids:
         chosen_ids = list(dict.fromkeys(target_ids))[:bounded_limit]
@@ -205,12 +225,13 @@ async def archive_bulk(
                   AND t.asset_owner_id IS NULL
                   AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
                   AND COALESCE(lv.status, 'unchecked') = ANY($1::text[])
+                  AND ($4::int <= 1 OR COALESCE(lv.consecutive_failures, 0) >= $4)
                   AND ($2::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $2
                        OR target_asset_locator(t.url) = $2
                        OR right(COALESCE(target_asset_locator(t.url), ''), char_length($2) + 1) = '.' || $2)
                 ORDER BY t.id
                 LIMIT $3
-            """, clean_liveness, clean_domain, bounded_limit)
+            """, clean_liveness, clean_domain, bounded_limit, min_failures)
             chosen_ids = [row['id'] for row in rows]
     else:
         raise HTTPException(422, 'Provide target_ids or liveness filter to bulk archive targets')
@@ -218,6 +239,7 @@ async def archive_bulk(
     archived_ids: list[str] = []
     already_archived = 0
     not_found: list[str] = []
+    failed: list[dict[str, str]] = []
     targets_archived = 0
     schedules_paused = 0
     for tid in chosen_ids:
@@ -236,17 +258,22 @@ async def archive_bulk(
             if exc.status_code == 404:
                 not_found.append(str(tid))
             else:
-                raise
+                failed.append({'target_id': str(tid), 'error': str(exc.detail)})
+        except asyncpg.PostgresError as exc:
+            failed.append({'target_id': str(tid), 'error': type(exc).__name__})
+    status = 'partial' if failed and (archived_ids or already_archived) else ('failed' if failed else 'archived')
     return {
-        'status': 'archived',
+        'status': status,
         'reason': normalized_reason or 'manual',
         'archived_count': len(archived_ids),
         'already_archived_count': already_archived,
         'not_found_count': len(not_found),
+        'failed_count': len(failed),
         'targets_archived': targets_archived,
         'schedules_paused': schedules_paused,
         'target_ids': archived_ids,
         'not_found': not_found,
+        'failed': failed,
         'records_deleted': False,
         'running_work_cancelled': False,
     }
@@ -296,32 +323,44 @@ async def restore_bulk(pool, *, target_ids: Sequence[UUID], limit: int = 500) ->
     restored_ids: list[str] = []
     already_active = 0
     not_found: list[str] = []
+    failed: list[dict[str, str]] = []
     services_restored = 0
     for tid in chosen:
-        async with pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow('SELECT id, is_active FROM targets WHERE id=$1 FOR UPDATE', tid)
-            if row is None:
+        try:
+            async with pool.acquire() as conn, conn.transaction():
+                row = await conn.fetchrow('SELECT id, is_active FROM targets WHERE id=$1 FOR UPDATE', tid)
+                if row is None:
+                    not_found.append(str(tid))
+                    continue
+                if row['is_active']:
+                    already_active += 1
+                    continue
+                services_restored += await restore_archived_members(conn, tid)
+                await conn.execute(
+                    """UPDATE targets SET is_active=true, updated_at=NOW(),
+                           metadata_json=(COALESCE(metadata_json,'{}'::jsonb) - $2::text) - $3::text
+                       WHERE id=$1""",
+                    tid, ARCHIVED_WITH_KEY, ARCHIVE_META_KEY,
+                )
+                restored_ids.append(str(tid))
+        except HTTPException as exc:
+            if exc.status_code == 404:
                 not_found.append(str(tid))
-                continue
-            if row['is_active']:
-                already_active += 1
-                continue
-            services_restored += await restore_archived_members(conn, tid)
-            await conn.execute(
-                """UPDATE targets SET is_active=true, updated_at=NOW(),
-                       metadata_json=(COALESCE(metadata_json,'{}'::jsonb) - $2::text) - $3::text
-                   WHERE id=$1""",
-                tid, ARCHIVED_WITH_KEY, ARCHIVE_META_KEY,
-            )
-            restored_ids.append(str(tid))
+            else:
+                failed.append({'target_id': str(tid), 'error': str(exc.detail)})
+        except asyncpg.PostgresError as exc:
+            failed.append({'target_id': str(tid), 'error': type(exc).__name__})
+    status = 'partial' if failed and (restored_ids or already_active) else ('failed' if failed else 'restored')
     return {
-        'status': 'restored',
+        'status': status,
         'restored_count': len(restored_ids),
         'already_active_count': already_active,
         'not_found_count': len(not_found),
+        'failed_count': len(failed),
         'services_restored': services_restored,
         'target_ids': restored_ids,
         'not_found': not_found,
+        'failed': failed,
     }
 
 

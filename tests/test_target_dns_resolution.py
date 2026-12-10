@@ -244,6 +244,8 @@ def test_discovery_skips_names_without_an_address_record():
         "wildcard_match_kept_count": 0,
         "wildcard_match_kept": [],
         "wildcards": [],
+        "archived_skipped_count": 0,
+        "archived_skipped": [],
         "notes": [],
     }
 

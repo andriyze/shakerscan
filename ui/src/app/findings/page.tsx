@@ -265,7 +265,7 @@ function FindingsContent() {
     scanIdFilter || targetIdFilter || aiTargetIdFilter || deviceTargetIdFilter || drivenByFilter || researchCampaignFilter ||
     searchQuery || lastSeenFilter || freshnessFilter !== 'all' ||
     firstSeenWithinFilter || resolvedWithinFilter ||
-    verificationVerdictFilter || verificationModeFilter || verifiedOnlyFilter || includeArchivedTargets
+    verificationVerdictFilter || verificationModeFilter || verifiedOnlyFilter || includeArchivedTargets || cohortFilter
   )
 
   useEffect(() => {
@@ -647,6 +647,8 @@ function FindingsContent() {
       verification_verdict: undefined,
       verification_mode: undefined,
       verified_only: undefined,
+      include_archived_targets: undefined,
+      cohort: undefined,
       page: undefined,
     })
   }
@@ -772,9 +774,12 @@ function FindingsContent() {
       {/* Deep-link filters (arrive via links from scans/targets/exposure and
           have no visible control above) — surface each as a removable chip so
           the active scope is obvious and individually clearable. */}
-      {(scanIdFilter || targetIdFilter || aiTargetIdFilter || deviceTargetIdFilter || researchCampaignFilter || firstSeenWithinFilter > 0 || resolvedWithinFilter > 0) && (
+      {(scanIdFilter || targetIdFilter || aiTargetIdFilter || deviceTargetIdFilter || researchCampaignFilter || cohortFilter || firstSeenWithinFilter > 0 || resolvedWithinFilter > 0) && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs text-gray-500">Filtered by:</span>
+          {cohortFilter && (
+            <DeepLinkFilterChip label={`Cohort: ${cohortFilter}`} onClear={() => setFilter('cohort', undefined)} />
+          )}
           {scanIdFilter && (
             <DeepLinkFilterChip label={`Scan ${scanIdFilter.slice(0, 8)}…`} onClear={() => setFilter('scan_id', undefined)} />
           )}

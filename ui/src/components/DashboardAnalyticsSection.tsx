@@ -38,18 +38,43 @@ function targetLabel(name?: string | null, url?: string | null): string {
 export function DashboardAnalyticsSection({
   analytics,
   loading,
+  error = false,
+  onRetry,
   cohortView,
 }: {
   analytics: EstateAnalyticsSummary | null
   loading: boolean
+  error?: boolean
+  onRetry?: () => void
   cohortView: string
 }) {
-  if (loading && !analytics) {
+  if (loading && !analytics && !error) {
     return (
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2" aria-label="Estate analytics loading">
         <Skeleton className="h-64 w-full rounded-xl" />
         <Skeleton className="h-64 w-full rounded-xl" />
       </div>
+    )
+  }
+  if (error && !analytics) {
+    return (
+      <Card className="border-amber-500/30 bg-amber-500/[0.04] p-4" data-testid="dashboard-analytics-error">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm text-amber-200">
+            <AlertTriangle className="h-4 w-4 text-amber-400" aria-hidden="true" />
+            <span>Could not load estate priority analytics.</span>
+          </div>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="rounded-lg border border-amber-500/40 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/15"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      </Card>
     )
   }
   if (!analytics) return null

@@ -81,7 +81,7 @@ export function TargetInventory() {
   const [authorizing, setAuthorizing] = useState<TargetAsset[]>([])
   const [revoking, setRevoking] = useState<TargetAsset | null>(null)
   const [revokeReason, setRevokeReason] = useState('')
-  const [archiveModal, setArchiveModal] = useState<{ mode: 'selected' | 'unreachable'; reason: ArchiveReason; note: string } | null>(null)
+  const [archiveModal, setArchiveModal] = useState<{ mode: 'selected' | 'unreachable'; reason: ArchiveReason; note: string; minFailures: number } | null>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const refresh = useCallback(() => setRefreshVersion(value => value + 1), [])
 
@@ -245,17 +245,32 @@ export function TargetInventory() {
     refresh()
   }
 
+  const hasNarrowingFilters = Boolean(
+    query.search.trim() || query.environment || query.authorization || query.findings || query.activity
+    || query.asset_type || (query.liveness && query.liveness !== 'unreachable'),
+  )
+  const visibleUnreachableIds = assets
+    .filter(asset => asset.is_active && (asset.liveness?.status === 'unreachable' || asset.liveness?.status === 'no_dns'))
+    .map(asset => asset.id)
+
   async function confirmArchiveModal() {
     if (!archiveModal) return
     setBusy('archive')
     try {
       const outcome = archiveModal.mode === 'unreachable'
-        ? await bulkArchiveTargets({
-            liveness: ['unreachable', 'no_dns'],
-            root_domain: query.domain || undefined,
-            reason: archiveModal.reason,
-            note: archiveModal.note.trim() || undefined,
-          })
+        ? (hasNarrowingFilters
+          ? await bulkArchiveTargets({
+              target_ids: visibleUnreachableIds,
+              reason: archiveModal.reason,
+              note: archiveModal.note.trim() || undefined,
+            })
+          : await bulkArchiveTargets({
+              liveness: ['unreachable', 'no_dns'],
+              root_domain: query.domain || undefined,
+              min_consecutive_failures: archiveModal.minFailures,
+              reason: archiveModal.reason,
+              note: archiveModal.note.trim() || undefined,
+            }))
         : await bulkArchiveTargets({
             target_ids: chosenAssets.filter(asset => asset.is_active).map(asset => asset.id),
             reason: archiveModal.reason,
@@ -334,7 +349,9 @@ export function TargetInventory() {
         facets={facets}
         onChange={change}
         searchRef={searchInput}
-        onArchiveUnreachable={mayEdit ? () => setArchiveModal({ mode: 'unreachable', reason: 'unreachable', note: '' }) : undefined}
+        onArchiveUnreachable={mayEdit && (!hasNarrowingFilters || visibleUnreachableIds.length > 0)
+          ? () => setArchiveModal({ mode: 'unreachable', reason: 'unreachable', note: '', minFailures: 1 })
+          : undefined}
       />
       {query.domain && <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-blue-500/30 bg-blue-500/[0.06] px-3 py-2 text-sm" data-testid="target-domain-view">
         <Globe className="h-4 w-4 text-blue-300" aria-hidden="true" />
@@ -375,7 +392,7 @@ export function TargetInventory() {
         <span className="px-2 text-sm font-medium text-white">{selected.size} selected</span>
         {mayScan && chosenAssets.some(asset => asset.is_active) && <Button size="sm" loading={busy === 'bulk'} onClick={() => void bulkScan()}><Play className="h-3.5 w-3.5" aria-hidden="true" />Scan</Button>}
         {mayEdit && chosenAssets.some(asset => !asset.authorized && asset.is_active) && <Button size="sm" variant="secondary" onClick={() => setAuthorizing(chosenAssets)}><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />Authorize</Button>}
-        {mayEdit && chosenAssets.some(asset => asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'archive'} onClick={() => setArchiveModal({ mode: 'selected', reason: 'unreachable', note: '' })}><Archive className="h-3.5 w-3.5" aria-hidden="true" />Archive</Button>}
+        {mayEdit && chosenAssets.some(asset => asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'archive'} onClick={() => setArchiveModal({ mode: 'selected', reason: 'unreachable', note: '', minFailures: 1 })}><Archive className="h-3.5 w-3.5" aria-hidden="true" />Archive</Button>}
         {mayEdit && chosenAssets.some(asset => !asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'restore'} onClick={() => void bulkRestoreSelected()}><RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />Restore</Button>}
         <Button size="sm" variant="ghost" aria-label="Clear selection" onClick={() => setSelected(new Set())}><X className="h-4 w-4" aria-hidden="true" /></Button>
       </div>
@@ -387,10 +404,25 @@ export function TargetInventory() {
       message={archiveModal && <div className="space-y-3 text-sm text-gray-300">
         <p>
           {archiveModal.mode === 'unreachable'
-            ? `Targets currently marked unreachable or no DNS${query.domain ? ` under ${query.domain}` : ''} will be archived (up to 500 per batch).`
+            ? (hasNarrowingFilters
+              ? `${plural(visibleUnreachableIds.length, 'unreachable target')} matching the current view will be archived.`
+              : `Targets currently marked unreachable or no DNS${query.domain ? ` under ${query.domain}` : ' across the inventory'} will be archived (up to 500 per batch).`)
             : 'Selected active targets and their linked services will be archived.'}{' '}
           Historical scans, Hunts, and findings are preserved, schedules are paused, and subdomain discovery will not re-add them automatically.
         </p>
+        {archiveModal.mode === 'unreachable' && !hasNarrowingFilters && (
+          <Field label="Minimum failed liveness checks">
+            <Select
+              aria-label="Minimum failed liveness checks"
+              value={String(archiveModal.minFailures)}
+              onChange={event => setArchiveModal({ ...archiveModal, minFailures: Number(event.target.value) || 1 })}
+            >
+              <option value="1">1+ failed checks (any currently unreachable)</option>
+              <option value="2">2+ consecutive failed checks</option>
+              <option value="3">3+ consecutive failed checks</option>
+            </Select>
+          </Field>
+        )}
         <Field label="Archive reason">
           <Select aria-label="Archive reason" value={archiveModal.reason} onChange={event => setArchiveModal({ ...archiveModal, reason: event.target.value as ArchiveReason })}>
             {ARCHIVE_REASON_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
