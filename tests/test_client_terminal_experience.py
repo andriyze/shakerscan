@@ -168,12 +168,13 @@ def test_agent_no_launch_does_not_suggest_an_agent_that_is_not_installed(monkeyp
     assert "&& opencode" in out and "opencode is not on this PATH yet" in out
 
 
-def test_opencode_workspaces_load_the_hunt_skill(monkeypatch, tmp_path, capsys, clean_environ):
+def test_opencode_workspaces_load_the_bootstrap_router(monkeypatch, tmp_path, capsys, clean_environ):
     monkeypatch.setenv(cli.ENV_CONFIG_DIR, str(tmp_path / "cfg"))
     cli.save_profile("https://scanner.example.com", SECRET)
     assert cli.main(["agent", "opencode", "--workspace", str(tmp_path / "ws"), "--no-launch"]) == 0
     config = json.loads((tmp_path / "ws" / "opencode.json").read_text(encoding="utf-8"))
-    assert config["instructions"] == ["skills/hunt/SKILL.md"]
+    assert config["instructions"] == ["skills/opencode-bootstrap.md"]
+    assert (tmp_path / "ws" / "skills" / "opencode-bootstrap.md").is_file()
     assert (tmp_path / "ws" / "skills" / "hunt" / "SKILL.md").is_file()
     assert "environment" not in config["mcp"]["shakerscan"], "no launch bounds without --allow"
 

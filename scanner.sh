@@ -4260,6 +4260,40 @@ exec_pi_agent() {
     exec pi ${args[@]+"${args[@]}"}
 }
 
+ensure_opencode_mcp_config() {
+    if [ -f "$SCRIPT_DIR/opencode.json" ] || [ -f "$SCRIPT_DIR/opencode.jsonc" ]; then
+        return 0
+    fi
+    local mcp_json
+    mcp_json=$(python3 - "$SCRIPT_DIR" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+instructions = ["skills/opencode-bootstrap.md"] if (root / "skills" / "opencode-bootstrap.md").is_file() else []
+cfg = {
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+        "shakerscan": {
+            "type": "local",
+            "command": [str(root / "scanner.sh"), "mcp"],
+            "enabled": True,
+        }
+    },
+}
+if instructions:
+    cfg["instructions"] = instructions
+print(json.dumps(cfg, indent=2))
+PY
+    ) || return 0
+    if [ -e "$SCRIPT_DIR/.git" ]; then
+        if [ -z "${OPENCODE_CONFIG_CONTENT:-}" ]; then
+            export OPENCODE_CONFIG_CONTENT="$mcp_json"
+        fi
+    else
+        printf '%s\n' "$mcp_json" > "$SCRIPT_DIR/opencode.json"
+    fi
+}
+
 start_agent() {
     local agent="${1:-}"
     local candidates=()
@@ -4293,6 +4327,9 @@ start_agent() {
                     export SHAKERSCAN_UI_BASE="${SHAKERSCAN_UI_BASE:-$(ui_base_url)}"
                     if [ "$agent" = "pi" ]; then
                         exec_pi_agent
+                    fi
+                    if [ "$agent" = "opencode" ]; then
+                        ensure_opencode_mcp_config
                     fi
                     exec "$agent"
                 fi

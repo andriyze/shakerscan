@@ -106,24 +106,17 @@ def catalog_descriptor() -> dict[str, Any]:
     return {
         "name": "shakerscan_catalog",
         "description": (
-            "What ShakerScan can do and how to drive it. section=overview (default) first; then mcp_tools, cli, "
-            "rest (every REST route, filter by area), hunt (capabilities and the approval each needs), "
-            "permissions, person_decisions (what only a person decides and how to request it), arsenal (risk "
-            "tiers), authentication (open source has none: what that means). Read-only; pages with limit and "
-            "cursor."
+            "What ShakerScan can do: section=overview first, then mcp_tools, cli, rest (by area), hunt, "
+            "permissions, person_decisions, arsenal, authentication. Read-only; paged."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "section": {"type": "string", "enum": list(catalog.SECTIONS),
-                            "description": "what to list (default overview, which says what the others hold)"},
-                "area": {"type": "string", "enum": list(catalog.AREAS), "description": "section=rest: one area"},
-                "search": {"type": "string", "minLength": 1, "maxLength": catalog.MAX_SEARCH,
-                           "description": "only rows containing this text"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": catalog.MAX_LIMIT,
-                          "description": f"rows per page (default {catalog.DEFAULT_LIMIT})"},
-                "cursor": {"type": "string", "minLength": 1, "maxLength": 32,
-                           "description": "next_cursor of the previous answer"},
+                "section": {"type": "string", "enum": list(catalog.SECTIONS), "description": "catalog section"},
+                "area": {"type": "string", "enum": list(catalog.AREAS), "description": "rest area"},
+                "search": {"type": "string", "minLength": 1, "maxLength": catalog.MAX_SEARCH, "description": "text filter"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": catalog.MAX_LIMIT, "description": "rows/page"},
+                "cursor": {"type": "string", "minLength": 1, "maxLength": 32, "description": "next_cursor"},
             },
             "additionalProperties": False,
         },
@@ -149,8 +142,8 @@ def call_catalog(client: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 # --- shared pieces --------------------------------------------------------------------------------
 
 UUID = {"type": "string", "format": "uuid"}
-LIMIT = {"type": "integer", "minimum": 1, "maximum": 100, "description": "rows per page (default 20)"}
-CURSOR = {"type": "string", "minLength": 1, "maxLength": 512, "description": "next_cursor of the previous answer"}
+LIMIT = {"type": "integer", "minimum": 1, "maximum": 100, "description": "page size"}
+CURSOR = {"type": "string", "minLength": 1, "maxLength": 512, "description": "page cursor"}
 TEXT_CHARS = 2_000
 # Fields whose text a target wrote or influenced. They are returned only inside ``untrusted_data``.
 TARGET_TEXT_KEYS = frozenset({
@@ -285,38 +278,72 @@ def _authorize_command(target: Mapping[str, Any], target_id: str) -> str:
 
 # What each argument holds, wherever a tool takes it (a tool's own description wins).
 ARGUMENT_DESCRIPTIONS = {
-    "budget_profile": "budget ceilings: fast, balanced, thorough (or deep for a Scan)",
-    "contract_id": "the access-control contract's id",
-    "credential_profile_ids": "saved credential profiles the Scan signs in with (ids, at most 2)",
-    "device_id": "the connected device's id",
-    "discovery_id": "the discovery run's id",
-    "finding_id": "the finding's id",
-    "frequency": "daily or weekly",
-    "hunt_id": "the Hunt's id",
-    "idempotency_key": "your key for this start: a retry with the same key starts nothing new",
-    "is_active": "false pauses the schedule, true resumes it",
-    "jitter_minutes": "random delay added to each run, 0-1440 minutes",
-    "method": "HTTP method the rule is about (GET, POST, ...)",
-    "name": "a display name",
-    "notes": "your reasoning, recorded with the verdict",
-    "offset": "rows to skip",
-    "path": "URL path the rule is about, e.g. /api/invoices/{id}",
-    "profile_id": "the credential profile's or saved login's id",
-    "reason": "why the authorization is needed (shown to the person)",
-    "retention_class": "only evidence of this retention class",
-    "root_domain": "a registered domain, e.g. example.com",
-    "rule_text": "one short access rule in plain words, e.g. 'a user reads only their own invoices'",
-    "scan_id": "the Scan's id",
-    "schedule_id": "the schedule's id",
-    "schedule_kind": "normal_scan (a passive Scan) or asm_improve",
-    "search": "only rows whose name contains this text",
-    "status": "only rows in this status",
-    "target_id": "the target's id",
-    "time_of_day": "HH:MM in timezone",
-    "timezone": "IANA time zone, e.g. UTC or Europe/Berlin",
-    "url": "the target's URL, e.g. https://app.example.com",
-    "verdict": "the triage verdict",
-    "view": "summary (default), coverage, result or actions",
+    "advisory_id": "CVE",
+    "advisory_status": "status",
+    "angle_status": "status",
+    "budget_profile": "profile",
+    "candidate_id": "candidate",
+    "cohort": "cohort",
+    "contract_id": "contract",
+    "credential_profile_ids": "profile ids",
+    "device_id": "device",
+    "discovery_id": "discovery",
+    "endpoint_filter": "subset",
+    "evidence_action_ids": "action ids",
+    "family": "family",
+    "finding_id": "finding",
+    "frequency": "cadence",
+    "handoff_id": "handoff",
+    "hunt_id": "Hunt",
+    "hypothesis": "text",
+    "hypothesis_id": "hypothesis",
+    "idempotency_key": "dedup key",
+    "include_candidates": "candidates",
+    "include_catalog": "catalog",
+    "include_web_dast": "web DAST",
+    "intel": "kev/briefed",
+    "is_active": "active",
+    "jitter_minutes": "jitter min",
+    "kind": "kind",
+    "limit": "page size",
+    "liveness": "statuses",
+    "locus": "locus",
+    "mechanism": "mechanism",
+    "method": "HTTP verb",
+    "min_consecutive_failures": "min fails",
+    "name": "name",
+    "note": "note",
+    "notes": "notes",
+    "offset": "skip",
+    "path": "path",
+    "policy": "policy",
+    "port_hints": "TCP ports",
+    "profile": "profile",
+    "profile_id": "profile",
+    "reason": "reason",
+    "retention_class": "class",
+    "root_domain": "domain",
+    "rule_text": "rule",
+    "safety_profile": "safety",
+    "scan_id": "Scan",
+    "schedule_id": "schedule",
+    "schedule_kind": "kind",
+    "search": "search",
+    "server_name": "SNI host",
+    "sort": "order",
+    "status": "status",
+    "target": "URL",
+    "target_id": "target",
+    "target_ids": "targets",
+    "target_kind": "kind",
+    "targets": "URLs",
+    "time_of_day": "HH:MM",
+    "timezone": "TZ",
+    "updated_after": "ISO delta",
+    "url": "URL",
+    "verdict": "verdict",
+    "view": "view",
+    "window_days": "days (7-90)",
 }
 
 
@@ -327,8 +354,7 @@ def _described(properties: Mapping[str, Any]) -> dict[str, Any]:
 
 def _descriptor(name: str, description: str, actions: Mapping[str, tuple[str, ...]], properties: dict[str, Any],
                 annotations: dict[str, bool], api: str) -> dict[str, Any]:
-    action = {"type": "string", "enum": list(actions),
-              "description": "what to do; each action takes only its own arguments"}
+    action = {"type": "string", "enum": list(actions), "description": "action name"}
     return {"name": name, "description": description,
             "inputSchema": {"type": "object", "properties": {"action": action, **_described(properties)},
                             "required": ["action"], "additionalProperties": False},
@@ -442,30 +468,90 @@ def _scan_cancel(client: Any, arguments: dict[str, Any]) -> Any:
     return _send(client, "POST", f"/scans/{_seg(arguments['scan_id'])}/cancel", {})
 
 
+def _scan_batch_start(client: Any, arguments: dict[str, Any]) -> Any:
+    mcp = _mcp(client)
+    policy = dict(arguments.get("policy") or {})
+    body = {
+        "targets": list(arguments["targets"]),
+        "policy": policy,
+        **{key: arguments[key] for key in ("budget_profile", "target_kind", "credential_profile_ids") if key in arguments},
+    }
+    key = arguments.get("idempotency_key")
+    token = mcp._IDEMPOTENCY_KEY.set(mcp.server_idempotency_key(key)) if key else None
+    try:
+        res = _send(client, "POST", "/scans/batch", body)
+    finally:
+        if token is not None:
+            mcp._IDEMPOTENCY_KEY.reset(token)
+    out = {key: res[key] for key in ("status", "queued_count", "failed_count", "archived_skipped_count")
+           if key in res and _plain(res[key])}
+    out["jobs"] = [_scan_row(job) for job in (res.get("jobs") or [])[:50]]
+    if res.get("errors"):
+        out["untrusted_data"] = {"note": UNTRUSTED_NOTE, "errors": _short(res["errors"])}
+    return out
+
+
+def _scan_logs(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _get(client, f"/scans/{_seg(arguments['scan_id'])}/logs", limit=arguments.get("limit") or 100)
+    return {"scan_id": arguments["scan_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "logs": _short(res)}}
+
+
+def _scan_contracts(client: Any, arguments: dict[str, Any]) -> Any:
+    return _get(client, "/scan/contracts")
+
+
+def _scan_network_start(client: Any, arguments: dict[str, Any]) -> Any:
+    target_id = arguments["target_id"]
+    authorized, target = _authorized(client, target_id)
+    if not authorized:
+        return person_decision(
+            "target_authorization", _authorize_command(target, target_id),
+            "Network scanning sends active traffic to the host: it needs the target's standing authorization, "
+            "which only a person grants.", target_id=target_id)
+    body = {key: arguments[key] for key in ("profile", "safety_profile", "port_hints", "include_web_dast", "server_name")
+            if key in arguments}
+    started = _send(client, "POST", f"/targets/{_seg(target_id)}/network-scans", body)
+    return {**_pick(started, ("scan_id", "id", "status", "target_id", "device_id")),
+            "follow": "shakerscan_scans action=get view=summary"}
+
+
 SCANS = Tool(
     "shakerscan_scans",
-    "Scans: start (passive by default; policy.active_testing needs the target's standing authorization, a "
-    "person's decision: without it you get the person's command and nothing is sent), list, get "
-    "(view summary|coverage|result|actions), cancel. Shapes: GET /scan/contracts.",
-    {"scan_id": UUID, "target": {"type": "string", "minLength": 1, "maxLength": 2048, "description": "start: URL"},
+    "Scans: start (passive default; active needs standing auth), batch_start (max 50 web/api), network_start "
+    "(needs auth), list, get (summary|coverage|result|actions), logs, contracts, cancel.",
+    {"scan_id": UUID, "target": {"type": "string", "minLength": 1, "maxLength": 2048},
+     "targets": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048},
+                 "minItems": 1, "maxItems": 50},
      "target_id": UUID,
+     "target_kind": {"type": "string", "enum": ["web", "api"]},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough", "deep"]},
-     "policy": {"type": "object", "maxProperties": 32, "description": "start: Scan policy (GET /scan/contracts)"},
+     "profile": {"type": "string", "enum": ["inventory", "posture", "thorough"]},
+     "safety_profile": {"type": "string", "enum": ["observe_only", "safe_remote", "authenticated_active"]},
+     "policy": {"type": "object", "maxProperties": 32},
      "credential_profile_ids": {"type": "array", "items": UUID, "maxItems": 2, "uniqueItems": True},
+     "port_hints": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "maxItems": 128},
+     "include_web_dast": {"type": "boolean"},
+     "server_name": {"type": "string", "minLength": 1, "maxLength": 253},
      "name": {"type": "string", "minLength": 1, "maxLength": 200},
      "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 200},
      "view": {"type": "string", "enum": ["summary", "coverage", "result", "actions"]},
      "status": {"type": "string", "enum": ["pending", "queued", "running", "completed", "failed", "cancelled"]},
-     "updated_after": {"type": "string", "minLength": 10, "maxLength": 64,
-                       "description": "ISO-8601 delta filter (engine 2.18+)"},
+     "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
      "limit": LIMIT, "cursor": CURSOR},
     {"start": (("target", "target_id", "budget_profile", "policy", "credential_profile_ids", "name",
                 "idempotency_key"), _scan_start),
+     "batch_start": (("targets", "target_kind", "budget_profile", "policy", "credential_profile_ids",
+                      "idempotency_key"), _scan_batch_start),
+     "network_start": (("target_id", "profile", "safety_profile", "port_hints", "include_web_dast", "server_name"),
+                       _scan_network_start),
      "list": (("status", "target_id", "updated_after", "limit", "cursor"), _scan_list),
      "get": (("scan_id", "view"), _scan_get),
+     "logs": (("scan_id", "limit"), _scan_logs),
+     "contracts": ((), _scan_contracts),
      "cancel": (("scan_id",), _scan_cancel)},
     _annotations(read_only=False, destructive=True, open_world=True), "/scans",
-    required={"get": ("scan_id",), "cancel": ("scan_id",)},
+    required={"batch_start": ("targets",), "network_start": ("target_id",), "get": ("scan_id",),
+              "logs": ("scan_id",), "cancel": ("scan_id",)},
 )
 
 
@@ -529,10 +615,8 @@ def _finding_retests(client: Any, arguments: dict[str, Any]) -> Any:
 
 FINDING = Tool(
     "shakerscan_finding",
-    "One finding: get (target text under untrusted_data), evidence, retests, retest (needs the target's "
-    "standing authorization), triage. Your verdicts: needs_review, true_positive, retest_needed. "
-    "false_positive, accepted_risk and duplicate dismiss it, the person's decision: you get their exact command, "
-    "nothing changes.",
+    "One finding: get, evidence, retests, retest (needs standing auth), triage (needs_review|true_positive|"
+    "retest_needed; false_positive|accepted_risk|duplicate dismiss it — returns person command, nothing changes).",
     {"finding_id": UUID, "verdict": {"type": "string", "enum": [*AGENT_VERDICTS, *PERSON_VERDICTS]},
      "notes": {"type": "string", "minLength": 1, "maxLength": 4000}, "limit": LIMIT},
     {"get": (("finding_id",), _finding_get), "evidence": (("finding_id",), _finding_evidence),
@@ -576,19 +660,61 @@ def _hunt_permissions(client: Any, arguments: dict[str, Any]) -> Any:
                       "with shakerscan_hunt_permission_wait"}
 
 
+def _hunt_checkpoint(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _get(client, f"/hunts/{_seg(arguments['hunt_id'])}/checkpoint")
+    return {"hunt_id": arguments["hunt_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "checkpoint": res}}
+
+
+def _hunt_coverage(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _get(client, f"/hunts/{_seg(arguments['hunt_id'])}/coverage")
+    return {"hunt_id": arguments["hunt_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "coverage": res}}
+
+
+def _hunt_coverage_angles(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _get(client, f"/hunts/{_seg(arguments['hunt_id'])}/coverage-angles",
+               status=arguments.get("status"), family=arguments.get("family"), limit=arguments.get("limit") or 100)
+    return {"hunt_id": arguments["hunt_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "coverage_angles": res}}
+
+
+def _hunt_coverage_angle_record(client: Any, arguments: dict[str, Any]) -> Any:
+    body = {
+        "status": arguments["angle_status"],
+        **{key: arguments[key] for key in ("family", "locus", "mechanism", "hypothesis",
+                                           "evidence_action_ids", "candidate_id", "hypothesis_id")
+           if key in arguments},
+    }
+    res = _send(client, "POST", f"/hunts/{_seg(arguments['hunt_id'])}/coverage-angles", body)
+    return {"hunt_id": arguments["hunt_id"], "recorded": True,
+            "untrusted_data": {"note": UNTRUSTED_NOTE, "angle": res}}
+
+
 HUNTS = Tool(
     "shakerscan_hunts",
-    "Hunts beyond one Hunt's tools: list (filters status, target_id), resume a paused Hunt, permissions (permission "
-    "requests, pending by default; a person decides them with `shakerscan approve`, never this tool).",
+    "Hunts: list, resume, permissions (person approves), checkpoint, coverage, coverage_angles, coverage_angle_record.",
     {"hunt_id": {"type": "string", "minLength": 1, "maxLength": 128},
      "target_id": UUID, "status": {"type": "string", "minLength": 1, "maxLength": 40},
-     "handoff_id": {"type": "string", "minLength": 1, "maxLength": 36, "description": "filter Hunts created from a handoff UUID"},
-     "updated_after": {"type": "string", "minLength": 10, "maxLength": 64,
-                       "description": "ISO-8601 delta filter (engine 2.18+)"},
+     "angle_status": {"type": "string", "enum": ["planned", "testing", "negative", "partial", "blocked", "candidate"]},
+     "family": {"type": "string", "minLength": 1, "maxLength": 80},
+     "locus": {"type": "object", "maxProperties": 16},
+     "mechanism": {"type": "string", "maxLength": 1000},
+     "hypothesis": {"type": "string", "maxLength": 8000},
+     "evidence_action_ids": {"type": "array", "items": {"type": "string", "maxLength": 80}, "maxItems": 50},
+     "candidate_id": {"type": "string", "maxLength": 80},
+     "hypothesis_id": {"type": "string", "maxLength": 80},
+     "handoff_id": {"type": "string", "minLength": 1, "maxLength": 36},
+     "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
      "limit": LIMIT, "cursor": CURSOR},
-    {"list": (("status", "target_id", "handoff_id", "updated_after", "limit", "cursor"), _hunt_list), "resume": (("hunt_id",), _hunt_resume),
-     "permissions": (("hunt_id", "status", "limit"), _hunt_permissions)},
-    _annotations(read_only=False, open_world=True), "/hunts", required={"resume": ("hunt_id",)},
+    {"list": (("status", "target_id", "handoff_id", "updated_after", "limit", "cursor"), _hunt_list),
+     "resume": (("hunt_id",), _hunt_resume),
+     "permissions": (("hunt_id", "status", "limit"), _hunt_permissions),
+     "checkpoint": (("hunt_id",), _hunt_checkpoint),
+     "coverage": (("hunt_id",), _hunt_coverage),
+     "coverage_angles": (("hunt_id", "status", "family", "limit"), _hunt_coverage_angles),
+     "coverage_angle_record": (("hunt_id", "family", "locus", "angle_status", "mechanism", "hypothesis",
+                                "evidence_action_ids", "candidate_id", "hypothesis_id"), _hunt_coverage_angle_record)},
+    _annotations(read_only=False, open_world=True), "/hunts",
+    required={"resume": ("hunt_id",), "checkpoint": ("hunt_id",), "coverage": ("hunt_id",),
+              "coverage_angles": ("hunt_id",), "coverage_angle_record": ("hunt_id", "family", "locus", "angle_status")},
 )
 
 
@@ -628,17 +754,82 @@ def _target_request_authorization(client: Any, arguments: dict[str, Any]) -> Any
         target_id=arguments["target_id"], outcome="shakerscan_target action=get (authorized_for_active_testing)")
 
 
+def _target_archive(client: Any, arguments: dict[str, Any]) -> Any:
+    body = {key: arguments[key] for key in ("reason", "note") if key in arguments}
+    return _send(client, "POST", f"/targets/{_seg(arguments['target_id'])}/archive", body)
+
+
+def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
+    body = {key: arguments[key] for key in ("target_ids", "liveness", "root_domain", "min_consecutive_failures",
+                                            "reason", "note")
+            if key in arguments}
+    return _send(client, "POST", "/targets/archive/bulk", body)
+
+
+def _target_restore_bulk(client: Any, arguments: dict[str, Any]) -> Any:
+    return _send(client, "POST", "/targets/restore/bulk", {"target_ids": list(arguments["target_ids"])})
+
+
+def _target_liveness(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _send(client, "POST", f"/targets/{_seg(arguments['target_id'])}/liveness", {})
+    return {"target_id": arguments["target_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "liveness": res}}
+
+
+def _target_posture(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _get(client, f"/targets/{_seg(arguments['target_id'])}/posture")
+    return {"target_id": arguments["target_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "posture": res}}
+
+
+def _target_history(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _get(client, f"/targets/{_seg(arguments['target_id'])}/history",
+               kind=arguments.get("kind") or "all", limit=arguments.get("limit") or 20,
+               offset=arguments.get("offset") or 0)
+    return {"target_id": arguments["target_id"], "kind": arguments.get("kind") or "all",
+            "untrusted_data": {"note": UNTRUSTED_NOTE, "history": res}}
+
+
+def _target_skill_get(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _get(client, f"/targets/{_seg(arguments['target_id'])}/skill")
+    return {"target_id": arguments["target_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "skill": res}}
+
+
+def _target_actions_list(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _get(client, f"/targets/{_seg(arguments['target_id'])}/actions")
+    return {"target_id": arguments["target_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "actions": res}}
+
+
 TARGET = Tool(
     "shakerscan_target",
-    "A target outside a Hunt: get (authorization state, credentials metadata), create (registers a URL; never "
-    "authorizes it), request_authorization (answers the person's exact command; only a person authorizes).",
-    {"target_id": UUID, "url": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "Targets: get, create (never authorizes), request_authorization (person command), archive/archive_bulk/"
+    "restore_bulk (destructive; only when person asks), liveness (active probe), posture, history, skill_get, actions_list.",
+    {"target_id": UUID,
+     "target_ids": {"type": "array", "items": UUID, "minItems": 1, "maxItems": 500},
+     "url": {"type": "string", "minLength": 1, "maxLength": 2048},
      "name": {"type": "string", "minLength": 1, "maxLength": 512},
-     "reason": {"type": "string", "minLength": 1, "maxLength": 600}},
-    {"get": (("target_id",), _target_get), "create": (("url", "name"), _target_create),
-     "request_authorization": (("target_id", "reason"), _target_request_authorization)},
-    _annotations(read_only=False), "/targets",
-    required={"get": ("target_id",), "create": ("url",), "request_authorization": ("target_id",)},
+     "reason": {"type": "string", "minLength": 1, "maxLength": 600},
+     "note": {"type": "string", "maxLength": 1000},
+     "liveness": {"type": "array", "items": {"type": "string", "enum": ["unreachable", "no_dns", "dns_error", "unchecked"]},
+                  "minItems": 1, "maxItems": 4},
+     "min_consecutive_failures": {"type": "integer", "minimum": 1, "maximum": 100},
+     "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
+     "kind": {"type": "string", "enum": ["all", "scans", "hunts", "findings"]},
+     "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
+    {"get": (("target_id",), _target_get),
+     "create": (("url", "name"), _target_create),
+     "request_authorization": (("target_id", "reason"), _target_request_authorization),
+     "archive": (("target_id", "reason", "note"), _target_archive),
+     "archive_bulk": (("target_ids", "liveness", "root_domain", "min_consecutive_failures", "reason", "note"), _target_archive_bulk),
+     "restore_bulk": (("target_ids",), _target_restore_bulk),
+     "liveness": (("target_id",), _target_liveness),
+     "posture": (("target_id",), _target_posture),
+     "history": (("target_id", "kind", "limit", "offset"), _target_history),
+     "skill_get": (("target_id",), _target_skill_get),
+     "actions_list": (("target_id",), _target_actions_list)},
+    _annotations(read_only=False, destructive=True, open_world=True), "/targets",
+    required={"get": ("target_id",), "create": ("url",), "request_authorization": ("target_id",),
+              "archive": ("target_id",), "restore_bulk": ("target_ids",), "liveness": ("target_id",),
+              "posture": ("target_id",), "history": ("target_id",), "skill_get": ("target_id",),
+              "actions_list": ("target_id",)},
 )
 
 
@@ -678,15 +869,14 @@ def _schedule_delete(client: Any, arguments: dict[str, Any]) -> Any:
 
 SCHEDULES = Tool(
     "shakerscan_schedules",
-    "Recurring Scans (normal_scan, passive only) and ASM improvement (asm_improve), daily or weekly: list, get, "
-    "create, update (is_active false pauses), delete (only when the person asks).",
+    "Recurring Scans (normal_scan, passive) & asm_improve: list, get, create, update, delete (only when person asks).",
     {"schedule_id": UUID, "target_id": UUID, "name": {"type": "string", "minLength": 1, "maxLength": 200},
      "frequency": {"type": "string", "enum": ["daily", "weekly"]},
-     "day_of_week": {"type": "integer", "minimum": 0, "maximum": 6, "description": "weekly: 0=Monday"},
+     "day_of_week": {"type": "integer", "minimum": 0, "maximum": 6, "description": "0=Mon"},
      "time_of_day": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"},
      "timezone": {"type": "string", "minLength": 1, "maxLength": 64},
      "schedule_kind": {"type": "string", "enum": ["normal_scan", "asm_improve"]},
-     "scan_options": {"type": "object", "maxProperties": 32, "description": "budget_profile, policy (passive)"},
+     "scan_options": {"type": "object", "maxProperties": 32, "description": "budget/policy"},
      "jitter_minutes": {"type": "integer", "minimum": 0, "maximum": 1440}, "is_active": {"type": "boolean"},
      "limit": LIMIT, "cursor": CURSOR},
     {"list": (("target_id", "limit", "cursor"), _schedule_list), "get": (("schedule_id",), _schedule_get),
@@ -737,12 +927,10 @@ def _export_hunt(client: Any, arguments: dict[str, Any]) -> Any:
 
 EXPORTS = Tool(
     "shakerscan_exports",
-    "Exports over the API (no engine host needed): evidence (content-free bundle descriptor: hashes, sizes, "
-    "retention; by finding_id or scan_id), scan (result and stored artifacts), hunt (the Hunt record). Read-only; "
-    "large answers are cut to fit and say what was left out.",
+    "Read-only API exports: evidence (bundle descriptor), scan (result + artifacts), hunt (Hunt record).",
     {"finding_id": UUID, "scan_id": UUID, "hunt_id": {"type": "string", "minLength": 1, "maxLength": 128},
      "retention_class": {"type": "string", "enum": ["standard", "short", "audit", "legal_hold", "sensitive"]},
-     "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "evidence objects (default 200)"}},
+     "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
     {"evidence": (("finding_id", "scan_id", "retention_class", "limit"), _export_evidence),
      "scan": (("scan_id",), _export_scan), "hunt": (("hunt_id",), _export_hunt)},
     _annotations(read_only=True, idempotent=True), "/evidence/export-bundle",
@@ -894,26 +1082,45 @@ def _asm_recon(client: Any, arguments: dict[str, Any]) -> Any:
     return _send(client, "POST", f"/targets/{_seg(arguments['target_id'])}/asm/recon", body)
 
 
+def _asm_improve(client: Any, arguments: dict[str, Any]) -> Any:
+    target_id = arguments["target_id"]
+    authorized, target = _authorized(client, target_id)
+    if not authorized:
+        return person_decision(
+            "target_authorization", _authorize_command(target, target_id),
+            "ASM improve may run active testing: it needs the target's standing authorization, which only a person "
+            "grants. Passive recon (action=recon) needs none.", target_id=target_id)
+    body = {"endpoint_filter": arguments["endpoint_filter"]} if "endpoint_filter" in arguments else {}
+    return _send(client, "POST", f"/targets/{_seg(target_id)}/asm/improve", body)
+
+
+def _asm_gungnir_status(client: Any, arguments: dict[str, Any]) -> Any:
+    return _get(client, "/gungnir/status")
+
+
+def _asm_domains(client: Any, arguments: dict[str, Any]) -> Any:
+    res = _get(client, "/domains", limit=arguments.get("limit") or 50)
+    return {"view": "domains", "untrusted_data": {"note": UNTRUSTED_NOTE, "domains": res}}
+
+
 _ASM_TARGET_VIEWS = ("coverage", "endpoints", "diff", "activity", "policy")
 ASM = Tool(
     "shakerscan_asm",
-    "Continuous ASM, exposure and discovery. Reads: coverage, endpoints, diff, activity, policy (per target_id); "
-    "exposure_assets, exposure_services (advisory_id/advisory_status, intel, sort=risk, include_candidates, scan_id; "
-    "25 rows a page), exposure_briefings (Zero Wire / curated briefings), exposure_intel_status "
-    "(snapshot freshness). Engine 2.18+ only: those two reads (else 404) and the advisory_status, intel, sort, "
-    "include_candidates filters (silently ignored by older engines). "
-    "exposure_target (all advisories), advisory (one CVE), exposure_changes; discovery_list, discovery_get. Passive "
-    "actions: discovery_start (subdomains of root_domain under a declared target), recon (passive recon of target_id). "
-    "Active ASM tests are not here: they need a person's authorization.",
+    "ASM, exposure & discovery. Reads: coverage, endpoints, diff, activity, policy; exposure_assets, "
+    "exposure_services (25/page), exposure_briefings (Zero Wire), exposure_intel_status (Engine 2.18+ only: "
+    "those two reads and advisory_status/intel/sort/include_candidates are silently ignored on older engines), "
+    "exposure_target, advisory, exposure_changes; discovery_list, discovery_get, gungnir_status, domains. "
+    "Actions: discovery_start, recon (passive), improve (active needs standing auth).",
     {"target_id": UUID, "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
      "discovery_id": UUID, "scan_id": UUID,
-     "advisory_id": {"type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,19}$", "description": "a CVE id"},
-     "advisory_status": {"type": "array", "items": {"type": "string", "enum": ["affected", "unresolved", "not_affected", "not_observed"]}, "maxItems": 4, "description": "filter exposure_services by advisory applicability status (requires advisory_id)"},
-     "intel": {"type": "array", "items": {"type": "string", "enum": ["briefed", "kev"]}, "maxItems": 2, "description": "filter exposure_services to targets with KEV or active-briefing matches"},
-     "sort": {"type": "string", "enum": ["default", "risk"], "description": "order exposure_services by risk (KEV, briefed, critical/high first) or default"},
-     "include_candidates": {"type": "boolean", "description": "include per-service CVE candidates on exposure_services (false for lightweight inventory)"},
-     "include_catalog": {"type": "boolean", "description": "include full catalog metadata on exposure_briefings"},
-     "target_kind": {"type": "string", "enum": ["all", "web", "device"], "description": "filter exposure_services by target asset kind"},
+     "advisory_id": {"type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,19}$"},
+     "advisory_status": {"type": "array", "items": {"type": "string", "enum": ["affected", "unresolved", "not_affected", "not_observed"]}, "maxItems": 4},
+     "intel": {"type": "array", "items": {"type": "string", "enum": ["briefed", "kev"]}, "maxItems": 2},
+     "sort": {"type": "string", "enum": ["default", "risk"]},
+     "include_candidates": {"type": "boolean"},
+     "include_catalog": {"type": "boolean"},
+     "target_kind": {"type": "string", "enum": ["all", "web", "device"]},
+     "endpoint_filter": {"type": "string", "minLength": 1, "maxLength": 64},
      "search": {"type": "string", "maxLength": 200},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough"]},
      "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
@@ -930,12 +1137,15 @@ ASM = Tool(
      "exposure_changes": (("target_id", "root_domain"), _asm_read("exposure_changes")),
      "discovery_list": (("limit",), _asm_read("discovery_list")),
      "discovery_get": (("discovery_id",), _asm_read("discovery_get")),
+     "gungnir_status": ((), _asm_gungnir_status),
+     "domains": (("limit",), _asm_domains),
      "discovery_start": (("root_domain",), _asm_discovery_start),
-     "recon": (("target_id", "budget_profile"), _asm_recon)},
+     "recon": (("target_id", "budget_profile"), _asm_recon),
+     "improve": (("target_id", "endpoint_filter"), _asm_improve)},
     _annotations(read_only=False, open_world=True), "/targets/{target_id}/asm",
     required={**{view: ("target_id",) for view in _ASM_TARGET_VIEWS}, "discovery_get": ("discovery_id",),
               "exposure_target": ("target_id",), "advisory": ("advisory_id",),
-              "discovery_start": ("root_domain",), "recon": ("target_id",)},
+              "discovery_start": ("root_domain",), "recon": ("target_id",), "improve": ("target_id",)},
 )
 
 
@@ -1018,9 +1228,7 @@ def _ac_draft(client: Any, arguments: dict[str, Any]) -> Any:
 
 ACCESS_CONTROL = Tool(
     "shakerscan_access_control",
-    "Principals and access-control contracts of a target: principals, matrix, contracts (with drafts and status), "
-    "verification_plan; draft compiles a short rule into draft contracts for the person to save and approve (nothing "
-    "is saved; approval is the person's).",
+    "Principals & access-control contracts: principals, matrix, contracts, verification_plan, draft (compiles rule; person approves).",
     {"target_id": UUID, "contract_id": UUID, "rule_text": {"type": "string", "minLength": 3, "maxLength": 4000},
      "method": {"type": "string", "minLength": 1, "maxLength": 12},
      "path": {"type": "string", "minLength": 1, "maxLength": 1000}, "limit": LIMIT},
@@ -1079,8 +1287,7 @@ def _device_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
 
 DEVICES = Tool(
     "shakerscan_devices",
-    "Connected devices outside a Hunt, read-only: list, get, capabilities, readiness. A device scan is a Hunt "
-    "capability (device.scan) under the device's authorization.",
+    "Connected devices (read-only): list, get, capabilities, readiness.",
     {"device_id": UUID, "search": {"type": "string", "minLength": 1, "maxLength": 200}, "limit": LIMIT,
      "cursor": CURSOR},
     {"list": (("search", "limit", "cursor"), _device_list), "get": (("device_id",), _device_read("get")),
@@ -1090,9 +1297,47 @@ DEVICES = Tool(
 )
 
 
+# --- shakerscan_system -----------------------------------------------------------------------------
+
+
+def _system_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
+    def read(client: Any, arguments: dict[str, Any]) -> Any:
+        if kind == "health":
+            return _get(client, "/health")
+        if kind == "workers":
+            return _get(client, "/workers")
+        if kind == "queue":
+            return _get(client, "/queue/stats")
+        if kind == "fleet":
+            return {"view": "fleet", "untrusted_data": {"note": UNTRUSTED_NOTE, "fleet": _get(client, "/fleet/nodes")}}
+        if kind == "dashboard":
+            res = _get(client, "/dashboard")
+            return {"view": "dashboard", "untrusted_data": {"note": UNTRUSTED_NOTE, "dashboard": res}}
+        res = _get(client, "/analytics/summary", cohort=arguments.get("cohort"), window_days=arguments.get("window_days"))
+        return {"view": "analytics", "untrusted_data": {"note": UNTRUSTED_NOTE, "analytics": res}}
+    return read
+
+
+SYSTEM = Tool(
+    "shakerscan_system",
+    "Estate & runtime (read-only): health, dashboard, analytics (priority findings, systemic issues, posture, "
+    "Hunts, trends), workers, queue, fleet.",
+    {"cohort": {"type": "string", "enum": ["operational", "non_operational", "all", "production", "staging",
+                                           "lab", "demo", "calibration", "internal", "unclassified"]},
+     "window_days": {"type": "integer", "minimum": 7, "maximum": 90}},
+    {"health": ((), _system_read("health")),
+     "dashboard": ((), _system_read("dashboard")),
+     "analytics": (("cohort", "window_days"), _system_read("analytics")),
+     "workers": ((), _system_read("workers")),
+     "queue": ((), _system_read("queue")),
+     "fleet": ((), _system_read("fleet"))},
+    _annotations(read_only=True, idempotent=True), "/analytics/summary",
+)
+
+
 # --- registry -------------------------------------------------------------------------------------
 
-GROUPED = (SCANS, FINDING, HUNTS, TARGET, SCHEDULES, EXPORTS, ASM, CREDENTIALS, ACCESS_CONTROL, DEVICES)
+GROUPED = (SCANS, FINDING, HUNTS, TARGET, SCHEDULES, EXPORTS, ASM, CREDENTIALS, ACCESS_CONTROL, DEVICES, SYSTEM)
 DESCRIPTORS: tuple[Callable[[], dict[str, Any]], ...] = (catalog_descriptor, *(tool.descriptor for tool in GROUPED))
 HANDLERS: dict[str, Callable[[Any, dict[str, Any]], dict[str, Any]]] = {
     "shakerscan_catalog": call_catalog, **{tool.name: tool.call for tool in GROUPED}}

@@ -90,14 +90,14 @@ What ShakerScan can do, and work outside a Hunt (grouped tools: each takes an `a
   the MCP tools, the CLI commands, every REST route by area, the Hunt capabilities and the approval
   each needs, the permission kinds, the person decisions and how to request each, the Arsenal risk
   tiers, and whether the install authenticates. Read-only; pages with `limit` and `cursor`
-- `shakerscan_scans`: `start`, `list`, `get` (`view`: summary, coverage, result, actions), `cancel`
+- `shakerscan_scans`: `start`, `batch_start`, `network_start`, `list`, `get` (`view`: summary, coverage, result, actions), `logs`, `contracts`, `cancel`
 - `shakerscan_finding`: `get`, `evidence`, `retests`, `retest`, `triage`
-- `shakerscan_hunts`: `list`, `resume`, `permissions` (reads the requests; never decides them)
-- `shakerscan_target`: `get`, `create` (registers a URL, never authorizes it), `request_authorization`
+- `shakerscan_hunts`: `list`, `resume`, `permissions` (reads the requests; never decides them), `checkpoint`, `coverage`, `coverage_angles`, `coverage_angle_record`
+- `shakerscan_target`: `get`, `create` (registers a URL, never authorizes it), `request_authorization`, `archive`, `archive_bulk`, `restore_bulk`, `liveness`, `posture`, `history`, `skill_get`, `actions_list`
 - `shakerscan_schedules`: `list`, `get`, `create`, `update`, `delete`
 - `shakerscan_exports`: `evidence` (content-free bundle descriptor), `scan` (result and artifacts),
   `hunt` (the Hunt record); read-only
-- `shakerscan_asm`: ASM, exposure and discovery reads, plus the passive `discovery_start` and `recon`
+- `shakerscan_asm`: ASM, exposure and discovery reads (`gungnir_status`, `domains` included), plus `discovery_start`, passive `recon`, and `improve`
   (`advisory` reads one CVE from the offline snapshot; `exposure_services` with `advisory_id` evaluates
   it for every listener, with `scan_id` for what one Scan saw; `exposure_target` lists one target's
   listeners and every advisory naming them, affected first, paged with `limit`/`offset`)
@@ -105,6 +105,7 @@ What ShakerScan can do, and work outside a Hunt (grouped tools: each takes an `a
 - `shakerscan_access_control`: principals, matrix, contracts, verification plan, and `draft` (compiles a
   rule into draft contracts and saves nothing); read-only
 - `shakerscan_devices`: `list`, `get`, `capabilities`, `readiness`; read-only
+- `shakerscan_system`: `health`, `dashboard`, `analytics` (estate priority summary), `workers`, `queue`, `fleet`; read-only
 
 They call the engine's existing REST routes with the server's own bounds. None makes a person's
 decision: every write goes through the same list of person-decision routes `shakerscan api` refuses

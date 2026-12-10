@@ -763,6 +763,7 @@ download "$REPO_RAW_BASE/scanner/scanner_tools/v2_fingerprint_hardening.py" "$IN
 download "$REPO_RAW_BASE/scanner/scanner_tools/v2_request_replay_hardening.py" "$INSTALL_DIR/scanner/scanner_tools/v2_request_replay_hardening.py"
 download "$REPO_RAW_BASE/scanner/manifests.py" "$INSTALL_DIR/scanner/manifests.py"
 download "$REPO_RAW_BASE/skills/README.md" "$INSTALL_DIR/skills/README.md"
+download "$REPO_RAW_BASE/skills/opencode-bootstrap.md" "$INSTALL_DIR/skills/opencode-bootstrap.md"
 download "$REPO_RAW_BASE/skills/scanner-skill.md" "$INSTALL_DIR/skills/scanner-skill.md"
 for skill_file in \
     01-scope-authorization-and-agent-safety.md \

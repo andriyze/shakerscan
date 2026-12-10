@@ -324,12 +324,15 @@ def test_credentials_profiles_requires_paired_target_id_and_target_kind():
 
 # --- Every tool, every action: never a person's decision ---------------------------------------------
 
-FILLER = {"scan_id": SCAN, "target_id": TARGET, "target_kind": "web", "finding_id": FINDING, "schedule_id": SCHEDULE,
-          "profile_id": PROFILE, "device_id": PROFILE, "contract_id": PROFILE, "discovery_id": PROFILE,
-          "hunt_id": "hunt-1", "target": "https://app.example.test", "url": "https://app.example.test",
-          "verdict": "false_positive", "policy": {"active_testing": True}, "frequency": "daily",
-          "root_domain": "example.test", "rule_text": "A user reads only their own invoices", "reason": "needed",
-          "is_active": True, "advisory_id": "CVE-2024-6387"}
+FILLER = {"scan_id": SCAN, "target_id": TARGET, "target_ids": [TARGET], "target_kind": "web",
+          "finding_id": FINDING, "schedule_id": SCHEDULE, "profile_id": PROFILE, "device_id": PROFILE,
+          "contract_id": PROFILE, "discovery_id": PROFILE, "hunt_id": "hunt-1",
+          "target": "https://app.example.test", "targets": ["https://app.example.test"],
+          "url": "https://app.example.test", "verdict": "false_positive",
+          "policy": {"active_testing": True}, "frequency": "daily", "root_domain": "example.test",
+          "rule_text": "A user reads only their own invoices", "reason": "needed",
+          "is_active": True, "advisory_id": "CVE-2024-6387",
+          "family": "sqli", "locus": {"path": "/search"}, "angle_status": "negative"}
 
 
 @pytest.mark.parametrize("authorized", [False, True])
