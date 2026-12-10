@@ -20,7 +20,7 @@ const interpretations = [
 const negativeResults = [
   {source:'authorization_workflow',server_owned:true,negative_state:'experiment_completed_negative',status:'active',record_ref:{type:'authorization_investigation',id:'00000000-0000-4000-8000-000000000305'},evidence_refs:['00000000-0000-4000-8000-000000000306'],applicability:{state:'unknown'}},
 ]
-async function mock(page: Page, portHints = [8008,8060]) {
+async function mock(page: Page, portHints = [8008,8060], pagedMemory = false) {
   const writes: string[] = []
   await pinMockApiOrigin(page)
   await page.route(`${MOCK_API_ORIGIN}/**`, async route => {
@@ -33,12 +33,34 @@ async function mock(page: Page, portHints = [8008,8060]) {
     if (url.pathname===`/devices/${assetId}`) return route.fulfill({json:{device:{...target,primary_locator:target.locator,metadata_json:{port_hints:portHints}},interfaces:[],locator_history:[],services:[],scans:[],service_intelligence:serviceIntelligence,authorization:{approved_by:'fixture'}}})
     if (url.pathname==='/devices/readiness') return route.fulfill({json:{enabled:true,status:'ready',worker_count:1}})
     if (url.pathname===`/targets/${assetId}/history`) return route.fulfill({json:{...history,kind:url.searchParams.get('kind')}})
-    if (url.pathname.endsWith('/interpretations')) return route.fulfill({json:{target_id:assetId,count:interpretations.length,has_more:false,interpretations}})
-    if (url.pathname.endsWith('/negative-results')) return route.fulfill({json:{ok:true,kind:'negative_results',count:negativeResults.length,has_more:false,rows:negativeResults}})
+    if (url.pathname.endsWith('/interpretations')) {
+      const next = url.searchParams.get('offset') === '100'
+      const entries = next ? [{ ...interpretations[0], title: 'Older interpretation fixture' }] : interpretations
+      return route.fulfill({ json: { target_id: assetId, has_more: pagedMemory && !next, interpretations: entries } })
+    }
+    if (url.pathname.endsWith('/negative-results')) {
+      const next = url.searchParams.get('offset') === '50'
+      return route.fulfill({ json: { has_more: pagedMemory && !next, rows: next ? [] : negativeResults } })
+    }
     return route.fulfill({json:{status:'healthy',workers:[],devices:[],targets:[],total:0}})
   })
   return writes
 }
+
+test('target memory paginates each list independently', async ({ page }) => {
+  await mock(page, [8008, 8060], true)
+  await page.goto(`/targets/${assetId}/asset`)
+  const interpretations = page.getByRole('navigation', { name: 'Interpretation pages' })
+  const negatives = page.getByRole('navigation', { name: 'Negative result pages' })
+  await interpretations.getByRole('button', { name: 'Next' }).click()
+  await expect(page.getByText('Older interpretation fixture', { exact: true })).toBeVisible()
+  await expect(negatives.getByText('Page 1')).toBeVisible()
+  await negatives.getByRole('button', { name: 'Next' }).click()
+  await expect(page.getByText('No negative results on this page.')).toBeVisible()
+  await expect(interpretations.getByText('Page 2')).toBeVisible()
+  await interpretations.getByRole('button', { name: 'Previous' }).click()
+  await expect(page.getByText('Compare viewer and admin on /api/orders', { exact: true })).toBeVisible()
+})
 
 async function expectNoResponseProbeIsNotADiscoveredPort(page: Page) {
   const discovered = page.getByRole('table')

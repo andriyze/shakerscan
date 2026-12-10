@@ -129,6 +129,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check signing configuration
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.INTEL_BUNDLE_SIGNING_KEY != '' }}
+          TRUSTED_KEY: ${{ vars.INTEL_BUNDLE_TRUSTED_KEY }}
+        run: |
+          if [ "$HAS_SIGNING_KEY" != true ]; then
+            echo "::error::Set the INTEL_BUNDLE_SIGNING_KEY secret in the intel-publish environment"
+          fi
+          if [ -z "$TRUSTED_KEY" ]; then
+            echo "::error::Set INTEL_BUNDLE_TRUSTED_KEY to <key_id>=<public_key> in the intel-publish environment"
+          fi
+          [ "$HAS_SIGNING_KEY" = true ] && [ -n "$TRUSTED_KEY" ]
+
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -151,13 +164,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.bundle_version }}
-          HAS_SIGNING_KEY: ${{ secrets.INTEL_BUNDLE_SIGNING_KEY != '' }}
           TRUSTED_KEY: ${{ vars.INTEL_BUNDLE_TRUSTED_KEY }}
         run: |
-          if [ "$HAS_SIGNING_KEY" != true ] || [ -z "$TRUSTED_KEY" ]; then
-            echo "::error::Publishing requires INTEL_BUNDLE_SIGNING_KEY (intel-publish environment) and INTEL_BUNDLE_TRUSTED_KEY"
-            exit 1
-          fi
           # Every versioned tag ever pushed, so a deleted release cannot let its version be reused.
           TAGS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/intel-" \
             --jq '.[].ref | ltrimstr("refs/tags/intel-")')"

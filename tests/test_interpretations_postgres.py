@@ -207,6 +207,28 @@ def test_hunt_records_and_reads_interpretations_with_evidence_conditions_and_lim
     asyncio.run(run())
 
 
+def test_operator_paginates_interpretations_and_negative_results(monkeypatch):
+    async def run():
+        async with startup_database() as conn:
+            app_module = await _prepared(conn, monkeypatch)
+            target = await _web_target(conn, 'https://memory-pagination.invalid')
+            await conn.execute("""INSERT INTO target_interpretations
+                (target_id, kind, negative_state, title, provenance, written_by, conditions_sha256, created_at)
+                SELECT $1, 'negative_result', 'experiment_inconclusive', 'fixture ' || n,
+                       'inferred', 'operator:fixture', repeat('0', 64), now() + n * interval '1 second'
+                FROM generate_series(1, 3) n""", target)
+            async with AsyncClient(transport=ASGITransport(app_module.app), base_url='http://operator') as operator:
+                for path, field in (('interpretations', 'interpretations'), ('negative-results', 'rows')):
+                    first = await operator.get(f'/targets/{target}/{path}', params={'limit': 2})
+                    second = await operator.get(f'/targets/{target}/{path}', params={'limit': 2, 'offset': 2})
+                    assert first.status_code == second.status_code == 200
+                    assert [item['title'] for item in first.json()[field]] == ['fixture 3', 'fixture 2']
+                    assert [item['title'] for item in second.json()[field]] == ['fixture 1']
+                    assert first.json()['has_more'] is True and second.json()['has_more'] is False
+
+    asyncio.run(run())
+
+
 def test_negative_results_are_narrow_bound_to_execution_and_never_reused_while_unknown(monkeypatch):
     async def run():
         async with startup_database() as conn:

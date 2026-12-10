@@ -51,6 +51,7 @@ export function HuntHistoryList() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [searchInput, setSearchInput] = useState(filters.search || '')
   const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const request = useRef<AbortController | null>(null)
 
   const status = filters.status || ''
   const kind = filters.kind || ''
@@ -71,6 +72,10 @@ export function HuntHistoryList() {
   }, [searchInput, search, setFilter])
 
   const load = useCallback(async (isPolling = false) => {
+    if (isPolling && request.current) return
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
     if (!isPolling) setLoading(true)
     try {
       const result = await listHuntsV2({
@@ -82,25 +87,33 @@ export function HuntHistoryList() {
         sortOrder: order,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
-      })
+      }, controller.signal)
+      if (controller.signal.aborted) return
       setHunts(result.hunts)
       setTotal(result.total)
       setLoadError(null)
     } catch (error) {
+      if (controller.signal.aborted) return
       // A background refresh must not wipe rows the operator is reading; only a
       // foreground load surfaces the failure.
       if (!isPolling) setLoadError(error instanceof Error ? error.message : 'Failed to load Hunts')
       // A failed background refresh keeps the rows and tells the poll loop to back off.
       else throw error
     } finally {
-      if (!isPolling) setLoading(false)
+      if (request.current === controller) {
+        request.current = null
+        if (!isPolling) setLoading(false)
+      }
     }
   }, [status, kind, targetId, search, sort, order, page])
 
   // Foreground load whenever the filters or page change; the background refresh runs every
   // REFRESH_MS while a listed Hunt is live and every IDLE_REFRESH_MS otherwise (a Hunt started from
   // the client or another tab still appears), paused while the tab is hidden, backing off on errors.
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => request.current?.abort()
+  }, [load])
   const anyLive = hunts.some((hunt) => huntIsLive(hunt))
   // The loop's immediate tick after a (re)start duplicates the foreground load above: skip it.
   const polledLoad = useRef<typeof load | null>(null)

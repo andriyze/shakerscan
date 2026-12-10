@@ -1700,8 +1700,10 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
     Lists and Hunt reads have their own paging; this is the floor under every other answer.
     Instead of discarding primary list/string payload keys completely whenever they exceed the
     answer budget, keep the largest prefix that fits and record exact counts in ``mcp_view.sliced``."""
-    if not isinstance(result, dict) or _size(result) <= MCP_ANSWER_BYTES:
+    if _size(result) <= MCP_ANSWER_BYTES:
         return result
+    if not isinstance(result, dict):
+        return {"mcp_view": {"truncated": True, "note": "Answer exceeds the byte limit. Request a smaller result."}}
     budget = MCP_ANSWER_BYTES - 4_000
     kept: dict[str, Any] = {}
     omitted: dict[str, int] = {}
@@ -1773,6 +1775,14 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
         name = max((key for key in kept if key != "mcp_view"), key=lambda key: _size(kept[key]))
         view.setdefault("dropped_to_fit", []).append(str(name))
         kept.pop(name)
+        if isinstance(result[name], list) and result[name] and kept.get("next_cursor") is not None:
+            kept["next_cursor"] = None
+            view["cursor_cleared"] = True
+    if _size(kept) > MCP_ANSWER_BYTES:
+        return {"mcp_view": {
+            "truncated": True,
+            "note": "Answer and truncation details exceed the byte limit. Request a smaller result.",
+        }}
     return kept
 
 

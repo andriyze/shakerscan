@@ -93,7 +93,7 @@ _UNREADABLE = (AuthorizationWorkflowError, KeyError, TypeError)  # inconsistent 
 
 
 async def asset_investigation_states(conn: Any, *, asset: Any, include_members: bool,
-                                     limit: int = MAX_COUNTED_INVESTIGATIONS,
+                                     limit: int = MAX_COUNTED_INVESTIGATIONS, offset: int = 0,
                                      repo: PostgresAuthorizationRepository | None = None) -> dict[str, Any]:
     """Each authorization investigation on one asset, across every Hunt, with its state.
 
@@ -119,8 +119,8 @@ async def asset_investigation_states(conn: Any, *, asset: Any, include_members: 
              if include_members else "target_id=$1")
     rows = await conn.fetch(
         f"""SELECT id, attributes->>'hunt_id' AS hunt_id FROM application_graph_nodes
-            WHERE {scope} AND node_type=$2 ORDER BY last_seen_at DESC, id LIMIT $3""",
-        asset, PROPOSAL_TYPE, limit + 1,
+            WHERE {scope} AND node_type=$2 ORDER BY last_seen_at DESC, id LIMIT $3 OFFSET $4""",
+        asset, PROPOSAL_TYPE, limit + 1, offset,
     )
     runs: dict[str, Any] = {}
     views: list[dict[str, Any]] = []

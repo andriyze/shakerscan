@@ -81,6 +81,8 @@ interface FindingsFilters {
   device_target_id?: string
   driven_by?: string
   research_campaign_id?: string
+  hunt_id?: string
+  include_candidates?: string
   search?: string
   last_seen?: number
   freshness?: string
@@ -231,6 +233,8 @@ function FindingsContent() {
   const deviceTargetIdFilter = filters.device_target_id || ''
   const drivenByFilter = filters.driven_by || ''
   const researchCampaignFilter = filters.research_campaign_id || ''
+  const huntIdFilter = filters.hunt_id || ''
+  const includeCandidates = Boolean(huntIdFilter && filters.include_candidates === 'true')
   const searchQuery = filters.search || ''
   const lastSeenFilter = filters.last_seen ? Number(filters.last_seen) : 0
   // Current / Stale / All. Every open finding by default, severity first: a window of what a
@@ -240,10 +244,10 @@ function FindingsContent() {
   const freshnessFilter = (lastSeenFilter ? 'all' : (filters.freshness || 'all')) as FreshnessView
   // Open work by default. A scan's or a Hunt run's findings are that run's evidence, so those
   // views default to every status (freshness above does the same for a scan).
-  const evidenceScoped = Boolean(scanIdFilter || researchCampaignFilter)
+  const evidenceScoped = Boolean(scanIdFilter || researchCampaignFilter || huntIdFilter)
   const statusView = effectiveStatusView(filters.status, evidenceScoped)
   const statusFilter = statusView === 'all' ? '' : statusView
-  const grouped = filters.group !== 'off'
+  const grouped = filters.group !== 'off' && !includeCandidates
   const pageSize = grouped ? GROUPED_PAGE_SIZE : PAGE_SIZE
   const firstSeenWithinFilter = filters.first_seen_within ? Number(filters.first_seen_within) : 0
   const resolvedWithinFilter = filters.resolved_within ? Number(filters.resolved_within) : 0
@@ -262,7 +266,7 @@ function FindingsContent() {
 
   const hasActiveFilters = Boolean(
     severityFilter || proofFilter || (statusView !== 'all' && statusView !== 'active') || sourceTypeFilter || domainFilter ||
-    scanIdFilter || targetIdFilter || aiTargetIdFilter || deviceTargetIdFilter || drivenByFilter || researchCampaignFilter ||
+    scanIdFilter || targetIdFilter || aiTargetIdFilter || deviceTargetIdFilter || drivenByFilter || researchCampaignFilter || huntIdFilter ||
     searchQuery || lastSeenFilter || freshnessFilter !== 'all' ||
     firstSeenWithinFilter || resolvedWithinFilter ||
     verificationVerdictFilter || verificationModeFilter || verifiedOnlyFilter || includeArchivedTargets || cohortFilter
@@ -302,7 +306,7 @@ function FindingsContent() {
     return () => {
       controller.abort()
     }
-  }, [severityFilter, statusFilter, sourceTypeFilter, domainFilter, scanIdFilter, targetIdFilter, aiTargetIdFilter, deviceTargetIdFilter, drivenByFilter, researchCampaignFilter, searchQuery, lastSeenFilter, firstSeenWithinFilter, resolvedWithinFilter, verificationVerdictFilter, verificationModeFilter, verifiedOnlyFilter, includeArchivedTargets, cohortFilter, proofFilter, freshnessFilter, rawPage, sortBy, sortOrder, pageSize])
+  }, [severityFilter, statusFilter, sourceTypeFilter, domainFilter, scanIdFilter, targetIdFilter, aiTargetIdFilter, deviceTargetIdFilter, drivenByFilter, researchCampaignFilter, huntIdFilter, includeCandidates, searchQuery, lastSeenFilter, firstSeenWithinFilter, resolvedWithinFilter, verificationVerdictFilter, verificationModeFilter, verifiedOnlyFilter, includeArchivedTargets, cohortFilter, proofFilter, freshnessFilter, rawPage, sortBy, sortOrder, pageSize])
 
   async function fetchFindings(signal?: AbortSignal, options?: { invalidateGroupCache?: boolean }) {
     const seq = ++fetchSeqRef.current
@@ -316,6 +320,8 @@ function FindingsContent() {
         source_type: sourceTypeFilter ? (sourceTypeFilter as FindingSourceTypeFilter) : undefined,
         root_domain: domainFilter || undefined,
         scan_id: scanIdFilter || undefined,
+        hunt_id: huntIdFilter || undefined,
+        include_candidates: includeCandidates || undefined,
         target_id: targetIdFilter || undefined,
         ai_target_id: aiTargetIdFilter || undefined,
         device_target_id: deviceTargetIdFilter || undefined,
@@ -639,6 +645,8 @@ function FindingsContent() {
       device_target_id: undefined,
       driven_by: undefined,
       research_campaign_id: undefined,
+      hunt_id: undefined,
+      include_candidates: undefined,
       search: undefined,
       last_seen: undefined,
       freshness: undefined,
@@ -774,7 +782,7 @@ function FindingsContent() {
       {/* Deep-link filters (arrive via links from scans/targets/exposure and
           have no visible control above) — surface each as a removable chip so
           the active scope is obvious and individually clearable. */}
-      {(scanIdFilter || targetIdFilter || aiTargetIdFilter || deviceTargetIdFilter || researchCampaignFilter || cohortFilter || firstSeenWithinFilter > 0 || resolvedWithinFilter > 0) && (
+      {(scanIdFilter || targetIdFilter || aiTargetIdFilter || deviceTargetIdFilter || researchCampaignFilter || huntIdFilter || cohortFilter || firstSeenWithinFilter > 0 || resolvedWithinFilter > 0) && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs text-gray-500">Filtered by:</span>
           {cohortFilter && (
@@ -785,6 +793,10 @@ function FindingsContent() {
           )}
           {researchCampaignFilter && (
             <DeepLinkFilterChip label={`Hunt run ${researchCampaignFilter.slice(0, 8)}…`} onClear={() => setFilter('research_campaign_id', undefined)} />
+          )}
+          {huntIdFilter && (
+            <DeepLinkFilterChip label={`Hunt ${huntIdFilter.slice(0, 8)}…`}
+              onClear={() => setFilters({ hunt_id: undefined, include_candidates: undefined, page: undefined })} />
           )}
           {targetIdFilter && (
             <DeepLinkFilterChip
@@ -840,6 +852,7 @@ function FindingsContent() {
               variant={grouped ? 'secondary' : 'ghost'}
               size="sm"
               aria-pressed={grouped}
+              disabled={includeCandidates}
               onClick={() => setFilters({ group: grouped ? 'off' : undefined, page: undefined })}
               title="One row per issue and subject, with its locations inside"
             >

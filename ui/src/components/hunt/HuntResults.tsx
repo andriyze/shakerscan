@@ -51,7 +51,7 @@ function HuntFindings({ huntId, version }: { huntId: string; version: number }) 
       </ul>}
     {findings && total > findings.length && <p className="border-t border-gray-800 px-4 py-2.5 text-xs text-gray-500">
       Showing the first {findings.length} of {total}.{' '}
-      <Link href={`/findings?hunt_id=${encodeURIComponent(huntId)}`} className="text-blue-300 hover:underline">View all in Findings</Link>
+      <Link href={`/findings?hunt_id=${encodeURIComponent(huntId)}&include_candidates=true`} className="text-blue-300 hover:underline">View all in Findings</Link>
     </p>}
   </Card>
 }

@@ -75,13 +75,14 @@ def _archive_meta_payload(
 # service and the host is one the inventory created for it: archiving the last web app on a host
 # left an active host with no origins, counted in the inventory total. A host a person added
 # (``declared``) or one with other active services stays.
-_ARCHIVE_EMPTIED_HOST_SQL = """UPDATE targets host
+_AUTO_HOST = """host.is_active AND host.discovery_source='host'
+      AND host.metadata_json->>'declared' IS DISTINCT FROM 'true'"""
+_ARCHIVE_MEMBER = "asset_owner_id=$1 AND target_asset_access_owner(id)=$1"
+_ARCHIVE_EMPTIED_HOST_SQL = f"""UPDATE targets host
     SET is_active=false, asm_enabled=false, updated_at=NOW(),
-        metadata_json=COALESCE(host.metadata_json,'{}'::jsonb) || $2::jsonb
+        metadata_json=COALESCE(host.metadata_json,'{{}}'::jsonb) || $2::jsonb
     FROM targets app
-    WHERE app.id=$1 AND host.id=app.asset_owner_id AND host.is_active
-      AND host.discovery_source='host'
-      AND host.metadata_json->>'declared' IS DISTINCT FROM 'true'
+    WHERE app.id=$1 AND host.id=app.asset_owner_id AND {_AUTO_HOST}
       AND NOT EXISTS (SELECT 1 FROM targets other WHERE other.asset_owner_id=host.id
                       AND other.is_active AND other.id<>$1)
     RETURNING host.id"""
@@ -114,8 +115,8 @@ async def _archive_one_in_conn(
         archived_by=archived_by,
         previous_liveness=previous_liveness,
     )
-    members = await conn.fetch("""SELECT id, is_active, metadata_json FROM targets
-        WHERE id=$1 OR (asset_owner_id=$1 AND target_asset_access_owner(id)=$1)
+    members = await conn.fetch(f"""SELECT id, is_active, metadata_json FROM targets
+        WHERE id=$1 OR ({_ARCHIVE_MEMBER})
         ORDER BY id FOR UPDATE""", target_id)
     target_row = next((row for row in members if row['id'] == target_id), None)
     was_archived = bool(target_row is not None and target_row.get('is_active') is False)
@@ -163,7 +164,7 @@ async def _archive_one_in_conn(
         'already_archived': was_archived,
         'records_deleted': False,
         'schedules_paused': len(paused),
-        'targets_archived': len(ids) + (host is not None),
+        'targets_archived': len(together) + (not was_archived) + (host is not None),
         'running_work_cancelled': False,
     }
     if host is not None:
@@ -233,15 +234,14 @@ async def _bulk_archive_selection(
     return [row['id'] for row in rows], normalized_reason
 
 
-async def _preview_rows(pool, ids: Sequence[UUID]) -> list[dict[str, Any]]:
+async def _preview_rows(conn, ids: Sequence[UUID]) -> list[dict[str, Any]]:
     if not ids:
         return []
-    async with pool.acquire() as conn:
-        rows = await conn.fetch("""
-            SELECT t.id, t.url, t.name, t.is_active, COALESCE(lv.status, 'unchecked') AS liveness
-            FROM targets t LEFT JOIN target_liveness lv ON lv.target_id = t.id
-            WHERE t.id = ANY($1::uuid[])
-        """, list(ids))
+    rows = await conn.fetch("""
+        SELECT t.id, t.url, t.name, t.is_active, COALESCE(lv.status, 'unchecked') AS liveness
+        FROM targets t LEFT JOIN target_liveness lv ON lv.target_id = t.id
+        WHERE t.id = ANY($1::uuid[])
+    """, list(ids))
     by_id = {row['id']: row for row in rows}
     return [{'id': str(tid), 'url': public_target_url(by_id[tid]['url']), 'name': by_id[tid]['name'],
              'is_active': bool(by_id[tid]['is_active']), 'liveness': by_id[tid]['liveness']}
@@ -263,14 +263,38 @@ async def preview_archive_bulk(
         pool, target_ids=target_ids, liveness=liveness, root_domain=root_domain,
         min_consecutive_failures=min_consecutive_failures, reason=reason, limit=limit,
     )
-    found = await _preview_rows(pool, chosen_ids)
+    async with pool.acquire() as conn, conn.transaction(isolation='repeatable_read', readonly=True):
+        found = await _preview_rows(conn, chosen_ids)
+        impact = await conn.fetchrow(f"""
+            WITH affected AS (
+                SELECT t.id, t.asset_owner_id, t.is_active FROM targets t
+                WHERE t.id=ANY($1::uuid[]) OR (
+                    t.asset_owner_id=ANY($1::uuid[]) AND target_asset_access_owner(t.id)=t.asset_owner_id)
+            ), auto_hosts AS (
+                SELECT DISTINCT host.id FROM targets host
+                JOIN affected a ON a.asset_owner_id=host.id
+                WHERE {_AUTO_HOST} AND NOT EXISTS (
+                    SELECT 1 FROM targets other
+                    WHERE other.asset_owner_id=host.id AND other.is_active
+                      AND NOT EXISTS (SELECT 1 FROM affected x WHERE x.id=other.id))
+            ), changing AS (
+                SELECT id FROM affected WHERE is_active UNION SELECT id FROM auto_hosts
+            )
+            SELECT (SELECT count(*) FROM changing) AS target_count,
+                   ARRAY(SELECT id FROM changing ORDER BY id LIMIT 500) AS target_ids,
+                   (SELECT count(*) FROM schedules WHERE (is_active OR next_run_at IS NOT NULL)
+                    AND target_id IN (SELECT id FROM affected UNION SELECT id FROM auto_hosts)) AS schedule_count
+        """, list(chosen_ids))
     targets = [row for row in found if row['is_active']]
     found_ids = {row['id'] for row in found}
     return {
         'status': 'preview',
         'nothing_changed': True,
         'reason': normalized_reason or 'manual',
-        'would_archive_count': len(targets),
+        'would_archive_count': impact['target_count'],
+        'selected_active_count': len(targets),
+        'affected_target_ids': [str(tid) for tid in impact['target_ids']],
+        'would_pause_schedule_count': impact['schedule_count'],
         'already_archived_count': len(found) - len(targets),
         'not_found': [str(tid) for tid in chosen_ids if str(tid) not in found_ids],
         'targets': targets,
@@ -340,15 +364,21 @@ async def archive_bulk(
 
 # Run before the host itself is reactivated: members archived before the stamp existed are
 # recognised by sharing the archived host's transaction timestamp.
-RESTORE_ARCHIVED_MEMBERS_SQL = """UPDATE targets member
-    SET is_active=true, updated_at=NOW(),
-        metadata_json=(COALESCE(member.metadata_json,'{}'::jsonb) - $2::text) - $3::text
-    FROM targets host
-    WHERE host.id=$1 AND member.asset_owner_id=$1 AND member.is_active=false
+_CO_ARCHIVED_MEMBER = """member.asset_owner_id=host.id AND member.is_active=false
       AND target_asset_locator(member.url)=target_asset_locator(host.url)
-      AND (member.metadata_json->>$2 = $1::text
+      AND (member.metadata_json->>$2 = host.id::text
            OR (member.metadata_json->>$2 IS NULL AND host.is_active=false
-               AND member.updated_at=host.updated_at))
+               AND member.updated_at=host.updated_at))"""
+_ACTIVE_HOST_CONFLICT = """EXISTS (
+    SELECT 1 FROM targets active WHERE active.is_active AND NOT host.is_active
+      AND host.discovery_source='host'
+      AND active.canonical_key=split_part(host.canonical_key, ':retired:', 1)
+)"""
+RESTORE_ARCHIVED_MEMBERS_SQL = f"""UPDATE targets member
+    SET is_active=true, updated_at=NOW(),
+        metadata_json=(COALESCE(member.metadata_json,'{{}}'::jsonb) - $2::text) - $3::text
+    FROM targets host
+    WHERE host.id=$1 AND {_CO_ARCHIVED_MEMBER}
     RETURNING member.id"""
 
 
@@ -379,14 +409,43 @@ async def restore_archived_members(conn, target_id: UUID) -> int:
 async def preview_restore_bulk(pool, *, target_ids: Sequence[UUID], limit: int = 500) -> dict[str, Any]:
     """The targets ``restore_bulk`` with the same arguments would restore now. Changes nothing."""
     chosen = list(dict.fromkeys(target_ids))[: max(1, min(int(limit or 500), 500))]
-    found = await _preview_rows(pool, chosen)
-    targets = [row for row in found if not row['is_active']]
+    async with pool.acquire() as conn, conn.transaction(isolation='repeatable_read', readonly=True):
+        found = await _preview_rows(conn, chosen)
+        impact = await conn.fetchrow(f"""
+            WITH ranked AS (
+                SELECT host.*, {_ACTIVE_HOST_CONFLICT} AS active_conflict,
+                       row_number() OVER (
+                           PARTITION BY split_part(host.canonical_key, ':retired:', 1)
+                           ORDER BY array_position($1::uuid[], host.id)
+                       ) AS restore_order
+                FROM targets host WHERE host.id=ANY($1::uuid[]) AND NOT host.is_active
+            ), selected AS (
+                SELECT *, (active_conflict OR (discovery_source IS NOT DISTINCT FROM 'host' AND restore_order > 1)) AS conflicts
+                FROM ranked
+            ), restorable AS (
+                SELECT * FROM selected WHERE NOT conflicts
+            ), changing AS (
+                SELECT id FROM restorable
+                UNION SELECT member.id FROM targets member JOIN restorable host ON {_CO_ARCHIVED_MEMBER}
+                UNION SELECT host.id FROM targets host JOIN restorable app ON host.id=app.asset_owner_id
+                      WHERE NOT host.is_active AND host.metadata_json->>$2=app.id::text
+                      AND NOT {_ACTIVE_HOST_CONFLICT}
+            )
+            SELECT ARRAY(SELECT id FROM selected WHERE conflicts) AS conflict_ids,
+                   (SELECT count(*) FROM changing) AS target_count,
+                   ARRAY(SELECT id FROM changing ORDER BY id LIMIT 500) AS target_ids
+        """, chosen, ARCHIVED_WITH_KEY)
+    conflicts = {str(tid) for tid in impact['conflict_ids']}
+    targets = [row for row in found if not row['is_active'] and row['id'] not in conflicts]
     found_ids = {row['id'] for row in found}
     return {
         'status': 'preview',
         'nothing_changed': True,
-        'would_restore_count': len(targets),
-        'already_active_count': len(found) - len(targets),
+        'would_restore_count': impact['target_count'],
+        'selected_restorable_count': len(targets),
+        'affected_target_ids': [str(tid) for tid in impact['target_ids']],
+        'conflicting_target_ids': [row['id'] for row in found if row['id'] in conflicts],
+        'already_active_count': sum(row['is_active'] for row in found),
         'not_found': [str(tid) for tid in chosen if str(tid) not in found_ids],
         'targets': targets,
     }
@@ -410,14 +469,15 @@ async def restore_bulk(pool, *, target_ids: Sequence[UUID], limit: int = 500) ->
                 if row['is_active']:
                     already_active += 1
                     continue
-                services_restored += await restore_archived_members(conn, tid)
+                restored_members = await restore_archived_members(conn, tid)
                 await conn.execute(
                     """UPDATE targets SET is_active=true, updated_at=NOW(),
                            metadata_json=(COALESCE(metadata_json,'{}'::jsonb) - $2::text) - $3::text
                        WHERE id=$1""",
                     tid, ARCHIVED_WITH_KEY, ARCHIVE_META_KEY,
                 )
-                restored_ids.append(str(tid))
+            services_restored += restored_members
+            restored_ids.append(str(tid))
         except HTTPException as exc:
             if exc.status_code == 404:
                 not_found.append(str(tid))

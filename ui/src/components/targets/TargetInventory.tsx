@@ -8,7 +8,7 @@ import { Button, ConfirmDialog, EmptyState, ErrorState, Field, Input, PageHeader
 import { restoreTarget, scanTarget } from '@/lib/api'
 import {
   ARCHIVE_REASON_OPTIONS, bulkArchiveTargets, bulkRestoreTargets, createWebTarget, enableTargetNetworkView, getTargetAssets, revokeTargetAsset,
-  type ArchiveReason, type InventoryFacets, type TargetAsset, type TargetAssetGroup,
+  type ArchiveReason, type BulkTargetOutcome, type InventoryFacets, type TargetAsset, type TargetAssetGroup,
 } from '@/lib/targetAssetApi'
 import { usePoll } from '@/lib/usePoll'
 import {
@@ -253,6 +253,20 @@ export function TargetInventory() {
     .filter(asset => asset.is_active && (asset.liveness?.status === 'unreachable' || asset.liveness?.status === 'no_dns'))
     .map(asset => asset.id)
 
+  function reportBulkResult(outcome: BulkTargetOutcome, message: string, changed: number) {
+    const failed = outcome.failed_count ?? outcome.failed?.length ?? 0
+    const missing = outcome.not_found_count ?? 0
+    const details = [
+      failed ? `${plural(failed, 'target')} failed` : '',
+      missing ? `${plural(missing, 'target')} no longer available` : '',
+    ].filter(Boolean).join(', ')
+    if (outcome.status === 'failed' || (!changed && details)) toast.error(details || 'The operation failed')
+    else if (outcome.status === 'partial' || details) toast.warning(details ? `${message}. ${details}` : message)
+    else toast.success(message)
+    setSelected(new Set(outcome.failed?.map(item => item.target_id) ?? []))
+    refresh()
+  }
+
   async function confirmArchiveModal() {
     if (!archiveModal) return
     setBusy('archive')
@@ -276,14 +290,15 @@ export function TargetInventory() {
             reason: archiveModal.reason,
             note: archiveModal.note.trim() || undefined,
           })
-      toast.success(
-        outcome.archived_count > 0
-          ? `Archived ${plural(outcome.archived_count, 'target')}${outcome.schedules_paused ? ` (${outcome.schedules_paused} schedules paused)` : ''}`
+      const archived = outcome.targets_archived ?? outcome.archived_count
+      reportBulkResult(
+        outcome,
+        archived > 0
+          ? `Archived ${plural(archived, 'target')}${outcome.schedules_paused ? ` (${outcome.schedules_paused} schedules paused)` : ''}`
           : 'No matching active targets to archive',
+        archived,
       )
-      setSelected(new Set())
       setArchiveModal(null)
-      refresh()
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : 'Could not archive targets')
     } finally {
@@ -297,9 +312,7 @@ export function TargetInventory() {
     setBusy('restore')
     try {
       const outcome = await bulkRestoreTargets(archivedIds)
-      toast.success(`Restored ${plural(outcome.restored_count, 'target')}`)
-      setSelected(new Set())
-      refresh()
+      reportBulkResult(outcome, `Restored ${plural(outcome.restored_count, 'target')}`, outcome.restored_count)
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : 'Could not restore targets')
     } finally {

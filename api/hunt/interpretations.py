@@ -1230,7 +1230,7 @@ def _scope(device: bool) -> str:
 
 async def operator_list(conn: Any, target_id: Any, *, kind: str | None = None, status: str | None = None,
                         negative_state: str | None = None, hunt_id: str | None = None,
-                        limit: int = 100) -> dict[str, Any]:
+                        limit: int = 100, offset: int = 0) -> dict[str, Any]:
     row = await _target_row(conn, target_id)
     await safe_refresh(conn, row["id"], device=True)
     params: list[Any] = [row["id"]]
@@ -1242,9 +1242,9 @@ async def operator_list(conn: Any, target_id: Any, *, kind: str | None = None, s
     if hunt_id is not None:
         params.append(f"hunt:{_uuid(hunt_id, 'hunt id')}")
         where.append(f"written_by=${len(params)}")
-    params.append(limit + 1)
+    params.extend((limit + 1, offset))
     rows = await conn.fetch(f"""SELECT * FROM target_interpretations WHERE {' AND '.join(where)}
-        ORDER BY created_at DESC, id DESC LIMIT ${len(params)}""", *params)
+        ORDER BY created_at DESC, id DESC LIMIT ${len(params) - 1} OFFSET ${len(params)}""", *params)
     return {"target_id": str(row["id"]), "count": min(len(rows), limit), "has_more": len(rows) > limit,
             "interpretations": [public_interpretation(item, audience="operator") for item in rows[:limit]],
             "role": AGENT_ROLE}
@@ -1252,8 +1252,8 @@ async def operator_list(conn: Any, target_id: Any, *, kind: str | None = None, s
 
 async def negative_results(conn: Any, target_id: Any, *, device: bool, audience: Literal["hunt", "operator"],
                            state: str | None = None, source: str | None = None,
-                           limit: int = MAX_LISTED_NEGATIVES) -> dict[str, Any]:
-    """Recorded negative results plus the negatives existing server records already establish."""
+                           limit: int = MAX_LISTED_NEGATIVES, offset: int = 0) -> dict[str, Any]:
+    """Recorded and derived negative results, with limit and offset applied per source."""
     if state is not None and state not in NEGATIVE_STATES:
         raise _refusal(422, "invalid_state", "Unsupported negative-result state")
     sources = ("interpretations", "authorization_workflow", "hypothesis_lifecycle", "candidate_verification")
@@ -1264,20 +1264,20 @@ async def negative_results(conn: Any, target_id: Any, *, device: bool, audience:
     rows: list[dict[str, Any]] = []
     truncated: dict[str, bool] = {}
     if source in (None, "interpretations"):
-        params: list[Any] = [target_id, limit + 1]
+        params: list[Any] = [target_id, limit + 1, offset]
         clause = ""
         if state is not None:
             params.append(state)
             clause = f" AND negative_state=${len(params)}"
         found = await conn.fetch(f"""SELECT * FROM target_interpretations WHERE {_scope(device)}
-            AND kind='negative_result'{clause} ORDER BY created_at DESC, id DESC LIMIT $2""", *params)
+            AND kind='negative_result'{clause} ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3""", *params)
         truncated["interpretations"] = len(found) > limit
         rows.extend({**public_interpretation(item, audience=audience), "source": "interpretations",
                      "server_owned": False} for item in found[:limit])
     if source in (None, "authorization_workflow") and state in (None, "experiment_completed_negative",
                                                                  "experiment_inconclusive"):
         from .authorization_service import asset_investigation_states
-        views = await asset_investigation_states(conn, asset=target_id, include_members=device, limit=limit)
+        views = await asset_investigation_states(conn, asset=target_id, include_members=device, limit=limit, offset=offset)
         truncated["authorization_workflow"] = views["at_least"]
         for view in views["investigations"]:
             mapped = ("experiment_completed_negative" if view["state"] == "settled" and view["outcome"] == "refuted"
@@ -1299,8 +1299,8 @@ async def negative_results(conn: Any, target_id: Any, *, device: bool, audience:
     if state in (None, "hypothesis_refuted"):
         if source in (None, "hypothesis_lifecycle"):
             found = await conn.fetch(f"""SELECT id, family, title, updated_at, refutations FROM hypotheses
-                WHERE {_scope(device)} AND status='refuted' ORDER BY updated_at DESC, id DESC LIMIT $2""",
-                target_id, limit + 1)
+                WHERE {_scope(device)} AND status='refuted' ORDER BY updated_at DESC, id DESC LIMIT $2 OFFSET $3""",
+                target_id, limit + 1, offset)
             truncated["hypothesis_lifecycle"] = len(found) > limit
             rows.extend({"source": "hypothesis_lifecycle", "server_owned": True, "negative_state": "hypothesis_refuted",
                          "status": "active", "record_ref": {"type": "hypothesis", "id": str(item["id"])},
@@ -1310,8 +1310,8 @@ async def negative_results(conn: Any, target_id: Any, *, device: bool, audience:
                         for item in found[:limit])
         if source in (None, "candidate_verification"):
             found = await conn.fetch(f"""SELECT id, family, last_seen_at FROM investigation_candidates
-                WHERE {_scope(device)} AND status='refuted' ORDER BY last_seen_at DESC, id DESC LIMIT $2""",
-                target_id, limit + 1)
+                WHERE {_scope(device)} AND status='refuted' ORDER BY last_seen_at DESC, id DESC LIMIT $2 OFFSET $3""",
+                target_id, limit + 1, offset)
             truncated["candidate_verification"] = len(found) > limit
             rows.extend({"source": "candidate_verification", "server_owned": True,
                          "negative_state": "hypothesis_refuted", "status": "active",

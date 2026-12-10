@@ -362,7 +362,7 @@ export interface HuntListResult {
   offset: number
 }
 
-export async function listHuntsV2(params: HuntListParams = {}): Promise<HuntListResult> {
+export async function listHuntsV2(params: HuntListParams = {}, signal?: AbortSignal): Promise<HuntListResult> {
   const search = new URLSearchParams()
   if (params.targetId) search.set('target_id', params.targetId)
   if (params.status) search.set('status', params.status)
@@ -374,7 +374,7 @@ export async function listHuntsV2(params: HuntListParams = {}): Promise<HuntList
   if (params.sortOrder) search.set('sort_order', params.sortOrder)
   if (params.limit) search.set('limit', String(params.limit))
   if (params.offset) search.set('offset', String(params.offset))
-  const response = await fetch(`${API_URL}/hunts${queryString(search)}`, { cache: 'no-store' })
+  const response = await fetch(`${API_URL}/hunts${queryString(search)}`, { cache: 'no-store', signal })
   if (!response.ok) throw new Error(await getApiErrorMessage(response, `Failed to list Hunts (${response.status})`))
   const payload = await response.json()
   // Older servers returned neither total nor offset; fall back to what was returned so a
