@@ -162,6 +162,26 @@ MAX_SWEEP_LOGINS = 8
 # to about 20 minutes. This is the wait when a refusal names none.
 LONG_SLOT_RETRY_SECONDS = 30.0
 LONG_SLOT_WAIT_SECONDS = 1_800.0
+_DRAIN_FINISH_MIN_WALL_SECONDS = 120
+
+
+def _wall_remaining_seconds(run: Mapping[str, Any]) -> float | None:
+    """Seconds of the Hunt's wall left, or None when it has no wall limit (avoids coverage_map cycle)."""
+    from datetime import datetime, timezone
+    raw_budget = run.get("budget_json")
+    if isinstance(raw_budget, str):
+        try:
+            raw_budget = json.loads(raw_budget)
+        except Exception:
+            raw_budget = {}
+    budget = raw_budget if isinstance(raw_budget, Mapping) else {}
+    limit = budget.get("max_duration_seconds")
+    created = run.get("created_at")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or not isinstance(created, datetime):
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return limit - (datetime.now(timezone.utc) - created).total_seconds()
 _LONG_SLOTS_TAKEN = re.compile(r"long actions in flight", re.I)
 # The target asked to wait (429 Retry-After, a ban) for longer than a request waits inside its own
 # action (capabilities/http ``target_hold``): nothing was sent. The sweep waits the hold out here,
@@ -861,9 +881,8 @@ class Sweep(EngineLogins):
             self.state["sweep"] = "draining" if self._long_jobs else "running"
             while self._long_jobs:
                 if planner_finished and planner_finished():
-                    from .coverage_map import FINISH_MIN_WALL_SECONDS, wall_remaining_seconds
-                    remaining = wall_remaining_seconds(run)
-                    if remaining is not None and remaining < FINISH_MIN_WALL_SECONDS:
+                    remaining = _wall_remaining_seconds(run)
+                    if remaining is not None and remaining < _DRAIN_FINISH_MIN_WALL_SECONDS:
                         self._note("sweep drain stopped near wall deadline so deferred finish can settle cleanly")
                         await self._cancel_queued()
                         break

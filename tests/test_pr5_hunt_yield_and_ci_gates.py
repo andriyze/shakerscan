@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-try:
-    from capabilities.product_api import product_api_for
-    from hunt import candidate_verification_preflight as preflight
-    from hunt import route_words, server_sweep
-except ModuleNotFoundError:
-    from api.capabilities.product_api import product_api_for
-    from api.hunt import candidate_verification_preflight as preflight
-    from api.hunt import route_words, server_sweep
+_API_ROOT = str(Path(__file__).resolve().parents[1] / "api")
+if _API_ROOT not in sys.path:
+    sys.path.insert(0, _API_ROOT)
+
+from capabilities.product_api import product_api_for
+from hunt import candidate_verification_preflight as preflight
+from hunt import route_words, server_sweep
 
 
 async def _always_live() -> bool:
@@ -140,12 +141,8 @@ def test_install_manifest_check_enforces_html_parity():
 def test_network_scan_route_rejects_malformed_target_id_with_400():
     import pytest
     from fastapi import HTTPException
-    try:
-        from targets.asset_router import start_target_network_scan
-        from devices.router import DeviceScanRequest
-    except ModuleNotFoundError:
-        from api.targets.asset_router import start_target_network_scan
-        from api.devices.router import DeviceScanRequest
+    from targets.asset_router import start_target_network_scan
+    from devices.router import DeviceScanRequest
 
     with pytest.raises(HTTPException) as exc:
         asyncio.run(start_target_network_scan("not-a-valid-uuid", DeviceScanRequest()))
