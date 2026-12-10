@@ -155,6 +155,73 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
         "scans ((options->>'research_dispatch_correlation')) "
         "WHERE (options->>'research_dispatch_correlation') IS NOT NULL",
     ),
+    # --- Large-estate scale indexes (2.21): Targets inventory, Dashboard, Hunts, Exposure.
+    # Linked web-app origins per host asset (inventory DETAIL_COLUMNS, LAST_SCANNED, _web_view).
+    (
+        "idx_targets_active_asset_owner",
+        "targets",
+        "targets (asset_owner_id) WHERE asset_owner_id IS NOT NULL AND is_active = true",
+    ),
+    # /exposure/changes stale-target window.
+    (
+        "idx_targets_active_last_scanned",
+        "targets",
+        "targets (last_scanned_at) WHERE is_active = true AND total_scans > 0",
+    ),
+    # Targets inventory domain filter & domain-group member lookups.
+    (
+        "idx_target_inventory_groups_domain",
+        "target_inventory_groups",
+        "target_inventory_groups (psl_version, group_domain)",
+    ),
+    # Active standing target authorization lookups (_RECEIPT_HOLDERS / authorized_sql).
+    (
+        "idx_approval_receipts_standing_auth",
+        "approval_receipts",
+        "approval_receipts (scope_receipt_id) "
+        "WHERE status = 'active' AND action_name = 'target.authorization' AND approved_by IS NOT NULL",
+    ),
+    # Default GET /hunts sort (created_at DESC NULLS LAST, id) and handoff_id filter.
+    ("idx_hunt_runs_created_id", "hunt_runs", "hunt_runs (created_at DESC NULLS LAST, id)"),
+    (
+        "idx_hunt_runs_handoff_id",
+        "hunt_runs",
+        "hunt_runs ((context_pack->'hunt_start_contract'->>'handoff_id')) "
+        "WHERE (context_pack->'hunt_start_contract'->>'handoff_id') IS NOT NULL",
+    ),
+    # Dashboard refuter summary and /timeline recent reviews.
+    ("idx_refuter_reviews_created_at", "refuter_reviews", "refuter_reviews (created_at DESC)"),
+    # Open hunt candidates count on /dashboard and per-asset counts on /exposure/assets.
+    (
+        "idx_investigation_candidates_open_plane_target",
+        "investigation_candidates",
+        "investigation_candidates (plane, target_id) WHERE status NOT IN ('verified','refuted','expired')",
+    ),
+    # Dashboard ASM auth-blocked endpoint count.
+    (
+        "idx_target_endpoints_auth_blocked",
+        "target_endpoints",
+        "target_endpoints (target_id, last_attempt_status) "
+        "WHERE last_attempt_status IN ('auth_missing','auth_failed')",
+    ),
+    # /exposure/changes new open device services.
+    (
+        "idx_device_services_open_first_seen",
+        "device_services",
+        "device_services (first_seen_at DESC) WHERE state IN ('open','open|filtered')",
+    ),
+    # Exposure verify-template scans and dashboard model-intake trust lookup.
+    (
+        "idx_scans_verify_templates",
+        "scans",
+        "scans (target_id, created_at DESC) WHERE jsonb_typeof(options->'verify_templates') = 'array'",
+    ),
+    (
+        "idx_scans_model_intake_completed",
+        "scans",
+        "scans (completed_at DESC NULLS LAST, created_at DESC) "
+        "WHERE run_kind = 'model_intake' AND status = 'completed'",
+    ),
     # Substring search (ILIKE '%term%'); built only when pg_trgm is available.
     ("idx_targets_url_trgm", "targets", "targets USING gin (url gin_trgm_ops)"),
     ("idx_targets_name_trgm", "targets", "targets USING gin (name gin_trgm_ops)"),

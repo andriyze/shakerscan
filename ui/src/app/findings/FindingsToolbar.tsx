@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, SlidersHorizontal, X } from 'lucide-react'
 import { getSeverityBg } from '@/lib/api'
 import { cn } from '@/lib/cn'
@@ -126,6 +126,113 @@ function recencyLabel(lastSeen: number, freshness: FreshnessView, freshnessExpli
   if (freshness === 'stale') return `Not seen in ${STALE_AFTER_DAYS}+ days`
   if (freshness === 'current' && freshnessExplicit) return `Seen in ${STALE_AFTER_DAYS} days`
   return null
+}
+
+const MAX_DOMAIN_SUGGESTIONS = 50
+
+function DomainFilterPicker({
+  domains,
+  value,
+  onChange,
+}: {
+  domains: string[]
+  value: string
+  onChange: (domain: string | undefined) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const matches = useMemo(() => {
+    const filtered = needle ? domains.filter((d) => d.toLowerCase().includes(needle)) : domains
+    return filtered.slice(0, MAX_DOMAIN_SUGGESTIONS)
+  }, [domains, needle])
+  const totalMatches = useMemo(
+    () => (needle ? domains.filter((d) => d.toLowerCase().includes(needle)).length : domains.length),
+    [domains, needle],
+  )
+
+  return (
+    <div className="relative">
+      <div className="relative flex items-center">
+        <Input
+          type="text"
+          value={open ? query : value}
+          onFocus={() => { setQuery(value); setOpen(true) }}
+          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          onChange={(e) => { setQuery(e.target.value); if (!open) setOpen(true) }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setOpen(false)
+            } else if (e.key === 'Enter') {
+              e.preventDefault()
+              const trimmed = query.trim()
+              if (!trimmed) onChange(undefined)
+              else if (matches.length === 1) onChange(matches[0])
+              else if (domains.includes(trimmed)) onChange(trimmed)
+              setOpen(false)
+            }
+          }}
+          placeholder={`All domains (${domains.length.toLocaleString()})`}
+          aria-label="Filter by domain"
+          className={value ? 'pr-7' : undefined}
+        />
+        {value && (
+          <button
+            type="button"
+            aria-label="Clear domain filter"
+            onMouseDown={(e) => { e.preventDefault(); setQuery(''); onChange(undefined); setOpen(false) }}
+            className="absolute right-2 rounded p-0.5 text-gray-400 hover:bg-gray-800 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      {open && (
+        <div
+          role="listbox"
+          aria-label="Matching domains"
+          className="absolute z-30 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-gray-700 bg-gray-900 py-1 text-xs shadow-xl"
+        >
+          <button
+            type="button"
+            role="option"
+            aria-selected={!value}
+            onMouseDown={(e) => { e.preventDefault(); setQuery(''); onChange(undefined); setOpen(false) }}
+            className={cn(
+              'flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-gray-800',
+              !value ? 'bg-blue-600/20 text-blue-200' : 'text-gray-300',
+            )}
+          >
+            <span>All domains</span>
+            <span className="tabular-nums text-gray-500">{domains.length.toLocaleString()}</span>
+          </button>
+          {matches.map((domain) => (
+            <button
+              key={domain}
+              type="button"
+              role="option"
+              aria-selected={value === domain}
+              onMouseDown={(e) => { e.preventDefault(); setQuery(domain); onChange(domain); setOpen(false) }}
+              className={cn(
+                'block w-full truncate px-3 py-1.5 text-left hover:bg-gray-800',
+                value === domain ? 'bg-blue-600/20 text-blue-200' : 'text-gray-200',
+              )}
+            >
+              {domain}
+            </button>
+          ))}
+          {matches.length === 0 && (
+            <p className="px-3 py-2 text-gray-500">No matching domains</p>
+          )}
+          {totalMatches > MAX_DOMAIN_SUGGESTIONS && (
+            <p className="border-t border-gray-800 px-3 py-1.5 text-[11px] text-gray-500">
+              Showing {MAX_DOMAIN_SUGGESTIONS} of {totalMatches.toLocaleString()} — type to narrow
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 /**
@@ -400,12 +507,11 @@ export function FindingsToolbar({
           <div className="grid gap-3 border-t border-gray-800/80 pt-3 sm:grid-cols-2 lg:grid-cols-4">
             {domains.length > 0 && (
               <Field label="Domain">
-                <Select value={values.domain} onChange={(e) => setFilter('domain', e.target.value || undefined)}>
-                  <option value="">All domains</option>
-                  {domains.map((domain) => (
-                    <option key={domain} value={domain}>{domain}</option>
-                  ))}
-                </Select>
+                <DomainFilterPicker
+                  domains={domains}
+                  value={values.domain}
+                  onChange={(domain) => setFilter('domain', domain)}
+                />
               </Field>
             )}
             <Field label="Last seen">

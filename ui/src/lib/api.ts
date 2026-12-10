@@ -79,9 +79,11 @@ export interface DashboardProductStatusItem {
 export interface DashboardResponse {
   metrics: DashboardMetrics
   recent_scans: Scan[]
+  recent_scans_by_cohort?: Record<string, Scan[]>
   recent_findings: Finding[]
   action_center?: DashboardActionItem[]
   product_status?: DashboardProductStatusItem[]
+  suspected_candidates_count?: number
 }
 
 export interface ArsenalCommand {
@@ -3084,6 +3086,7 @@ export async function getCampaignActions(limit: number = 20): Promise<{ campaign
 export async function getMissionTimeline(params?: {
   limit?: number
   target_id?: string
+  cohort?: string
   include_campaign_actions?: boolean
   include_scans?: boolean
   include_schedules?: boolean
@@ -3094,6 +3097,7 @@ export async function getMissionTimeline(params?: {
   const searchParams = new URLSearchParams()
   if (params?.limit) searchParams.set('limit', String(params.limit))
   if (params?.target_id) searchParams.set('target_id', params.target_id)
+  if (params?.cohort) searchParams.set('cohort', params.cohort)
   const toggleKeys = [
     'include_campaign_actions', 'include_scans', 'include_schedules',
     'include_evidence', 'include_refuters', 'include_exports',
@@ -4432,18 +4436,20 @@ export async function getInvestigationCandidates(params: {
   status?: InvestigationCandidateStatus | InvestigationCandidateStatus[]
   /** Automatic advisory matches made without a known product version. */
   unversioned_advisories?: 'include' | 'exclude' | 'only'
+  search?: string
   limit?: number
   offset?: number
-} = {}): Promise<{ candidates: InvestigationCandidate[]; total: number; limit: number; offset: number }> {
+} = {}, signal?: AbortSignal): Promise<{ candidates: InvestigationCandidate[]; total: number; limit: number; offset: number }> {
   const search = new URLSearchParams()
   if (params.plane) search.set('plane', params.plane)
   if (params.target_id) search.set('target_id', params.target_id)
   if (params.device_target_id) search.set('device_target_id', params.device_target_id)
   if (params.status) search.set('status', Array.isArray(params.status) ? params.status.join(',') : params.status)
   if (params.unversioned_advisories) search.set('unversioned_advisories', params.unversioned_advisories)
+  if (params.search?.trim()) search.set('search', params.search.trim())
   if (params.limit) search.set('limit', String(params.limit))
   if (params.offset) search.set('offset', String(params.offset))
-  const res = await fetch(`${API_URL}/investigation/candidates${queryString(search)}`, { cache: 'no-store' })
+  const res = await fetch(`${API_URL}/investigation/candidates${queryString(search)}`, { cache: 'no-store', signal })
   if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to load investigation candidates'))
   return res.json()
 }
@@ -4712,6 +4718,22 @@ export type GroupedTargetsSort =
  * `member_limit` subdomains each; `subdomain_count` stays the true number. An engine without list/v1
  * answers every group (legacy); that answer is returned as one complete page.
  */
+export interface GroupedTargetsAsmSummary {
+  total: number
+  tested: number
+  untested: number
+  coverage: number
+  targets_with_inventory: number
+  most_untested: Array<{
+    id: string
+    url: string
+    root_domain?: string | null
+    total: number
+    tested: number
+    untested: number
+  }>
+}
+
 export async function getTargetsGroupedPage(params: {
   limit?: number
   cursor?: string | null
@@ -4721,7 +4743,9 @@ export async function getTargetsGroupedPage(params: {
   search?: string
   includeInactive?: boolean
   has_findings?: boolean
-} = {}, signal?: AbortSignal): Promise<ListV1Page<GroupedDomain>> {
+  cohort?: string
+  summary?: 'asm'
+} = {}, signal?: AbortSignal): Promise<ListV1Page<GroupedDomain> & { asm_summary?: GroupedTargetsAsmSummary }> {
   const searchParams = new URLSearchParams(listV1Params({
     limit: params.limit ?? 50, cursor: params.cursor, sort: params.sort, count: params.count,
   }))
@@ -4729,6 +4753,8 @@ export async function getTargetsGroupedPage(params: {
   if (params.search) searchParams.set('search', params.search)
   if (params.includeInactive) searchParams.set('include_inactive', 'true')
   if (params.has_findings !== undefined) searchParams.set('has_findings', String(params.has_findings))
+  if (params.cohort) searchParams.set('cohort', params.cohort)
+  if (params.summary) searchParams.set('summary', params.summary)
   if (params.sort && !params.cursor) {
     // An engine without list/v1 reads the legacy pair instead (sort is list/v1 only there).
     searchParams.set('sort_by', params.sort.replace(/^-/, ''))
@@ -4737,7 +4763,7 @@ export async function getTargetsGroupedPage(params: {
   const body = await getJson(`${API_URL}/targets/grouped?${searchParams}`, {
     signal, heavy: true, label: 'Failed to fetch grouped targets',
   })
-  if (isListV1<GroupedDomain>(body)) return body
+  if (isListV1<GroupedDomain>(body)) return body as ListV1Page<GroupedDomain> & { asm_summary?: GroupedTargetsAsmSummary }
   const legacy = body as { domains?: GroupedDomain[]; total_root_domains?: number }
   const domains = legacy.domains || []
   return {

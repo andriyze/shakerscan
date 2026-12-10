@@ -59,7 +59,8 @@ UNVERSIONED_ADVISORY_MODES = ("include", "exclude", "only")
 
 
 def candidate_filters(*, plane: str | None, target_id: Any, device_target_id: Any, status: Any,
-                      params: SqlParams, unversioned_advisories: str = "include") -> list[str]:
+                      params: SqlParams, unversioned_advisories: str = "include",
+                      search: str | None = None) -> list[str]:
     """Filters of the candidate list. ``status`` is one status or a list of statuses."""
     where = []
     if plane:
@@ -76,6 +77,15 @@ def candidate_filters(*, plane: str | None, target_id: Any, device_target_id: An
         where.append(f"NOT {UNVERSIONED_ADVISORY_SQL}")
     elif unversioned_advisories == "only":
         where.append(UNVERSIONED_ADVISORY_SQL)
+    cleaned_search = str(search or "").strip()
+    if cleaned_search:
+        pattern = params.add(f"%{cleaned_search}%")
+        where.append(
+            f"(c.title ILIKE {pattern} OR c.claim ILIKE {pattern} OR c.family ILIKE {pattern}"
+            f" OR c.canonical_locus::text ILIKE {pattern}"
+            f" OR COALESCE(c.target_id, c.device_target_id) = ANY("
+            f"ARRAY(SELECT id FROM targets WHERE url ILIKE {pattern} OR name ILIKE {pattern})))"
+        )
     return where or ["true"]
 
 

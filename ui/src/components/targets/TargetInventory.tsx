@@ -13,7 +13,8 @@ import {
 import { usePoll } from '@/lib/usePoll'
 import {
   domainPageFromBody, filtersFromQuery, groupSections, inventoryPageFromBody, inventoryPageParams, inventoryTargetTotal,
-  queryFromFilters, targetTotalLabel, DOMAIN_PAGE_TARGETS, TARGETS_PAGE_GROUPS, type InventoryTargetTotal,
+  queryFromFilters, targetTotalLabel, DOMAIN_PAGE_TARGETS, TARGETS_PAGE_GROUPS, TARGETS_PAGE_MEMBER_LIMIT,
+  type InventoryTargetTotal,
 } from '@/lib/targetInventoryModel.mjs'
 import { AddTargetsDialog } from './inventory/AddTargetsDialog'
 import { AuthorizeDialog } from './inventory/AuthorizeDialog'
@@ -99,17 +100,34 @@ export function TargetInventory() {
     }
   }, [query])
 
+  const facetsScopeRef = useRef<{ scope: string; refresh: number } | null>(null)
+  const silentPollRef = useRef(false)
+
   useEffect(() => {
     const controller = new AbortController()
-    setLoading(true)
-    getTargetAssets(inventoryPageParams(query, cursor, PAGE_GROUPS) as Parameters<typeof getTargetAssets>[0], controller.signal)
+    const isSilentPoll = silentPollRef.current
+    silentPollRef.current = false
+    const facetScope = JSON.stringify([query.search.trim(), query.domain || '', Boolean(query.archived)])
+    const needFacets = !cursor && !isSilentPoll && (
+      !facetsScopeRef.current
+      || facetsScopeRef.current.scope !== facetScope
+      || facetsScopeRef.current.refresh !== refreshVersion
+    )
+    if (!isSilentPoll) setLoading(true)
+    getTargetAssets(
+      inventoryPageParams(query, cursor, PAGE_GROUPS, TARGETS_PAGE_MEMBER_LIMIT, needFacets) as Parameters<typeof getTargetAssets>[0],
+      controller.signal,
+    )
       .then(result => {
         if (controller.signal.aborted) return
         // list/v1, or (during a rolling upgrade) an older server's legacy or flat answer. One
         // domain's list is a flat page of its targets, shown as that domain's group.
         const view = query.domain ? domainPageFromBody(result, query.domain) : inventoryPageFromBody(result)
         setGroups(view.groups as TargetAssetGroup[])
-        setFacets(view.facets)
+        if (view.facets) {
+          setFacets(view.facets)
+          facetsScopeRef.current = { scope: facetScope, refresh: refreshVersion }
+        }
         setNextCursor(view.nextCursor)
         // Targets with every filter applied: never the facets' total, which counts the search
         // scope only. Later pages carry no count, so the first page's total stands.
@@ -128,7 +146,8 @@ export function TargetInventory() {
   const assets = useMemo(() => groups.flatMap(group => group.targets), [groups])
   const scanningNow = assets.some(asset => asset.scanning)
   // Re-read the page every 10 s while a listed target is scanning; paused in a hidden tab.
-  usePoll(async () => refresh(), { intervalMs: SCANNING_REFRESH_MS, enabled: scanningNow, leading: false, deps: [refresh] })
+  // Skip full-estate facets recomputation on background scanning ticks.
+  usePoll(async () => { silentPollRef.current = true; refresh() }, { intervalMs: SCANNING_REFRESH_MS, enabled: scanningNow, leading: false, deps: [refresh] })
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

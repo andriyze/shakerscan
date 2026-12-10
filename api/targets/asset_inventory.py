@@ -25,9 +25,9 @@ except ModuleNotFoundError:
 from .scale_summary import ACTIVE_FINDINGS_BY_TARGET_SQL
 from .liveness import LIVENESS_COLUMNS, LIVENESS_JOIN, LIVENESS_STATUS, STATUSES as LIVENESS_STATUSES, public_liveness
 try:
-    from list_contract import ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
+    from list_contract import EXACT_COUNT_CAP, ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
 except ModuleNotFoundError:
-    from ..list_contract import ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
+    from ..list_contract import EXACT_COUNT_CAP, ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
 
 
 ROOT_COLUMNS = """t.id,t.name,t.url,t.is_active,t.created_at,t.updated_at,t.asset_owner_id,
@@ -174,12 +174,19 @@ AUTHORIZED_MEMBERS = f"""(SELECT count(*) FROM targets member
 # whose web address is authorized is never filed under "Not authorized".
 ANY_AUTHORIZED = f"({AUTHORIZED} OR {AUTHORIZED_MEMBERS} > 0)"
 
+_SUMMARY_ACTIVE_COUNTS = """(
+        SELECT target_id, severity, n FROM finding_summary_counts WHERE status='active'
+        UNION ALL
+        SELECT target_id, severity, n FROM finding_summary_deltas WHERE status='active'
+    )"""
+
 DETAIL_COLUMNS = f"""
     (SELECT count(*) FROM targets member WHERE member.asset_owner_id=t.id AND member.is_active) AS origin_count,
     (SELECT count(*) FROM device_services service WHERE service.target_id=t.id AND service.state='open') AS service_count,
-    (SELECT count(*) FROM {ACTIVE_FINDINGS}) AS active_findings_count,
+    COALESCE((SELECT sum(s.n)::bigint FROM {_SUMMARY_ACTIVE_COUNTS} s WHERE s.target_id IN {MEMBERS}), 0) AS active_findings_count,
     (SELECT COALESCE(jsonb_object_agg(severity,total),'{{}}'::jsonb) FROM (
-        SELECT f.severity,count(*) AS total FROM {ACTIVE_FINDINGS} GROUP BY f.severity) counts) AS severity_counts,
+        SELECT s.severity, sum(s.n)::bigint AS total FROM {_SUMMARY_ACTIVE_COUNTS} s
+        WHERE s.target_id IN {MEMBERS} GROUP BY s.severity HAVING sum(s.n) > 0) counts) AS severity_counts,
     (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',member.id,'url',member.url,'name',member.name,
         'is_active',member.is_active,'last_scanned_at',member.last_scanned_at,'last_grade',member.last_grade,
         'last_score',member.last_score,'active_findings_count',member.active_findings_count,
@@ -377,10 +384,18 @@ async def list_assets(conn: Any, *, search: str = '', connected_only: bool = Fal
     else:
         total = await conn.fetchval(f'SELECT count(*) FROM {from_sql} WHERE {query.where}', *query.parameters)
         order, _, direction = SORTS[sort]
-        rows = await conn.fetch(f"""SELECT {ROOT_COLUMNS},{DETAIL_COLUMNS}
-            FROM {from_sql} WHERE {query.where}
-            ORDER BY {order} {direction},lower(COALESCE(t.name,t.url)),t.id
-            LIMIT {query.bind(limit)} OFFSET {query.bind(offset)}""", *query.parameters)
+        rows = await conn.fetch(f"""WITH chosen AS MATERIALIZED (
+                SELECT sub.id, row_number() OVER () AS __ord
+                FROM (
+                    SELECT t.id
+                    FROM {from_sql} WHERE {query.where}
+                    ORDER BY {order} {direction},lower(COALESCE(t.name,t.url)),t.id
+                    LIMIT {query.bind(limit)} OFFSET {query.bind(offset)}
+                ) sub
+            )
+            SELECT {ROOT_COLUMNS},{DETAIL_COLUMNS}
+            FROM chosen JOIN {ROOT_FROM} ON t.id = chosen.id
+            ORDER BY chosen.__ord""", *query.parameters)
         result = {'targets': [public_asset(row) for row in rows], 'total': int(total),
                   'limit': limit, 'offset': offset, 'inventory_kind': 'assets'}
     if facets is not None:
@@ -602,9 +617,17 @@ async def list_assets_v1(conn: Any, page: Page, *, search: str = '', connected_o
         params = SqlParams(query.parameters)
         page_where = [query.where] + plan.keyset_clauses(params)
         generated_at = await snapshot_time(conn)  # before the page query
-        rows = await conn.fetch(f"""SELECT {ROOT_COLUMNS},{DETAIL_COLUMNS},{plan.select_list}
-            FROM {from_sql} WHERE {' AND '.join(page_where)}
-            ORDER BY {plan.order_by} LIMIT {plan.fetch_limit}""", *params.values)
+        rows = await conn.fetch(f"""WITH chosen AS MATERIALIZED (
+                SELECT sub.*, row_number() OVER () AS __ord
+                FROM (
+                    SELECT {plan.select_list}
+                    FROM {from_sql} WHERE {' AND '.join(page_where)}
+                    ORDER BY {plan.order_by} LIMIT {plan.fetch_limit}
+                ) sub
+            )
+            SELECT {ROOT_COLUMNS},{DETAIL_COLUMNS}, chosen.__list_sort, chosen.__list_id
+            FROM chosen JOIN {ROOT_FROM} ON t.id = chosen.id
+            ORDER BY chosen.__ord""", *params.values)
         total, kind = await count_total(conn, page.count, from_sql=from_sql, where=[query.where],
                                         values=query.parameters)
         detail = {row['id']: row for row in rows}
@@ -677,14 +700,57 @@ async def _group_members(conn: Any, query: _Query, *, from_sql: str, sort: str, 
     return members
 
 
-def _group_item(domain: str, member_count: int, members: dict[str, list[Any]]) -> dict[str, Any]:
+async def _group_severity_counts(conn: Any, query: _Query, *, from_sql: str,
+                                 domains: list[str]) -> dict[str, dict[str, int]]:
+    """Aggregate active finding severities per domain group across every matching member in each
+    group (using finding_summary_counts + deltas), so collapsed group pills stay accurate even when
+    members_truncated is true."""
+    counts: dict[str, dict[str, int]] = {domain: {} for domain in domains}
+    if not domains:
+        return counts
+    params = SqlParams(query.parameters)
+    version = params.add(psl_version())
+    domains_ref = params.add(domains)
+    rows = await conn.fetch(f"""WITH group_assets AS (
+            SELECT t.id AS asset_id, cache.group_domain
+            FROM {from_sql} {_LOCATOR_FROM}
+            JOIN target_inventory_groups cache ON cache.locator=loc.locator AND cache.psl_version={version}
+            WHERE {query.where} AND cache.group_domain = ANY({domains_ref}::text[])
+        ),
+        group_members AS (
+            SELECT ga.group_domain, member.id AS target_id
+            FROM group_assets ga
+            JOIN targets member ON member.id = ga.asset_id OR member.asset_owner_id = ga.asset_id
+        ),
+        per_sev AS (
+            SELECT gm.group_domain, s.severity, sum(s.n)::bigint AS total
+            FROM group_members gm
+            JOIN {_SUMMARY_ACTIVE_COUNTS} s ON s.target_id = gm.target_id
+            GROUP BY gm.group_domain, s.severity
+            HAVING sum(s.n) > 0
+        )
+        SELECT group_domain, COALESCE(jsonb_object_agg(severity, total), '{{}}'::jsonb) AS severity_counts
+        FROM per_sev
+        GROUP BY group_domain""", *params.values)
+    for row in rows:
+        raw = row['severity_counts']
+        parsed = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        counts[row['group_domain']] = {str(k): int(v) for k, v in parsed.items()}
+    return counts
+
+
+def _group_item(domain: str, member_count: int, members: dict[str, list[Any]],
+                severity_counts: dict[str, int] | None = None) -> dict[str, Any]:
     targets = []
     for row in members.get(domain, []):
         asset = public_asset({key: row[key] for key in row.keys() if key not in ('__group', '__rank')})
         asset['root_domain'] = domain
         targets.append(asset)
-    return {'root_domain': domain, 'discoverable': discoverable(domain), 'targets': targets,
+    item = {'root_domain': domain, 'discoverable': discoverable(domain), 'targets': targets,
             'member_count': member_count, 'members_truncated': member_count > len(targets)}
+    if severity_counts is not None:
+        item['severity_counts'] = severity_counts
+    return item
 
 
 async def _domain_groups_v1(conn: Any, page: Page, query: _Query, *, from_sql: str, sort_name: str,
@@ -700,20 +766,41 @@ async def _domain_groups_v1(conn: Any, page: Page, query: _Query, *, from_sql: s
     count_values = params.snapshot()
     keyset = plan.keyset_clauses(params)
     generated_at = await snapshot_time(conn)  # before the page query
-    rows = await conn.fetch(f"""SELECT {plan.select_list} FROM {groups_from}
+    inline_exact = page.count == 'exact' and not keyset
+    extra_select = ", count(*) OVER () AS __groups_total, COALESCE(sum(g.member_count) OVER (), 0)::bigint AS __targets_total" if inline_exact else ""
+    rows = await conn.fetch(f"""SELECT {plan.select_list}{extra_select} FROM {groups_from}
         {'WHERE ' + ' AND '.join(keyset) if keyset else ''}
         ORDER BY {plan.order_by} LIMIT {plan.fetch_limit}""", *params.values)
-    total, kind = await count_total(conn, page.count, from_sql=groups_from, values=count_values)
-    # The matching assets across every group, with every filter applied (the facets' ``total``
-    # counts the search scope only), under the same ``count=`` bound as the group total.
-    target_total, target_kind = await count_total(conn, page.count, from_sql=from_sql, where=[query.where],
-                                                  values=query.parameters)
+    if inline_exact and rows:
+        raw_groups = int(rows[0]['__groups_total'])
+        raw_targets = int(rows[0]['__targets_total'])
+        if raw_groups > EXACT_COUNT_CAP:
+            total, kind = EXACT_COUNT_CAP, 'at_least'
+        else:
+            total, kind = raw_groups, 'exact'
+        if raw_targets > EXACT_COUNT_CAP:
+            target_total, target_kind = EXACT_COUNT_CAP, 'at_least'
+        else:
+            target_total, target_kind = raw_targets, 'exact'
+    elif inline_exact:
+        total, kind = 0, 'exact'
+        target_total, target_kind = 0, 'exact'
+    else:
+        total, kind = await count_total(conn, page.count, from_sql=groups_from, values=count_values)
+        # The matching assets across every group, with every filter applied (the facets' ``total``
+        # counts the search scope only), under the same ``count=`` bound as the group total.
+        target_total, target_kind = await count_total(conn, page.count, from_sql=from_sql, where=[query.where],
+                                                      values=query.parameters)
     domains = [row['root_domain'] for row in rows[: page.limit]]
     members = await _group_members(conn, query, from_sql=from_sql, sort=sort_name,
                                    descending=(page.sort or '').startswith('-'), domains=domains,
                                    member_limit=member_limit)
+    group_severities = await _group_severity_counts(conn, query, from_sql=from_sql, domains=domains)
     body = plan.envelope(rows, total=total, total_kind=kind, generated_at=generated_at,
-                         transform=lambda item: _group_item(item['root_domain'], int(item['member_count']), members))
+                         transform=lambda item: _group_item(
+                             item['root_domain'], int(item['member_count']), members,
+                             group_severities.get(item['root_domain'], {}),
+                         ))
     body.update({'inventory_kind': 'assets', 'group_by': 'domain', 'target_total_kind': target_kind})
     if target_kind != 'none':
         body['target_total'] = target_total

@@ -152,6 +152,8 @@ export interface TargetAssetGroup {
   root_domain: string; discoverable?: boolean; targets: TargetAsset[]
   /** list/v1: the group's full size, and whether `targets` holds only the first member_limit. */
   member_count?: number; members_truncated?: boolean
+  /** Server-aggregated active finding severities across all members in this group. */
+  severity_counts?: Record<string, number>
 }
 
 export interface InventoryQuery {

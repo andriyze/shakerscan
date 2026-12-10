@@ -954,8 +954,8 @@ async def _ranked_rows(conn: Any, build: Callable[[SqlParams, dict], str], *,
     then run one ranking statement built by ``build`` with JIT off. Returns the rows and whether
     some assets are ranked with provisional facts (a background task is then finishing them)."""
     kinds = {"include_web": kind in (None, "web", "model"), "include_ai": kind in (None, "ai")}
-    await refresh_facts(conn, max_rows=FACTS_READ_BUDGET, **kinds)
-    pending = await facts_pending(conn, **kinds)
+    refreshed = await refresh_facts(conn, max_rows=FACTS_READ_BUDGET, **kinds)
+    pending = (await facts_pending(conn, **kinds)) if refreshed >= FACTS_READ_BUDGET else False
     if pending:
         complete_facts_in_background(_pool())
     async with without_jit(conn):
@@ -1065,6 +1065,23 @@ def _cohort_counts(row: Any) -> dict[str, int]:
 
 
 
+_ASSET_OWNER_COLUMN_POOLS: set[int] = set()
+
+
+async def _has_asset_owner_column(conn: Any) -> bool:
+    pool_key = id(_pool()) if _pool is not None else 0
+    if pool_key and pool_key in _ASSET_OWNER_COLUMN_POOLS:
+        return True
+    exists = bool(await conn.fetchval(
+        """SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                          WHERE table_schema = current_schema() AND table_name = 'targets'
+                            AND column_name = 'asset_owner_id')"""
+    ))
+    if exists and pool_key:
+        _ASSET_OWNER_COLUMN_POOLS.add(pool_key)
+    return exists
+
+
 #: The most target ids one request may name (a repeated ``target_id``).
 MAX_TARGET_FILTER = 500
 
@@ -1171,10 +1188,7 @@ async def exposure_changes(
         )
         # Host membership comes from the asset migration at startup; a schema without it (an
         # older database mid-upgrade, a bare init.sql) simply has no web services to report.
-        has_asset_owner = bool(await conn.fetchval(
-            """SELECT EXISTS (SELECT 1 FROM information_schema.columns
-                              WHERE table_schema = current_schema() AND table_name = 'targets'
-                                AND column_name = 'asset_owner_id')"""))
+        has_asset_owner = await _has_asset_owner_column(conn)
         new_web_services_count, new_web_services = await counted(
             conn,
             """FROM targets svc

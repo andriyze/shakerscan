@@ -8,6 +8,7 @@ import {
   type InvestigationCandidate,
   type InvestigationCandidateStatus,
 } from '@/lib/api'
+import { isAbortError } from '@/lib/fetchLayer.mjs'
 import {
   candidatePageRange,
   groupCandidatesByTarget,
@@ -39,16 +40,29 @@ export default function InvestigationCandidatesPage() {
   const [showTerminal, setShowTerminal] = useState(false)
   const [showUnversioned, setShowUnversioned] = useState(false)
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const next = search.trim()
+      setDebouncedSearch((current) => {
+        if (current !== next) setOffset(0)
+        return next
+      })
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     setError(false)
     try {
       const filter = {
         plane: plane || undefined,
         status: showTerminal ? undefined : OPEN_STATUSES,
+        search: debouncedSearch || undefined,
       }
       const [page, hidden] = await Promise.all([
         getInvestigationCandidates({
@@ -56,29 +70,28 @@ export default function InvestigationCandidatesPage() {
           unversioned_advisories: showUnversioned ? 'include' : 'exclude',
           limit: PAGE_SIZE,
           offset,
-        }),
-        getInvestigationCandidates({ ...filter, unversioned_advisories: 'only', limit: 1 }),
+        }, signal),
+        getInvestigationCandidates({ ...filter, unversioned_advisories: 'only', limit: 1 }, signal),
       ])
+      if (signal?.aborted) return
       setCandidates(page.candidates || [])
       setTotal(page.total || 0)
       setUnversioned(hidden.total || 0)
-    } catch {
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) return
       setError(true)
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
-  }, [plane, showTerminal, showUnversioned, offset])
+  }, [plane, showTerminal, showUnversioned, debouncedSearch, offset])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load])
 
-  const trimmedSearch = search.trim().toLowerCase()
-  const visibleCandidates = trimmedSearch
-    ? candidates.filter((item) =>
-      [item.title, item.canonical_locus, item.target_name, item.target_url, item.family, item.claim]
-        .some((field) => typeof field === 'string' && field.toLowerCase().includes(trimmedSearch))
-    )
-    : candidates
-  const groups = groupCandidatesByTarget(visibleCandidates)
+  const groups = groupCandidatesByTarget(candidates)
   const pager = total > PAGE_SIZE && (
     <nav aria-label="Candidate pages" className="flex flex-wrap items-center justify-between gap-3 text-sm text-gray-400">
       <span>{candidatePageRange({ offset, count: candidates.length, total })}</span>
@@ -118,8 +131,8 @@ export default function InvestigationCandidatesPage() {
             type="search"
             value={search}
             onChange={event => setSearch(event.target.value)}
-            placeholder="Filter this page by title, path, family, or target…"
-            aria-label="Filter candidates"
+            placeholder="Search all candidates by title, path, family, or target…"
+            aria-label="Search candidates"
           />
         </div>
         <label className="flex items-center gap-2 text-sm text-gray-400">

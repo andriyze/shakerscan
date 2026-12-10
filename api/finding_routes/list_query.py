@@ -216,11 +216,19 @@ class FindingFilters:
             if value not in (None, False)
         }
 
-    def clauses(self, params: SqlParams) -> list[str]:
+    _SEVERITY_TO_RANK = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
+
+    def clauses(self, params: SqlParams, *, ranked: bool = True) -> list[str]:
         """WHERE predicates over ``findings f`` only."""
         where: list[str] = []
         if self.severities:
             where.append(f"f.severity = ANY({params.add(self.severities)}::text[])")
+            if ranked and all(sev in self._SEVERITY_TO_RANK for sev in self.severities):
+                ranks = sorted({self._SEVERITY_TO_RANK[sev] for sev in self.severities})
+                if len(ranks) == 1:
+                    where.append(f"f.severity_rank = {params.add(ranks[0])}::smallint")
+                else:
+                    where.append(f"f.severity_rank = ANY({params.add(ranks)}::smallint[])")
         if self.status:
             where.append(f"f.status = {params.add(self.status)}")
         source = _source_type_clause(self.source_type)
@@ -569,7 +577,7 @@ async def v1_page(
     spec = FINDINGS_LIST if ranked else FINDINGS_LIST_UNRANKED
     plan = spec.plan(page, filters={**filters.fingerprint(), "proof_state": proof_states})
     params = SqlParams()
-    where = filters.clauses(params)
+    where = filters.clauses(params, ranked=ranked)
     where += plan.filter_clauses(params)
     if proof_states:
         where.append(await resolved_proof_filter(conn, where, params, proof_states, project))

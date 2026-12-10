@@ -14,6 +14,12 @@ export interface UseUrlFiltersOptions<T extends FilterState> {
   defaults?: Partial<T>
 }
 
+const URL_FILTERS_SYNC_EVENT = 'shakerscan:url-filters'
+
+function currentBrowserSearch(fallback: string): string {
+  return typeof window !== 'undefined' ? window.location.search.replace(/^\?/, '') : fallback
+}
+
 // Filter changes are shallow client-side updates: native history.pushState /
 // replaceState (which useSearchParams syncs with) instead of router.push.
 // router.push re-renders through the App Router cache, and on a statically
@@ -26,6 +32,7 @@ function shallowNavigate(url: string, mode: 'push' | 'replace') {
   const state = { ...(window.history.state || {}), __shakerscanFilterEntry: true }
   if (mode === 'push') window.history.pushState(state, '', url)
   else window.history.replaceState(state, '', url)
+  window.dispatchEvent(new CustomEvent(URL_FILTERS_SYNC_EVENT))
 }
 
 export function useUrlFilters<T extends FilterState = FilterState>(options: UseUrlFiltersOptions<T> = {}) {
@@ -37,13 +44,13 @@ export function useUrlFilters<T extends FilterState = FilterState>(options: UseU
   const defaultsRecord = useMemo(() => defaults as FilterState, [])
   // Next's useSearchParams can lag behind native history.pushState/replaceState
   // in a production App Router build. Keep an optimistic local copy so controls
-  // update in the same interaction, then reconcile it when Next navigation or
-  // browser Back/Forward supplies a different URL.
+  // update in the same interaction, and always reconcile against live
+  // window.location.search so a lagging Next snapshot never reverts rapid clicks.
   const nextSearchString = searchParams.toString()
-  const [searchString, setSearchString] = useState(nextSearchString)
+  const [searchString, setSearchString] = useState(() => currentBrowserSearch(nextSearchString))
 
   useEffect(() => {
-    setSearchString(nextSearchString)
+    setSearchString(currentBrowserSearch(nextSearchString))
   }, [nextSearchString])
 
   useEffect(() => {
@@ -51,7 +58,11 @@ export function useUrlFilters<T extends FilterState = FilterState>(options: UseU
       setSearchString(window.location.search.replace(/^\?/, ''))
     }
     window.addEventListener('popstate', syncFromBrowserHistory)
-    return () => window.removeEventListener('popstate', syncFromBrowserHistory)
+    window.addEventListener(URL_FILTERS_SYNC_EVENT, syncFromBrowserHistory)
+    return () => {
+      window.removeEventListener('popstate', syncFromBrowserHistory)
+      window.removeEventListener(URL_FILTERS_SYNC_EVENT, syncFromBrowserHistory)
+    }
   }, [])
 
   const activeSearchParams = useMemo(() => new URLSearchParams(searchString), [searchString])
@@ -79,7 +90,7 @@ export function useUrlFilters<T extends FilterState = FilterState>(options: UseU
 
   // Update a single filter
   const setFilter = useCallback((key: string, value: string | number | undefined) => {
-    const params = new URLSearchParams(searchString)
+    const params = new URLSearchParams(currentBrowserSearch(searchString))
 
     if (value === undefined || value === '' || value === defaultsRecord[key]) {
       params.delete(key)
@@ -99,7 +110,7 @@ export function useUrlFilters<T extends FilterState = FilterState>(options: UseU
 
   // Update multiple filters at once
   const setFilters = useCallback((updates: FilterState) => {
-    const params = new URLSearchParams(searchString)
+    const params = new URLSearchParams(currentBrowserSearch(searchString))
 
     Object.entries(updates).forEach(([key, value]) => {
       if (value === undefined || value === '' || value === defaultsRecord[key]) {

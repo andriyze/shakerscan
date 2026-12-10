@@ -57,10 +57,12 @@ from .list_query import (
     INDEXED_UNDETERMINED_SQL,
     PROOF_STATE_FILTER_SQL,
     ROW_JOINS_SQL,
+    UNDETERMINED_SQL,
     V1_PROOF_INPUT_COLUMNS,
     V1_ROW_SELECT_SQL,
     FindingFilters,
     finish_v1_row,
+    proof_filter_sql,
     resolved_proof_filter,
     undetermined_proof_states,
     where_sql,
@@ -162,17 +164,22 @@ async def groups_page(
     direction = "DESC" if plan.descending else "ASC"
 
     params = SqlParams()
-    where = filters.clauses(params)
+    where = filters.clauses(params, ranked=ranked)
     where += plan.filter_clauses(params)
-    if proof_states:
-        where.append(await resolved_proof_filter(conn, where, params, proof_states, project))
-    # The rows whose proof only Python can decide take their projected state into the key. Without
-    # a proof_state filter too many of them is no reason to refuse the page: they are keyed
-    # 'undetermined' instead (the lead row still carries its exact proof fields).
+    # Single pass for undetermined proof states: reused for both proof_state filtering and
+    # group-key overrides instead of scanning findings twice.
     overrides = await undetermined_proof_states(
         conn, where, params.values, project,
-        too_broad="add a target_id, scan_id, severity or seen_within_days filter" if proof_states else None,
+        too_broad="add a target_id, scan_id, severity or seen_within_days filter, or drop proof_state"
+        if proof_states else None,
     )
+    if proof_states:
+        decided = proof_filter_sql(proof_states, params)
+        if overrides:
+            matching = [finding_id for finding_id, state in overrides.items() if state in proof_states]
+            where.append(f"(({decided} AND NOT {UNDETERMINED_SQL}) OR f.id = ANY({params.add(matching)}::uuid[]))")
+        else:
+            where.append(decided)
     proof_sql = PROOF_STATE_FILTER_SQL
     from_sql = "findings f"
     if overrides is None:

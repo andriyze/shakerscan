@@ -2,11 +2,7 @@
 
 ASSET_MIGRATION = "unified_target_assets_v1"
 
-ASSET_SCHEMA_SQL = r"""
-ALTER TABLE targets ADD COLUMN IF NOT EXISTS asset_owner_id UUID REFERENCES targets(id) ON DELETE SET NULL;
-CREATE INDEX IF NOT EXISTS idx_targets_asset_owner ON targets(asset_owner_id);
-ALTER TABLE targets ADD CONSTRAINT targets_asset_not_self CHECK (asset_owner_id IS NULL OR asset_owner_id <> id);
-
+TARGET_ASSET_LOCATOR_SQL = r"""
 CREATE OR REPLACE FUNCTION target_asset_locator(value text) RETURNS text
 LANGUAGE plpgsql IMMUTABLE STRICT AS $$
 DECLARE authority text; locator text;
@@ -21,13 +17,25 @@ BEGIN
     END IF;
     locator := lower(rtrim(locator, '.'));
     IF locator = '' THEN RETURN NULL; END IF;
-    BEGIN
-        RETURN host(locator::inet);
-    EXCEPTION WHEN invalid_text_representation THEN
-        RETURN locator;
-    END;
+    -- Only attempt inet canonicalization for values that can be IP literals (IPv6 contains ':',
+    -- IPv4 / hex-IPv4 starts with a digit and contains only hex/x/dot). Normal DNS hostnames skip
+    -- the EXCEPTION block completely, avoiding a PostgreSQL subtransaction rollback per row.
+    IF position(':' in locator) > 0 OR locator ~ '^[0-9][0-9a-fx.]+$' THEN
+        BEGIN
+            RETURN host(locator::inet);
+        EXCEPTION WHEN invalid_text_representation THEN
+            RETURN locator;
+        END;
+    END IF;
+    RETURN locator;
 END $$;
+"""
 
+ASSET_SCHEMA_SQL = r"""
+ALTER TABLE targets ADD COLUMN IF NOT EXISTS asset_owner_id UUID REFERENCES targets(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_targets_asset_owner ON targets(asset_owner_id);
+ALTER TABLE targets ADD CONSTRAINT targets_asset_not_self CHECK (asset_owner_id IS NULL OR asset_owner_id <> id);
+""" + TARGET_ASSET_LOCATOR_SQL + r"""
 CREATE OR REPLACE FUNCTION target_asset_url(locator text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT AS $$
     SELECT 'host://' || CASE WHEN strpos(locator, ':') > 0 THEN '[' || locator || ']' ELSE locator END

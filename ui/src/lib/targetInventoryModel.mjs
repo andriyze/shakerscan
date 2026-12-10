@@ -249,11 +249,12 @@ const V1_SORT = { name: 'name', risk: '-risk', recent: '-recent', created: '-cre
  * count). The legacy grouping read every asset of the install into the API and returned whole
  * groups: 3.5 s and a 10,000-member group at the 10k-target scale seed.
  */
-export function inventoryPageParams(filters, cursor, limit, memberLimit = TARGETS_PAGE_MEMBER_LIMIT) {
+export function inventoryPageParams(filters, cursor, limit, memberLimit = TARGETS_PAGE_MEMBER_LIMIT, includeFacets = !cursor) {
   // One domain: its targets as a flat keyset list, every one reachable by Next.
   const params = filters.domain
-    ? { domain: filters.domain, include_facets: true, limit: DOMAIN_PAGE_TARGETS, sort: V1_SORT[filters.sort] || 'name' }
-    : { group_by: 'domain', include_facets: true, limit, member_limit: memberLimit, sort: V1_SORT[filters.sort] || 'name' }
+    ? { domain: filters.domain, limit: DOMAIN_PAGE_TARGETS, sort: V1_SORT[filters.sort] || 'name' }
+    : { group_by: 'domain', limit, member_limit: memberLimit, sort: V1_SORT[filters.sort] || 'name' }
+  if (includeFacets) params.include_facets = true
   if (cursor) params.cursor = cursor
   else params.count = 'exact'
   if (filters.search.trim()) params.search = filters.search.trim()

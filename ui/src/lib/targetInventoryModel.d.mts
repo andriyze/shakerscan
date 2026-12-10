@@ -62,7 +62,7 @@ export const TARGETS_PAGE_MEMBER_LIMIT: number
 export const TARGETS_PAGE_GROUPS: number
 export const DOMAIN_PAGE_TARGETS: number
 export const LIVENESS_STATUSES: readonly string[]
-export function inventoryPageParams(filters: TargetFilters, cursor: string | null, limit: number, memberLimit?: number): Record<string, string | number | boolean>
+export function inventoryPageParams(filters: TargetFilters, cursor: string | null, limit: number, memberLimit?: number, includeFacets?: boolean): Record<string, string | number | boolean>
 export function domainPageFromBody(body: unknown, domain: string): InventoryPageView
 export function livenessView(liveness: { status?: string; reason?: string | null; checked_at?: string | null; ports?: Array<{ port: number; answered: boolean; http_status?: number }> } | null | undefined, now?: number): {
   status: string; label: string; tone: 'green' | 'amber' | 'red' | 'gray'; title: string; checkedAgo: string | null

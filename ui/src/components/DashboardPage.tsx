@@ -10,8 +10,8 @@ import {
   clearQueue, formatDate, getDashboard, getExposureAssets, getGradeColor, getGungnirStatus,
   getMissionTimeline, getQueueStats, getTargetsGroupedPage, getWorkers, scaleWorkers, startGungnir,
   stopGungnir, type DashboardActionItem, type DashboardResponse, type ExposureAssetsResponse,
-  type GroupedDomain, type GungnirStatus, type QueueStats, type Scan, type TimelineEvent,
-  type WorkerStats, type TargetCohort,
+  type GroupedDomain, type GroupedTargetsAsmSummary, type GungnirStatus, type QueueStats,
+  type Scan, type TimelineEvent, type WorkerStats, type TargetCohort,
 } from '@/lib/api'
 import { isAbortError } from '@/lib/fetchLayer.mjs'
 import { totalLabel, type ListV1Page } from '@/lib/listPage.mjs'
@@ -44,12 +44,13 @@ const WORKERS_REFRESH_MS = 30000
 const GUNGNIR_REFRESH_MS = 60000
 const OVERVIEW_REFRESH_MS = 60000
 // Exposure metrics and cohort counts come from the server over the full asset set (the list/v1
-// page's summary); the assets themselves are only read to scope recent rows to a cohort, so one
-// bounded page (the list/v1 maximum) is enough.
-const EXPOSURE_PAGE = 200
-// Coverage card: the domains with the most findings, a few members each (list/v1 pages).
-const COVERAGE_GROUPS = 50
-const COVERAGE_MEMBERS = 20
+// page's summary); recent_scans_by_cohort and /timeline?cohort=... scope rows server-side, so one
+// row suffices instead of downloading 200 full assets every 60 s.
+const EXPOSURE_PAGE = 1
+// Coverage card reads server-aggregated asm_summary over the whole cohort (limit=1 avoids pulling
+// 1,000+ targets every 60 s just to render a 3-row summary).
+const COVERAGE_GROUPS = 1
+const COVERAGE_MEMBERS = 1
 
 const FOCUS_RING = 'focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500'
 type CohortView = 'operational' | 'production' | 'staging' | 'non_operational' | 'all'
@@ -70,7 +71,7 @@ function DashboardContent() {
   // The cohort whose exposure read failed: a failure belongs to that cohort only, so switching
   // cohorts never carries it over (and never leaves zeros standing in for unavailable data).
   const [exposureFailedView, setExposureFailedView] = useState<CohortView | null>(null)
-  const [groupsPage, setGroupsPage] = useState<ListV1Page<GroupedDomain> | null>(null)
+  const [groupsPage, setGroupsPage] = useState<(ListV1Page<GroupedDomain> & { asm_summary?: GroupedTargetsAsmSummary }) | null>(null)
   const [timeline, setTimeline] = useState<TimelineEvent[]>([])
   const [overviewLoading, setOverviewLoading] = useState(true)
   const [dashboardLoading, setDashboardLoading] = useState(true)
@@ -177,15 +178,20 @@ function DashboardContent() {
     }
   }, [cohortView])
 
-  // Coverage groups and recent activity do not depend on the cohort (it is applied in the browser).
+  // Server-scoped coverage summary and cohort-filtered timeline: lean 1-group asm_summary fetch
+  // instead of downloading 1,000+ targets on every refresh.
   const fetchOverview = useCallback(async (signal?: AbortSignal) => {
+    const cohortParam = cohortView === 'all' ? undefined : cohortView
     const [groupsResult, timelineResult] = await Promise.allSettled([
       featureEnabled('asm')
         ? getTargetsGroupedPage({
-          limit: COVERAGE_GROUPS, member_limit: COVERAGE_MEMBERS, sort: '-active_findings_count', count: 'exact',
+          limit: COVERAGE_GROUPS, member_limit: COVERAGE_MEMBERS, sort: '-active_findings_count',
+          count: 'none', cohort: cohortParam, summary: 'asm',
         }, signal)
         : Promise.resolve(null),
-      featureEnabled('timeline') ? getMissionTimeline({ limit: 12 }, signal) : Promise.resolve({ events: [] }),
+      featureEnabled('timeline')
+        ? getMissionTimeline({ limit: 12, cohort: cohortParam }, signal)
+        : Promise.resolve({ events: [] }),
     ])
     if (signal?.aborted) return
     if (groupsResult.status === 'fulfilled') setGroupsPage(groupsResult.value)
@@ -193,14 +199,14 @@ function DashboardContent() {
     setOverviewLoading(false)
     const failed = [groupsResult, timelineResult].find((result) => result.status === 'rejected')
     if (failed && failed.status === 'rejected' && !isAbortError(failed.reason)) throw failed.reason
-  }, [])
+  }, [cohortView])
 
   usePoll(fetchDashboard, { intervalMs: DASHBOARD_REFRESH_MS })
   usePoll(fetchQueueStats, { intervalMs: QUEUE_REFRESH_MS })
   usePoll(fetchWorkers, { intervalMs: WORKERS_REFRESH_MS, enabled: workersVisible })
   usePoll(fetchGungnirStatus, { intervalMs: GUNGNIR_REFRESH_MS, enabled: gungnirVisible })
   const exposurePoll = usePoll(fetchExposure, { intervalMs: OVERVIEW_REFRESH_MS, deps: [cohortView] })
-  usePoll(fetchOverview, { intervalMs: OVERVIEW_REFRESH_MS })
+  usePoll(fetchOverview, { intervalMs: OVERVIEW_REFRESH_MS, deps: [cohortView] })
 
   const settle = (work: Promise<unknown>) => work.then(() => true, () => false)
 
@@ -318,26 +324,54 @@ function DashboardContent() {
     ...scopedTargets.flatMap((domain) => [domain.root_target, ...domain.subdomains].filter(Boolean).map((target) => target!.id)),
   ]), [scopedExposure, scopedTargets])
   const scopedUrls = useMemo(() => new Set((scopedExposure?.assets || []).flatMap((asset) => [asset.url, asset.root_domain].filter((value): value is string => Boolean(value)).map(normalizeScopeLocator))), [scopedExposure])
-  const coverage = useMemo(() => buildCoverageRollup(scopedTargets), [scopedTargets])
-  // Members are bounded per group as well as groups per page: either cut is said on the card.
-  const coverageScope = useMemo<CoverageScope>(() => describeCoverageScope({
-    groups: groupedTargets, hasMore: Boolean(groupsPage?.has_more), total: totalLabel(groupsPage),
-  }), [groupedTargets, groupsPage])
-  // A scope that holds every counted asset (no lab, demo, calibration or internal targets on this
-  // install) leaves no row out: matching rows through the bounded exposure page would otherwise
-  // "hide" rows of in-scope targets beside a bar that counts nothing outside the scope.
+  const coverage = useMemo(() => {
+    const summary = groupsPage?.asm_summary
+    if (summary) {
+      return {
+        tested: summary.tested,
+        remaining: summary.untested,
+        denominator: summary.total,
+        coverage: summary.coverage,
+        targetsCount: summary.targets_with_inventory,
+        targets: summary.most_untested.map((item) => ({
+          id: item.id,
+          url: item.url,
+          tested: item.tested,
+          denominator: item.total,
+          remaining: item.untested,
+          coverage: item.total ? item.tested / item.total : 0,
+        })),
+      }
+    }
+    const local = buildCoverageRollup(scopedTargets)
+    return { ...local, targetsCount: local.targets.length }
+  }, [groupsPage, scopedTargets])
+  // Server asm_summary covers every target in the cohort; only show bounded-scope note on older
+  // engines that fell back to client-side rollup.
+  const coverageScope = useMemo<CoverageScope>(() => (
+    groupsPage?.asm_summary
+      ? { show: false, text: '', domains: 0, hasMore: false, truncatedGroups: 0, total: null }
+      : describeCoverageScope({
+        groups: groupedTargets, hasMore: Boolean(groupsPage?.has_more), total: totalLabel(groupsPage),
+      })
+  ), [groupedTargets, groupsPage])
+  // Server-scoped timeline and recent_scans_by_cohort cover the entire cohort without truncating
+  // at 200 assets; fall back to client-side scoping only when talking to an older engine.
   const rowView: CohortView = scopeExcludes({ view: cohortView, counts: exposure ? cohortCounts : null }) ? cohortView : 'all'
   const meaningfulActivity = useMemo(
     () => timeline.filter((event) => isMeaningfulActivity(event) && (
-      rowMatchesCohort(event.target_id, event.target_url, rowView, scopedTargetIds, scopedUrls)
+      rowView === 'all'
+      || Boolean(event.target_id || event.target_url)
       || (!event.target_id && !event.target_url && isInstallWideActivity(event))
     )).slice(0, 5),
-    [timeline, rowView, scopedTargetIds, scopedUrls],
+    [timeline, rowView],
   )
-  const recentScans = useMemo(
-    () => (data?.recent_scans || []).filter((scan) => rowMatchesCohort(scan.target_id, scan.target_url, rowView, scopedTargetIds, scopedUrls)),
-    [data, rowView, scopedTargetIds, scopedUrls],
-  )
+  const recentScans = useMemo(() => {
+    if (cohortView === 'all') return data?.recent_scans || []
+    const byCohort = data?.recent_scans_by_cohort?.[cohortView]
+    if (byCohort) return byCohort
+    return (data?.recent_scans || []).filter((scan) => rowMatchesCohort(scan.target_id, scan.target_url, rowView, scopedTargetIds, scopedUrls))
+  }, [cohortView, data, rowView, scopedTargetIds, scopedUrls])
   const scopedActions = useMemo(
     () => cohortView === 'all' ? (data?.action_center || []) : buildCohortActions(scopedExposure),
     [cohortView, data, scopedExposure],
@@ -922,6 +956,7 @@ interface CoverageRollup {
   denominator: number
   remaining: number
   coverage: number
+  targetsCount?: number
 }
 
 function buildCoverageRollup(domains: GroupedDomain[]): CoverageRollup {
@@ -1005,7 +1040,7 @@ function CoverageOverview({ exposure, exposureState, onRetry, coverage, scope, l
               <span className="ml-auto text-xs tabular-nums text-gray-500">{Math.round(coverage.coverage * 100)}%</span>
             </div>
             <ProgressRow label="Tested endpoints" value={coverage.tested} total={coverage.denominator} color="bg-blue-500" />
-            <p className="mt-2 text-xs text-gray-600">{coverage.tested.toLocaleString()} tested · {coverage.remaining.toLocaleString()} remaining across {coverage.targets.length} inventoried targets</p>
+            <p className="mt-2 text-xs text-gray-600">{coverage.tested.toLocaleString()} tested · {coverage.remaining.toLocaleString()} remaining across {(coverage.targetsCount ?? coverage.targets.length).toLocaleString()} inventoried targets</p>
             {scope.show ? (
               <p className="mt-1 text-xs text-gray-600" data-testid="coverage-scope">
                 {scope.text}{' '}

@@ -702,25 +702,43 @@ async def _schedule_health_map_for_schedules(
     )
 
     failures_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    failing_target_ids: list[uuid.UUID] = []
+    seen_failing_targets: set[str] = set()
+    min_failure_at = None
     for row in recent_failures:
         failure = row_to_dict(row)
-        key = (str(failure.get("target_id")), str(failure.get("scan_type") or "quick"))
+        tid = str(failure.get("target_id") or "")
+        key = (tid, str(failure.get("scan_type") or "quick"))
         failures_by_key.setdefault(key, []).append(failure)
+        if tid and tid not in seen_failing_targets:
+            try:
+                failing_target_ids.append(uuid.UUID(tid))
+                seen_failing_targets.add(tid)
+            except (TypeError, ValueError):
+                pass
+        created = failure.get("created_at")
+        if created is not None and (min_failure_at is None or created < min_failure_at):
+            min_failure_at = created
+
+    if not failures_by_key:
+        return {}
 
     # Recovery detection: a schedule that has produced a non-failed terminal run more
     # recently than its failures has RECOVERED and must not be flagged. Without this, a
     # single outage keeps a green-since schedule marked "needs attention" for the whole
-    # 14-day window.
+    # 14-day window. Scope only to failing targets and scans after the earliest failure.
     last_success_rows = await conn.fetch(
         """
         SELECT target_id, COALESCE(scan_type, 'quick') AS scan_type, MAX(created_at) AS last_success
         FROM scans
         WHERE status IN ('completed', 'partial', 'degraded')
           AND target_id = ANY($1::uuid[])
+          AND ($2::timestamptz IS NULL OR created_at >= $2::timestamptz)
           AND (scan_role IS NULL OR scan_role <> 'shard')
         GROUP BY target_id, COALESCE(scan_type, 'quick')
         """,
-        target_ids,
+        failing_target_ids,
+        min_failure_at,
     )
     last_success_by_key: dict[tuple[str, str], Any] = {}
     for row in last_success_rows:
