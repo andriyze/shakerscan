@@ -321,17 +321,72 @@ async def inspect_tls_origin(
     # Pinned-version rows that ended with the peer dropping the connection mid-handshake, by
     # how: a clean close without a TLS answer, or a TCP reset (also inside an SSL syscall error).
     dropped_rows: dict[int, str] = {}
+    pinned_versions: dict[str, ssl.TLSVersion] = {}
+    repeated_rows: set[int] = set()
+
+    def drop_kind(exc: BaseException) -> str | None:
+        if isinstance(exc, ssl.SSLEOFError):
+            return "closed_after_peer_accepted_other_version"
+        if isinstance(exc, ConnectionResetError) or (
+            isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ECONNRESET
+        ):
+            return "reset_after_peer_accepted_other_version"
+        return None
+
+    def pinned_context(version: ssl.TLSVersion) -> ssl.SSLContext:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        context.minimum_version = version
+        context.maximum_version = version
+        context.set_alpn_protocols(["h2", "http/1.1"])
+        return context
+
+    def accepted_row(label: str, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+        cipher = snapshot.get("cipher")
+        return {
+            "protocol": label,
+            "supported": True,
+            "negotiated_protocol": snapshot.get("protocol"),
+            "cipher": cipher[0] if cipher else None,
+            "cipher_bits": cipher[2] if cipher else None,
+            "alpn_protocol": snapshot.get("alpn_protocol"),
+        }
+
+    async def repeat_dropped_rows() -> None:
+        """Repeat each dropped pinned handshake once before the drop is read as a refusal.
+
+        One closed or reset connection is also what a transient network fault looks like, and
+        ``supported: False`` becomes a reported weakness. The drop counts as a refusal only when
+        the repeat is dropped or refused as well; a repeat that completes shows the version is
+        supported, and any other outcome leaves the row unknown.
+        """
+        if not successful or route_gap is not None:
+            return
+        for index in sorted(dropped_rows):
+            row = protocol_results[index]
+            if index in repeated_rows or row.get("supported") is not None:
+                continue
+            repeated_rows.add(index)
+            label = str(row.get("protocol"))
+            try:
+                snapshot, certificate = await handshake(pinned_context(pinned_versions[label]))
+            except (OSError, ssl.SSLError, asyncio.TimeoutError) as exc:
+                if drop_kind(exc) is None and _protocol_refused(exc) is not False:
+                    del dropped_rows[index]
+                    row["repeat_error_type"] = type(exc).__name__
+            else:
+                del dropped_rows[index]
+                protocol_results[index] = {**accepted_row(label, snapshot), "accepted_on_repeat": True}
+                successful.append((snapshot, certificate))
 
     def record_failure(label: str, exc: BaseException) -> None:
         nonlocal route_gap
         code = _socket_errno(exc)
         if label != "default_negotiation":
-            if isinstance(exc, ssl.SSLEOFError):
-                dropped_rows[len(protocol_results)] = "closed_after_peer_accepted_other_version"
-            elif isinstance(exc, ConnectionResetError) or (
-                isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ECONNRESET
-            ):
-                dropped_rows[len(protocol_results)] = "reset_after_peer_accepted_other_version"
+            kind = drop_kind(exc)
+            if kind is not None:
+                dropped_rows[len(protocol_results)] = kind
         protocol_results.append({
             "protocol": label,
             "supported": _protocol_refused(exc),
@@ -350,27 +405,17 @@ async def inspect_tls_origin(
     ):
         if route_gap is not None:
             break
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-        context.minimum_version = version
-        context.maximum_version = version
-        context.set_alpn_protocols(["h2", "http/1.1"])
+        pinned_versions[label] = version
         try:
-            snapshot, certificate = await handshake(context)
+            snapshot, certificate = await handshake(pinned_context(version))
         except (OSError, ssl.SSLError, asyncio.TimeoutError) as exc:
             record_failure(label, exc)
         else:
-            cipher = snapshot.get("cipher")
-            protocol_results.append({
-                "protocol": label,
-                "supported": True,
-                "negotiated_protocol": snapshot.get("protocol"),
-                "cipher": cipher[0] if cipher else None,
-                "cipher_bits": cipher[2] if cipher else None,
-                "alpn_protocol": snapshot.get("alpn_protocol"),
-            })
+            protocol_results.append(accepted_row(label, snapshot))
             successful.append((snapshot, certificate))
+    # Before the legacy probes, so a TLS 1.3 handshake accepted on the repeat is still probed for
+    # its key exchange.
+    await repeat_dropped_rows()
 
     # If the two supported modern profiles both fail, one default negotiation
     # distinguishes a reachable legacy-only endpoint from a non-TLS service.
@@ -439,7 +484,9 @@ async def inspect_tls_origin(
     # A peer that completed any TLS handshake (modern, default, or legacy) and closed or reset a
     # pinned handshake is a TLS-intolerant implementation dropping a version it does not speak, not
     # a network gap: the same address answered moments earlier. With no version accepted it stays
-    # unknown.
+    # unknown. The drop was repeated once first (again here for a legacy-only peer, whose first
+    # completed handshake is the raw probe above).
+    await repeat_dropped_rows()
     if successful:
         for index, refusal in dropped_rows.items():
             row = protocol_results[index]
