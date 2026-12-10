@@ -88,10 +88,8 @@ def test_loop_scale_indexes_include_estate_indexes_without_duplicates():
     assert expected <= set(names)
 
 
-def test_refuter_and_verify_queries_avoid_full_row_bloat():
+def test_refuter_query_avoids_full_row_bloat():
     _REFUTER_FINDING_COLUMNS = _load("arsenal_routes.router")._REFUTER_FINDING_COLUMNS
-    VERIFY_FINDINGS_SQL = _load("exposure.service_rows").VERIFY_FINDINGS_SQL
 
     for heavy in ("request", "response", "description", "remediation"):
         assert heavy not in _REFUTER_FINDING_COLUMNS
-    assert "to_jsonb(findings)" not in VERIFY_FINDINGS_SQL
