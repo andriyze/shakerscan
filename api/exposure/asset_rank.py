@@ -286,8 +286,20 @@ async def refresh_facts(conn: Any, *, include_web: bool = True, include_ai: bool
     many rows were written. Rows an edit raced are recomputed again, a bounded number of times.
     ``max_rows`` stops after about that many rows (a read's budget); ``facts_pending`` then says
     whether any are left."""
+    written, _examined, _raced = await refresh_facts_progress(
+        conn, include_web=include_web, include_ai=include_ai, attempts=attempts, max_rows=max_rows)
+    return written
+
+
+async def refresh_facts_progress(conn: Any, *, include_web: bool = True, include_ai: bool = True,
+                                 attempts: int = 3, max_rows: int | None = None) -> tuple[int, int, int]:
+    """``refresh_facts`` with its progress: ``(written, examined, raced)``. ``examined`` (written plus
+    raced rows) is what ``max_rows`` bounds; ``raced`` counts the rows the last pass lost to a
+    concurrent edit (still stale). A read must look for a backlog when either reached its limit,
+    not only when ``written`` did: under concurrent edits the budget is spent on raced rows too."""
     written = 0
     examined = 0
+    raced = 0
     kinds = [kind for kind, wanted in (("target", include_web), ("ai", include_ai)) if wanted]
     for attempt in range(attempts):
         raced = 0
@@ -310,7 +322,7 @@ async def refresh_facts(conn: Any, *, include_web: bool = True, include_ai: bool
             raced = 1
         if not raced or (max_rows is not None and examined >= max_rows):
             break
-    return written
+    return written, examined, raced
 
 
 async def facts_pending(conn: Any, *, include_web: bool = True, include_ai: bool = True) -> bool:
@@ -715,7 +727,7 @@ __all__ = [
     "AI_METADATA_KEYS", "ASSETS_LIST", "COHORT_GROUPS", "EXPOSURE_SCALE_INDEXES", "FACTS_VERSION", "FRESH_STATE",
     "INVESTIGATOR_TOOLS", "METRIC_NAMES", "PRIORITY_WEIGHT", "TARGET_METADATA_KEYS", "adjustment_rows_sql",
     "ai_target_facts", "complete_facts_in_background", "exposure_class", "facts_pending", "install_exposure_facts",
-    "keyset_page_sql", "metadata_subset_sql", "metrics_from", "offset_page_sql", "refresh_facts",
+    "keyset_page_sql", "metadata_subset_sql", "metrics_from", "offset_page_sql", "refresh_facts", "refresh_facts_progress",
     "refresh_facts_tick", "stringify_keys", "target_facts",
 ]
 

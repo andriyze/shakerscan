@@ -102,7 +102,7 @@ def test_compact_hunt_exposes_capability_groups_and_prior_knowledge_query_kinds(
                 "endpoints": {"total": 20, "untested": 5},
                 "findings": {"active": 3, "already_verified": 1},
                 "open_candidates": 2,
-                "query_kinds": ["hypotheses", "candidates", "coverage", "observations"],
+                "query_kinds": ["hypotheses", "candidates", "coverage", "interpretations"],
                 "guidance": "Inspect prior hypotheses first.",
             }
         },
@@ -112,7 +112,7 @@ def test_compact_hunt_exposes_capability_groups_and_prior_knowledge_query_kinds(
     assert compact["capability_groups"]["http_and_browser"] == ["http.request"]
     assert compact["capability_groups"]["discovery"] == ["web.crawl"]
     assert compact["capability_groups"]["memory_and_leads"] == ["hypothesis.propose"]
-    assert compact["prior_knowledge"]["query_kinds"] == ["hypotheses", "candidates", "coverage", "observations"]
+    assert compact["prior_knowledge"]["query_kinds"] == ["hypotheses", "candidates", "coverage", "interpretations"]
     assert "Inspect prior hypotheses" in compact["prior_knowledge"]["guidance"]
 
 

@@ -10,6 +10,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 for path in (ROOT / "api", ROOT / "scanner"):
     if str(path) not in sys.path:
@@ -185,6 +187,55 @@ def test_an_unbounded_refresh_finishes_a_finite_backlog(monkeypatch):
     monkeypatch.setattr(asset_rank, "_refresh_kind", finite)
     assert asyncio.run(asset_rank.refresh_facts(_BacklogConn())) == 280
     assert left == {"target": 0, "ai": 0}
+
+
+class _RankConn(_BacklogConn):
+    async def execute(self, *_args):
+        return None
+
+    async def fetch(self, *_args):
+        return []
+
+
+@pytest.mark.parametrize("batches", [
+    # The budget is spent on rows examined: 900 written, then a batch of 60 written and 40 raced.
+    [(asset_rank.FACTS_BATCH, 0)] * 9 + [(60, 40)],
+    # Every pass loses a row to a concurrent edit: fewer than the budget examined, rows still stale.
+    [(asset_rank.FACTS_BATCH - 1, 1)] * 3,
+])
+def test_a_read_looks_for_a_backlog_when_raced_rows_spent_its_budget(monkeypatch, batches):
+    left = list(batches)
+    checked, started = [], []
+
+    async def racing(conn, kind):
+        return left.pop(0) if left else (0, 0)
+
+    async def pending(conn, **_kinds):
+        checked.append(True)
+        return True
+
+    monkeypatch.setattr(asset_rank, "_refresh_kind", racing)
+    monkeypatch.setattr(exposure_router, "facts_pending", pending)
+    monkeypatch.setattr(exposure_router, "complete_facts_in_background", lambda pool: started.append(pool))
+    monkeypatch.setattr(exposure_router, "_pool", lambda: "pool")
+    rows, is_pending = asyncio.run(exposure_router._ranked_rows(_RankConn(), lambda params, adj: "SELECT 1", kind="web"))
+    assert rows == [] and is_pending is True
+    assert checked == [True] and started == ["pool"]
+
+
+def test_a_read_that_finished_the_backlog_skips_the_pending_check(monkeypatch):
+    left = [(30, 0)]
+
+    async def finite(conn, kind):
+        return left.pop(0) if left else (0, 0)
+
+    async def pending(conn, **_kinds):
+        raise AssertionError("no backlog can be left")
+
+    monkeypatch.setattr(asset_rank, "_refresh_kind", finite)
+    monkeypatch.setattr(exposure_router, "facts_pending", pending)
+    rows, is_pending = asyncio.run(exposure_router._ranked_rows(_RankConn(), lambda params, adj: "SELECT 1", kind="web"))
+    assert rows == [] and is_pending is False
 
 
 def test_background_completion_is_single_flight(monkeypatch):

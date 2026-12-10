@@ -50,7 +50,7 @@ from .services_router import router as services_router
 from .service_inventory import origin as _service_origin
 from .asset_rank import (
     ASSETS_LIST, FACTS_READ_BUDGET, adjustment_rows_sql, complete_facts_in_background, facts_pending,
-    exposure_class as exposure_class_for, keyset_page_sql, metrics_from, offset_page_sql, refresh_facts,
+    exposure_class as exposure_class_for, keyset_page_sql, metrics_from, offset_page_sql, refresh_facts_progress,
     stringify_keys,
 )
 from .proof_rollup import undetermined_adjustments
@@ -954,8 +954,10 @@ async def _ranked_rows(conn: Any, build: Callable[[SqlParams, dict], str], *,
     then run one ranking statement built by ``build`` with JIT off. Returns the rows and whether
     some assets are ranked with provisional facts (a background task is then finishing them)."""
     kinds = {"include_web": kind in (None, "web", "model"), "include_ai": kind in (None, "ai")}
-    refreshed = await refresh_facts(conn, max_rows=FACTS_READ_BUDGET, **kinds)
-    pending = (await facts_pending(conn, **kinds)) if refreshed >= FACTS_READ_BUDGET else False
+    _written, examined, raced = await refresh_facts_progress(conn, max_rows=FACTS_READ_BUDGET, **kinds)
+    # The budget bounds rows examined (written plus raced), and raced rows stay stale: either
+    # can leave a backlog although fewer than the budget were written.
+    pending = (await facts_pending(conn, **kinds)) if examined >= FACTS_READ_BUDGET or raced else False
     if pending:
         complete_facts_in_background(_pool())
     async with without_jit(conn):
