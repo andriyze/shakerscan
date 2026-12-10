@@ -383,12 +383,13 @@ async def build_estate_analytics(
             GROUP BY 1
         ),
         f_regressed AS (
-            SELECT date_trunc('day', COALESCE(f.last_seen_at, f.updated_at, f.first_seen_at)) AS day,
+            -- Dated by the resurfacing itself: a finding re-observed daily after one old
+            -- regression is not a new regression every day.
+            SELECT date_trunc('day', f.last_resurfaced_at) AS day,
                    count(*)::int AS regressed
             FROM findings f
             JOIN scoped_targets st ON st.id = f.target_id
-            WHERE COALESCE(f.resurfaced_count, 0) > 0
-              AND COALESCE(f.last_seen_at, f.updated_at, f.first_seen_at) >= {since_tr}
+            WHERE f.last_resurfaced_at >= {since_tr}
             GROUP BY 1
         ),
         f_resolved AS (

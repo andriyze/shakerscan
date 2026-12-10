@@ -452,6 +452,13 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                 except ModuleNotFoundError:
                     from api.scan.finding_observations import install_finding_scan_observations
                 await install_finding_scan_observations(conn)
+                # When a finding last came back after it was resolved, stamped by a trigger; the
+                # estate trend dates a regression by it. A catalog check on every later start.
+                try:
+                    from scan.finding_resurfacing import install_finding_resurfaced_at
+                except ModuleNotFoundError:
+                    from api.scan.finding_resurfacing import install_finding_resurfaced_at
+                await install_finding_resurfaced_at(conn)
                 # A target's latest result and Scan count come from application Scans, not from
                 # discovery runs; stored results that came from one are repaired once.
                 try:
