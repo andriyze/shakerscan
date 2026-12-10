@@ -71,9 +71,9 @@ function DashboardContent() {
   // The cohort whose exposure read failed: a failure belongs to that cohort only, so switching
   // cohorts never carries it over (and never leaves zeros standing in for unavailable data).
   const [exposureFailedView, setExposureFailedView] = useState<CohortView | null>(null)
-  const [groupsPage, setGroupsPage] = useState<(ListV1Page<GroupedDomain> & { asm_summary?: GroupedTargetsAsmSummary }) | null>(null)
-  const [timeline, setTimeline] = useState<TimelineEvent[]>([])
-  const [overviewLoading, setOverviewLoading] = useState(true)
+  const [groupsState, setGroupsState] = useState<{ view: CohortView; page: (ListV1Page<GroupedDomain> & { asm_summary?: GroupedTargetsAsmSummary }) | null } | null>(null)
+  const [timelineState, setTimelineState] = useState<{ view: CohortView; events: TimelineEvent[] } | null>(null)
+  const [overviewFailedView, setOverviewFailedView] = useState<CohortView | null>(null)
   const [dashboardLoading, setDashboardLoading] = useState(true)
   const [dashboardError, setDashboardError] = useState<string | null>(null)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
@@ -179,9 +179,11 @@ function DashboardContent() {
   }, [cohortView])
 
   // Server-scoped coverage summary and cohort-filtered timeline: lean 1-group asm_summary fetch
-  // instead of downloading 1,000+ targets on every refresh.
+  // instead of downloading 1,000+ targets on every refresh. Tag results with the requested cohort
+  // so switching cohorts never leaves stale coverage or activity from the previous cohort on screen.
   const fetchOverview = useCallback(async (signal?: AbortSignal) => {
-    const cohortParam = cohortView === 'all' ? undefined : cohortView
+    const view = cohortView
+    const cohortParam = view === 'all' ? undefined : view
     const [groupsResult, timelineResult] = await Promise.allSettled([
       featureEnabled('asm')
         ? getTargetsGroupedPage({
@@ -194,11 +196,14 @@ function DashboardContent() {
         : Promise.resolve({ events: [] }),
     ])
     if (signal?.aborted) return
-    if (groupsResult.status === 'fulfilled') setGroupsPage(groupsResult.value)
-    if (timelineResult.status === 'fulfilled') setTimeline(timelineResult.value.events || [])
-    setOverviewLoading(false)
+    if (groupsResult.status === 'fulfilled') setGroupsState({ view, page: groupsResult.value })
+    if (timelineResult.status === 'fulfilled') setTimelineState({ view, events: timelineResult.value.events || [] })
     const failed = [groupsResult, timelineResult].find((result) => result.status === 'rejected')
-    if (failed && failed.status === 'rejected' && !isAbortError(failed.reason)) throw failed.reason
+    if (failed && failed.status === 'rejected' && !isAbortError(failed.reason)) {
+      setOverviewFailedView(view)
+      throw failed.reason
+    }
+    setOverviewFailedView((current) => current === view ? null : current)
   }, [cohortView])
 
   usePoll(fetchDashboard, { intervalMs: DASHBOARD_REFRESH_MS })
@@ -306,7 +311,20 @@ function DashboardContent() {
     enabled: featureEnabled('exposure'), exposure: scopedExposure, failed: exposureFailedView === cohortView,
   })
   const exposureLoading = posture === 'loading'
-  const cohortNote = cohortScopingNote({ view: cohortView, exposure: scopedExposure })
+  const groupsPage = groupsState && groupsState.view === cohortView ? groupsState.page : null
+  const timeline = useMemo(
+    () => (timelineState && timelineState.view === cohortView ? timelineState.events : []),
+    [timelineState, cohortView],
+  )
+  const overviewLoading = overviewFailedView !== cohortView && (
+    (featureEnabled('asm') && (!groupsState || groupsState.view !== cohortView))
+    || (featureEnabled('timeline') && (!timelineState || timelineState.view !== cohortView))
+  )
+  // Server-side cohort scoping (recent_scans_by_cohort + /timeline?cohort=... + asm_summary)
+  // covers the whole cohort; only show the client-side bounded-page scoping note on older engines.
+  const cohortNote = data?.recent_scans_by_cohort
+    ? null
+    : cohortScopingNote({ view: cohortView, exposure: scopedExposure })
   // An empty scope on a populated install is not an empty install: never offer "Add a target".
   const outOfScope: OutOfScopeSummary | null = posture === 'ready'
     ? outOfScopeSummary({ view: cohortView, exposure: scopedExposure, installFindings: data?.metrics?.active_findings })

@@ -156,12 +156,6 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
         "WHERE (options->>'research_dispatch_correlation') IS NOT NULL",
     ),
     # --- Large-estate scale indexes (2.21): Targets inventory, Dashboard, Hunts, Exposure.
-    # Linked web-app origins per host asset (inventory DETAIL_COLUMNS, LAST_SCANNED, _web_view).
-    (
-        "idx_targets_active_asset_owner",
-        "targets",
-        "targets (asset_owner_id) WHERE asset_owner_id IS NOT NULL AND is_active = true",
-    ),
     # /exposure/changes stale-target window.
     (
         "idx_targets_active_last_scanned",
@@ -179,7 +173,8 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
         "idx_approval_receipts_standing_auth",
         "approval_receipts",
         "approval_receipts (scope_receipt_id) "
-        "WHERE status = 'active' AND action_name = 'target.authorization' AND approved_by IS NOT NULL",
+        "WHERE status = 'active' AND risk_tier IN ('active','intrusive') "
+        "AND action_name = 'target.authorization' AND approved_by IS NOT NULL",
     ),
     # Default GET /hunts sort (created_at DESC NULLS LAST, id) and handoff_id filter.
     ("idx_hunt_runs_created_id", "hunt_runs", "hunt_runs (created_at DESC NULLS LAST, id)"),
@@ -197,12 +192,12 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
         "investigation_candidates",
         "investigation_candidates (plane, target_id) WHERE status NOT IN ('verified','refuted','expired')",
     ),
-    # Dashboard ASM auth-blocked endpoint count.
+    # Dashboard ASM auth-blocked and partial endpoint rollup.
     (
         "idx_target_endpoints_auth_blocked",
         "target_endpoints",
         "target_endpoints (target_id, last_attempt_status) "
-        "WHERE last_attempt_status IN ('auth_missing','auth_failed')",
+        "WHERE COALESCE(last_attempt_status, '') IN ('auth_missing','auth_failed','partial','partial_timeout')",
     ),
     # /exposure/changes new open device services.
     (
@@ -219,7 +214,7 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
     (
         "idx_scans_model_intake_completed",
         "scans",
-        "scans (completed_at DESC NULLS LAST, created_at DESC) "
+        "scans ((COALESCE(target_id::text, target_url)), completed_at DESC NULLS LAST, created_at DESC) "
         "WHERE run_kind = 'model_intake' AND status = 'completed'",
     ),
     # Substring search (ILIKE '%term%'); built only when pg_trgm is available.

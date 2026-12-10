@@ -51,6 +51,15 @@ def test_candidate_filters_supports_server_side_search():
     assert "FROM targets WHERE url ILIKE" in joined
     assert "%sqli%" in params.values
 
+    # Wildcard characters % and _ must be escaped so literal matches don't turn into full scans.
+    p_wild = SqlParams()
+    c_wild = candidate_filters(
+        plane="web", target_id=None, device_target_id=None, status=None,
+        params=p_wild, search="100%_test",
+    )
+    assert "%100\\%\\_test%" in p_wild.values
+    assert "ESCAPE '\\'" in " AND ".join(c_wild)
+
 
 def test_target_asset_locator_guards_inet_cast_for_hostnames():
     TARGET_ASSET_LOCATOR_SQL = _load("targets.asset_schema").TARGET_ASSET_LOCATOR_SQL
@@ -71,7 +80,6 @@ def test_loop_scale_indexes_include_estate_indexes_without_duplicates():
         "idx_findings_status_severity_first_seen",
         "idx_findings_status_severity_last_seen",
         "idx_findings_research_driven_by",
-        "idx_targets_active_asset_owner",
         "idx_targets_active_last_scanned",
         "idx_target_inventory_groups_domain",
         "idx_approval_receipts_standing_auth",
@@ -91,5 +99,7 @@ def test_loop_scale_indexes_include_estate_indexes_without_duplicates():
 def test_refuter_query_avoids_full_row_bloat():
     _REFUTER_FINDING_COLUMNS = _load("arsenal_routes.router")._REFUTER_FINDING_COLUMNS
 
-    for heavy in ("request", "response", "description", "remediation"):
+    assert "cwe" in _REFUTER_FINDING_COLUMNS
+    assert "LEFT(request, 256) AS request" in _REFUTER_FINDING_COLUMNS
+    for heavy in ("response", "description", "remediation"):
         assert heavy not in _REFUTER_FINDING_COLUMNS

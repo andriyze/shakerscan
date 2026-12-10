@@ -339,7 +339,21 @@ function FindingsContent() {
           setFilter('page', undefined)
           return
         }
-        const result = await getFindingGroupsPage(scope, { limit: GROUP_PAGE_SIZE, cursor, sort }, signal)
+        let result
+        try {
+          result = await getFindingGroupsPage(scope, { limit: GROUP_PAGE_SIZE, cursor, sort }, signal)
+        } catch (groupErr) {
+          if (signal?.aborted || isAbortError(groupErr) || seq !== fetchSeqRef.current) return
+          // A persisted sessionStorage cursor can be rejected after an upgrade or restart:
+          // clear the stale cursor cache and reset to page 1 instead of getting stuck.
+          if (cursor && rawPage > 1) {
+            groupPages.current = { key: pagesKey, cursors: [null], groups: 0, findings: 0 }
+            writeGroupPageCache(groupPages.current)
+            setFilter('page', undefined)
+            return
+          }
+          throw groupErr
+        }
         if (signal?.aborted || seq !== fetchSeqRef.current) return
         if (result) {
           const pages = groupPages.current
@@ -851,7 +865,7 @@ function FindingsContent() {
       ) : loadError ? (
         <ErrorState
           message="Failed to load findings. Is the API running?"
-          onRetry={() => { setLoading(true); setLoadError(false); fetchFindings() }}
+          onRetry={() => { setLoading(true); setLoadError(false); void fetchFindings(undefined, { invalidateGroupCache: true }) }}
         />
       ) : findings.length === 0 ? (
         hasActiveFilters ? (

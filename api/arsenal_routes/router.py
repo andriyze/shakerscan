@@ -3243,7 +3243,8 @@ REFUTER_FINDING_DELTA_TARGET_WINDOW = 200
 
 _REFUTER_FINDING_COLUMNS = (
     "id, fingerprint, target_id, ai_target_id, device_target_id, scan_id, "
-    "title, url, status, severity, source, tool, "
+    "title, url, status, severity, cwe, source, tool, "
+    "LEFT(request, 256) AS request, "
     "last_verification_verdict, last_verification_status, ai_classification_source, "
     "evidence, last_seen_at, first_seen_at"
 )
