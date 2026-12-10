@@ -200,7 +200,7 @@ async def _bulk_archive_selection(
     """The targets a bulk archive covers, and its reason: one selection for archive and preview."""
     normalized_reason = normalize_archive_reason(reason)
     bounded_limit = max(1, min(int(limit or 500), 500))
-    min_failures = max(1, min(int(min_consecutive_failures or 1), 100))
+    min_failures = max(1, min(int(min_consecutive_failures or 3), 100))
     if target_ids:
         return list(dict.fromkeys(target_ids))[:bounded_limit], normalized_reason
     if not liveness:
@@ -254,7 +254,7 @@ async def preview_archive_bulk(
     target_ids: Sequence[UUID] | None = None,
     liveness: Sequence[str] | None = None,
     root_domain: str | None = None,
-    min_consecutive_failures: int = 1,
+    min_consecutive_failures: int = 3,
     reason: str | None = None,
     limit: int = 500,
 ) -> dict[str, Any]:
@@ -307,7 +307,7 @@ async def archive_bulk(
     target_ids: Sequence[UUID] | None = None,
     liveness: Sequence[str] | None = None,
     root_domain: str | None = None,
-    min_consecutive_failures: int = 1,
+    min_consecutive_failures: int = 3,
     reason: str | None = None,
     note: str | None = None,
     archived_by: str | None = None,

@@ -3506,7 +3506,7 @@ class BulkTargetArchiveRequest(BaseModel):
     target_ids: Optional[list[str]] = Field(default=None, max_length=500)
     liveness: Optional[list[str]] = Field(default=None, max_length=10)
     root_domain: Optional[str] = Field(default=None, max_length=255)
-    min_consecutive_failures: int = Field(default=1, ge=1, le=100)
+    min_consecutive_failures: int = Field(default=3, ge=1, le=100)
     reason: Optional[Literal["unreachable", "no_dns", "decommissioned", "out_of_scope", "duplicate", "manual"]] = None
     note: Optional[str] = Field(default=None, max_length=500)
     archived_by: Optional[str] = Field(default=None, max_length=120)

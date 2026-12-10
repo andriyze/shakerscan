@@ -291,20 +291,39 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                     """,
                     t_prod, now - timedelta(minutes=5),
                 )
-                # A finding first seen 45 days ago that resurfaced today MUST be dated by resurfacing in the 30d trend
+                # A regression is counted on the day it resurfaced, not on every later day a Scan
+                # re-observes the finding: this one came back 20 days ago and was seen again today.
+                resurfaced_day = now - timedelta(days=20)
                 await conn.execute(
                     """
                     INSERT INTO findings (target_id, fingerprint, title, severity, status, source, tool,
-                                          resurfaced_count, first_seen_at, last_seen_at, evidence)
+                                          resurfaced_count, first_seen_at, last_seen_at, last_resurfaced_at, evidence)
                     VALUES ($1, 'fp-old-resurfaced', 'Old Resurfaced Bug', 'medium', 'active', 'scan', 'nuclei',
-                            2, $2, $3, '{}'::jsonb)
+                            2, $2, $3, $4, '{}'::jsonb)
                     """,
-                    t_prod, now - timedelta(days=45), now,
+                    t_prod, now - timedelta(days=45), now, resurfaced_day,
                 )
+                # Reopening a resolved finding stamps the day it came back (trigger on resurfaced_count).
+                await conn.execute("UPDATE findings SET status = 'resolved', resolved_at = $1 WHERE fingerprint = 'fp-p1'",
+                                   now - timedelta(minutes=20))
+                await conn.execute(
+                    "UPDATE findings SET status = 'active', resolved_at = NULL, last_seen_at = NOW(), "
+                    "resurfaced_count = resurfaced_count + 1 WHERE fingerprint = 'fp-p1'"
+                )
+                # A later re-observation that does not reopen it leaves the stamp alone.
+                stamped = await conn.fetchval("SELECT last_resurfaced_at FROM findings WHERE fingerprint = 'fp-p1'")
+                assert stamped is not None
+                await conn.execute("UPDATE findings SET last_seen_at = NOW(), resurfaced_count = resurfaced_count "
+                                   "WHERE fingerprint = 'fp-p1'")
+                assert await conn.fetchval(
+                    "SELECT last_resurfaced_at FROM findings WHERE fingerprint = 'fp-p1'") == stamped
                 after_asm_and_regress = await analytics_mod.build_estate_analytics(conn, cohort="operational", window_days=30)
                 assert after_asm_and_regress["posture_distribution"]["risk_grades"]["C"] == 1
                 assert after_asm_and_regress["posture_distribution"]["risk_grades"]["A"] == 0
-                assert sum(pt["regressed"] for pt in after_asm_and_regress["trend"]) >= 2
+                regressed_by_day = {pt["date"]: pt["regressed"] for pt in after_asm_and_regress["trend"]}
+                assert regressed_by_day[resurfaced_day.strftime("%Y-%m-%d")] == 1
+                assert regressed_by_day[stamped.astimezone(timezone.utc).strftime("%Y-%m-%d")] == 1
+                assert sum(regressed_by_day.values()) == 2
 
                 # Re-archiving an already-archived target preserves its original archive metadata
                 archive_mod = importlib.import_module("targets.archive")
@@ -323,7 +342,7 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 await liveness_mod.store_result(conn, a_flaky, {
                     "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
                     "reason": "timeout", "addresses": [], "ports": [],
-                }, "manual")
+                }, "schedule")
                 skipped_bulk = await archive_mod.archive_bulk(
                     pool, liveness=["unreachable"], root_domain="prod.invalid", min_consecutive_failures=2,
                 )
@@ -331,10 +350,98 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 await liveness_mod.store_result(conn, a_flaky, {
                     "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
                     "reason": "timeout", "addresses": [], "ports": [],
-                }, "manual")
+                }, "schedule")
                 done_bulk = await archive_mod.archive_bulk(
                     pool, liveness=["unreachable"], root_domain="prod.invalid", min_consecutive_failures=2,
                 )
                 assert done_bulk["archived_count"] == 1
+
+    asyncio.run(run())
+
+
+class _RecordingConnection:
+    """Passes every call through to an asyncpg connection and keeps the SQL text it ran."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.statements: list[str] = []
+
+    def __getattr__(self, name):
+        attr = getattr(self._conn, name)
+        if name not in {"fetch", "fetchrow", "fetchval", "execute"}:
+            return attr
+
+        async def recorded(query, *args, **kwargs):
+            self.statements.append(str(query))
+            return await attr(query, *args, **kwargs)
+
+        return recorded
+
+
+def test_estate_analytics_projects_proof_on_bounded_rows_and_keeps_the_priority_order():
+    """The proof projection never orders or filters every active finding (it did, and took seconds on
+    a 200k-finding estate): verified rows come from the proof candidates, the rest from the plain
+    priority order, and systemic issues group on a byte-compared title key. The result is unchanged."""
+    async def run():
+        async with analytics_database() as pool:
+            analytics_mod = importlib.import_module("operations.analytics")
+            list_query = importlib.import_module("finding_routes.list_query")
+            now = datetime.now(timezone.utc)
+            proof = json.dumps({"proof_of_exploitation": True, "proof_type": "response"})
+            async with pool.acquire() as conn:
+                targets = [
+                    await conn.fetchval(
+                        "INSERT INTO targets (url, name, root_domain, is_active, total_scans, metadata_json) "
+                        "VALUES ($1, $2, 'order.invalid', true, 1, '{\"cohort\":\"production\"}'::jsonb) RETURNING id",
+                        f"https://app{index}.order.invalid", f"App {index}",
+                    )
+                    for index in range(2)
+                ]
+                severities = ["critical", "high", "medium", "low", "info"]
+                expected_rest = []
+                for index in range(20):
+                    severity = severities[index % 5]
+                    seen = now - timedelta(minutes=index)
+                    await conn.execute(
+                        "INSERT INTO findings (target_id, fingerprint, title, severity, url, status, evidence, last_seen_at) "
+                        "VALUES ($1, $2, $3, $4, 'https://app.order.invalid/x', 'active', '{}'::jsonb, $5)",
+                        targets[index % 2], f"plain-{index}",
+                        " Shared Title " if index % 2 else "shared title", severity, seen,
+                    )
+                    expected_rest.append((5 - index % 5, -index, f"plain-{index}"))
+                # Two proven rows, the low one must still come first.
+                for name, severity in (("proven-low", "low"), ("proven-high", "high")):
+                    await conn.execute(
+                        "INSERT INTO findings (target_id, fingerprint, title, severity, url, status, evidence, last_seen_at) "
+                        "VALUES ($1, $2, 'Proven Issue', $3, 'https://app.order.invalid/p', 'active', $4::jsonb, $5)",
+                        targets[0], name, severity, proof, now - timedelta(hours=1),
+                    )
+                fingerprints = dict(await conn.fetch("SELECT id::text, fingerprint FROM findings"))
+
+                recorder = _RecordingConnection(conn)
+                summary = await analytics_mod.build_estate_analytics(recorder, cohort="operational", window_days=30)
+
+            top = summary["top_priority_findings"]
+            assert [fingerprints[item["id"]] for item in top[:2]] == ["proven-high", "proven-low"]
+            assert [item["proof_state"] for item in top[:2]] == ["verified", "verified"]
+            assert all(item["proof_state"] != "verified" for item in top[2:])
+            assert [fingerprints[item["id"]] for item in top[2:]] == [
+                name for _rank, _age, name in sorted(expected_rest, reverse=True)
+            ][:10]
+
+            issues = {issue["title_key"]: issue for issue in summary["systemic_issues"]}
+            shared = issues["shared title"]
+            assert (shared["finding_count"], shared["affected_targets"], shared["verified_count"]) == (20, 2, 0)
+            assert shared["severity"] == "critical"
+            assert sorted(shared["sample_targets"]) == ["https://app0.order.invalid", "https://app1.order.invalid"]
+            proven = issues["proven issue"]
+            assert (proven["finding_count"], proven["affected_targets"], proven["verified_count"]) == (2, 1, 2)
+            assert summary["systemic_issues"][0]["title_key"] == "proven issue"
+
+            verified_sql = list_query.VERIFIED_FILTER_SQL
+            joined = "\n".join(recorder.statements)
+            assert f"({verified_sql}) DESC" not in joined  # no sort keyed on every row's proof
+            assert f"FILTER (WHERE {verified_sql})" not in joined  # no projection inside the grouping
+            assert "GROUP BY lower(btrim(f.title))\n" not in joined  # no linguistic sort of every title
 
     asyncio.run(run())

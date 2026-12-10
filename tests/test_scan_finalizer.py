@@ -1832,13 +1832,7 @@ def test_corroborating_templates_past_the_sample_cap_are_counted():
     assert proof["evidence"]["corroborating_template_count"] == 13
 
 
-def test_normalize_template_url_collapses_double_slashes_and_folds_corroborated_templates():
-    assert finalizer_module._normalize_template_url("http://example.test:8000//api/.env?x=1") == (
-        "http://example.test:8000/api/.env?x=1"
-    )
-    assert finalizer_module._normalize_template_url("https://example.test/clean/path") == (
-        "https://example.test/clean/path"
-    )
+def test_a_double_slash_private_key_template_folds_into_the_proven_key_exposure():
     proven_key = {
         "tool": "shakerscan_exposure_probe",
         "proof_state": "verified",
@@ -1869,6 +1863,44 @@ def test_normalize_template_url_collapses_double_slashes_and_folds_corroborated_
     assert kept == [proven_key, unproven_env]
     assert proven_key["evidence"]["corroborating_template_count"] == 1
     assert proven_key["evidence"]["corroborating_templates"][0]["template_id"] == "server-private-keys"
+
+
+def test_a_template_match_keeps_the_url_it_requested():
+    """An open-redirect or path-bypass match is proven by its exact path: ``//evil.example/``
+    is not ``/evil.example/`` and ``/admin//`` is not ``/admin/``. The finding and its evidence
+    keep the raw matched URL so a retest requests the same thing."""
+    templates = _action(
+        "passive.templates", 0, capability_name="templates.passive_batch",
+    )
+    final = _action("finalize.report", 1, dependencies=(templates.action_id,))
+    plan = ScanActionPlan(
+        scan_id=SCAN_ID,
+        execution_plan_digest="b" * 64,
+        target_binding_digest="a" * 64,
+        actions=(templates, final),
+    )
+    redirect = "https://app.example.test//evil.example/%2f.."
+    bypass = "https://app.example.test/admin//"
+    results = {templates.action_id: _result_with_observation_count(templates, 2)}
+    observations = {templates.action_id: (
+        {"kind": "template_match", "template_id": "open-redirect", "name": "Open Redirect",
+         "severity": "medium", "matched_at": redirect},
+        {"kind": "template_match", "template_id": "admin-path-bypass", "name": "Admin Path Bypass",
+         "severity": "high", "matched_at": bypass},
+    )}
+
+    report = finalize_scan_report(
+        plan=plan,
+        target_url="https://app.example.test",
+        action_results=results,
+        observations=observations,
+    )
+
+    by_template = {finding["evidence"]["template_id"]: finding for finding in report["findings"]}
+    assert by_template["open-redirect"]["url"] == redirect
+    assert by_template["open-redirect"]["evidence"]["matched_at"] == redirect
+    assert by_template["admin-path-bypass"]["url"] == bypass
+    assert by_template["admin-path-bypass"]["evidence"]["matched_at"] == bypass
 
 
 def test_a_url_with_an_unreadable_port_does_not_fail_finalization():

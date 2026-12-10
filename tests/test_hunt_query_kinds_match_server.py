@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import importlib.util
 import sys
 from pathlib import Path
@@ -59,3 +60,36 @@ def test_the_mcp_query_tool_offers_exactly_the_server_kinds():
 
 def test_the_hunt_cli_offers_exactly_the_server_kinds():
     assert _cli_kinds() == _server_kinds()
+
+
+def test_agent_guidance_names_only_query_kinds_the_server_accepts():
+    # HUNT_PLAYBOOK (always in the agent's context) and the OpenCode bootstrap skill once told
+    # agents to query "observations", which the server refuses.
+    server = _server_kinds()
+    (playbook,) = re.findall(r"shakerscan_hunt_query \(([a-z_/]+)\)", mcp.HUNT_PLAYBOOK)
+    assert set(playbook.split("/")) <= server, playbook
+    bootstrap = (ROOT / "skills" / "opencode-bootstrap.md").read_text(encoding="utf-8")
+    (skill_list,) = re.findall(r"shakerscan_hunt_query` \(([^)]*)\)", bootstrap)
+    named = set(re.findall(r"`([a-z_]+)`", skill_list))
+    assert named and named <= server, named
+
+
+def test_compact_hunt_keeps_every_advertised_query_kind():
+    # The compact prior_knowledge cut query_kinds to the first 12, dropping coverage,
+    # coverage_gaps, traffic and activity from the web list.
+    source = (ROOT / "api" / "hunt" / "prior_knowledge.py").read_text(encoding="utf-8")
+    kinds: dict[str, list[str]] = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") in {"WEB_QUERY_KINDS", "DEVICE_QUERY_KINDS"}:
+            kinds[node.target.id] = [element.value for element in node.value.elts]
+    assert set(kinds) == {"WEB_QUERY_KINDS", "DEVICE_QUERY_KINDS"}
+    assert {"coverage", "coverage_gaps", "traffic", "activity"} <= set(kinds["WEB_QUERY_KINDS"])
+    for advertised in kinds.values():
+        record = {
+            "hunt_id": "00000000-0000-4000-8000-000000000001",
+            "status": "active",
+            "capabilities": [],
+            "context_pack": {"prior_knowledge": {"available": True, "query_kinds": advertised}},
+        }
+        compact = mcp._compact_hunt(record)
+        assert compact["prior_knowledge"]["query_kinds"] == advertised
