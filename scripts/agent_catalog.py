@@ -66,7 +66,7 @@ AREA_PREFIXES: tuple[tuple[str, str], ...] = (
     ("/targets/{id}/scan", "scans"),
     ("/targets", "targets"),
     ("/scans", "scans"), ("/scan", "scans"), ("/results", "scans"), ("/artifacts", "scans"),
-    ("/queue", "scans"), ("/dashboard", "scans"),
+    ("/queue", "scans"), ("/dashboard", "scans"), ("/analytics", "scans"),
     ("/findings", "findings"), ("/finding-exceptions", "findings"), ("/policy-profiles", "findings"),
     ("/retests", "retests"),
     ("/schedules", "schedules"),
