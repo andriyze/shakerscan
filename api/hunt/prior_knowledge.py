@@ -21,6 +21,24 @@ from typing import Any, Mapping
 
 SCHEMA_VERSION = "hunt-prior-knowledge/v1"
 
+#: Query kinds the census advertises, per plane. Current knowledge notes are interpretations.
+#: The legacy notes query remains available for old receipts.
+#: Every entry is a ``HuntQueryRequest.kind`` (tests/test_hunt_prior_knowledge.py checks both).
+WEB_QUERY_KINDS: tuple[str, ...] = (
+    "summary", "attempts", "endpoints", "endpoint_groups", "findings", "candidates",
+    "principals", "hypotheses", "interpretations", "negative_results", "changes", "continue",
+    "traffic", "traffic_body", "coverage", "coverage_gaps", "receipts", "scans", "collections",
+    "graph_nodes", "graph_edges", "service_intelligence", "activity",
+)
+#: A device has no HTTP endpoint inventory, principal graph or web coverage ledger: only the kinds
+#: ``query_knowledge_page`` answers for a device (``knowledge_scope.DEVICE_KINDS`` and the
+#: asset-scoped reports) are listed, so no advertised kind answers ``supported: false``.
+DEVICE_QUERY_KINDS: tuple[str, ...] = (
+    "summary", "attempts", "services", "findings", "candidates", "hypotheses", "interpretations",
+    "negative_results", "changes", "continue", "traffic", "traffic_body", "scans", "collections",
+    "service_intelligence", "activity",
+)
+
 # A Hunt that re-derives a surface the deployment already inventoried spends its budget twice.
 _GUIDANCE = (
     "Query responses are pages, not totals: follow next_cursor with unchanged kind/filter while "
@@ -169,6 +187,7 @@ async def device_prior_knowledge(conn: Any, device_target_id: Any) -> dict[str, 
     )
     pack.pop("endpoints", None)
     pack["open_services"] = int(services or 0)
+    pack["query_kinds"] = list(DEVICE_QUERY_KINDS)
     return pack
 
 
@@ -209,12 +228,7 @@ def _pack(
         },
         "open_candidates": open_candidates,
         "last_completed_scan": {"id": scan_id, "completed_at": completed_at},
-        "query_kinds": [
-            "summary", "endpoints", "endpoint_groups", "findings", "candidates", "principals",
-            "hypotheses", "interpretations", "negative_results", "changes", "continue",
-            "traffic", "traffic_body", "coverage", "coverage_gaps", "receipts",
-            "graph_nodes", "graph_edges", "service_intelligence",
-        ],
+        "query_kinds": list(WEB_QUERY_KINDS),
     }
 
 
@@ -229,7 +243,9 @@ async def safe_prior_knowledge(conn: Any, target_id: Any, *, device: bool = Fals
 
 
 __all__ = [
+    "DEVICE_QUERY_KINDS",
     "SCHEMA_VERSION",
+    "WEB_QUERY_KINDS",
     "device_prior_knowledge",
     "safe_prior_knowledge",
     "unavailable",

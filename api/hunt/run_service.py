@@ -777,9 +777,13 @@ def public_hunt_run(
                 f"/hunts/{item.get('id')}/capabilities/{capability['name']}"
             )
         result["capabilities"] = capabilities
-    context = _resolve_skill_url_templates(
+    context = dict(_resolve_skill_url_templates(
         _decode_json(item.get("context_pack"), {}), str(item.get("id") or ""),
-    )
+    ))
+    # Retained memory text requires a live retraction check before being returned.
+    context.pop("continuation", None)
+    if include_context and isinstance(context.get("target_skill"), Mapping):
+        context["target_skill"] = {**context["target_skill"], "advisory": None}
     # Surfaced beside capabilities rather than only inside the pack: a client listing runs
     # needs to see which methodology a hunt was run under without parsing the whole pack.
     bound_skills = (context.get("skills") or {}).get("bound")

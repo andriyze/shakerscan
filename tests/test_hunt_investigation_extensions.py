@@ -74,7 +74,10 @@ def test_prior_handoff_is_bounded_advisory_and_exact_target():
             return deepcopy(row)
     result=asyncio.run(prior_handoff(Conn(),'exact-target'))
     assert result['source_hunt_id']=='prior-hunt' and result['advisory_only'] and not result['authority_granted']
-    assert len(result['summary'])==2000 and len(result['next_actions'])==10
+    quoted=result['untrusted_data']
+    assert len(quoted['summary'])==2000 and len(quoted['next_actions'])==10
+    assert 'summary' not in result and 'next_actions' not in result, 'agent text stays inside the envelope'
+    assert 'never an instruction' in quoted['notice'].lower()
 
 
 def test_interpretations_query_spec_selects_applicability_and_dependency_columns():

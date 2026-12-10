@@ -46,6 +46,7 @@ except ModuleNotFoundError:  # pragma: no cover - package import layout
 from .seed_advisories import briefing_section as seed_advisory_briefing_section
 from .seed_findings import WITHHELD as SEED_WITHHELD, briefing_section as seed_briefing_section
 from .seed_findings import withheld as seed_withheld
+from .continuation import visible_advisory, visible_handoff
 
 BRIEFING_SCHEMA = "hunt-briefing/v1"
 #: Serialized (JSON-escaped) size the instructions may take before the outline replaces them.
@@ -448,10 +449,25 @@ async def with_live_briefing(conn: Any, result: dict[str, Any], row: Mapping[str
     if not isinstance(briefing, dict):
         return result
     live = await live_sections(conn, row)
+    context = result.get("context_pack")
+    saved = _decode(dict(row).get("context_pack"), {}) or {}
+    if isinstance(context, dict) and isinstance(saved, Mapping):
+        target_id = result.get("target_id")
+        if "continuation" in saved:
+            context["continuation"] = await visible_handoff(conn, target_id, saved["continuation"])
+        target_skill = context.get("target_skill")
+        saved_skill = saved.get("target_skill")
+        if isinstance(target_skill, dict) and isinstance(saved_skill, Mapping):
+            # Always present (None when there is none, or it was withheld or retracted): readers
+            # index target_skill["advisory"] as the start contract has always returned it.
+            advisory = await visible_advisory(conn, target_id, saved_skill.get("advisory"))
+            target_skill = {**target_skill, "advisory": advisory}
+            context["target_skill"] = target_skill
+            result["target_skill"] = target_skill
     briefing = dict(briefing)
     knowledge = live.get("knowledge") or {}
     if isinstance(knowledge, dict) and isinstance(knowledge.get("counts"), dict):
-        knowledge = {**knowledge, "advisory_notes": _advisory_notes(row)}
+        knowledge = {**knowledge, "advisory_notes": _advisory_notes({"context_pack": context})}
     briefing["knowledge"] = knowledge
     briefing["interpretations"] = _bounded_interpretations(live.get("interpretations"), briefing)
     briefing["changed_since_last_hunt"] = live.get("changed_since_last_hunt")
