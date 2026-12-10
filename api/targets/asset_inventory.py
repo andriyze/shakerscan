@@ -39,12 +39,16 @@ ROOT_COLUMNS = """t.id,t.name,t.url,t.is_active,t.created_at,t.updated_at,t.asse
 ROOT_FROM = "targets t LEFT JOIN target_device_profiles p ON p.target_id=t.id " + LIVENESS_JOIN
 # Active findings per asset (the asset row and its services), from the trigger-maintained finding
 # summary: one hash join instead of a correlated count over ``findings`` per asset. Equal to
-# ACTIVE_FINDINGS below: a finding counts for its target and for that target's owning asset.
+# ACTIVE_FINDINGS below: a finding counts for its target and for its owning asset, unless the
+# target is a service archived on its own (see COUNTED_MEMBERS).
 ASSET_FINDINGS = f"""(SELECT owner.asset_id, sum(s.active)::bigint AS active,
         COALESCE(sum(s.critical_high), 0)::bigint AS critical_high, sum(s.risk)::bigint AS risk
     FROM {ACTIVE_FINDINGS_BY_TARGET_SQL} s
     JOIN targets m ON m.id = s.target_id
-    CROSS JOIN LATERAL (SELECT m.id UNION SELECT m.asset_owner_id WHERE m.asset_owner_id IS NOT NULL) owner(asset_id)
+    CROSS JOIN LATERAL (SELECT m.id UNION SELECT m.asset_owner_id
+                        WHERE m.asset_owner_id IS NOT NULL
+                          AND (m.is_active OR NOT EXISTS (SELECT 1 FROM targets o
+                               WHERE o.id = m.asset_owner_id AND o.is_active))) owner(asset_id)
     GROUP BY owner.asset_id)"""
 SUMMARY_FROM = f"{ROOT_FROM} LEFT JOIN {ASSET_FINDINGS} fsum ON fsum.asset_id=t.id"
 ROOT_WHERE = "t.asset_owner_id IS NULL AND COALESCE(t.discovery_source,'manual') <> 'model-intake'"
@@ -88,9 +92,14 @@ WEB_VIEW = _web_view('target_asset_locator(t.url)')
 _FACET_LOCATOR_FROM = "CROSS JOIN LATERAL (SELECT target_asset_locator(t.url) AS locator OFFSET 0) tal"
 
 MEMBERS = "(SELECT member.id FROM targets member WHERE member.id=t.id OR member.asset_owner_id=t.id)"
+# The members whose findings an asset's counts include. A service archived on its own while its
+# asset stays active is left out, as the Findings list (finding_routes/list_query.py) and the
+# Dashboard leave out archived targets' findings; an archived asset keeps its archived services'.
+COUNTED_MEMBERS = ("(SELECT member.id FROM targets member WHERE member.id=t.id "
+                   "OR (member.asset_owner_id=t.id AND (member.is_active OR NOT t.is_active)))")
 ENVIRONMENT = """COALESCE(NULLIF(t.metadata_json->>'environment',''),
     NULLIF(t.metadata_json->>'cohort',''),'production')"""
-ACTIVE_FINDINGS = f"findings f WHERE f.status='active' AND f.target_id IN {MEMBERS}"
+ACTIVE_FINDINGS = f"findings f WHERE f.status='active' AND f.target_id IN {COUNTED_MEMBERS}"
 # The risk weight (critical 1000, high 100, medium 10, low 1) of an asset's active findings.
 RISK_WEIGHT = "COALESCE(fsum.risk,0)"
 HAS_FINDINGS = "COALESCE(fsum.active,0) > 0"
@@ -183,10 +192,10 @@ _SUMMARY_ACTIVE_COUNTS = """(
 DETAIL_COLUMNS = f"""
     (SELECT count(*) FROM targets member WHERE member.asset_owner_id=t.id AND member.is_active) AS origin_count,
     (SELECT count(*) FROM device_services service WHERE service.target_id=t.id AND service.state='open') AS service_count,
-    COALESCE((SELECT sum(s.n)::bigint FROM {_SUMMARY_ACTIVE_COUNTS} s WHERE s.target_id IN {MEMBERS}), 0) AS active_findings_count,
+    COALESCE((SELECT sum(s.n)::bigint FROM {_SUMMARY_ACTIVE_COUNTS} s WHERE s.target_id IN {COUNTED_MEMBERS}), 0) AS active_findings_count,
     (SELECT COALESCE(jsonb_object_agg(severity,total),'{{}}'::jsonb) FROM (
         SELECT s.severity, sum(s.n)::bigint AS total FROM {_SUMMARY_ACTIVE_COUNTS} s
-        WHERE s.target_id IN {MEMBERS} GROUP BY s.severity HAVING sum(s.n) > 0) counts) AS severity_counts,
+        WHERE s.target_id IN {COUNTED_MEMBERS} GROUP BY s.severity HAVING sum(s.n) > 0) counts) AS severity_counts,
     (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',member.id,'url',member.url,'name',member.name,
         'is_active',member.is_active,'last_scanned_at',member.last_scanned_at,'last_grade',member.last_grade,
         'last_score',member.last_score,'active_findings_count',member.active_findings_count,
@@ -721,7 +730,7 @@ async def _group_severity_counts(conn: Any, query: _Query, *, from_sql: str,
     version = params.add(psl_version())
     domains_ref = params.add(domains)
     rows = await conn.fetch(f"""WITH group_assets AS (
-            SELECT t.id AS asset_id, cache.group_domain
+            SELECT t.id AS asset_id, t.is_active AS asset_active, cache.group_domain
             FROM {from_sql} {_LOCATOR_FROM}
             JOIN target_inventory_groups cache ON cache.locator=loc.locator AND cache.psl_version={version}
             WHERE {query.where} AND cache.group_domain = ANY({domains_ref}::text[])
@@ -729,7 +738,8 @@ async def _group_severity_counts(conn: Any, query: _Query, *, from_sql: str,
         group_members AS (
             SELECT ga.group_domain, member.id AS target_id
             FROM group_assets ga
-            JOIN targets member ON member.id = ga.asset_id OR member.asset_owner_id = ga.asset_id
+            JOIN targets member ON member.id = ga.asset_id
+                OR (member.asset_owner_id = ga.asset_id AND (member.is_active OR NOT ga.asset_active))
         ),
         per_sev AS (
             SELECT gm.group_domain, s.severity, sum(s.n)::bigint AS total
