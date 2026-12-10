@@ -877,16 +877,21 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
         "Finish an active Hunt with your debrief: it becomes completed (a Hunt that ran out of budget "
         "stays budget_exhausted), its pending permission requests end, and its candidates, evidence "
         "and notes stay as recorded. Refused (409) while an action is still reserved or running: wait "
-        "with shakerscan_hunt_query kind=activity until in_flight_actions is 0, then finish. A web "
-        "Hunt with open coverage is refused (409) unless force with force_reason; while the "
-        "engine's own sweep runs, a finish is kept and applied when it ends. Sending the same debrief again answers the record (already_terminal); a "
-        "different one after the Hunt ended is refused. Nothing can run in the Hunt afterwards.",
+        "with shakerscan_hunt_query kind=activity until in_flight_actions is 0, then finish. Always "
+        "call WITHOUT force first: while the engine's own sweep runs, an unforced finish records your "
+        "debrief (finish_deferred) and lets the engine complete its sweep cleanly; force=true ABORTS "
+        "the running engine sweep immediately and discards its unfinished checks. Only pass force=true "
+        "with force_reason after an unforced finish returns 409 coverage is open. Sending the same "
+        "debrief again answers the record (already_terminal); a different one after the Hunt ended is "
+        "refused. Nothing can run in the Hunt afterwards.",
         {"hunt_id": {"type": "string", "format": "uuid"},
          "summary": {"type": "string", "description": "The debrief: what was tested, what was found and "
                      "proven, and what was not covered (1-20,000 characters)."},
          "next_actions": {"type": "array", "items": {"type": "string"}, "maxItems": 100,
                           "description": "Follow-up work you recommend to the person, one item each."},
-         "force": {"type": "boolean", "description": "Finish with coverage open (needs force_reason)."},
+         "force": {"type": "boolean", "description": "Aborts any running engine sweep immediately and "
+                   "finishes with coverage open (needs force_reason). Omit on your first finish call so "
+                   "a running sweep finishes cleanly via finish_deferred."},
          "force_reason": {"type": "string", "maxLength": 2000, "description": "Why open coverage stays untested."}},
         ("hunt_id", "summary"),
     ),
