@@ -15,14 +15,18 @@ from fastapi import HTTPException
 
 try:
     from list_contract import Page, SqlParams
-    from targets.archive import archive, archive_bulk, assert_target_not_archived, restore_bulk
+    from targets.archive import (
+        archive, archive_bulk, assert_target_not_archived, preview_archive_bulk, preview_restore_bulk, restore_bulk,
+    )
     from targets.asset_inventory import list_assets, list_assets_v1
     from targets.liveness import LIVENESS_COLUMNS, LIVENESS_JOIN, asset_id_for, public_liveness, store_result
     from target_resolution import store_discovered_targets
     from finding_routes.list_query import FindingFilters, legacy_order, legacy_page
 except ModuleNotFoundError:
     from api.list_contract import Page, SqlParams
-    from api.targets.archive import archive, archive_bulk, assert_target_not_archived, restore_bulk
+    from api.targets.archive import (
+        archive, archive_bulk, assert_target_not_archived, preview_archive_bulk, preview_restore_bulk, restore_bulk,
+    )
     from api.targets.asset_inventory import list_assets, list_assets_v1
     from api.targets.liveness import LIVENESS_COLUMNS, LIVENESS_JOIN, asset_id_for, public_liveness, store_result
     from api.target_resolution import store_discovered_targets
@@ -108,7 +112,14 @@ async def _exercise(pool):
         assert lv_live.get("consecutive_failures", 0) == 0
         assert lv_live.get("unreachable_since") is None
 
-    # 2. Bulk archive by liveness + root_domain (archives root host + co-archives its web origin)
+    # 2. The preview names exactly what the bulk archive then archives, and changes nothing.
+    preview = await preview_archive_bulk(pool, liveness=["unreachable", "no_dns"], root_domain="archtest.invalid")
+    assert preview["nothing_changed"] is True and preview["would_archive_count"] == 1
+    assert [row["id"] for row in preview["targets"]] == [str(a1)]
+    assert preview["reason"] == "unreachable"
+    async with pool.acquire() as conn:
+        assert await conn.fetchval("SELECT is_active FROM targets WHERE id = $1", a1) is True
+    # Bulk archive by liveness + root_domain (archives root host + co-archives its web origin)
     bulk_res = await archive_bulk(
         pool, liveness=["unreachable", "no_dns"], root_domain="archtest.invalid",
         note="Cleaned up dead DNS", archived_by="operator",
@@ -166,7 +177,15 @@ async def _exercise(pool):
         assert set(await _query_titles(FindingFilters(root_domain="archtest.invalid", status="active", include_archived_targets=True))) == {"Active Finding", "Archived Finding"}
         assert await _query_titles(FindingFilters(target_id=str(t1), status="active")) == ["Archived Finding"]
 
-    # 7. Bulk restore reactivates host & co-archived origin and clears metadata_json.archive
+    # 7. The restore preview names the archived host and changes nothing; bulk restore
+    # reactivates host & co-archived origin and clears metadata_json.archive
+    missing = uuid.uuid4()
+    preview = await preview_restore_bulk(pool, target_ids=[a1, t2, missing])
+    assert preview["nothing_changed"] is True
+    assert (preview["would_restore_count"], preview["already_active_count"]) == (1, 1)
+    assert [row["id"] for row in preview["targets"]] == [str(a1)] and preview["not_found"] == [str(missing)]
+    async with pool.acquire() as conn:
+        assert await conn.fetchval("SELECT is_active FROM targets WHERE id = $1", a1) is False
     restore_res = await restore_bulk(pool, target_ids=[a1])
     assert restore_res["restored_count"] == 1
     async with pool.acquire() as conn:

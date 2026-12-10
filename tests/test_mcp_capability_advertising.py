@@ -165,7 +165,10 @@ def test_new_grouped_mcp_actions_and_auth_guards():
     assert authed.calls[-1][3]["liveness"] == ["unreachable", "no_dns"]
     assert authed.calls[-1][3]["min_consecutive_failures"] == 2
     assert authed.calls[-1][3]["reason"] == "no_dns"
+    # Bulk archive and restore are a person's decision: through MCP only their preview is read.
+    assert authed.calls[-1][1] == "/targets/archive/bulk/preview"
     _call(authed, "shakerscan_target", action="restore_bulk", target_ids=[TARGET])
+    assert authed.calls[-1][1] == "/targets/restore/bulk/preview"
     _call(authed, "shakerscan_hunts", action="checkpoint", hunt_id=HUNT)
     _call(authed, "shakerscan_hunts", action="coverage", hunt_id=HUNT)
     _call(authed, "shakerscan_hunts", action="coverage_angles", hunt_id=HUNT)

@@ -764,17 +764,32 @@ def _target_archive(client: Any, arguments: dict[str, Any]) -> Any:
     return _send(client, "POST", f"/targets/{_seg(arguments['target_id'])}/archive", body)
 
 
+# Bulk archive and restore are a person's decision: an agent gets the preview, a person acts.
+BULK_IN_UI = "Targets page in the UI: select these targets, then {verb}"
+
+
+def _bulk_preview(client: Any, verb: str, path: str, body: dict[str, Any]) -> Any:
+    preview = _send(client, "POST", path, body)
+    targets = preview.get("targets") or []
+    count = preview.get(f"would_{verb}_count", len(targets))
+    return person_decision(
+        f"targets_bulk_{verb}", BULK_IN_UI.format(verb=verb.capitalize()),
+        f"Bulk {verb} is a person's decision: nothing changed. Show the person this preview.",
+        count=count, not_found=preview.get("not_found") or [],
+        untrusted_data={"note": UNTRUSTED_NOTE, "targets": targets})
+
+
 def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
-    body = {key: arguments[key] for key in ("target_ids", "liveness", "root_domain", "min_consecutive_failures",
-                                            "note")
+    body = {key: arguments[key] for key in ("target_ids", "liveness", "root_domain", "min_consecutive_failures")
             if key in arguments}
     if "archive_reason" in arguments:
         body["reason"] = arguments["archive_reason"]
-    return _send(client, "POST", "/targets/archive/bulk", body)
+    return _bulk_preview(client, "archive", "/targets/archive/bulk/preview", body)
 
 
 def _target_restore_bulk(client: Any, arguments: dict[str, Any]) -> Any:
-    return _send(client, "POST", "/targets/restore/bulk", {"target_ids": list(arguments["target_ids"])})
+    return _bulk_preview(client, "restore", "/targets/restore/bulk/preview",
+                         {"target_ids": list(arguments["target_ids"])})
 
 
 def _target_liveness(client: Any, arguments: dict[str, Any]) -> Any:
@@ -807,8 +822,8 @@ def _target_actions_list(client: Any, arguments: dict[str, Any]) -> Any:
 
 TARGET = Tool(
     "shakerscan_target",
-    "Targets: get, create (never authorizes), request_authorization (person command), archive/archive_bulk/"
-    "restore_bulk (destructive; only when person asks), liveness (active probe), posture, history, skill_get, actions_list.",
+    "Targets: get, create (never authorizes), request_authorization (person command), archive (when person "
+    "asks), archive_bulk/restore_bulk (preview; person acts), liveness (active probe), posture, history, skill_get, actions_list.",
     {"target_id": UUID,
      "target_ids": {"type": "array", "items": UUID, "minItems": 1, "maxItems": 500},
      "url": {"type": "string", "minLength": 1, "maxLength": 2048},
