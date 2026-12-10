@@ -57,6 +57,7 @@ try:
     from list_contract import DEFAULT_LIMIT, MAX_LIMIT, SqlParams, page_params
     from target_filter import parse_target_ids
     from target_cohort_sql import COHORT_VIEW_PATTERN, cohort_filter_sql, fill_url_classes, view_cohorts
+    from targets.archive import assert_target_not_archived
 except ModuleNotFoundError:  # package import in host-side tests
     from ..api_utils import (
         SEVERITY_ORDER, _clean_string_list, _direct_query_value, _int_or_none, _iso_or_none,
@@ -87,6 +88,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..list_contract import DEFAULT_LIMIT, MAX_LIMIT, SqlParams, page_params
     from ..target_filter import parse_target_ids
     from ..target_cohort_sql import COHORT_VIEW_PATTERN, cohort_filter_sql, fill_url_classes, view_cohorts
+    from ..targets.archive import assert_target_not_archived
 
 
 from .hunt_scope import candidate_hunt_predicate
@@ -933,6 +935,8 @@ async def retest_finding(
                 status_code=400,
                 detail="AI Gate findings are not supported by the web retest endpoint; re-run the AI Gate target instead.",
             )
+        # Same refusal as a Scan, ASM or network scan of an archived target.
+        await assert_target_not_archived(conn, finding_data.get("target_id"))
         retest_inputs = extract_retest_inputs(
             finding_data,
             override_type=request.finding_type,
@@ -1203,6 +1207,11 @@ async def bulk_retest_findings(request: FindingsBulkRetestRequest):
                     "finding_id": str(finding_data["id"]),
                     "reason": "ai_gate_findings_require_ai_gate_rescan",
                 })
+                continue
+            try:
+                await assert_target_not_archived(conn, finding_data.get("target_id"))
+            except HTTPException:
+                skipped.append({"finding_id": str(finding_data["id"]), "reason": "target_archived"})
                 continue
             retest_inputs = extract_retest_inputs(
                 finding_data,
