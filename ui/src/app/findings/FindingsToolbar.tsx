@@ -105,6 +105,7 @@ export interface FindingsToolbarValues {
   verificationVerdict: string
   verificationMode: string
   verifiedOnly: boolean
+  includeArchivedTargets?: boolean
   sortBy: SortOption
   sortOrder: SortOrder
 }
@@ -262,7 +263,7 @@ export function FindingsToolbar({
   const [filtersOpen, setFiltersOpen] = useState(false)
   const secondaryFilterCount = countActiveSecondaryFilters([
     values.freshnessExplicit && !values.lastSeen ? values.freshness : '',
-    values.sourceType, values.domain, values.lastSeen, values.verificationVerdict, values.verificationMode, values.verifiedOnly,
+    values.sourceType, values.domain, values.lastSeen, values.verificationVerdict, values.verificationMode, values.verifiedOnly, values.includeArchivedTargets,
   ])
   const SortDirectionIcon = values.sortOrder === 'desc' ? ArrowDownWideNarrow : ArrowUpNarrowWide
   const sortDirectionLabel = getSortOrderLabel(values.sortBy, values.sortOrder)
@@ -296,6 +297,7 @@ export function FindingsToolbar({
       verification_verdict: undefined,
       verification_mode: undefined,
       verified_only: undefined,
+      include_archived_targets: undefined,
     })
   }
 
@@ -345,6 +347,13 @@ export function FindingsToolbar({
       key: 'verified_only',
       label: 'Verified only',
       onClear: () => setFilter('verified_only', undefined),
+    })
+  }
+  if (values.includeArchivedTargets) {
+    activeChips.push({
+      key: 'include_archived_targets',
+      label: 'Including archived targets',
+      onClear: () => setFilter('include_archived_targets', undefined),
     })
   }
 
@@ -542,13 +551,23 @@ export function FindingsToolbar({
             </Field>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-800/80 pt-3">
-            <div className="flex items-center gap-2">
-              <Toggle
-                label="Verified only"
-                checked={values.verifiedOnly}
-                onChange={(checked) => setFilter('verified_only', checked ? 'true' : undefined)}
-              />
-              <span aria-hidden="true" className="text-xs text-gray-300">Verified only</span>
+            <div className="flex flex-wrap items-center gap-5">
+              <div className="flex items-center gap-2">
+                <Toggle
+                  label="Verified only"
+                  checked={values.verifiedOnly}
+                  onChange={(checked) => setFilter('verified_only', checked ? 'true' : undefined)}
+                />
+                <span aria-hidden="true" className="text-xs text-gray-300">Verified only</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Toggle
+                  label="Include archived targets"
+                  checked={Boolean(values.includeArchivedTargets)}
+                  onChange={(checked) => setFilter('include_archived_targets', checked ? 'true' : undefined)}
+                />
+                <span aria-hidden="true" className="text-xs text-gray-300">Include archived targets</span>
+              </div>
             </div>
             {secondaryFilterCount > 0 && (
               <Button variant="ghost" size="sm" onClick={clearSecondaryFilters}>

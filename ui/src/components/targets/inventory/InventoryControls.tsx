@@ -1,7 +1,7 @@
 'use client'
 
 import type { ReactNode } from 'react'
-import { AlertTriangle, Clock, Layers3, Radar, Search, ShieldOff, X } from 'lucide-react'
+import { AlertTriangle, Archive, Clock, Layers3, Radar, Search, ShieldOff, X } from 'lucide-react'
 import { Input, Select } from '@/components/ui'
 import type { InventoryFacets } from '@/lib/targetAssetApi'
 import { activeFilterCount, FILTER_DEFAULTS } from '@/lib/targetInventoryModel.mjs'
@@ -43,7 +43,7 @@ export function InventorySummary({ facets, filters, onChange }: {
   }
   return <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
     <Tile icon={<Layers3 />} tone="blue" label={facets?.total === 1 ? 'Target' : 'Targets'} value={count(facets?.total)}
-      active={activeFilterCount(filters) === 0} onClick={() => onChange({ environment: '', authorization: '', findings: '', activity: '', asset_type: '', liveness: '', archived: false })} />
+      active={activeFilterCount(filters) === 0} onClick={() => onChange({ environment: '', authorization: '', findings: '', activity: '', asset_type: '', liveness: '', archived: false, archived_only: false })} />
     <Tile icon={<ShieldOff />} tone="gray" label="Not authorized"
       value={count(facets?.authorization.unauthorized)} active={filters.authorization === 'unauthorized'} onClick={() => only({ authorization: 'unauthorized' })} />
     <Tile icon={<AlertTriangle />} tone="red" label="Targets with critical or high findings" value={count(facets?.findings.critical_high)}
@@ -59,13 +59,16 @@ function withCount(label: string, value: number | undefined, facets: InventoryFa
   return facets && value !== undefined ? `${label} (${value.toLocaleString()})` : label
 }
 
-export function InventoryToolbar({ filters, facets, onChange, searchRef }: {
+export function InventoryToolbar({ filters, facets, onChange, searchRef, onArchiveUnreachable }: {
   filters: InventoryFilters; facets: InventoryFacets | null
   onChange: (next: Partial<InventoryFilters>) => void; searchRef?: React.Ref<HTMLInputElement>
+  onArchiveUnreachable?: () => void
 }) {
   const environments = Object.entries(facets?.environment || {}).sort(([left], [right]) => left.localeCompare(right))
   if (filters.environment && !environments.some(([name]) => name === filters.environment)) environments.push([filters.environment, 0])
   const filtered = activeFilterCount(filters)
+  const unreachableCount = (facets?.liveness?.unreachable ?? 0) + (facets?.liveness?.no_dns ?? 0)
+  const archiveMode: 'active' | 'archived' | 'all' = filters.archived_only ? 'archived' : filters.archived ? 'all' : 'active'
   const selectClass = 'h-9 w-full py-1.5 text-sm'
   const filterClass = `${selectClass} sm:w-auto sm:min-w-44`
   return <div className="mb-4 rounded-xl border border-gray-800 bg-gray-900/60 p-3">
@@ -79,17 +82,34 @@ export function InventoryToolbar({ filters, facets, onChange, searchRef }: {
               className="absolute right-2 top-2 rounded p-0.5 text-gray-500 hover:text-gray-200"><X className="h-4 w-4" /></button>
           : <kbd className="pointer-events-none absolute right-2.5 top-2 hidden rounded border border-gray-700 px-1.5 text-[11px] leading-5 text-gray-500 sm:block">/</kbd>}
       </div>
-      <div className="flex shrink-0 items-center gap-3">
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5">
         <Select fullWidth={false} aria-label="Sort targets" value={filters.sort} onChange={event => onChange({ sort: event.target.value })} className={`${selectClass} sm:w-52`}>
           <option value="name">Sort: Name</option>
           <option value="risk">Sort: Highest risk</option>
           <option value="recent">Sort: Recently scanned</option>
           <option value="created">Sort: Newest</option>
         </Select>
-        <label className="flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap text-xs text-gray-400">
-          <input type="checkbox" className="h-3.5 w-3.5 accent-blue-500" checked={filters.archived} onChange={event => onChange({ archived: event.target.checked })} />
-          Show archived
-        </label>
+        <div role="group" aria-label="Show archived targets" className="inline-flex h-9 shrink-0 items-center rounded-lg border border-gray-800 bg-gray-950/70 p-0.5 text-xs">
+          {([
+            ['active', 'Active', { archived: false, archived_only: false }],
+            ['archived', 'Archived', { archived: false, archived_only: true }],
+            ['all', 'All', { archived: true, archived_only: false }],
+          ] as const).map(([key, label, patch]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={archiveMode === key}
+              onClick={() => onChange(patch)}
+              className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                archiveMode === key
+                  ? 'bg-gray-800 text-white shadow-xs'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
     </div>
     <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-gray-800/70 pt-3">
@@ -127,5 +147,32 @@ export function InventoryToolbar({ filters, facets, onChange, searchRef }: {
       {(filtered > 0 || filters.search) && <button type="button" onClick={() => onChange({ ...FILTER_DEFAULTS, sort: filters.sort })}
         className="ml-auto rounded-md px-2 py-1 text-xs font-medium text-blue-300 hover:bg-blue-500/10 hover:text-blue-200">Clear all{filtered ? ` (${filtered})` : ''}</button>}
     </div>
+    {!filters.archived_only && unreachableCount > 0 && (
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] px-3 py-2 text-xs text-amber-200">
+        <span>
+          <strong className="tabular-nums text-amber-100">{unreachableCount.toLocaleString()}</strong>{' '}
+          {unreachableCount === 1 ? 'target is' : 'targets are'} unreachable or have no DNS record. Archive them to stop repeat scanning while keeping scan history and preventing re-discovery.
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onChange({ liveness: (facets?.liveness?.unreachable ?? 0) > 0 ? 'unreachable' : 'no_dns' })}
+            className="rounded-md px-2 py-1 font-medium text-amber-200 hover:bg-amber-500/15"
+          >
+            Review
+          </button>
+          {onArchiveUnreachable && (
+            <button
+              type="button"
+              onClick={onArchiveUnreachable}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-400/30 bg-amber-500/15 px-2.5 py-1 font-medium text-amber-100 hover:bg-amber-500/25"
+            >
+              <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+              Archive unreachable…
+            </button>
+          )}
+        </div>
+      </div>
+    )}
   </div>
 }

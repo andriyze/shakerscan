@@ -97,8 +97,12 @@ CREATE TABLE IF NOT EXISTS target_liveness (
     requested_at TIMESTAMPTZ,
     requested_by TEXT CHECK (requested_by IN ({", ".join(f"'{name}'" for name in TRIGGERS)})),
     claimed_until TIMESTAMPTZ,
+    unreachable_since TIMESTAMPTZ,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE target_liveness ADD COLUMN IF NOT EXISTS unreachable_since TIMESTAMPTZ;
+ALTER TABLE target_liveness ADD COLUMN IF NOT EXISTS consecutive_failures INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_target_liveness_status ON target_liveness(status);
 CREATE INDEX IF NOT EXISTS idx_target_liveness_next_check ON target_liveness(next_check_at);
 
@@ -460,18 +464,36 @@ async def check_with_deadline(plan: CheckPlan, *, lookup: Lookup | None = None) 
 
 async def store_result(conn: Any, asset_id: uuid.UUID, result: Mapping[str, Any], trigger: str) -> None:
     recheck = DNS_ERROR_RECHECK_SECONDS if result["status"] == DNS_ERROR else RECHECK_SECONDS
+    is_failure = result["status"] in (UNREACHABLE, NO_DNS)
+    is_healthy = result["status"] in (LIVE, REACHABLE)
     await conn.execute("""INSERT INTO target_liveness(target_id, status, dns, reachable, live, addresses, ports,
-            reason, trigger, checked_at, next_check_at, requested_at, requested_by, claimed_until, updated_at)
+            reason, trigger, checked_at, next_check_at, requested_at, requested_by, claimed_until,
+            unreachable_since, consecutive_failures, updated_at)
         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, now(), now() + make_interval(secs => $10),
-                NULL, NULL, NULL, now())
+                NULL, NULL, NULL,
+                CASE WHEN $11::boolean THEN now() ELSE NULL END,
+                CASE WHEN $11::boolean THEN 1 ELSE 0 END,
+                now())
         ON CONFLICT (target_id) DO UPDATE SET status=EXCLUDED.status, dns=EXCLUDED.dns,
             reachable=EXCLUDED.reachable, live=EXCLUDED.live, addresses=EXCLUDED.addresses,
             ports=EXCLUDED.ports, reason=EXCLUDED.reason, trigger=EXCLUDED.trigger,
             checked_at=EXCLUDED.checked_at, next_check_at=EXCLUDED.next_check_at,
-            requested_at=NULL, requested_by=NULL, claimed_until=NULL, updated_at=now()""",
+            requested_at=NULL, requested_by=NULL, claimed_until=NULL,
+            unreachable_since=CASE
+                WHEN $11::boolean THEN COALESCE(target_liveness.unreachable_since, now())
+                WHEN $12::boolean THEN NULL
+                ELSE target_liveness.unreachable_since
+            END,
+            consecutive_failures=CASE
+                WHEN $11::boolean THEN COALESCE(target_liveness.consecutive_failures, 0) + 1
+                WHEN $12::boolean THEN 0
+                ELSE COALESCE(target_liveness.consecutive_failures, 0)
+            END,
+            updated_at=now()""",
                        asset_id, result["status"], result.get("dns"), result.get("reachable"), result.get("live"),
                        json.dumps(result.get("addresses") or []), json.dumps(result.get("ports") or []),
-                       result.get("reason"), trigger if trigger in TRIGGERS else "schedule", float(recheck))
+                       result.get("reason"), trigger if trigger in TRIGGERS else "schedule", float(recheck),
+                       is_failure, is_healthy)
 
 
 def public_liveness(row: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -479,7 +501,8 @@ def public_liveness(row: Mapping[str, Any] | None) -> dict[str, Any]:
     row = row or {}
     status = row.get("liveness_status") or UNCHECKED
     checked_at = row.get("liveness_checked_at")
-    return {
+    unreachable_since = row.get("liveness_unreachable_since")
+    payload = {
         "status": status if status in STATUSES else UNCHECKED,
         "dns": row.get("liveness_dns"),
         "reachable": row.get("liveness_reachable"),
@@ -490,11 +513,20 @@ def public_liveness(row: Mapping[str, Any] | None) -> dict[str, Any]:
         "addresses": _json(row.get("liveness_addresses")) or [],
         "ports": _json(row.get("liveness_ports")) or [],
     }
+    if unreachable_since is not None:
+        payload["unreachable_since"] = (
+            unreachable_since.isoformat() if hasattr(unreachable_since, "isoformat") else unreachable_since
+        )
+    consecutive = row.get("liveness_consecutive_failures")
+    if consecutive:
+        payload["consecutive_failures"] = int(consecutive)
+    return payload
 
 
 LIVENESS_COLUMNS = """lv.status AS liveness_status,lv.dns AS liveness_dns,lv.reachable AS liveness_reachable,
     lv.live AS liveness_live,lv.reason AS liveness_reason,lv.checked_at AS liveness_checked_at,
-    lv.trigger AS liveness_trigger,lv.addresses AS liveness_addresses,lv.ports AS liveness_ports"""
+    lv.trigger AS liveness_trigger,lv.addresses AS liveness_addresses,lv.ports AS liveness_ports,
+    lv.unreachable_since AS liveness_unreachable_since,lv.consecutive_failures AS liveness_consecutive_failures"""
 LIVENESS_JOIN = "LEFT JOIN target_liveness lv ON lv.target_id=t.id"
 LIVENESS_STATUS = "COALESCE(lv.status,'unchecked')"
 

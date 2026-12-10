@@ -5067,6 +5067,7 @@ export async function getFindings(params?: {
   sort_order?: 'asc' | 'desc'
   include_candidates?: boolean
   include_details?: boolean
+  include_archived_targets?: boolean
 }, signal?: AbortSignal): Promise<{
   findings: Finding[]
   total: number
@@ -5104,6 +5105,7 @@ export async function getFindings(params?: {
   if (params?.sort_order) searchParams.set('sort_order', params.sort_order)
   if (params?.include_candidates === true) searchParams.set('include_candidates', 'true')
   if (params?.include_details === true) searchParams.set('include_details', 'true')
+  if (params?.include_archived_targets === true) searchParams.set('include_archived_targets', 'true')
 
   return getJson(`${API_URL}/findings?${searchParams}`, { signal, heavy: true, label: 'Failed to fetch findings' })
 }

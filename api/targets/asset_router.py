@@ -66,7 +66,8 @@ class DeviceProfileCreate(BaseModel):
 @router.get('/targets/inventory')
 async def target_inventory(response: Response = None,
                            search: str = Query('', max_length=500), connected_only: bool = False,
-                           include_inactive: bool = False, include_services: bool = False,
+                           include_inactive: bool = False, archived_only: bool = False,
+                           include_services: bool = False,
                            group_by: Literal['domain'] | None = None,
                            asset_type: Literal['web','network'] | None = None,
                            environment: str | None = Query(None, max_length=40),
@@ -96,14 +97,15 @@ async def target_inventory(response: Response = None,
     ``-`` to descend. Otherwise the deprecated limit/offset response (``sort`` names its own
     direction: name ascending, the others descending); with ``group_by=domain`` each group holds at
     most ``member_limit`` assets and a page at most 200 (``member_count``/``members_truncated``)."""
-    limit, cursor, fields, count, since, member_limit, web_only, liveness, domain = (direct(value) for value in (
-        limit, cursor, fields, count, since, member_limit, web_only, liveness, domain))
+    limit, cursor, fields, count, since, member_limit, web_only, liveness, domain, archived_only = (direct(value) for value in (
+        limit, cursor, fields, count, since, member_limit, web_only, liveness, domain, archived_only))
     if wants_list_v1(cursor=cursor, count=count, fields=fields, since=since):
         page = v1_page(limit=limit, cursor=cursor, sort=sort, fields=fields, count=count, since=since)
         async with pool().acquire() as conn:
             return await list_assets_v1(
                 conn, page, search=search, connected_only=connected_only,
-                include_inactive=include_inactive, include_services=include_services, group_by=group_by,
+                include_inactive=include_inactive, archived_only=bool(archived_only),
+                include_services=include_services, group_by=group_by,
                 asset_type=asset_type, environment=environment, authorization=authorization,
                 findings=findings, activity=activity, member_limit=member_limit,
                 include_facets=include_facets, web_only=bool(web_only), liveness=liveness, domain=domain,
@@ -114,7 +116,8 @@ async def target_inventory(response: Response = None,
     mark_deprecated(response)
     async with pool().acquire() as conn:
         return await list_assets(conn, search=search, connected_only=connected_only,
-                                 include_inactive=include_inactive, include_services=include_services,
+                                 include_inactive=include_inactive, archived_only=bool(archived_only),
+                                 include_services=include_services,
                                  limit=limit, offset=offset, group_by=group_by, asset_type=asset_type,
                                  environment=environment, authorization=authorization, findings=findings,
                                  activity=activity, sort=sort, include_facets=include_facets,

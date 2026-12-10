@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { ArrowLeft, Globe, Play, Plus, ShieldCheck, X } from 'lucide-react'
+import { Archive, ArrowLeft, Globe, Play, Plus, RotateCcw, ShieldCheck, X } from 'lucide-react'
 import { PendingReviewsBadge } from './PendingReviewsBadge'
-import { Button, ConfirmDialog, EmptyState, ErrorState, Field, Input, PageHeader, Skeleton, useToast } from '@/components/ui'
+import { Button, ConfirmDialog, EmptyState, ErrorState, Field, Input, PageHeader, Select, Skeleton, useToast } from '@/components/ui'
 import { restoreTarget, scanTarget } from '@/lib/api'
 import {
-  createWebTarget, enableTargetNetworkView, getTargetAssets, revokeTargetAsset,
-  type InventoryFacets, type TargetAsset, type TargetAssetGroup,
+  ARCHIVE_REASON_OPTIONS, bulkArchiveTargets, bulkRestoreTargets, createWebTarget, enableTargetNetworkView, getTargetAssets, revokeTargetAsset,
+  type ArchiveReason, type InventoryFacets, type TargetAsset, type TargetAssetGroup,
 } from '@/lib/targetAssetApi'
 import { usePoll } from '@/lib/usePoll'
 import {
@@ -81,6 +81,7 @@ export function TargetInventory() {
   const [authorizing, setAuthorizing] = useState<TargetAsset[]>([])
   const [revoking, setRevoking] = useState<TargetAsset | null>(null)
   const [revokeReason, setRevokeReason] = useState('')
+  const [archiveModal, setArchiveModal] = useState<{ mode: 'selected' | 'unreachable'; reason: ArchiveReason; note: string } | null>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const refresh = useCallback(() => setRefreshVersion(value => value + 1), [])
 
@@ -107,7 +108,7 @@ export function TargetInventory() {
     const controller = new AbortController()
     const isSilentPoll = silentPollRef.current
     silentPollRef.current = false
-    const facetScope = JSON.stringify([query.search.trim(), query.domain || '', Boolean(query.archived)])
+    const facetScope = JSON.stringify([query.search.trim(), query.domain || '', Boolean(query.archived), Boolean(query.archived_only)])
     const needFacets = !cursor && !isSilentPoll && (
       !facetsScopeRef.current
       || facetsScopeRef.current.scope !== facetScope
@@ -244,6 +245,53 @@ export function TargetInventory() {
     refresh()
   }
 
+  async function confirmArchiveModal() {
+    if (!archiveModal) return
+    setBusy('archive')
+    try {
+      const outcome = archiveModal.mode === 'unreachable'
+        ? await bulkArchiveTargets({
+            liveness: ['unreachable', 'no_dns'],
+            root_domain: query.domain || undefined,
+            reason: archiveModal.reason,
+            note: archiveModal.note.trim() || undefined,
+          })
+        : await bulkArchiveTargets({
+            target_ids: chosenAssets.filter(asset => asset.is_active).map(asset => asset.id),
+            reason: archiveModal.reason,
+            note: archiveModal.note.trim() || undefined,
+          })
+      toast.success(
+        outcome.archived_count > 0
+          ? `Archived ${plural(outcome.archived_count, 'target')}${outcome.schedules_paused ? ` (${outcome.schedules_paused} schedules paused)` : ''}`
+          : 'No matching active targets to archive',
+      )
+      setSelected(new Set())
+      setArchiveModal(null)
+      refresh()
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'Could not archive targets')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function bulkRestoreSelected() {
+    const archivedIds = chosenAssets.filter(asset => !asset.is_active).map(asset => asset.id)
+    if (!archivedIds.length) return
+    setBusy('restore')
+    try {
+      const outcome = await bulkRestoreTargets(archivedIds)
+      toast.success(`Restored ${plural(outcome.restored_count, 'target')}`)
+      setSelected(new Set())
+      refresh()
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'Could not restore targets')
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const actions: RowActions = {
     scan: asset => void scan(asset),
     networkScan: asset => void networkScan(asset),
@@ -281,7 +329,13 @@ export function TargetInventory() {
       {mayAdd && <Button className="mt-6" onClick={() => setAdding(true)}><Plus className="h-4 w-4" aria-hidden="true" />Add targets</Button>}
     </div> : <>
       <InventorySummary facets={facets} filters={filters} onChange={change} />
-      <InventoryToolbar filters={filters} facets={facets} onChange={change} searchRef={searchInput} />
+      <InventoryToolbar
+        filters={filters}
+        facets={facets}
+        onChange={change}
+        searchRef={searchInput}
+        onArchiveUnreachable={mayEdit ? () => setArchiveModal({ mode: 'unreachable', reason: 'unreachable', note: '' }) : undefined}
+      />
       {query.domain && <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-blue-500/30 bg-blue-500/[0.06] px-3 py-2 text-sm" data-testid="target-domain-view">
         <Globe className="h-4 w-4 text-blue-300" aria-hidden="true" />
         <span className="text-gray-300">All targets in <strong className="break-all text-white">{query.domain}</strong></span>
@@ -296,7 +350,7 @@ export function TargetInventory() {
           ? <div className="space-y-4">{Array.from({ length: 4 }, (_, index) => <Skeleton key={index} className="h-24 w-full rounded-xl" />)}</div>
           : !groups.length
             ? <div className="rounded-xl border border-gray-800 p-6"><EmptyState message="No targets match" hint="Try a different search or clear the filters."
-                action={{ label: 'Clear filters', onClick: () => change({ search: '', environment: '', authorization: '', findings: '', activity: '', asset_type: '', liveness: '', domain: '', archived: false }) }} /></div>
+                action={{ label: 'Clear filters', onClick: () => change({ search: '', environment: '', authorization: '', findings: '', activity: '', asset_type: '', liveness: '', domain: '', archived: false, archived_only: false }) }} /></div>
             : <div className={`space-y-4 ${loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}`}>
                 {sections.domains.map(group => <DomainGroup key={group.root_domain} group={group} open={isOpen(group)} onDomainDeleted={refresh}
                   onShowAll={query.domain ? undefined : () => showDomain(group.root_domain)}
@@ -319,11 +373,38 @@ export function TargetInventory() {
     {selected.size > 0 && <div className="fixed inset-x-0 bottom-0 z-40 md:left-64" role="region" aria-label="Selected targets">
       <div className="mx-auto mb-4 flex w-fit max-w-[calc(100%-2rem)] flex-wrap items-center gap-2 rounded-2xl border border-gray-700 bg-gray-900/95 px-3 py-2 shadow-2xl shadow-black/50 backdrop-blur">
         <span className="px-2 text-sm font-medium text-white">{selected.size} selected</span>
-        {mayScan && <Button size="sm" loading={busy === 'bulk'} onClick={() => void bulkScan()}><Play className="h-3.5 w-3.5" aria-hidden="true" />Scan</Button>}
-        {mayEdit && <Button size="sm" variant="secondary" disabled={!chosenAssets.some(asset => !asset.authorized && asset.is_active)} onClick={() => setAuthorizing(chosenAssets)}><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />Authorize</Button>}
+        {mayScan && chosenAssets.some(asset => asset.is_active) && <Button size="sm" loading={busy === 'bulk'} onClick={() => void bulkScan()}><Play className="h-3.5 w-3.5" aria-hidden="true" />Scan</Button>}
+        {mayEdit && chosenAssets.some(asset => !asset.authorized && asset.is_active) && <Button size="sm" variant="secondary" onClick={() => setAuthorizing(chosenAssets)}><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />Authorize</Button>}
+        {mayEdit && chosenAssets.some(asset => asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'archive'} onClick={() => setArchiveModal({ mode: 'selected', reason: 'unreachable', note: '' })}><Archive className="h-3.5 w-3.5" aria-hidden="true" />Archive</Button>}
+        {mayEdit && chosenAssets.some(asset => !asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'restore'} onClick={() => void bulkRestoreSelected()}><RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />Restore</Button>}
         <Button size="sm" variant="ghost" aria-label="Clear selection" onClick={() => setSelected(new Set())}><X className="h-4 w-4" aria-hidden="true" /></Button>
       </div>
     </div>}
+
+    <ConfirmDialog
+      open={archiveModal !== null}
+      title={archiveModal?.mode === 'unreachable' ? 'Archive unreachable targets?' : `Archive ${chosenAssets.filter(asset => asset.is_active).length} selected targets?`}
+      message={archiveModal && <div className="space-y-3 text-sm text-gray-300">
+        <p>
+          {archiveModal.mode === 'unreachable'
+            ? `Targets currently marked unreachable or no DNS${query.domain ? ` under ${query.domain}` : ''} will be archived (up to 500 per batch).`
+            : 'Selected active targets and their linked services will be archived.'}{' '}
+          Historical scans, Hunts, and findings are preserved, schedules are paused, and subdomain discovery will not re-add them automatically.
+        </p>
+        <Field label="Archive reason">
+          <Select aria-label="Archive reason" value={archiveModal.reason} onChange={event => setArchiveModal({ ...archiveModal, reason: event.target.value as ArchiveReason })}>
+            {ARCHIVE_REASON_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </Select>
+        </Field>
+        <Field label="Note (optional)">
+          <Input value={archiveModal.note} maxLength={500} onChange={event => setArchiveModal({ ...archiveModal, note: event.target.value })} placeholder="e.g. Retired subdomain after DNS cleanup" />
+        </Field>
+      </div>}
+      confirmLabel="Archive"
+      busy={busy === 'archive'}
+      onCancel={() => { if (busy !== 'archive') setArchiveModal(null) }}
+      onConfirm={() => void confirmArchiveModal()}
+    />
 
     <AddTargetsDialog open={adding && mayAdd} onClose={() => setAdding(false)} onAdded={() => { firstPage(); refresh() }} />
     {authorizing.length > 0 && <AuthorizeDialog assets={authorizing} onClose={() => setAuthorizing([])} onDone={(count, failures) => {

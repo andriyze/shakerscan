@@ -43,8 +43,28 @@ export interface TargetAsset {
   authorized_origin_count?: number
   /** DNS, reachable and live, from the latest liveness check (docs/target-liveness.md). */
   liveness?: TargetLiveness
+  /** Structured archive metadata when the target is archived. */
+  archive?: TargetArchiveInfo | null
   created_at: string
   updated_at: string
+}
+
+export type ArchiveReason = 'unreachable' | 'no_dns' | 'decommissioned' | 'out_of_scope' | 'duplicate' | 'manual'
+export const ARCHIVE_REASON_OPTIONS: Array<{ value: ArchiveReason; label: string }> = [
+  { value: 'unreachable', label: 'Unreachable' },
+  { value: 'no_dns', label: 'No DNS record' },
+  { value: 'decommissioned', label: 'Decommissioned' },
+  { value: 'out_of_scope', label: 'Out of scope' },
+  { value: 'duplicate', label: 'Duplicate' },
+  { value: 'manual', label: 'Manual / other' },
+]
+
+export interface TargetArchiveInfo {
+  at?: string | null
+  reason?: ArchiveReason | string | null
+  note?: string | null
+  by?: string | null
+  previous_liveness?: string | null
 }
 
 export type LivenessStatus = 'live' | 'reachable' | 'unreachable' | 'no_dns' | 'dns_error' | 'blocked' | 'unchecked'
@@ -60,6 +80,8 @@ export interface TargetLiveness {
   live: boolean | null
   reason: string | null
   checked_at: string | null
+  unreachable_since?: string | null
+  consecutive_failures?: number
   trigger: 'add' | 'pre_scan' | 'schedule' | 'manual' | null
   addresses: string[]
   ports: LivenessPort[]
@@ -157,7 +179,7 @@ export interface TargetAssetGroup {
 }
 
 export interface InventoryQuery {
-  search?: string; offset?: number; limit?: number; connected_only?: boolean; include_inactive?: boolean
+  search?: string; offset?: number; limit?: number; connected_only?: boolean; include_inactive?: boolean; archived_only?: boolean
   include_services?: boolean; group_by?: 'domain'; asset_type?: 'web' | 'network'; environment?: string
   authorization?: 'authorized' | 'unauthorized'; findings?: 'any' | 'critical_high' | 'none'
   activity?: 'never' | 'scanned' | 'scanning'; include_facets?: boolean
@@ -185,6 +207,39 @@ export const checkTargetLiveness = (id: string) =>
 export const renameTargetAsset = (id: string, name: string) => request(`/targets/${pathSegment(id)}`, json('PATCH', {name}))
 export const authorizeTargetAsset = (id: string, approvedBy: string, environment?: string) => request(`/targets/${pathSegment(id)}/authorization`, json('POST', {approved_by: approvedBy, environment, risk_tier:'active'}))
 export const revokeTargetAsset = (id: string, revokedBy: string, reason: string) => request<{revoked: number}>(`/targets/${pathSegment(id)}/authorization`, json('DELETE', {revoked_by: revokedBy, reason}))
+
+export const archiveTargetAsset = (id: string, input?: { reason?: ArchiveReason; note?: string; archived_by?: string }) =>
+  request<{ id: string; status: string; archive?: TargetArchiveInfo; schedules_paused: number; targets_archived: number }>(
+    `/targets/${pathSegment(id)}/archive`,
+    input ? json('POST', input) : { method: 'POST' },
+  )
+
+export const bulkArchiveTargets = (input: {
+  target_ids?: string[]
+  liveness?: LivenessStatus[]
+  root_domain?: string
+  reason?: ArchiveReason
+  note?: string
+  archived_by?: string
+  limit?: number
+}) => request<{
+  status: string
+  reason: string
+  archived_count: number
+  already_archived_count: number
+  targets_archived: number
+  schedules_paused: number
+  target_ids: string[]
+}>('/targets/archive/bulk', json('POST', input))
+
+export const bulkRestoreTargets = (targetIds: string[]) =>
+  request<{
+    status: string
+    restored_count: number
+    already_active_count: number
+    services_restored: number
+    target_ids: string[]
+  }>('/targets/restore/bulk', json('POST', { target_ids: targetIds }))
 
 /** Register a host-level target; port hints guide its network scans. */
 export const createHostTarget = (input: {locator: string; name?: string; environment: string; approvedBy?: string; portHints?: number[]}) =>

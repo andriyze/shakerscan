@@ -21,10 +21,13 @@ import Link from '@/components/WorkspaceLink'
 import { Button, Card, CardSkeleton, EmptyState, ErrorState, Field, Input, Modal, PageHeader, RecordNotFound, Select } from '@/components/ui'
 import { isNotFoundError } from '@/lib/fetchLayer.mjs'
 import { authorizedByPhrase } from '@/lib/assetAuthorization.mjs'
-import { formatDate, updateTargetMetadata } from '@/lib/api'
+import { formatDate, restoreTarget, updateTargetMetadata } from '@/lib/api'
 import { featureEnabled } from '@/lib/workspaceCapabilities'
 import { useCan, usePageAllowed } from '@/lib/useSessionCapabilities'
-import { authorizeTargetAsset, enableTargetNetworkView, getTargetAsset, getTargetAssetHistory, renameTargetAsset, type AssetDetail, type AssetHistory, type AssetHistoryKind } from '@/lib/targetAssetApi'
+import {
+  ARCHIVE_REASON_OPTIONS, archiveTargetAsset, authorizeTargetAsset, enableTargetNetworkView, getTargetAsset, getTargetAssetHistory, renameTargetAsset,
+  type ArchiveReason, type AssetDetail, type AssetHistory, type AssetHistoryKind,
+} from '@/lib/targetAssetApi'
 
 const HISTORY_KIND_WORDS: Record<string, string> = {
   web_dast: 'Web scan', scan: 'Web scan', device_posture: 'Network discovery', device_probe: 'Device check',
@@ -45,6 +48,7 @@ export function TargetAssetDetail({ id }: {id: string}) {
   const [busy,setBusy] = useState(false)
   const [refresh,setRefresh] = useState(0)
   const [edit,setEdit] = useState<'name' | 'authority' | null>(null)
+  const [archiveDialog,setArchiveDialog] = useState<{reason: ArchiveReason; note: string} | null>(null)
   const [details,setDetails] = useState<{owner: string; environment: string; cohort: string} | null>(null)
   const [value,setValue] = useState('')
   const [confirmed,setConfirmed] = useState(false)
@@ -128,6 +132,24 @@ export function TargetAssetDetail({ id }: {id: string}) {
     } catch (cause) {setError(cause instanceof Error ? cause.message : 'Could not update target details')}
     finally {setBusy(false)}
   }
+  async function archiveThisTarget() {
+    if (!data || !archiveDialog) return
+    setBusy(true)
+    try {
+      await archiveTargetAsset(data.target.id, { reason: archiveDialog.reason, note: archiveDialog.note.trim() || undefined })
+      setArchiveDialog(null);setRefresh((current) => current+1);setError(null)
+    } catch (cause) {setError(cause instanceof Error ? cause.message : 'Could not archive target')}
+    finally {setBusy(false)}
+  }
+  async function restoreThisTarget() {
+    if (!data) return
+    setBusy(true)
+    try {
+      await restoreTarget(data.target.id)
+      setRefresh((current) => current+1);setError(null)
+    } catch (cause) {setError(cause instanceof Error ? cause.message : 'Could not restore target')}
+    finally {setBusy(false)}
+  }
   if (!data && missing) return <RecordNotFound title="Target not found" message="There is no target at this address." listHref="/targets" listLabel="Back to targets" />
   if (!data) return error ? <ErrorState message={error} onRetry={() => {setError(null);setRefresh((current) => current+1)}} /> : <CardSkeleton count={4} />
   const secretOrigins = data.origins.filter(origin => origin.current_membership && origin.id !== data.target.id)
@@ -143,9 +165,25 @@ export function TargetAssetDetail({ id }: {id: string}) {
     <div className="mb-4"><Link href="/targets" className="text-sm text-blue-300">← Targets</Link></div>
     <PageHeader title={target.name || target.locator} description={`${target.locator} · ${target.environment}${target.owner ? ` · owner ${target.owner}` : ''}${cohortLabel} · one asset across application and network views`} actions={<div className="flex flex-wrap gap-2">
       {canEdit && <><Button variant="secondary" onClick={() => {setEdit('name');setValue(target.name || target.locator)}}>Rename</Button>
-      <Button variant="secondary" onClick={() => setDetails({owner: target.owner || '', environment: target.environment || '', cohort: target.cohort || 'unclassified'})}>Edit details</Button></>}
+      <Button variant="secondary" onClick={() => setDetails({owner: target.owner || '', environment: target.environment || '', cohort: target.cohort || 'unclassified'})}>Edit details</Button>
+      {target.is_active
+        ? <Button variant="secondary" onClick={() => setArchiveDialog({ reason: target.liveness?.status === 'no_dns' ? 'no_dns' : target.liveness?.status === 'unreachable' ? 'unreachable' : 'manual', note: '' })}>Archive</Button>
+        : <Button variant="secondary" loading={busy} onClick={() => void restoreThisTarget()}>Restore</Button>}</>}
       {featureEnabled('devices') && target.is_active && canScan && pageAllowed('/devices') && <><Button variant="secondary" loading={busy} onClick={() => void openNetwork(true)}>Network Hunt</Button><Button loading={busy} onClick={() => void openNetwork()}>Start network scan</Button></>}
     </div>} />
+    {!target.is_active && (
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100" role="status">
+        <div>
+          <p className="font-medium">This target is archived{target.archive?.reason ? ` (${String(target.archive.reason).replaceAll('_', ' ')})` : ''}.</p>
+          <p className="mt-0.5 text-xs text-amber-200/80">
+            Future scans and automatic re-discovery are paused. Historical scans, Hunts, and findings remain preserved below.
+            {target.archive?.at ? ` Archived ${formatDate(target.archive.at)}.` : ''}
+            {target.archive?.note ? ` Note: ${target.archive.note}` : ''}
+          </p>
+        </div>
+        {canEdit && <Button size="sm" variant="secondary" loading={busy} onClick={() => void restoreThisTarget()}>Restore target</Button>}
+      </div>
+    )}
     {error && <div className="mb-4" role="alert"><ErrorState message={error} /></div>}
     {proposalError && <p role="alert" className="mb-4 text-sm text-red-300">Could not load the proposals waiting for review: {proposalError}</p>}
     <Card className="mb-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm text-gray-300">Asset ID <span className="font-mono text-xs text-gray-500">{target.id}</span></p><p className="mt-2 text-sm text-gray-400">{target.connected_device ? [target.device_class,target.manufacturer,target.model,target.firmware_version].filter(Boolean).join(' · ') : 'No device-specific profile yet. Enabling the network view reuses this target.'}</p><p className="mt-2 text-xs text-gray-500">Credentials, collections, findings, and execution history are shared. Each application origin keeps its exact scope.</p></div><div className="text-sm">{data.authorization ? <span className="text-emerald-300">Authorized{authorizedByPhrase(data.authorization.approved_by)}</span> : <>{authorizedOrigins > 0 && <p className="mb-2 max-w-xs text-xs text-teal-300">{authorizedOrigins === 1 ? 'One web address is' : `${authorizedOrigins} web addresses are`} authorized on {authorizedOrigins === 1 ? 'its' : 'their'} own; scans of {authorizedOrigins === 1 ? 'it' : 'them'} run under that authority. Authorizing the asset also covers the host and its other services.</p>}{canEdit && <Button variant="secondary" onClick={() => {setEdit('authority');setValue('operator');setConfirmed(false)}}>Authorize asset</Button>}</>}{target.connected_device && <div className="mt-3"><Link href={`/devices/${target.id}`} className="text-blue-300">Connected Devices view →</Link></div>}</div></div></Card>
@@ -179,6 +217,12 @@ export function TargetAssetDetail({ id }: {id: string}) {
       <Field label="Reporting cohort"><Select aria-label="Reporting cohort" value={details.cohort} onChange={(event) => setDetails({...details, cohort: event.target.value})}><option value="unclassified">unclassified</option><option value="production">production</option><option value="staging">staging</option><option value="lab">lab</option><option value="demo">demo</option><option value="calibration">calibration</option><option value="internal">internal</option></Select></Field>
       <p className="text-xs text-gray-500">The cohort decides which dashboard view counts this target; lab and calibration data never mix into the operational view.</p>
       <Button loading={busy} onClick={() => void saveDetails()}>Save</Button>
+    </div>}</Modal>
+    <Modal open={archiveDialog !== null} title="Archive target" onClose={() => {if (!busy) setArchiveDialog(null)}}>{archiveDialog && <div className="space-y-4">
+      <p className="text-sm text-gray-300">Archive <strong className="break-all text-white">{target.locator}</strong>? Future schedules and automatic subdomain re-discovery pause while keeping all scan, Hunt, and finding history intact.</p>
+      <Field label="Reason"><Select aria-label="Archive reason" value={archiveDialog.reason} onChange={(event) => setArchiveDialog({...archiveDialog, reason: event.target.value as ArchiveReason})}>{ARCHIVE_REASON_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</Select></Field>
+      <Field label="Note (optional)"><Input value={archiveDialog.note} maxLength={500} placeholder="e.g. Retired after DNS cleanup" onChange={(event) => setArchiveDialog({...archiveDialog, note: event.target.value})} /></Field>
+      <div className="flex justify-end gap-2"><Button variant="secondary" disabled={busy} onClick={() => setArchiveDialog(null)}>Cancel</Button><Button loading={busy} onClick={() => void archiveThisTarget()}>Archive target</Button></div>
     </div>}</Modal>
   </div>
 }

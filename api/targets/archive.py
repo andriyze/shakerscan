@@ -1,6 +1,10 @@
 """Archive inventory without erasing history or cancelling admitted execution."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
 import json
 import re
+from typing import Any, Sequence
 from uuid import UUID
 
 import asyncpg
@@ -9,6 +13,16 @@ from fastapi import HTTPException
 # Members archived together with their host carry the host's id, so restoring the host brings
 # back exactly what its archive covered and never a service that was archived on its own.
 ARCHIVED_WITH_KEY = 'archived_with'
+ARCHIVE_META_KEY = 'archive'
+
+ARCHIVE_REASONS: tuple[str, ...] = (
+    'unreachable',
+    'no_dns',
+    'decommissioned',
+    'out_of_scope',
+    'duplicate',
+    'manual',
+)
 
 # An archived host's stored URL carries ``#retired=<its id>`` (targets_set_canonical_key): the URL
 # and the canonical key are unique, and the suffix frees both so the same host can be added again.
@@ -19,6 +33,42 @@ _RETIRED_SUFFIX = re.compile(r'#retired=[0-9a-fA-F-]{36}$')
 def public_target_url(url):
     """The URL a person registered, without the archive bookkeeping suffix."""
     return _RETIRED_SUFFIX.sub('', url) if isinstance(url, str) else url
+
+
+def normalize_archive_reason(reason: str | None) -> str | None:
+    if reason is None:
+        return None
+    cleaned = str(reason).strip().lower()
+    if not cleaned:
+        return None
+    if cleaned not in ARCHIVE_REASONS:
+        raise HTTPException(
+            422,
+            f"archive reason must be one of: {', '.join(ARCHIVE_REASONS)}",
+        )
+    return cleaned
+
+
+def _archive_meta_payload(
+    *,
+    reason: str | None,
+    note: str | None,
+    archived_by: str | None,
+    previous_liveness: str | None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        'at': datetime.now(timezone.utc).isoformat(),
+        'reason': reason or 'manual',
+    }
+    cleaned_note = str(note or '').strip()[:500]
+    if cleaned_note:
+        payload['note'] = cleaned_note
+    cleaned_by = str(archived_by or '').strip()[:120]
+    if cleaned_by:
+        payload['by'] = cleaned_by
+    if previous_liveness:
+        payload['previous_liveness'] = str(previous_liveness)
+    return payload
 
 
 # The host a web app belongs to is archived with it when that app was the host's last active
@@ -37,47 +87,176 @@ _ARCHIVE_EMPTIED_HOST_SQL = """UPDATE targets host
     RETURNING host.id"""
 
 
-async def archive(pool, target_id: UUID):
-    async with pool.acquire() as conn, conn.transaction():
-        # Target first, then schedules: shared with schedule admission. Concurrent
-        # creates referencing this target wait for the FK/row lock to settle.
-        target = await conn.fetchval('SELECT id FROM targets WHERE id=$1 FOR UPDATE', target_id)
-        if target is None:
-            raise HTTPException(404, 'Target not found')
-        members = await conn.fetch("""SELECT id, is_active FROM targets
-            WHERE id=$1 OR (asset_owner_id=$1 AND target_asset_access_owner(id)=$1)
-            ORDER BY id FOR UPDATE""", target_id)
-        ids = [row['id'] for row in members]
-        # Only services active now are archived *with* the host; one archived on its own keeps
-        # its own state and is not brought back when the host is restored.
-        together = [row['id'] for row in members if row['is_active'] and row['id'] != target_id]
-        paused = await conn.fetch("""UPDATE schedules SET is_active=false, next_run_at=NULL, updated_at=NOW()
-            WHERE target_id=ANY($1::uuid[]) AND (is_active=true OR next_run_at IS NOT NULL) RETURNING id""", ids)
-        await conn.execute("""UPDATE targets SET asm_enabled=false
-            WHERE id=ANY($1::uuid[]) AND is_active=false AND id<>$2""", ids, target_id)
-        await conn.execute("""UPDATE targets SET is_active=false, asm_enabled=false, updated_at=NOW(),
-                metadata_json=CASE WHEN id=ANY($2::uuid[])
-                    THEN COALESCE(metadata_json,'{}'::jsonb) || $3::jsonb ELSE metadata_json END
-            WHERE id=$1 OR id=ANY($2::uuid[])""",
-            target_id, together, json.dumps({ARCHIVED_WITH_KEY: str(target_id)}))
-        host = await conn.fetchval(_ARCHIVE_EMPTIED_HOST_SQL, target_id,
-                                   json.dumps({ARCHIVED_WITH_KEY: str(target_id)}))
-        if host is not None:
-            paused += await conn.fetch("""UPDATE schedules SET is_active=false, next_run_at=NULL, updated_at=NOW()
-                WHERE target_id=$1 AND (is_active=true OR next_run_at IS NOT NULL) RETURNING id""", host)
-    result = {'id': str(target_id), 'status': 'archived', 'records_deleted': False,
-              'schedules_paused': len(paused), 'targets_archived': len(ids) + (host is not None),
-              'running_work_cancelled': False}
+async def _archive_one_in_conn(
+    conn: Any,
+    target_id: UUID,
+    *,
+    reason: str | None = None,
+    note: str | None = None,
+    archived_by: str | None = None,
+) -> dict[str, Any]:
+    # Target first, then schedules: shared with schedule admission. Concurrent
+    # creates referencing this target wait for the FK/row lock to settle.
+    if not await conn.fetchval('SELECT id FROM targets WHERE id=$1 FOR UPDATE', target_id):
+        raise HTTPException(404, 'Target not found')
+    previous_liveness = None
+    try:
+        raw_liveness = await conn.fetchval(
+            'SELECT status FROM target_liveness WHERE target_id=$1', target_id,
+        )
+        if isinstance(raw_liveness, str):
+            previous_liveness = raw_liveness
+    except Exception:
+        previous_liveness = None
+    archive_meta = _archive_meta_payload(
+        reason=reason,
+        note=note,
+        archived_by=archived_by,
+        previous_liveness=previous_liveness,
+    )
+    members = await conn.fetch("""SELECT id, is_active FROM targets
+        WHERE id=$1 OR (asset_owner_id=$1 AND target_asset_access_owner(id)=$1)
+        ORDER BY id FOR UPDATE""", target_id)
+    was_archived = any(row['id'] == target_id and row['is_active'] is False for row in members)
+    ids = [row['id'] for row in members]
+    # Only services active now are archived *with* the host; one archived on its own keeps
+    # its own state and is not brought back when the host is restored.
+    together = [row['id'] for row in members if row['is_active'] and row['id'] != target_id]
+    paused = await conn.fetch("""UPDATE schedules SET is_active=false, next_run_at=NULL, updated_at=NOW()
+        WHERE target_id=ANY($1::uuid[]) AND (is_active=true OR next_run_at IS NOT NULL) RETURNING id""", ids)
+    await conn.execute("""UPDATE targets SET asm_enabled=false
+        WHERE id=ANY($1::uuid[]) AND is_active=false AND id<>$2""", ids, target_id)
+    target_patch = json.dumps({ARCHIVE_META_KEY: archive_meta})
+    member_patch = json.dumps({ARCHIVED_WITH_KEY: str(target_id), ARCHIVE_META_KEY: archive_meta})
+    await conn.execute("""UPDATE targets SET is_active=false, asm_enabled=false, updated_at=NOW(),
+            metadata_json=CASE WHEN id=ANY($2::uuid[])
+                THEN COALESCE(metadata_json,'{}'::jsonb) || $3::jsonb
+                ELSE COALESCE(metadata_json,'{}'::jsonb) || $4::jsonb END
+        WHERE id=$1 OR id=ANY($2::uuid[])""",
+        target_id, together, member_patch, target_patch)
+    host = await conn.fetchval(_ARCHIVE_EMPTIED_HOST_SQL, target_id, member_patch)
+    if host is not None:
+        paused += await conn.fetch("""UPDATE schedules SET is_active=false, next_run_at=NULL, updated_at=NOW()
+            WHERE target_id=$1 AND (is_active=true OR next_run_at IS NOT NULL) RETURNING id""", host)
+    result: dict[str, Any] = {
+        'id': str(target_id),
+        'status': 'archived',
+        'archive': archive_meta,
+        'already_archived': was_archived,
+        'records_deleted': False,
+        'schedules_paused': len(paused),
+        'targets_archived': len(ids) + (host is not None),
+        'running_work_cancelled': False,
+    }
     if host is not None:
         result['host_archived'] = str(host)
     return result
+
+
+async def archive(
+    pool,
+    target_id: UUID,
+    *,
+    reason: str | None = None,
+    note: str | None = None,
+    archived_by: str | None = None,
+):
+    normalized_reason = normalize_archive_reason(reason)
+    async with pool.acquire() as conn, conn.transaction():
+        return await _archive_one_in_conn(
+            conn, target_id, reason=normalized_reason, note=note, archived_by=archived_by,
+        )
+
+
+async def archive_bulk(
+    pool,
+    *,
+    target_ids: Sequence[UUID] | None = None,
+    liveness: Sequence[str] | None = None,
+    root_domain: str | None = None,
+    reason: str | None = None,
+    note: str | None = None,
+    archived_by: str | None = None,
+    limit: int = 500,
+) -> dict[str, Any]:
+    """Archive up to ``limit`` targets by explicit IDs or liveness/domain filter."""
+    normalized_reason = normalize_archive_reason(reason)
+    bounded_limit = max(1, min(int(limit or 500), 500))
+    chosen_ids: list[UUID] = []
+    if target_ids:
+        chosen_ids = list(dict.fromkeys(target_ids))[:bounded_limit]
+    elif liveness:
+        from .liveness import STATUSES as LIVENESS_STATUSES
+        clean_liveness = sorted({str(s).strip().lower() for s in liveness if str(s).strip()})
+        if not clean_liveness or any(s not in LIVENESS_STATUSES for s in clean_liveness):
+            raise HTTPException(422, f"liveness must be a subset of: {', '.join(LIVENESS_STATUSES)}")
+        clean_domain = str(root_domain or '').strip().lower().rstrip('.') or None
+        if normalized_reason is None:
+            if clean_liveness == ['no_dns']:
+                normalized_reason = 'no_dns'
+            elif set(clean_liveness) <= {'unreachable', 'no_dns', 'dns_error'}:
+                normalized_reason = 'unreachable'
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("""
+                SELECT t.id
+                FROM targets t
+                LEFT JOIN target_liveness lv ON lv.target_id = t.id
+                WHERE t.is_active = true
+                  AND t.asset_owner_id IS NULL
+                  AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
+                  AND COALESCE(lv.status, 'unchecked') = ANY($1::text[])
+                  AND ($2::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $2
+                       OR target_asset_locator(t.url) = $2
+                       OR right(COALESCE(target_asset_locator(t.url), ''), char_length($2) + 1) = '.' || $2)
+                ORDER BY t.id
+                LIMIT $3
+            """, clean_liveness, clean_domain, bounded_limit)
+            chosen_ids = [row['id'] for row in rows]
+    else:
+        raise HTTPException(422, 'Provide target_ids or liveness filter to bulk archive targets')
+
+    archived_ids: list[str] = []
+    already_archived = 0
+    not_found: list[str] = []
+    targets_archived = 0
+    schedules_paused = 0
+    for tid in chosen_ids:
+        try:
+            async with pool.acquire() as conn, conn.transaction():
+                outcome = await _archive_one_in_conn(
+                    conn, tid, reason=normalized_reason, note=note, archived_by=archived_by,
+                )
+            if outcome.get('already_archived'):
+                already_archived += 1
+            else:
+                archived_ids.append(str(tid))
+            targets_archived += int(outcome.get('targets_archived') or 0)
+            schedules_paused += int(outcome.get('schedules_paused') or 0)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                not_found.append(str(tid))
+            else:
+                raise
+    return {
+        'status': 'archived',
+        'reason': normalized_reason or 'manual',
+        'archived_count': len(archived_ids),
+        'already_archived_count': already_archived,
+        'not_found_count': len(not_found),
+        'targets_archived': targets_archived,
+        'schedules_paused': schedules_paused,
+        'target_ids': archived_ids,
+        'not_found': not_found,
+        'records_deleted': False,
+        'running_work_cancelled': False,
+    }
 
 
 # Run before the host itself is reactivated: members archived before the stamp existed are
 # recognised by sharing the archived host's transaction timestamp.
 RESTORE_ARCHIVED_MEMBERS_SQL = """UPDATE targets member
     SET is_active=true, updated_at=NOW(),
-        metadata_json=COALESCE(member.metadata_json,'{}'::jsonb) - $2::text
+        metadata_json=(COALESCE(member.metadata_json,'{}'::jsonb) - $2::text) - $3::text
     FROM targets host
     WHERE host.id=$1 AND member.asset_owner_id=$1 AND member.is_active=false
       AND target_asset_locator(member.url)=target_asset_locator(host.url)
@@ -94,7 +273,7 @@ async def restore_archived_members(conn, target_id: UUID) -> int:
     left its web app archived, so the restored host showed 0 origins. Schedules stay paused, as
     for the host: an operator resumes automatic work explicitly.
     """
-    restored = await conn.fetch(RESTORE_ARCHIVED_MEMBERS_SQL, target_id, ARCHIVED_WITH_KEY)
+    restored = await conn.fetch(RESTORE_ARCHIVED_MEMBERS_SQL, target_id, ARCHIVED_WITH_KEY, ARCHIVE_META_KEY)
     # The host archived with this web app (its last service) comes back with it. A host with the
     # same locator added since keeps the identity; this one then stays archived.
     host = await conn.fetchrow("""SELECT host.id FROM targets app JOIN targets host ON host.id=app.asset_owner_id
@@ -104,8 +283,61 @@ async def restore_archived_members(conn, target_id: UUID) -> int:
         try:
             async with conn.transaction():
                 await conn.execute("""UPDATE targets SET is_active=true, updated_at=NOW(),
-                    metadata_json=COALESCE(metadata_json,'{}'::jsonb) - $2::text WHERE id=$1""",
-                    host['id'], ARCHIVED_WITH_KEY)
+                    metadata_json=(COALESCE(metadata_json,'{}'::jsonb) - $2::text) - $3::text WHERE id=$1""",
+                    host['id'], ARCHIVED_WITH_KEY, ARCHIVE_META_KEY)
         except asyncpg.UniqueViolationError:
             pass
     return len(restored)
+
+
+async def restore_bulk(pool, *, target_ids: Sequence[UUID], limit: int = 500) -> dict[str, Any]:
+    """Restore up to ``limit`` archived targets and their co-archived members."""
+    chosen = list(dict.fromkeys(target_ids))[: max(1, min(int(limit or 500), 500))]
+    restored_ids: list[str] = []
+    already_active = 0
+    not_found: list[str] = []
+    services_restored = 0
+    for tid in chosen:
+        async with pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow('SELECT id, is_active FROM targets WHERE id=$1 FOR UPDATE', tid)
+            if row is None:
+                not_found.append(str(tid))
+                continue
+            if row['is_active']:
+                already_active += 1
+                continue
+            services_restored += await restore_archived_members(conn, tid)
+            await conn.execute(
+                """UPDATE targets SET is_active=true, updated_at=NOW(),
+                       metadata_json=(COALESCE(metadata_json,'{}'::jsonb) - $2::text) - $3::text
+                   WHERE id=$1""",
+                tid, ARCHIVED_WITH_KEY, ARCHIVE_META_KEY,
+            )
+            restored_ids.append(str(tid))
+    return {
+        'status': 'restored',
+        'restored_count': len(restored_ids),
+        'already_active_count': already_active,
+        'not_found_count': len(not_found),
+        'services_restored': services_restored,
+        'target_ids': restored_ids,
+        'not_found': not_found,
+    }
+
+
+async def assert_target_not_archived(conn: Any, target_id: Any) -> None:
+    """Reject new scans against an archived target without altering mock-backed tests."""
+    if not target_id or not hasattr(conn, 'fetchval'):
+        return
+    is_active = await conn.fetchval(
+        'SELECT is_active FROM targets WHERE id = $1', target_id,
+    )
+    if is_active is False:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                'error': 'target_archived',
+                'target_id': str(target_id),
+                'message': 'Target is archived; restore it before scanning.',
+            },
+        )

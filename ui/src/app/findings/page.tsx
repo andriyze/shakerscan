@@ -89,6 +89,7 @@ interface FindingsFilters {
   verification_verdict?: string
   verification_mode?: string
   verified_only?: string
+  include_archived_targets?: string
   sort_by?: string
   sort_order?: string
   page?: number
@@ -248,6 +249,7 @@ function FindingsContent() {
   const verificationVerdictFilter = filters.verification_verdict || ''
   const verificationModeFilter = filters.verification_mode || ''
   const verifiedOnlyFilter = filters.verified_only === 'true'
+  const includeArchivedTargets = filters.include_archived_targets === 'true'
   const proofFilter = filters.proof_state || ''
   const sortBy = (filters.sort_by || 'severity') as SortOption
   const sortOrder = (filters.sort_order || 'desc') as SortOrder
@@ -259,7 +261,7 @@ function FindingsContent() {
     scanIdFilter || targetIdFilter || aiTargetIdFilter || deviceTargetIdFilter || drivenByFilter || researchCampaignFilter ||
     searchQuery || lastSeenFilter || freshnessFilter !== 'all' ||
     firstSeenWithinFilter || resolvedWithinFilter ||
-    verificationVerdictFilter || verificationModeFilter || verifiedOnlyFilter
+    verificationVerdictFilter || verificationModeFilter || verifiedOnlyFilter || includeArchivedTargets
   )
 
   useEffect(() => {
@@ -296,7 +298,7 @@ function FindingsContent() {
     return () => {
       controller.abort()
     }
-  }, [severityFilter, statusFilter, sourceTypeFilter, domainFilter, scanIdFilter, targetIdFilter, aiTargetIdFilter, deviceTargetIdFilter, drivenByFilter, researchCampaignFilter, searchQuery, lastSeenFilter, firstSeenWithinFilter, resolvedWithinFilter, verificationVerdictFilter, verificationModeFilter, verifiedOnlyFilter, proofFilter, freshnessFilter, rawPage, sortBy, sortOrder, pageSize])
+  }, [severityFilter, statusFilter, sourceTypeFilter, domainFilter, scanIdFilter, targetIdFilter, aiTargetIdFilter, deviceTargetIdFilter, drivenByFilter, researchCampaignFilter, searchQuery, lastSeenFilter, firstSeenWithinFilter, resolvedWithinFilter, verificationVerdictFilter, verificationModeFilter, verifiedOnlyFilter, includeArchivedTargets, proofFilter, freshnessFilter, rawPage, sortBy, sortOrder, pageSize])
 
   async function fetchFindings(signal?: AbortSignal, options?: { invalidateGroupCache?: boolean }) {
     const seq = ++fetchSeqRef.current
@@ -322,6 +324,7 @@ function FindingsContent() {
         verification_verdict: verificationVerdictFilter ? (verificationVerdictFilter as 'exploited' | 'likely_vulnerable' | 'blocked_by_security' | 'out_of_scope_internal' | 'false_positive' | 'likely_fixed' | 'inconclusive' | 'error') : undefined,
         verification_mode: verificationModeFilter ? (verificationModeFilter as 'deterministic' | 'ai_driven') : undefined,
         verified_only: verifiedOnlyFilter || undefined,
+        include_archived_targets: includeArchivedTargets || undefined,
         driven_by: drivenByFilter === 'autonomous_research' ? 'autonomous_research' : undefined,
         research_campaign_id: researchCampaignFilter || undefined,
       }
@@ -750,6 +753,7 @@ function FindingsContent() {
           verificationVerdict: verificationVerdictFilter,
           verificationMode: verificationModeFilter,
           verifiedOnly: verifiedOnlyFilter,
+          includeArchivedTargets,
           sortBy,
           sortOrder,
         }}

@@ -262,6 +262,8 @@ def public_asset(row: Any) -> dict[str, Any]:
     # Operator-set ownership (Targets "Edit details"): who owns the asset and its reporting cohort.
     result['owner'] = str(metadata.get('owner') or '')[:200] or None
     result['cohort'] = str(metadata.get('cohort') or '')[:40] or None
+    archive_meta = metadata.get('archive')
+    result['archive'] = dict(archive_meta) if isinstance(archive_meta, dict) else None
     saved_skill = metadata.get('target_skill')
     result['has_target_skill'] = bool(isinstance(saved_skill, dict) and (saved_skill.get('methodology')
         or isinstance(saved_skill.get('operator_snapshot'), dict) and saved_skill['operator_snapshot'].get('methodology')))
@@ -298,16 +300,19 @@ def _validate(sort: str, chosen: dict[str, Any]) -> None:
 
 
 def _scope_query(*, search: str, connected_only: bool, include_inactive: bool,
-                 include_services: bool, domain: str | None = None) -> _Query:
+                 include_services: bool, domain: str | None = None,
+                 archived_only: bool = False) -> _Query:
     base = "COALESCE(t.discovery_source,'manual') <> 'model-intake'" if include_services else ROOT_WHERE
     # $1-$3 are fixed: DETAIL_COLUMNS reads $1 to decide whether retired services are listed.
-    query = _Query(base + """
-        AND ($1::boolean OR t.is_active)
+    show_inactive = bool(include_inactive or archived_only)
+    active_clause = "($1::boolean AND NOT t.is_active)" if archived_only else "($1::boolean OR t.is_active)"
+    query = _Query(base + f"""
+        AND {active_clause}
         AND (NOT $2::boolean OR p.target_id IS NOT NULL)
         AND ($3::text='' OR t.name ILIKE '%' || $3 || '%' OR t.url ILIKE '%' || $3 || '%'
              OR EXISTS (SELECT 1 FROM targets member WHERE member.asset_owner_id=t.id
                         AND (member.name ILIKE '%' || $3 || '%' OR member.url ILIKE '%' || $3 || '%')))
-    """, [include_inactive, connected_only, search.strip()])
+    """, [show_inactive, connected_only, search.strip()])
     if domain:
         # One domain group (``group_domain``), read through the group cache that
         # ``fill_domain_cache`` filled for this domain's candidate locators first.
@@ -355,7 +360,8 @@ def _needs_summary(sort: str, chosen: dict[str, Any]) -> bool:
 
 
 async def list_assets(conn: Any, *, search: str = '', connected_only: bool = False,
-                      include_inactive: bool = False, include_services: bool = False,
+                      include_inactive: bool = False, archived_only: bool = False,
+                      include_services: bool = False,
                       limit: int = 100, offset: int = 0, group_by: str | None = None,
                       asset_type: str | None = None, environment: str | None = None,
                       authorization: str | None = None, findings: str | None = None,
@@ -371,7 +377,7 @@ async def list_assets(conn: Any, *, search: str = '', connected_only: bool = Fal
     domain = clean_domain(domain)
     await fill_domain_cache(conn, domain)
     query = _scope_query(search=search, connected_only=connected_only, include_inactive=include_inactive,
-                         include_services=include_services, domain=domain)
+                         archived_only=archived_only, include_services=include_services, domain=domain)
     facet_query = _Query(query.where, query.parameters)
     _apply_filters(query, chosen, environment, web_only)
     from_sql = SUMMARY_FROM if _needs_summary(sort, chosen) else ROOT_FROM
@@ -578,7 +584,8 @@ async def fill_group_cache(conn: Any, from_sql: str, query: _Query) -> int:
 
 
 async def list_assets_v1(conn: Any, page: Page, *, search: str = '', connected_only: bool = False,
-                         include_inactive: bool = False, include_services: bool = False,
+                         include_inactive: bool = False, archived_only: bool = False,
+                         include_services: bool = False,
                          group_by: str | None = None, asset_type: str | None = None,
                          environment: str | None = None, authorization: str | None = None,
                          findings: str | None = None, activity: str | None = None,
@@ -599,11 +606,13 @@ async def list_assets_v1(conn: Any, page: Page, *, search: str = '', connected_o
                'include_inactive': include_inactive, 'include_services': include_services,
                'environment': (environment or '').strip().lower() or None, 'group_by': group_by,
                'member_limit': member_limit, 'web_only': web_only}
+    if archived_only:
+        filters['archived_only'] = True
     if domain:
         filters['domain'] = domain
     await fill_domain_cache(conn, domain)
     query = _scope_query(search=search, connected_only=connected_only, include_inactive=include_inactive,
-                         include_services=include_services, domain=domain)
+                         archived_only=archived_only, include_services=include_services, domain=domain)
     facet_query = _Query(query.where, query.parameters)
     _apply_filters(query, chosen, environment, web_only)
     from_sql = SUMMARY_FROM if _needs_summary(sort_name, chosen) else ROOT_FROM

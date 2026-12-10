@@ -433,6 +433,7 @@ async def list_findings(
     sort_by: Optional[str] = Query(None, pattern="^(severity|first_seen|last_seen|cvss)$"),
     sort_order: Optional[str] = Query("desc", pattern="^(asc|desc)$"),
     include_candidates: bool = False,
+    include_archived_targets: bool = False,
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0, le=100_000),
     include_details: bool = False,
@@ -468,7 +469,8 @@ async def list_findings(
         "verified_only", "proof_state", "driven_by", "research_campaign_id", "search",
         "seen_within_days", "not_seen_within_days", "first_seen_within_days",
         "resolved_within_days", "updated_after", "sort_by", "sort_order",
-        "include_candidates", "include_details", "include_retest", "limit", "offset", "group_by",
+        "include_candidates", "include_archived_targets", "include_details", "include_retest",
+        "limit", "offset", "group_by",
         *LIST_V1_PARAMETERS,
     }
     unknown_params = sorted({k for k in request.query_params if k not in allowed_params})
@@ -501,6 +503,7 @@ async def list_findings(
         seen_within_days=seen_within_days, not_seen_within_days=not_seen_within_days,
         first_seen_within_days=first_seen_within_days, resolved_within_days=resolved_within_days,
         updated_after=_direct_query_value(updated_after),
+        include_archived_targets=bool(_direct_query_value(include_archived_targets)),
     )
 
     grouping = parse_group_by(group_by)
