@@ -1003,9 +1003,10 @@ HUNT_PLAYBOOK = (
     "(or register two accounts), walk SPAs with browser.*, compare principals, and test business logic. "
     "Network/device Hunts start with ports.discover/service.nse_check/device.* (ssh.exec when granted). "
     "Call shakerscan_hunt_skill_suggestions once stack signals appear. 2. Record evidence-backed "
-    "candidates (evidence_refs = action ids). 3. Prove with request.verify (22 checks: sqli, xss, ssrf, "
-    "path_traversal, command_injection, ssti, xxe, nosqli, graphql, jwt, mass_assignment, upload, "
-    "unauthenticated_api, exposure, etc.), candidate.verify, sqli.verify, xss.verify, authz.verify. "
+    "candidates (evidence_refs = action ids). 3. Prove with request.verify (22 checks: sql_injection, "
+    "template_injection, path_traversal, command_injection, ssrf, xxe, nosql_injection, ldap_injection, "
+    "crlf_injection, open_redirect, graphql, jwt, mass_assignment, file_upload, unauthenticated_api, "
+    "exposure, etc.), candidate.verify, sqli.verify, xss.verify, authz.verify. "
     "4. Follow refusal hints rather than drop leads. 5. Work until done; report remaining coverage."
 )
 RECENT_ACTIONS = 5

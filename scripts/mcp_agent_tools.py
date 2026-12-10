@@ -142,8 +142,8 @@ def call_catalog(client: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 # --- shared pieces --------------------------------------------------------------------------------
 
 UUID = {"type": "string", "format": "uuid"}
-LIMIT = {"type": "integer", "minimum": 1, "maximum": 100, "description": "rows/page (default 20)"}
-CURSOR = {"type": "string", "minLength": 1, "maxLength": 512, "description": "next_cursor"}
+LIMIT = {"type": "integer", "minimum": 1, "maximum": 100, "description": "page size"}
+CURSOR = {"type": "string", "minLength": 1, "maxLength": 512, "description": "page cursor"}
 TEXT_CHARS = 2_000
 # Fields whose text a target wrote or influenced. They are returned only inside ``untrusted_data``.
 TARGET_TEXT_KEYS = frozenset({
@@ -278,68 +278,72 @@ def _authorize_command(target: Mapping[str, Any], target_id: str) -> str:
 
 # What each argument holds, wherever a tool takes it (a tool's own description wins).
 ARGUMENT_DESCRIPTIONS = {
-    "advisory_id": "CVE id",
-    "advisory_status": "advisory status filter",
-    "angle_status": "angle status",
-    "budget_profile": "fast|balanced|thorough",
-    "candidate_id": "candidate id",
-    "cohort": "cohort view",
-    "contract_id": "contract id",
-    "credential_profile_ids": "credential profile ids",
-    "days": "trend window (days)",
-    "device_id": "device id",
-    "discovery_id": "discovery id",
-    "endpoint_filter": "endpoint subset",
+    "advisory_id": "CVE",
+    "advisory_status": "status",
+    "angle_status": "status",
+    "budget_profile": "profile",
+    "candidate_id": "candidate",
+    "cohort": "cohort",
+    "contract_id": "contract",
+    "credential_profile_ids": "profile ids",
+    "device_id": "device",
+    "discovery_id": "discovery",
+    "endpoint_filter": "subset",
     "evidence_action_ids": "action ids",
-    "family": "finding family",
-    "finding_id": "finding id",
-    "frequency": "daily|weekly",
-    "handoff_id": "handoff UUID",
-    "hunt_id": "Hunt id",
-    "hypothesis": "hypothesis text",
-    "hypothesis_id": "hypothesis id",
-    "idempotency_key": "retry dedup key",
-    "include_candidates": "include CVE candidates",
-    "include_catalog": "include full catalog",
-    "intel": "briefed|kev filter",
-    "is_active": "pause/resume flag",
-    "jitter_minutes": "delay 0-1440m",
-    "kind": "history kind",
-    "limit": "rows/page",
-    "liveness": "liveness filter",
-    "locus": "angle locus",
-    "mechanism": "test mechanism",
-    "method": "HTTP method",
-    "name": "display name",
-    "note": "archive note",
-    "notes": "verdict notes",
-    "offset": "rows to skip",
-    "path": "URL path",
-    "policy": "Scan policy",
+    "family": "family",
+    "finding_id": "finding",
+    "frequency": "cadence",
+    "handoff_id": "handoff",
+    "hunt_id": "Hunt",
+    "hypothesis": "text",
+    "hypothesis_id": "hypothesis",
+    "idempotency_key": "dedup key",
+    "include_candidates": "candidates",
+    "include_catalog": "catalog",
+    "include_web_dast": "web DAST",
+    "intel": "kev/briefed",
+    "is_active": "active",
+    "jitter_minutes": "jitter min",
+    "kind": "kind",
+    "limit": "page size",
+    "liveness": "statuses",
+    "locus": "locus",
+    "mechanism": "mechanism",
+    "method": "HTTP verb",
+    "min_consecutive_failures": "min fails",
+    "name": "name",
+    "note": "note",
+    "notes": "notes",
+    "offset": "skip",
+    "path": "path",
+    "policy": "policy",
     "port_hints": "TCP ports",
-    "profile_id": "profile id",
-    "reason": "audit reason",
-    "retention_class": "retention class",
-    "root_domain": "root domain",
-    "rule_text": "plain access rule",
-    "scan_id": "Scan id",
-    "scan_mode": "scan mode",
-    "schedule_id": "schedule id",
-    "schedule_kind": "normal_scan|asm_improve",
-    "search": "substring filter",
-    "sort": "default|risk",
-    "status": "status filter",
-    "target": "target URL",
-    "target_id": "target id",
-    "target_ids": "target ids",
-    "target_kind": "asset kind",
-    "targets": "target URLs",
+    "profile": "profile",
+    "profile_id": "profile",
+    "reason": "reason",
+    "retention_class": "class",
+    "root_domain": "domain",
+    "rule_text": "rule",
+    "safety_profile": "safety",
+    "scan_id": "Scan",
+    "schedule_id": "schedule",
+    "schedule_kind": "kind",
+    "search": "search",
+    "server_name": "SNI host",
+    "sort": "order",
+    "status": "status",
+    "target": "URL",
+    "target_id": "target",
+    "target_ids": "targets",
+    "target_kind": "kind",
+    "targets": "URLs",
     "time_of_day": "HH:MM",
-    "timezone": "IANA timezone",
-    "updated_after": "ISO-8601 delta",
-    "url": "target URL",
-    "verdict": "triage verdict",
-    "view": "summary|coverage|result|actions",
+    "timezone": "TZ",
+    "updated_after": "ISO delta",
+    "url": "URL",
+    "verdict": "verdict",
+    "view": "view",
+    "window_days": "days (7-90)",
 }
 
 
@@ -504,7 +508,8 @@ def _scan_network_start(client: Any, arguments: dict[str, Any]) -> Any:
             "target_authorization", _authorize_command(target, target_id),
             "Network scanning sends active traffic to the host: it needs the target's standing authorization, "
             "which only a person grants.", target_id=target_id)
-    body = {key: arguments[key] for key in ("budget_profile", "port_hints", "scan_mode") if key in arguments}
+    body = {key: arguments[key] for key in ("profile", "safety_profile", "port_hints", "include_web_dast", "server_name")
+            if key in arguments}
     started = _send(client, "POST", f"/targets/{_seg(target_id)}/network-scans", body)
     return {**_pick(started, ("scan_id", "id", "status", "target_id", "device_id")),
             "follow": "shakerscan_scans action=get view=summary"}
@@ -512,18 +517,21 @@ def _scan_network_start(client: Any, arguments: dict[str, Any]) -> Any:
 
 SCANS = Tool(
     "shakerscan_scans",
-    "Scans: start (passive default; active needs standing auth), batch_start, network_start (needs auth), "
-    "list, get (summary|coverage|result|actions), logs, contracts, cancel.",
+    "Scans: start (passive default; active needs standing auth), batch_start (max 50 web/api), network_start "
+    "(needs auth), list, get (summary|coverage|result|actions), logs, contracts, cancel.",
     {"scan_id": UUID, "target": {"type": "string", "minLength": 1, "maxLength": 2048},
      "targets": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048},
-                 "minItems": 1, "maxItems": 100},
+                 "minItems": 1, "maxItems": 50},
      "target_id": UUID,
-     "target_kind": {"type": "string", "enum": ["web", "api", "network", "device"]},
+     "target_kind": {"type": "string", "enum": ["web", "api"]},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough", "deep"]},
+     "profile": {"type": "string", "enum": ["inventory", "posture", "thorough"]},
+     "safety_profile": {"type": "string", "enum": ["observe_only", "safe_remote", "authenticated_active"]},
      "policy": {"type": "object", "maxProperties": 32},
      "credential_profile_ids": {"type": "array", "items": UUID, "maxItems": 2, "uniqueItems": True},
-     "port_hints": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "maxItems": 100},
-     "scan_mode": {"type": "string", "minLength": 1, "maxLength": 40},
+     "port_hints": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "maxItems": 128},
+     "include_web_dast": {"type": "boolean"},
+     "server_name": {"type": "string", "minLength": 1, "maxLength": 253},
      "name": {"type": "string", "minLength": 1, "maxLength": 200},
      "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 200},
      "view": {"type": "string", "enum": ["summary", "coverage", "result", "actions"]},
@@ -534,7 +542,8 @@ SCANS = Tool(
                 "idempotency_key"), _scan_start),
      "batch_start": (("targets", "target_kind", "budget_profile", "policy", "credential_profile_ids",
                       "idempotency_key"), _scan_batch_start),
-     "network_start": (("target_id", "budget_profile", "port_hints", "scan_mode"), _scan_network_start),
+     "network_start": (("target_id", "profile", "safety_profile", "port_hints", "include_web_dast", "server_name"),
+                       _scan_network_start),
      "list": (("status", "target_id", "updated_after", "limit", "cursor"), _scan_list),
      "get": (("scan_id", "view"), _scan_get),
      "logs": (("scan_id", "limit"), _scan_logs),
@@ -607,7 +616,7 @@ def _finding_retests(client: Any, arguments: dict[str, Any]) -> Any:
 FINDING = Tool(
     "shakerscan_finding",
     "One finding: get, evidence, retests, retest (needs standing auth), triage (needs_review|true_positive|"
-    "retest_needed; false_positive|accepted_risk|duplicate return person command).",
+    "retest_needed; false_positive|accepted_risk|duplicate dismiss it — returns person command, nothing changes).",
     {"finding_id": UUID, "verdict": {"type": "string", "enum": [*AGENT_VERDICTS, *PERSON_VERDICTS]},
      "notes": {"type": "string", "minLength": 1, "maxLength": 4000}, "limit": LIMIT},
     {"get": (("finding_id",), _finding_get), "evidence": (("finding_id",), _finding_evidence),
@@ -751,7 +760,8 @@ def _target_archive(client: Any, arguments: dict[str, Any]) -> Any:
 
 
 def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
-    body = {key: arguments[key] for key in ("target_ids", "liveness", "root_domain", "reason", "note")
+    body = {key: arguments[key] for key in ("target_ids", "liveness", "root_domain", "min_consecutive_failures",
+                                            "reason", "note")
             if key in arguments}
     return _send(client, "POST", "/targets/archive/bulk", body)
 
@@ -790,15 +800,17 @@ def _target_actions_list(client: Any, arguments: dict[str, Any]) -> Any:
 
 TARGET = Tool(
     "shakerscan_target",
-    "Targets: get, create, request_authorization (person command), archive, archive_bulk, restore_bulk, "
-    "liveness, posture, history (all|scans|hunts|findings), skill_get, actions_list.",
+    "Targets: get, create (never authorizes), request_authorization (person command), archive/archive_bulk/"
+    "restore_bulk (destructive; only when person asks), liveness (active probe), posture, history, skill_get, actions_list.",
     {"target_id": UUID,
      "target_ids": {"type": "array", "items": UUID, "minItems": 1, "maxItems": 500},
      "url": {"type": "string", "minLength": 1, "maxLength": 2048},
      "name": {"type": "string", "minLength": 1, "maxLength": 512},
      "reason": {"type": "string", "minLength": 1, "maxLength": 600},
      "note": {"type": "string", "maxLength": 1000},
-     "liveness": {"type": "string", "enum": ["unreachable", "dead", "unknown"]},
+     "liveness": {"type": "array", "items": {"type": "string", "enum": ["unreachable", "no_dns", "dns_error", "unchecked"]},
+                  "minItems": 1, "maxItems": 4},
+     "min_consecutive_failures": {"type": "integer", "minimum": 1, "maximum": 100},
      "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
      "kind": {"type": "string", "enum": ["all", "scans", "hunts", "findings"]},
      "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
@@ -806,14 +818,14 @@ TARGET = Tool(
      "create": (("url", "name"), _target_create),
      "request_authorization": (("target_id", "reason"), _target_request_authorization),
      "archive": (("target_id", "reason", "note"), _target_archive),
-     "archive_bulk": (("target_ids", "liveness", "root_domain", "reason", "note"), _target_archive_bulk),
+     "archive_bulk": (("target_ids", "liveness", "root_domain", "min_consecutive_failures", "reason", "note"), _target_archive_bulk),
      "restore_bulk": (("target_ids",), _target_restore_bulk),
      "liveness": (("target_id",), _target_liveness),
      "posture": (("target_id",), _target_posture),
      "history": (("target_id", "kind", "limit", "offset"), _target_history),
      "skill_get": (("target_id",), _target_skill_get),
      "actions_list": (("target_id",), _target_actions_list)},
-    _annotations(read_only=False), "/targets",
+    _annotations(read_only=False, destructive=True, open_world=True), "/targets",
     required={"get": ("target_id",), "create": ("url",), "request_authorization": ("target_id",),
               "archive": ("target_id",), "restore_bulk": ("target_ids",), "liveness": ("target_id",),
               "posture": ("target_id",), "history": ("target_id",), "skill_get": ("target_id",),
@@ -857,7 +869,7 @@ def _schedule_delete(client: Any, arguments: dict[str, Any]) -> Any:
 
 SCHEDULES = Tool(
     "shakerscan_schedules",
-    "Recurring Scans (normal_scan, passive) & asm_improve: list, get, create, update, delete.",
+    "Recurring Scans (normal_scan, passive) & asm_improve: list, get, create, update, delete (only when person asks).",
     {"schedule_id": UUID, "target_id": UUID, "name": {"type": "string", "minLength": 1, "maxLength": 200},
      "frequency": {"type": "string", "enum": ["daily", "weekly"]},
      "day_of_week": {"type": "integer", "minimum": 0, "maximum": 6, "description": "0=Mon"},
@@ -1299,9 +1311,9 @@ def _system_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
         if kind == "fleet":
             return {"view": "fleet", "untrusted_data": {"note": UNTRUSTED_NOTE, "fleet": _get(client, "/fleet/nodes")}}
         if kind == "dashboard":
-            res = _get(client, "/dashboard", cohort=arguments.get("cohort"))
+            res = _get(client, "/dashboard")
             return {"view": "dashboard", "untrusted_data": {"note": UNTRUSTED_NOTE, "dashboard": res}}
-        res = _get(client, "/analytics/summary", cohort=arguments.get("cohort"), days=arguments.get("days"))
+        res = _get(client, "/analytics/summary", cohort=arguments.get("cohort"), window_days=arguments.get("window_days"))
         return {"view": "analytics", "untrusted_data": {"note": UNTRUSTED_NOTE, "analytics": res}}
     return read
 
@@ -1310,11 +1322,12 @@ SYSTEM = Tool(
     "shakerscan_system",
     "Estate & runtime (read-only): health, dashboard, analytics (priority findings, systemic issues, posture, "
     "Hunts, trends), workers, queue, fleet.",
-    {"cohort": {"type": "string", "enum": ["operational", "all", "lab", "production", "staging", "unclassified"]},
-     "days": {"type": "integer", "minimum": 7, "maximum": 90}},
+    {"cohort": {"type": "string", "enum": ["operational", "non_operational", "all", "production", "staging",
+                                           "lab", "demo", "calibration", "internal", "unclassified"]},
+     "window_days": {"type": "integer", "minimum": 7, "maximum": 90}},
     {"health": ((), _system_read("health")),
-     "dashboard": (("cohort",), _system_read("dashboard")),
-     "analytics": (("cohort", "days"), _system_read("analytics")),
+     "dashboard": ((), _system_read("dashboard")),
+     "analytics": (("cohort", "window_days"), _system_read("analytics")),
      "workers": ((), _system_read("workers")),
      "queue": ((), _system_read("queue")),
      "fleet": ((), _system_read("fleet"))},

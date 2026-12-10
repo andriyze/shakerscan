@@ -63,13 +63,14 @@ CLASS_GUIDE: Mapping[str, str] = {
                     "candidate and candidate.verify)",
     "function_authz": "call it as a lower-role principal and anonymously (authz.verify mode "
                       "function, or an access_control/auth_bypass candidate)",
-    "sqli": "request.verify check sqli or sqli.verify on this route and parameter (proves and records SQLi)",
-    "xss": "request.verify check xss or xss.verify on this route and parameter (proves and records XSS)",
-    "injection": "prove deterministically with request.verify (check command_injection, ssti, ssrf, "
-                 "path_traversal, open_redirect, xxe, nosqli, or crlf) on the named parameters",
+    "sqli": "request.verify check sql_injection or sqli.verify on this route and parameter (proves and records SQLi)",
+    "xss": "xss.verify on this route and parameter (proves and records XSS itself)",
+    "injection": "prove deterministically with request.verify (check command_injection, template_injection, "
+                 "ssrf, path_traversal, open_redirect, xxe, nosql_injection, ldap_injection, or crlf_injection) "
+                 "on the named parameters",
     "graphql": "prove deterministically with request.verify check graphql (introspection, batching, "
                "or mutation auth checks) on this endpoint",
-    "upload": "prove deterministically with request.verify check upload (disallowed file type upload "
+    "upload": "prove deterministically with request.verify check file_upload (disallowed file type upload "
               "and retrieval) on this endpoint",
     "unauthenticated_api": "prove deterministically with request.verify check unauthenticated_api "
                            "(or call anonymously and file auth_bypass/data_exposure + candidate.verify); "

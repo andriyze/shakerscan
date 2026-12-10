@@ -671,9 +671,10 @@ ENGINE_WEB_ACTION = (
     "and change, and try multi-step and business-logic paths. With no attached principals, make two "
     "accounts yourself: capture each sign-in's session (http.request capture of the Set-Cookie or the "
     "token) and send signed-in requests with request_bindings; authz.verify takes the two as "
-    "primary_bindings and secondary_bindings, and request.verify checks jwt, ssrf, path_traversal, "
-    "command_injection, ssti, xxe, nosqli, graphql, mass_assignment, upload, unauthenticated_api, "
-    "exposure and more. Query coverage (shakerscan_hunt_query kind=coverage or GET /hunts/{id}/coverage) "
+    "primary_bindings and secondary_bindings, and request.verify checks jwt, sql_injection, ssrf, "
+    "path_traversal, command_injection, template_injection, xxe, nosql_injection, ldap_injection, "
+    "crlf_injection, graphql, mass_assignment, file_upload, unauthenticated_api, exposure and more "
+    "(use xss.verify for XSS). Query coverage (shakerscan_hunt_query kind=coverage or GET /hunts/{id}/coverage) "
     "for what is mapped and untested; record a candidate for each evidence-backed signal and prove "
     "it (candidate.verify / request.verify)."
 )
@@ -695,11 +696,11 @@ _FIRST_WEB_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
     ("web.content_discover", {"wordlist": "api"}, "unlinked API routes"),
 )
 _FIRST_NETWORK_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
-    ("ports.discover", {}, "open TCP/UDP ports and listening services on this host"),
-    ("service.nse_check", {}, "service banners, TLS posture, and safe protocol checks"),
+    ("ports.discover", {}, "open TCP/UDP ports and listening services on this host (then pass discovered ports to service.nse_check)"),
 )
 _FIRST_DEVICE_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
-    ("device.scan", {}, "discover services and exposure on the connected device"),
+    ("device.scan", {"coverage_profile": "inventory", "reason": "Initial service and exposure discovery"},
+     "discover services and exposure on the connected device"),
     ("ports.discover", {}, "open ports and listening services on this device"),
 )
 

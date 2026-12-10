@@ -65,11 +65,8 @@ def _call(engine: StubEngine, tool: str, **kwargs):
 
 
 def test_request_verify_enum_is_not_truncated_and_capability_summary_is_kept():
-    checks = [
-        "sqli", "xss", "ssrf", "path_traversal", "command_injection", "ssti", "xxe", "nosqli",
-        "open_redirect", "cors", "csrf", "graphql", "jwt", "mass_assignment", "upload",
-        "unauthenticated_api", "exposure", "crlf", "host_header", "smuggling", "cache_poison", "prototype_pollution",
-    ]
+    from api.runtime.request_verify_contract import CHECKS
+    checks = list(CHECKS)
     cap = {
         "name": "request.verify",
         "risk_tier": "active",
@@ -135,13 +132,16 @@ def test_initialize_instructions_advertise_all_grouped_domains():
 
 def test_new_grouped_mcp_actions_and_auth_guards():
     engine = StubEngine(authorized=False)
-    # System analytics wraps target text inside untrusted_data.
-    analytics = _call(engine, "shakerscan_system", action="analytics", cohort="operational", days=30)
+    # System analytics uses window_days and wraps target text inside untrusted_data.
+    analytics = _call(engine, "shakerscan_system", action="analytics", cohort="non_operational", window_days=30)
     assert analytics["view"] == "analytics"
+    assert engine.calls[-1][2] == {"cohort": "non_operational", "window_days": "30"}
     assert HOSTILE not in json.dumps({k: v for k, v in analytics.items() if k != "untrusted_data"})
     assert _call(engine, "shakerscan_system", action="health")["status"] == "healthy"
     assert _call(engine, "shakerscan_system", action="workers")["build_current"] is True
     assert _call(engine, "shakerscan_system", action="queue")["queued"] == 0
+    _call(engine, "shakerscan_system", action="dashboard")
+    assert engine.calls[-1][2] == {}
 
     # Active network scan & ASM improve require standing target authorization.
     net_refused = _call(engine, "shakerscan_scans", action="network_start", target_id=TARGET)
@@ -159,7 +159,10 @@ def test_new_grouped_mcp_actions_and_auth_guards():
     hist = _call(authed, "shakerscan_target", action="history", target_id=TARGET, kind="all", limit=10)
     assert hist["kind"] == "all" and HOSTILE not in json.dumps({k: v for k, v in hist.items() if k != "untrusted_data"})
     _call(authed, "shakerscan_target", action="archive", target_id=TARGET, reason="unreachable")
-    _call(authed, "shakerscan_target", action="archive_bulk", liveness="unreachable", root_domain="example.test")
+    _call(authed, "shakerscan_target", action="archive_bulk", liveness=["unreachable", "no_dns"],
+          root_domain="example.test", min_consecutive_failures=2)
+    assert authed.calls[-1][3]["liveness"] == ["unreachable", "no_dns"]
+    assert authed.calls[-1][3]["min_consecutive_failures"] == 2
     _call(authed, "shakerscan_target", action="restore_bulk", target_ids=[TARGET])
     _call(authed, "shakerscan_hunts", action="checkpoint", hunt_id=HUNT)
     _call(authed, "shakerscan_hunts", action="coverage", hunt_id=HUNT)
@@ -169,7 +172,9 @@ def test_new_grouped_mcp_actions_and_auth_guards():
     _call(authed, "shakerscan_asm", action="gungnir_status")
     _call(authed, "shakerscan_asm", action="domains")
     _call(authed, "shakerscan_asm", action="improve", target_id=TARGET)
-    _call(authed, "shakerscan_scans", action="network_start", target_id=TARGET, port_hints=[80, 443])
+    _call(authed, "shakerscan_scans", action="network_start", target_id=TARGET,
+          profile="posture", safety_profile="safe_remote", port_hints=[80, 443])
+    assert authed.calls[-1][3] == {"profile": "posture", "safety_profile": "safe_remote", "port_hints": [80, 443]}
     _call(authed, "shakerscan_scans", action="logs", scan_id=SCAN)
     _call(authed, "shakerscan_scans", action="contracts")
 
@@ -186,16 +191,18 @@ def test_api_network_and_device_hunts_advertise_next_calls_and_guidance():
     assert run_service.engine_maps("api", api_policy) is True
     calls = run_service.first_calls_for("api", api_policy)
     assert calls and calls[0]["capability"] == "http.request"
-    assert "request.verify" in run_service._next_action_for("api", HUNT, api_policy)
+    assert "sql_injection" in run_service._next_action_for("api", HUNT, api_policy)
 
     net_policy = {"allowed_capabilities": ["ports.discover", "service.nse_check"]}
     net_calls = run_service.first_calls_for("network", net_policy)
-    assert [c["capability"] for c in net_calls] == ["ports.discover", "service.nse_check"]
+    assert [c["capability"] for c in net_calls] == ["ports.discover"]
     assert "ports" in run_service._next_action_for("network", HUNT, net_policy).lower()
 
     dev_policy = {"allowed_capabilities": ["device.scan", "ports.discover"]}
     dev_calls = run_service.first_calls_for("device", dev_policy)
     assert [c["capability"] for c in dev_calls] == ["device.scan", "ports.discover"]
+    assert dev_calls[0]["input"]["coverage_profile"] == "inventory"
+    assert dev_calls[0]["input"]["reason"]
     assert "device" in run_service._next_action_for("device", HUNT, dev_policy).lower()
 
 
