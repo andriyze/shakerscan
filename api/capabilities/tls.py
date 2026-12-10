@@ -38,6 +38,11 @@ except ModuleNotFoundError:  # package imports in host-side tests
         PQC_PROBE_COUNT, PQC_STANDARD_LABEL, probe_tls13_key_exchange,
     )
 
+# Library handshakes one origin/address pair may open: TLS 1.2, TLS 1.3, the trust check, and one of
+# the default negotiation, the weak-key chain check or a repeat of a dropped pinned handshake. The
+# Scan reserves exactly this many (scan/capability_execution.TLS_HANDSHAKE_CONNECTIONS_PER_PAIR).
+TLS_HANDSHAKES_PER_PAIR = 4
+
 _PROTOCOL_PREFERENCE: Mapping[str, int] = {
     "SSLv3": 1, "TLSv1": 2, "TLSv1.0": 2, "TLSv1.1": 3, "TLSv1.2": 4, "TLSv1.3": 5,
 }
@@ -275,10 +280,12 @@ async def inspect_tls_origin(
     attempt_timeout = max(1, timeout // 4)
     started = time.perf_counter()
     attempts = 0
+    handshakes = 0
 
     async def handshake(context: ssl.SSLContext) -> tuple[dict[str, Any], bytes]:
-        nonlocal attempts
+        nonlocal attempts, handshakes
         attempts += 1
+        handshakes += 1
         writer: asyncio.StreamWriter | None = None
         try:
             _reader, writer = await asyncio.wait_for(
@@ -353,13 +360,15 @@ async def inspect_tls_origin(
             "alpn_protocol": snapshot.get("alpn_protocol"),
         }
 
-    async def repeat_dropped_rows() -> None:
+    async def repeat_dropped_rows(*, held_back: int) -> None:
         """Repeat each dropped pinned handshake once before the drop is read as a refusal.
 
         One closed or reset connection is also what a transient network fault looks like, and
         ``supported: False`` becomes a reported weakness. The drop counts as a refusal only when
         the repeat is dropped or refused as well; a repeat that completes shows the version is
-        supported, and any other outcome leaves the row unknown.
+        supported, and any other outcome leaves the row unknown. A repeat is made only while the
+        pair's handshake allowance still covers it and the ``held_back`` handshakes that follow;
+        a drop left unrepeated is read as before.
         """
         if not successful or route_gap is not None:
             return
@@ -367,6 +376,8 @@ async def inspect_tls_origin(
             row = protocol_results[index]
             if index in repeated_rows or row.get("supported") is not None:
                 continue
+            if handshakes + held_back >= TLS_HANDSHAKES_PER_PAIR:
+                return
             repeated_rows.add(index)
             label = str(row.get("protocol"))
             try:
@@ -414,14 +425,12 @@ async def inspect_tls_origin(
             protocol_results.append(accepted_row(label, snapshot))
             successful.append((snapshot, certificate))
     # Before the legacy probes, so a TLS 1.3 handshake accepted on the repeat is still probed for
-    # its key exchange.
-    await repeat_dropped_rows()
+    # its key exchange. The trust handshake that follows is held back.
+    await repeat_dropped_rows(held_back=1)
 
     # If the two supported modern profiles both fail, one default negotiation
     # distinguishes a reachable legacy-only endpoint from a non-TLS service.
-    fallback_attempted = False
     if not successful and route_gap is None:
-        fallback_attempted = True
         fallback = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         fallback.check_hostname = False
         fallback.verify_mode = ssl.CERT_NONE
@@ -486,7 +495,7 @@ async def inspect_tls_origin(
     # a network gap: the same address answered moments earlier. With no version accepted it stays
     # unknown. The drop was repeated once first (again here for a legacy-only peer, whose first
     # completed handshake is the raw probe above).
-    await repeat_dropped_rows()
+    await repeat_dropped_rows(held_back=0 if legacy_only else 1)
     if successful:
         for index, refusal in dropped_rows.items():
             row = protocol_results[index]
@@ -520,9 +529,9 @@ async def inspect_tls_origin(
             # chain reaches a trusted root is not known from that refusal. One more handshake at
             # security level 0 (every strength check off) judges whether the chain reaches a
             # trusted root. It stays within the pair's four handshakes: it is skipped when the
-            # default negotiation already used the fourth.
+            # default negotiation or a repeated handshake already used the fourth.
             trust_error.update(
-                {"certificate_chain_trust": "not_evaluated"} if fallback_attempted
+                {"certificate_chain_trust": "not_evaluated"} if handshakes >= TLS_HANDSHAKES_PER_PAIR
                 else await _chain_trust(handshake)
             )
 

@@ -622,3 +622,37 @@ def test_a_dropped_tls13_handshake_refused_on_the_repeat_is_a_refusal(monkeypatc
     row = next(r for r in observation["protocol_attempts"] if r["protocol"] == "TLSv1.3")
     assert row["supported"] is False
     assert row["refusal"] == "reset_after_peer_accepted_other_version"
+
+
+def test_the_handshake_allowance_matches_what_a_scan_reserves_per_pair():
+    from api.scan.capability_execution import TLS_HANDSHAKE_CONNECTIONS_PER_PAIR
+
+    assert tls_capability.TLS_HANDSHAKES_PER_PAIR == TLS_HANDSHAKE_CONNECTIONS_PER_PAIR
+
+
+def test_dropped_handshakes_are_not_repeated_past_the_pairs_handshake_allowance(monkeypatch):
+    """Both pinned handshakes dropped and the default negotiation completing: TLS 1.2, TLS 1.3,
+    the default negotiation and the trust check use the pair's four handshakes, so neither drop is
+    repeated (a fifth and sixth connection would overrun what the Scan reserved)."""
+    library_handshakes = 0
+
+    async def fake_open_connection(**kwargs):
+        nonlocal library_handshakes
+        context = kwargs.get("ssl")
+        if context is not None:
+            library_handshakes += 1
+            if context.maximum_version != ssl.TLSVersion.MAXIMUM_SUPPORTED:
+                raise ConnectionResetError(errno.ECONNRESET, "reset")
+        return object(), _Tls12Writer()
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+    result = asyncio.run(inspect_tls_origin(
+        "https://app.example.test", target=_target(), timeout_seconds=15, legacy_probes=False,
+    ))
+    assert library_handshakes == tls_capability.TLS_HANDSHAKES_PER_PAIR
+    assert result["budget_consumed"]["tcp_ports_attempted"] == tls_capability.TLS_HANDSHAKES_PER_PAIR
+    rows = [
+        row for row in result["observation"]["protocol_attempts"]
+        if row["protocol"] in {"TLSv1.2", "TLSv1.3"}
+    ]
+    assert all("accepted_on_repeat" not in row and "repeat_error_type" not in row for row in rows)
