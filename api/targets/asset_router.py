@@ -265,6 +265,8 @@ async def start_target_network_scan(target_id: str, request: DeviceScanRequest):
     except ModuleNotFoundError:
         from ..devices.router import scan_device
     async with pool().acquire() as conn, conn.transaction():
+        from .archive import assert_target_not_archived
+        await assert_target_not_archived(conn, uuid.UUID(str(target_id)))
         owner = await ensure_device_profile(conn,target_id,DeviceProfileCreate())
         metadata = await conn.fetchval('SELECT metadata_json FROM targets WHERE id=$1',owner)
         if isinstance(metadata,str):

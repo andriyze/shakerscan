@@ -56,7 +56,7 @@
     "BrokerResultRequest": "9f81d20b1194d303a8ed345be9b4de116b7b9194f99c51af013a250e5d2cad3a",
     "BrokerScanContinuationRequest": "d9081079a2fe3f56050105738703f74e8ed677c5317b9ef7200fe2b7eaf70001",
     "BulkFindingUpdateRequest": "ab9b1e432ad383a93762b41a99a3c797962628406130be954a356b0b95edfa1d",
-    "BulkTargetArchiveRequest": "834f0eee9d6fbca2ba2e2e5d313a2c22695fb9bc5a23b93ffac5e0d13f5ed814",
+    "BulkTargetArchiveRequest": "01de7b98cf14615d7d7a884bc7869993ab564cefc604eec027c13f99c0bcf5a6",
     "BulkTargetRestoreRequest": "88c2415ff51db9b9bcd227c7ac32d6a36daea68e2fbcde76abea8d38285588cc",
     "CampaignActionLinkRequest": "38c2784e4d2458c9257889d4316b5bab7dec9dbdabf05bd1e22bf85cee2304ed",
     "CampaignRequest": "d93684ab216e4304f708123ee41f543627384361a55b28a9b5e3c5f33a876591",
@@ -205,7 +205,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "d5f06d54031ebba91f013bcf3342dafc47c764ddaa77eb4cdd1ccf89fe62f89c",
+  "contract_sha256": "61cf7374999aa7b6e041dfc71aedb484a58ebb4fa4f892d436869fdd6fec53d1",
   "openapi": "3.1.0",
   "operation_count": 437,
   "operations": {

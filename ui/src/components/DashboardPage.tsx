@@ -75,6 +75,7 @@ function DashboardContent() {
   const [groupsState, setGroupsState] = useState<{ view: CohortView; page: (ListV1Page<GroupedDomain> & { asm_summary?: GroupedTargetsAsmSummary }) | null } | null>(null)
   const [timelineState, setTimelineState] = useState<{ view: CohortView; events: TimelineEvent[] } | null>(null)
   const [analyticsState, setAnalyticsState] = useState<{ view: CohortView; summary: EstateAnalyticsSummary | null } | null>(null)
+  const [analyticsFailedView, setAnalyticsFailedView] = useState<CohortView | null>(null)
   const [overviewFailedView, setOverviewFailedView] = useState<CohortView | null>(null)
   const [dashboardLoading, setDashboardLoading] = useState(true)
   const [dashboardError, setDashboardError] = useState<string | null>(null)
@@ -196,12 +197,18 @@ function DashboardContent() {
       featureEnabled('timeline')
         ? getMissionTimeline({ limit: 12, cohort: cohortParam }, signal)
         : Promise.resolve({ events: [] }),
-      getEstateAnalytics({ cohort: view, window_days: 30 }, signal).catch(() => null),
+      getEstateAnalytics({ cohort: view, window_days: 30 }, signal),
     ])
     if (signal?.aborted) return
     if (groupsResult.status === 'fulfilled') setGroupsState({ view, page: groupsResult.value })
     if (timelineResult.status === 'fulfilled') setTimelineState({ view, events: timelineResult.value.events || [] })
-    if (analyticsResult.status === 'fulfilled') setAnalyticsState({ view, summary: analyticsResult.value })
+    if (analyticsResult.status === 'fulfilled') {
+      setAnalyticsState({ view, summary: analyticsResult.value })
+      setAnalyticsFailedView((current) => current === view ? null : current)
+    } else if (!isAbortError(analyticsResult.reason)) {
+      setAnalyticsState({ view, summary: null })
+      setAnalyticsFailedView(view)
+    }
     const failed = [groupsResult, timelineResult].find((result) => result.status === 'rejected')
     if (failed && failed.status === 'rejected' && !isAbortError(failed.reason)) {
       setOverviewFailedView(view)
@@ -629,7 +636,13 @@ function DashboardContent() {
       </WorkspaceFeature>
       <WorkspaceFeature name="asm"><CoverageOverview exposure={scopedExposure} exposureState={posture} onRetry={exposurePoll.refresh} coverage={coverage} scope={coverageScope} loading={exposureLoading || overviewLoading} /></WorkspaceFeature>
 
-      <DashboardAnalyticsSection analytics={analyticsSummary} loading={analyticsLoading} cohortView={cohortView} />
+      <DashboardAnalyticsSection
+        analytics={analyticsSummary}
+        loading={analyticsLoading}
+        error={analyticsFailedView === cohortView}
+        onRetry={() => void settle(fetchOverview())}
+        cohortView={cohortView}
+      />
 
       <ActionCenter items={scopedActions.filter(item => item.href && navigationAllowed(item.href))}
         openSevere={cohortView === 'all'

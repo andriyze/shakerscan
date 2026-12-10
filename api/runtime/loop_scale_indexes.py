@@ -289,6 +289,15 @@ async def _index_state(conn: Any, name: str) -> bool | None:
 RETRY_DELAYS_SECONDS: tuple[float, ...] = (5.0, 30.0, 120.0)
 
 
+#: Indexes whose definition changed under the same name between 2.21 commits (#707 -> #708):
+#: if an existing valid index lacks the required token in pg_get_indexdef(), drop and rebuild it.
+_REQUIRED_INDEX_TOKENS: dict[str, str] = {
+    "idx_approval_receipts_standing_auth": "intrusive",
+    "idx_target_endpoints_auth_blocked": "partial_timeout",
+    "idx_scans_model_intake_completed": "COALESCE",
+}
+
+
 async def _build_one(conn: Any, name: str, table: str, definition: str, trgm: dict[str, bool],
                      report: Any) -> bool | None:
     """True when built now, None when nothing was needed or possible; raises on a failed build."""
@@ -296,7 +305,22 @@ async def _build_one(conn: Any, name: str, table: str, definition: str, trgm: di
         return None
     state = await _index_state(conn, name)
     if state:
-        return None
+        required = _REQUIRED_INDEX_TOKENS.get(name)
+        if not required:
+            return None
+        try:
+            current_def = await conn.fetchval(
+                "SELECT pg_get_indexdef(c.oid) FROM pg_class c "
+                "WHERE c.relname = $1 AND c.relnamespace = current_schema()::regnamespace",
+                name,
+            )
+        except Exception:
+            return None
+        if not isinstance(current_def, str) or required in current_def:
+            return None
+        report(f"rebuilding outdated definition of {name}")
+        await conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+        state = None
     if _needs_trgm(definition):
         if "available" not in trgm:
             trgm["available"] = await _ensure_trgm(conn)

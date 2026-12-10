@@ -229,6 +229,7 @@ export const bulkArchiveTargets = (input: {
   target_ids?: string[]
   liveness?: LivenessStatus[]
   root_domain?: string
+  min_consecutive_failures?: number
   reason?: ArchiveReason
   note?: string
   archived_by?: string
@@ -238,6 +239,7 @@ export const bulkArchiveTargets = (input: {
   reason: string
   archived_count: number
   already_archived_count: number
+  failed_count?: number
   targets_archived: number
   schedules_paused: number
   target_ids: string[]

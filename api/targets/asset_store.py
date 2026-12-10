@@ -30,17 +30,20 @@ async def resolve_asset_id(conn: Any, target_id: Any) -> uuid.UUID:
 
 
 try:
-    from finding_routes.proof_sql import proof_state_sql
+    from finding_routes.proof_sql import latest_retest_mode_sql, proof_state_sql
     from scan.assessment_columns import assessment_sql
 except ModuleNotFoundError:
-    from ..finding_routes.proof_sql import proof_state_sql
+    from ..finding_routes.proof_sql import latest_retest_mode_sql, proof_state_sql
     from ..scan.assessment_columns import assessment_sql
 
 
 _SCAN_RISK_STATE_SQL = assessment_sql('risk_assessment_state', 'r')
 _SCAN_APP_OBS_SQL = assessment_sql('application_observed', 'r')
 _FINDING_PROOF_SQL = proof_state_sql(
-    evidence='r.evidence', severity='r.severity', verdict='r.last_verification_verdict', retest_mode='NULL::text',
+    evidence='r.evidence',
+    severity='r.severity',
+    verdict='r.last_verification_verdict',
+    retest_mode=latest_retest_mode_sql(finding_id='r.id', verdict='r.last_verification_verdict'),
 )
 
 HISTORY = {

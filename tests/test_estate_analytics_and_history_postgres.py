@@ -77,13 +77,13 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                     "reason": "timeout", "addresses": [], "ports": [],
                 }, "manual")
 
-                # Completed scan with observed risk grade C and adequate assurance (65)
+                # Completed scan with observed risk grade C and canonical adequate assurance (72 >= 70)
                 await conn.execute(
                     """
                     INSERT INTO scans (target_id, target_url, scan_type, run_kind, status, score, grade,
                                        assurance_score, findings_count, created_at, completed_at, result)
                     VALUES ($1, 'https://app.prod.invalid', 'scan', 'web_dast', 'completed', 68, 'C',
-                            65, 2, $2, $2, '{"result":{"risk_assessment_state":"observed","application_observed":true}}'::jsonb)
+                            72, 2, $2, $2, '{"result":{"risk_assessment_state":"observed","application_observed":true}}'::jsonb)
                     """,
                     t_prod, now - timedelta(hours=2),
                 )
@@ -97,7 +97,7 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                     """,
                     t_dead, now - timedelta(hours=1),
                 )
-                # Active Hunt on t_prod
+                # Completed Hunt + awaiting_planner Hunt with a pending permission request on t_prod
                 hid = await conn.fetchval(
                     """
                     INSERT INTO hunt_runs (target_kind, target_id, objective, status, budget_profile,
@@ -108,6 +108,26 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                     RETURNING id
                     """,
                     t_prod, now - timedelta(hours=1),
+                )
+                hid_live = await conn.fetchval(
+                    """
+                    INSERT INTO hunt_runs (target_kind, target_id, objective, status, budget_profile,
+                                           policy_json, budget_json, budget_used_json, context_pack, created_at)
+                    VALUES ('web', $1, 'Active planner check', 'awaiting_planner', 'balanced',
+                            '{"active_testing":true}'::jsonb, '{"max_http_requests":100}'::jsonb,
+                            '{}'::jsonb, '{}'::jsonb, $2)
+                    RETURNING id
+                    """,
+                    t_prod, now - timedelta(minutes=20),
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO hunt_permission_requests (
+                        hunt_run_id, kind, reason_code, subject_json, subject_digest, status, expires_at
+                    )
+                    VALUES ($1, 'budget.raise', 'budget_exhausted', '{}'::jsonb, $2, 'pending', $3)
+                    """,
+                    hid_live, "a" * 64, now + timedelta(hours=1),
                 )
                 proof_contracts = importlib.import_module("proof_contracts")
                 canonical_proof = json.dumps({
@@ -123,7 +143,7 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                     "proof_state": "verified",
                     "triage": {"verified": True},
                 })
-                # Verified high finding (from Hunt) + unverified critical + archived finding + lab finding
+                # Verified high finding (from Hunt) + deterministic-retest-verified medium + archived critical + lab critical
                 await conn.execute(
                     """
                     INSERT INTO findings (target_id, hunt_run_id, fingerprint, title, severity, status, url, tool, source,
@@ -132,7 +152,7 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                     ($1, $2, 'fp-p1', 'SQL Injection in /api/orders', 'high', 'active', 'https://app.prod.invalid/api/orders',
                      'sqlmap', 'deep_hunt', 'd', 'exploited', $6::jsonb, 1, $5, $5),
                     ($1, NULL, 'fp-p2', 'Missing CSP Header', 'medium', 'active', 'https://app.prod.invalid/',
-                     'nuclei', 'dast', 'd', NULL, '{}'::jsonb, 0, $5, $5),
+                     'nuclei', 'dast', 'd', 'exploited', '{}'::jsonb, 0, $5, $5),
                     ($3, NULL, 'fp-arch', 'Archived Critical', 'critical', 'active', 'https://old.prod.invalid/',
                      'nuclei', 'dast', 'd', 'exploited', $6::jsonb, 0, $5, $5),
                     ($4, NULL, 'fp-lab', 'Lab Critical', 'critical', 'active', 'https://lab.test.invalid/',
@@ -140,12 +160,23 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                     """,
                     t_prod, hid, t_arch, t_lab, now - timedelta(minutes=30), canonical_proof,
                 )
+                f_retest_id = await conn.fetchval("SELECT id FROM findings WHERE fingerprint = 'fp-p2'")
+                await conn.execute(
+                    """
+                    INSERT INTO finding_verifications (
+                        finding_id, target_id, status, verdict, verification_mode, finding_type, target_url, created_at
+                    )
+                    VALUES ($1, $2, 'completed', 'exploited', 'deterministic', 'header', 'https://app.prod.invalid/', $3)
+                    """,
+                    f_retest_id, t_prod, now - timedelta(minutes=15),
+                )
 
                 summary = await analytics_mod.build_estate_analytics(conn, cohort="operational", window_days=30)
                 # Archived and lab findings MUST be excluded from operational analytics
                 top_titles = [f["title"] for f in summary["top_priority_findings"]]
                 assert top_titles == ["SQL Injection in /api/orders", "Missing CSP Header"]
                 assert summary["top_priority_findings"][0]["proof_state"] == "verified"
+                assert summary["top_priority_findings"][0]["exposure_class"] == "public"
                 assert summary["top_priority_findings"][0]["resurfaced_count"] == 1
                 assert summary["systemic_issues"][0]["title"] == "SQL Injection in /api/orders"
                 assert summary["posture_distribution"]["risk_grades"]["C"] == 1
@@ -153,11 +184,29 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 assert summary["posture_distribution"]["not_examined_count"] == 1
                 assert summary["posture_distribution"]["assurance_bands"]["adequate"] == 1
                 assert summary["posture_distribution"]["unreachable_count"] >= 1
+                assert summary["hunts_summary"]["active_count"] == 1
+                assert summary["hunts_summary"]["awaiting_permission_count"] == 1
                 assert summary["hunts_summary"]["completed_window_count"] == 1
                 assert summary["hunts_summary"]["verified_by_hunt_count"] == 1
                 assert summary["coverage_matrix"]["scan_and_hunt"] == 1
-                assert summary["coverage_matrix"]["archived_count"] >= 1
+                assert summary["coverage_matrix"]["archived_count"] == 1
                 assert len(summary["trend"]) >= 30
+
+                # Lab cohort must NOT see operational archived target count
+                lab_summary = await analytics_mod.build_estate_analytics(conn, cohort="lab", window_days=30)
+                assert lab_summary["coverage_matrix"]["archived_count"] == 0
+
+                # Dashboard finding totals MUST exclude archived targets' findings
+                dashboard_data = importlib.import_module("operations.dashboard_data")
+                dash_counts = await dashboard_data.load_dashboard_counts(conn)
+                assert dash_counts.active_findings() == 3  # 2 prod + 1 lab; archived critical excluded!
+                assert dash_counts.active_findings("critical") == 1  # only lab, not archived!
+
+                # KeyedSingleFlightCache caches per key without cross-cohort bleed
+                keyed_cache = dashboard_data.KeyedSingleFlightCache(ttl=lambda: 30.0)
+                c1 = await keyed_cache.get("operational:30", lambda: asyncio.sleep(0, result={"cohort": "operational"}))
+                c2 = await keyed_cache.get("lab:30", lambda: asyncio.sleep(0, result={"cohort": "lab"}))
+                assert c1["cohort"] == "operational" and c2["cohort"] == "lab"
 
                 # Verify Findings priority sort + cohort filter
                 p = list_contract.SqlParams()
@@ -173,13 +222,48 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 # Verify unified asset history kind='all' combines scans, hunts, and findings
                 unified = await asset_store.asset_history(conn, t_prod, kind="all", limit=20)
                 assert unified["kind"] == "all"
-                assert unified["total"] == 4  # 1 scan + 1 hunt + 2 findings
+                assert unified["total"] == 5  # 1 scan + 2 hunts + 2 findings
                 kinds = {item["record_kind"] for item in unified["items"]}
                 assert kinds == {"scans", "hunts", "findings"}
+                # Deterministic retest verification MUST show proof_state='verified' in asset history
+                retest_hist = next(i for i in unified["items"] if i["title"] == "Missing CSP Header")
+                assert retest_hist["proof_state"] == "verified"
 
                 hunts_hist = await asset_store.asset_history(conn, t_prod, kind="hunts", limit=20)
-                assert hunts_hist["total"] == 1
-                assert hunts_hist["items"][0]["objective"] == "Verify prod authz"
-                assert hunts_hist["items"][0]["findings_count"] == 1
+                assert hunts_hist["total"] == 2
+                completed_hunt_hist = next(i for i in hunts_hist["items"] if i["id"] == hid)
+                assert completed_hunt_hist["objective"] == "Verify prod authz"
+                assert completed_hunt_hist["findings_count"] == 1
+
+                # Re-archiving an already-archived target preserves its original archive metadata
+                archive_mod = importlib.import_module("targets.archive")
+                first_arch = await archive_mod.archive(pool, t_dead, reason="unreachable", note="first")
+                second_arch = await archive_mod.archive(pool, t_dead)
+                assert second_arch["already_archived"] is True
+                assert second_arch["archive"]["at"] == first_arch["archive"]["at"]
+                assert second_arch["archive"]["reason"] == "unreachable"
+
+                # archive_bulk honors min_consecutive_failures
+                t_one_fail = await conn.fetchval(
+                    "INSERT INTO targets (url, name, root_domain, is_active) "
+                    "VALUES ('https://flaky.prod.invalid', 'Flaky', 'prod.invalid', true) RETURNING id",
+                )
+                a_flaky = await liveness_mod.asset_id_for(conn, t_one_fail)
+                await liveness_mod.store_result(conn, a_flaky, {
+                    "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
+                    "reason": "timeout", "addresses": [], "ports": [],
+                }, "manual")
+                skipped_bulk = await archive_mod.archive_bulk(
+                    pool, liveness=["unreachable"], root_domain="prod.invalid", min_consecutive_failures=2,
+                )
+                assert skipped_bulk["archived_count"] == 0
+                await liveness_mod.store_result(conn, a_flaky, {
+                    "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
+                    "reason": "timeout", "addresses": [], "ports": [],
+                }, "manual")
+                done_bulk = await archive_mod.archive_bulk(
+                    pool, liveness=["unreachable"], root_domain="prod.invalid", min_consecutive_failures=2,
+                )
+                assert done_bulk["archived_count"] == 1
 
     asyncio.run(run())

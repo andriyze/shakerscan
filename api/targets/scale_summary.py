@@ -335,6 +335,16 @@ FINDING_TOTALS_SQL = """(
           SELECT status, severity, source, model_intake_tool, ai_target, n FROM finding_summary_deltas) parts
     GROUP BY 1, 2, 3, 4, 5 HAVING sum(n) <> 0)"""
 
+# Dashboard finding totals excluding archived targets so Dashboard and Findings list agree.
+ACTIVE_TARGET_FINDING_TOTALS_SQL = f"""(
+    SELECT parts.status, parts.severity, parts.source, parts.model_intake_tool, parts.ai_target, sum(parts.n)::bigint AS n
+    FROM (SELECT target_id, status, severity, source, model_intake_tool, ai_target, n FROM finding_summary_counts
+          UNION ALL
+          SELECT target_id, status, severity, source, model_intake_tool, ai_target, n FROM finding_summary_deltas) parts
+    LEFT JOIN targets t ON t.id = parts.target_id
+    WHERE parts.target_id = '{NIL_UUID}'::uuid OR t.is_active = true
+    GROUP BY 1, 2, 3, 4, 5 HAVING sum(parts.n) <> 0)"""
+
 # Active findings per target with the inventory's risk weight.
 ACTIVE_FINDINGS_BY_TARGET_SQL = """(
     SELECT target_id,
@@ -357,6 +367,7 @@ SCAN_TOTALS_SQL = """(
 
 __all__ = [
     "ACTIVE_FINDINGS_BY_TARGET_SQL",
+    "ACTIVE_TARGET_FINDING_TOTALS_SQL",
     "FINDING_COUNTS_SQL",
     "FINDING_TOTALS_SQL",
     "NIL_UUID",

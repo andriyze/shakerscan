@@ -450,6 +450,8 @@ async def list_cli_v1_findings(
         sort_by=None,
         sort_order="desc",
         include_candidates=False,
+        include_archived_targets=True,
+        cohort=None,
         limit=limit,
         offset=offset,
         include_details=True,
@@ -1442,7 +1444,7 @@ async def get_artifact_storage_health(probe: bool = False):
 
 
 _DASHBOARD_CACHE = dashboard_data.SingleFlightCache()
-_ANALYTICS_CACHE = dashboard_data.SingleFlightCache(ttl=30.0)
+_ANALYTICS_CACHE = dashboard_data.KeyedSingleFlightCache(ttl=lambda: 30.0)
 
 
 @router.get("/analytics/summary")

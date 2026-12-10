@@ -2126,6 +2126,7 @@ async def archive_targets_bulk(request: BulkTargetArchiveRequest):
         target_ids=parsed_ids,
         liveness=request.liveness,
         root_domain=request.root_domain,
+        min_consecutive_failures=request.min_consecutive_failures,
         reason=request.reason,
         note=request.note,
         archived_by=request.archived_by,
@@ -2613,9 +2614,14 @@ async def asm_test(target_id: str, request: AsmTestRequest = None):
     request = request or AsmTestRequest()
     r = get_redis()
     async with _pool().acquire() as conn:
-        target = await conn.fetchrow("SELECT url, scan_options FROM targets WHERE id = $1", uuid.UUID(target_id))
+        target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", uuid.UUID(target_id))
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
+        if target.get("is_active") is False:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "target_archived", "message": "Target is archived. Restore it before running ASM work."},
+            )
         _active_scans = await _asm_active_scans(conn, target_id)
         if _active_scans:
             raise HTTPException(status_code=409, detail=_asm_active_scan_conflict(_active_scans))
@@ -2687,9 +2693,14 @@ async def asm_recon(target_id: str, request: AsmReconRequest = None):
     request = request or AsmReconRequest()
     r = get_redis()
     async with _pool().acquire() as conn:
-        target = await conn.fetchrow("SELECT url, scan_options FROM targets WHERE id = $1", uuid.UUID(target_id))
+        target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", uuid.UUID(target_id))
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
+        if target.get("is_active") is False:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "target_archived", "message": "Target is archived. Restore it before running ASM work."},
+            )
         _active_scans = await _asm_active_scans(conn, target_id)
         if _active_scans:
             raise HTTPException(status_code=409, detail=_asm_active_scan_conflict(_active_scans))
@@ -2748,9 +2759,14 @@ async def asm_prune(target_id: str, request: AsmPruneRequest = None):
     inventory; bounded by ``max_probe`` to stay responsive."""
     request = request or AsmPruneRequest()
     async with _pool().acquire() as conn:
-        target = await conn.fetchrow("SELECT url, scan_options FROM targets WHERE id = $1", uuid.UUID(target_id))
+        target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", uuid.UUID(target_id))
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
+        if target.get("is_active") is False:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "target_archived", "message": "Target is archived. Restore it before running ASM work."},
+            )
         before = await asm_inventory.coverage_summary(conn, target_id)
         base_opts = _decode_target_scan_options(target["scan_options"])
         result = await asm_inventory.sweep_endpoint_reachability(
@@ -2780,11 +2796,16 @@ async def asm_improve(target_id: str, request: AsmImproveRequest = None):
     r = get_redis()
     async with _pool().acquire() as conn:
         target = await conn.fetchrow(
-            "SELECT url, scan_options, asm_config FROM targets WHERE id = $1",
+            "SELECT url, scan_options, asm_config, is_active FROM targets WHERE id = $1",
             uuid.UUID(target_id),
         )
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
+        if target.get("is_active") is False:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "target_archived", "message": "Target is archived. Restore it before running ASM work."},
+            )
         active_scans = await _asm_active_scans(conn, target_id)
         active_scan_ids = [row["id"] for row in active_scans]
         active_scan_roles = [row["scan_role"] for row in active_scans]
@@ -3461,6 +3482,7 @@ class BulkTargetArchiveRequest(BaseModel):
     target_ids: Optional[list[str]] = Field(default=None, max_length=500)
     liveness: Optional[list[str]] = Field(default=None, max_length=10)
     root_domain: Optional[str] = Field(default=None, max_length=255)
+    min_consecutive_failures: int = Field(default=1, ge=1, le=100)
     reason: Optional[Literal["unreachable", "no_dns", "decommissioned", "out_of_scope", "duplicate", "manual"]] = None
     note: Optional[str] = Field(default=None, max_length=500)
     archived_by: Optional[str] = Field(default=None, max_length=120)

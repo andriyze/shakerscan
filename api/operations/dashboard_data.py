@@ -26,14 +26,14 @@ try:
     from scan.assessment_columns import assessment_sql
     from scan.discovery_runs import not_discovery_run_sql
     from target_cohort_sql import COHORT_VIEWS, cohort_filter_sql, fill_url_classes, row_cohorts
-    from targets.scale_summary import FINDING_TOTALS_SQL, SCAN_TOTALS_SQL, compact
+    from targets.scale_summary import ACTIVE_TARGET_FINDING_TOTALS_SQL, FINDING_TOTALS_SQL, SCAN_TOTALS_SQL, compact
 except ModuleNotFoundError:  # package import layout
     from ..list_contract import SqlParams
     from ..scan.assessment import project_scan_assessment_row
     from ..scan.assessment_columns import assessment_sql
     from ..scan.discovery_runs import not_discovery_run_sql
     from ..target_cohort_sql import COHORT_VIEWS, cohort_filter_sql, fill_url_classes, row_cohorts
-    from ..targets.scale_summary import FINDING_TOTALS_SQL, SCAN_TOTALS_SQL, compact
+    from ..targets.scale_summary import ACTIVE_TARGET_FINDING_TOTALS_SQL, FINDING_TOTALS_SQL, SCAN_TOTALS_SQL, compact
 
 DEVICE_RUN_KINDS = frozenset({"device_posture", "device_probe", "device_web_dast"})
 AI_RUN_KINDS = frozenset({"ai_api", "ai_widget", "ai_rag", "ai_trace", "ai_mcp", "model_intake"})
@@ -85,7 +85,7 @@ class DashboardCounts:
 
 async def load_dashboard_counts(conn: Any) -> DashboardCounts:
     findings = await conn.fetch(
-        f"SELECT status, severity, source, model_intake_tool, ai_target, n FROM {FINDING_TOTALS_SQL} totals"
+        f"SELECT status, severity, source, model_intake_tool, ai_target, n FROM {ACTIVE_TARGET_FINDING_TOTALS_SQL} totals"
     )
     scans = await conn.fetch(f"SELECT status, run_kind, shard, n FROM {SCAN_TOTALS_SQL} totals")
     # Time-windowed, so not a summary bucket; (status, created_at) bounds it to the window.
@@ -250,10 +250,12 @@ async def recent_blocker_findings(conn: Any, limit: int = 10) -> list[dict[str, 
         if len(found) >= limit:
             break
         rows = await conn.fetch("""
-            SELECT id, title, severity, status, tool, first_seen_at
-            FROM findings
-            WHERE status = 'active' AND severity = $1 AND COALESCE(source, '') <> 'device'
-            ORDER BY first_seen_at DESC
+            SELECT f.id, f.title, f.severity, f.status, f.tool, f.first_seen_at
+            FROM findings f
+            LEFT JOIN targets t ON t.id = f.target_id
+            WHERE f.status = 'active' AND f.severity = $1 AND COALESCE(f.source, '') <> 'device'
+              AND (f.target_id IS NULL OR t.is_active = true)
+            ORDER BY f.first_seen_at DESC
             LIMIT $2
         """, severity, limit - len(found))
         found.extend(dict(row) for row in rows)
@@ -303,12 +305,36 @@ class SingleFlightCache:
         return value
 
 
+@dataclass
+class KeyedSingleFlightCache:
+    """Bounded per-key single-flight cache (each key recomputes at most once per ``ttl``)."""
+
+    ttl: Callable[[], float] = cache_seconds
+    max_keys: int = 32
+    _entries: dict[str, SingleFlightCache] = field(default_factory=dict)
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    async def get(self, key: str, compute: Callable[[], Awaitable[Any]]) -> Any:
+        entry = self._entries.get(key)
+        if entry is None:
+            if len(self._entries) >= self.max_keys:
+                # Evict the oldest-stored entry to stay bounded.
+                oldest = min(self._entries, key=lambda k: self._entries[k]._stored_at)
+                self._entries.pop(oldest, None)
+            entry = SingleFlightCache(ttl=self.ttl)
+            self._entries[key] = entry
+        return await entry.get(compute)
+
+
 def generated_at() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
 __all__ = [
     "DashboardCounts",
+    "KeyedSingleFlightCache",
     "SingleFlightCache",
     "cache_seconds",
     "compact",
