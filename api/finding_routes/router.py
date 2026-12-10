@@ -643,8 +643,8 @@ async def _open_candidates(
     """The opt-in candidate side of the legacy list: its first ``window`` rows and its total."""
     order_dir = "DESC" if sort_order == "desc" else "ASC"
     cparams = SqlParams()
-    statuses_ref = cparams.add(list(_CANDIDATE_OPEN_STATUSES))
-    candidate_query = f"""
+    cparams.add(list(_CANDIDATE_OPEN_STATUSES))
+    candidate_query = """
         SELECT c.id, c.target_id, c.family, c.canonical_locus, c.title,
                c.claimed_severity, c.evidence_refs, c.status,
                c.first_seen_at, c.last_seen_at,
@@ -653,7 +653,7 @@ async def _open_candidates(
         FROM investigation_candidates c
         LEFT JOIN targets t ON c.target_id = t.id
         WHERE c.plane = 'web'
-          AND c.status = ANY({statuses_ref}::text[])
+          AND c.status = ANY($1::text[])
           AND (c.verification_context->>'finding_id') IS NULL
     """
     # Mirror the findings filters that candidates can satisfy.
@@ -664,9 +664,9 @@ async def _open_candidates(
         if cohorts:
             candidate_query += f" AND c.target_id IS NOT NULL AND ({cohort_filter_sql('t', cohorts, cparams)})"
     if hunt_id:
-        idx = len(cparams.values) + 1
+        cand_idx = len(cparams.values) + 1
         cparams.add(uuid.UUID(str(hunt_id)))
-        candidate_query += " AND " + candidate_hunt_predicate(idx)
+        candidate_query += " AND " + candidate_hunt_predicate(cand_idx)
     if severities:
         candidate_query += f" AND c.claimed_severity = ANY({cparams.add(severities)}::text[])"
     if target_id:
