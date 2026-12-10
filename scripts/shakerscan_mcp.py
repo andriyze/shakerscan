@@ -1481,11 +1481,14 @@ def _fit_query_rows(result: Any) -> Any:
 
 # --- answer size and list paging --------------------------------------------------------------
 
-# One tool answer, at most. Agent hosts cut tool output far below the transport cap (OpenCode near
-# 50 KB), and a cut answer is worse than a shorter one: the agent sees a fragment and no way on. A
-# list is cut on a row boundary and its next_cursor resumes at the first row left out; any other
-# answer keeps what fits whole and says what was left out (mcp_view).
-MCP_ANSWER_BYTES = 64_000
+# One tool answer, at most. Agent hosts cut tool output far below the transport cap (OpenCode at
+# 51,200 bytes), and a cut answer is worse than a shorter one: the agent sees a fragment and no way
+# on. A list is cut on a row boundary and its next_cursor resumes at the first row left out; any
+# other answer keeps what fits whole and says what was left out (mcp_view). Measured by _size, which
+# is never smaller than the text sent (content[0].text), with margin under that cut.
+MCP_ANSWER_BYTES = 46_000
+# How many omitted field names an over-size answer lists; the rest are counted.
+OMITTED_KEYS_LISTED = 50
 # A text field of a summary row is cut at this many characters ("…" marks the cut).
 SUMMARY_TEXT_CHARS = 300
 FINDING_SUMMARY_KEYS = (
@@ -1761,7 +1764,16 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
         f"This answer was larger than one tool answer ({MCP_ANSWER_BYTES} bytes); "
         f"{summary_clause}. Ask {tool} for less (a narrower filter or a smaller limit) to read them."
     )
+    if len(omitted) > OMITTED_KEYS_LISTED:
+        largest = sorted(omitted.items(), key=lambda item: (-item[1], item[0]))[:OMITTED_KEYS_LISTED]
+        view["omitted"] = dict(sorted(largest))
+        view["omitted_unlisted"] = len(omitted) - OMITTED_KEYS_LISTED
     kept["mcp_view"] = view
+    # The view itself takes room: give up the largest kept fields until the whole answer fits.
+    while _size(kept) > MCP_ANSWER_BYTES and len(kept) > 1:
+        name = max((key for key in kept if key != "mcp_view"), key=lambda key: _size(kept[key]))
+        view.setdefault("dropped_to_fit", []).append(str(name))
+        kept.pop(name)
     return kept
 
 
