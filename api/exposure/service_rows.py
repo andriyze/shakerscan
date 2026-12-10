@@ -36,7 +36,7 @@ WHERE scan_id=ANY($1::uuid[]) AND (action_id='active.templates' OR action_id LIK
 VERIFY_FINDINGS_SQL = """
 SELECT id, status, severity, scan_id, first_seen_scan_id, last_seen_scan_id,
        lower(evidence->>'template_id') AS template_id,
-       to_jsonb(findings)->>'proof_state' AS proof_state
+       NULL::text AS proof_state
 FROM findings
 WHERE target_id=$1 AND lower(evidence->>'template_id')=ANY($2::text[])
 ORDER BY last_seen_at DESC, id

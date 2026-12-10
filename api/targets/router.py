@@ -350,33 +350,6 @@ async def list_targets(
         if len(parsed_ids) > 500:
             raise HTTPException(status_code=400, detail="target_id: at most 500 values")
     async with _pool().acquire() as conn:
-        query = f"""
-            SELECT t.id, t.asset_owner_id,
-                   LEFT(t.url, 2049) AS url,
-                   LEFT(t.name, 512) AS name,
-                   LEFT(t.root_domain, 253) AS root_domain,
-                   t.is_root, t.discovery_source, t.is_active, t.metadata_json,
-                   t.last_scanned_at, t.last_score, t.last_grade,
-                   t.total_scans, t.active_findings_count, t.created_at,
-                   fs.total_active as active_findings,
-                   COALESCE(origins.items, '[]'::jsonb) AS origins,
-                   {_PENDING_PROPOSALS_SQL},
-                   {_authorized_for_active_testing_sql()}
-            FROM targets t
-            LEFT JOIN findings_summary fs ON t.id = fs.target_id
-            LEFT JOIN LATERAL (
-                SELECT jsonb_agg(item.target_url ORDER BY item.last_seen DESC) AS items
-                FROM (
-                    SELECT LEFT(s.target_url, 2049) AS target_url, MAX(s.created_at) AS last_seen
-                    FROM scans s
-                    WHERE s.target_id=t.id AND s.run_kind='web_dast'
-                    GROUP BY LEFT(s.target_url, 2049)
-                    ORDER BY MAX(s.created_at) DESC
-                    LIMIT 32
-                ) item
-            ) origins ON true
-            WHERE COALESCE(t.discovery_source, 'manual') NOT IN ('model-intake','host')
-        """
         filter_clauses = ""
         filter_params: list[Any] = []
         if not include_inactive:
@@ -390,7 +363,48 @@ async def list_targets(
             filter_clauses += f" AND COALESCE(t.updated_at, t.created_at) >= ${len(filter_params)}"
 
         params = [*filter_params, limit, offset]
-        query += f"{filter_clauses} ORDER BY t.updated_at DESC LIMIT ${len(filter_params) + 1} OFFSET ${len(filter_params) + 2}"
+        query = f"""
+            WITH page AS MATERIALIZED (
+                SELECT t.id, row_number() OVER () AS __ord
+                FROM (
+                    SELECT t.id
+                    FROM targets t
+                    WHERE COALESCE(t.discovery_source, 'manual') NOT IN ('model-intake','host')
+                    {filter_clauses}
+                    ORDER BY t.updated_at DESC
+                    LIMIT ${len(filter_params) + 1} OFFSET ${len(filter_params) + 2}
+                ) t
+            )
+            SELECT t.id, t.asset_owner_id,
+                   LEFT(t.url, 2049) AS url,
+                   LEFT(t.name, 512) AS name,
+                   LEFT(t.root_domain, 253) AS root_domain,
+                   t.is_root, t.discovery_source, t.is_active, t.metadata_json,
+                   t.last_scanned_at, t.last_score, t.last_grade,
+                   t.total_scans, t.active_findings_count, t.created_at,
+                   (SELECT sum(s.n)::bigint FROM (
+                        SELECT n FROM finding_summary_counts WHERE target_id = t.id AND status = 'active'
+                        UNION ALL
+                        SELECT n FROM finding_summary_deltas WHERE target_id = t.id AND status = 'active'
+                   ) s HAVING sum(s.n) > 0) AS active_findings,
+                   COALESCE(origins.items, '[]'::jsonb) AS origins,
+                   {_PENDING_PROPOSALS_SQL},
+                   {_authorized_for_active_testing_sql()}
+            FROM page
+            JOIN targets t ON t.id = page.id
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(item.target_url ORDER BY item.last_seen DESC) AS items
+                FROM (
+                    SELECT LEFT(s.target_url, 2049) AS target_url, MAX(s.created_at) AS last_seen
+                    FROM scans s
+                    WHERE s.target_id=t.id AND s.run_kind='web_dast'
+                    GROUP BY LEFT(s.target_url, 2049)
+                    ORDER BY MAX(s.created_at) DESC
+                    LIMIT 32
+                ) item
+            ) origins ON true
+            ORDER BY page.__ord
+        """
 
         rows = await conn.fetch(query, *params)
         total = await conn.fetchval(
@@ -625,17 +639,33 @@ async def list_targets_grouped(
 
 
 @router.get("/domains")
-async def list_domains():
-    """List unique root domains from DAST and AI targets."""
+async def list_domains(
+    search: Optional[str] = Query(None, max_length=253),
+    limit: Optional[int] = Query(None, ge=1, le=5000),
+):
+    """List unique root domains from DAST, host/device, and AI targets."""
+    cleaned_search = (search or "").strip().lower()
     async with _pool().acquire() as conn:
-        rows = await conn.fetch("""
-            SELECT DISTINCT root_domain
-            FROM targets
-            WHERE root_domain IS NOT NULL AND is_active = true
-              AND char_length(btrim(root_domain)) BETWEEN 1 AND 253
-              AND COALESCE(discovery_source, 'manual') NOT IN ('model-intake','host')
-            ORDER BY root_domain
-        """)
+        if cleaned_search:
+            pattern = f"%{cleaned_search}%"
+            rows = await conn.fetch("""
+                SELECT DISTINCT root_domain
+                FROM targets
+                WHERE root_domain IS NOT NULL AND is_active = true
+                  AND char_length(btrim(root_domain)) BETWEEN 1 AND 253
+                  AND COALESCE(discovery_source, 'manual') <> 'model-intake'
+                  AND root_domain ILIKE $1
+                ORDER BY root_domain
+            """, pattern)
+        else:
+            rows = await conn.fetch("""
+                SELECT DISTINCT root_domain
+                FROM targets
+                WHERE root_domain IS NOT NULL AND is_active = true
+                  AND char_length(btrim(root_domain)) BETWEEN 1 AND 253
+                  AND COALESCE(discovery_source, 'manual') <> 'model-intake'
+                ORDER BY root_domain
+            """)
         ai_rows = await conn.fetch("""
             SELECT endpoint_url
             FROM ai_targets
@@ -646,7 +676,13 @@ async def list_domains():
         *(r['root_domain'].strip() for r in rows if r['root_domain']),
         *(extract_root_domain(r['endpoint_url']).strip() for r in ai_rows if r['endpoint_url'])
     }
-    return {'domains': sorted(domain for domain in domains if 0 < len(domain) <= 253)}
+    ordered = sorted(
+        domain for domain in domains
+        if 0 < len(domain) <= 253 and (not cleaned_search or cleaned_search in domain.lower())
+    )
+    if limit is not None:
+        ordered = ordered[:limit]
+    return {'domains': ordered}
 
 
 @router.post("/targets")

@@ -1,0 +1,84 @@
+"""Regression tests for large-estate scale optimizations and filter fixes (PR 1)."""
+from __future__ import annotations
+
+import pytest
+
+
+def test_finding_filters_emit_severity_rank_when_ranked():
+    from api.finding_routes.list_query import FindingFilters
+    from api.list_contract import SqlParams
+
+    params_single = SqlParams()
+    clauses_single = FindingFilters(severities=["high"]).clauses(params_single, ranked=True)
+    assert any("f.severity_rank =" in c for c in clauses_single)
+    assert 4 in params_single.values
+
+    params_multi = SqlParams()
+    clauses_multi = FindingFilters(severities=["critical", "low"]).clauses(params_multi, ranked=True)
+    assert any("f.severity_rank = ANY(" in c for c in clauses_multi)
+    assert [2, 5] in params_multi.values
+
+    params_unranked = SqlParams()
+    clauses_unranked = FindingFilters(severities=["high"]).clauses(params_unranked, ranked=False)
+    assert not any("severity_rank" in c for c in clauses_unranked)
+
+
+def test_candidate_filters_supports_server_side_search():
+    from api.investigation_routes.list_query import candidate_filters
+    from api.list_contract import SqlParams
+
+    params = SqlParams()
+    clauses = candidate_filters(
+        plane="web", target_id=None, device_target_id=None, status=None,
+        params=params, search="  sqli  ",
+    )
+    joined = " AND ".join(clauses)
+    assert "c.title ILIKE" in joined
+    assert "c.canonical_locus::text ILIKE" in joined
+    assert "FROM targets WHERE url ILIKE" in joined
+    assert "%sqli%" in params.values
+
+
+def test_target_asset_locator_guards_inet_cast_for_hostnames():
+    from api.targets.asset_schema import TARGET_ASSET_LOCATOR_SQL
+
+    assert "IF position(':' in locator) > 0 OR locator ~ '^[0-9][0-9a-fx.]+$' THEN" in TARGET_ASSET_LOCATOR_SQL
+    assert "RETURN host(locator::inet);" in TARGET_ASSET_LOCATOR_SQL
+
+
+def test_loop_scale_indexes_include_estate_indexes_without_duplicates():
+    from api.runtime.loop_scale_indexes import LOOP_SCALE_INDEXES
+
+    names = [name for name, _table, _definition in LOOP_SCALE_INDEXES]
+    assert len(names) == len(set(names)), "duplicate index names in LOOP_SCALE_INDEXES"
+    expected = {
+        "idx_findings_status_severity_keyset",
+        "idx_findings_target_status_severity_keyset",
+        "idx_findings_cvss_keyset",
+        "idx_findings_status_severity_first_seen",
+        "idx_findings_status_severity_last_seen",
+        "idx_findings_research_driven_by",
+        "idx_targets_active_asset_owner",
+        "idx_targets_active_last_scanned",
+        "idx_target_inventory_groups_domain",
+        "idx_approval_receipts_standing_auth",
+        "idx_hunt_runs_created_id",
+        "idx_hunt_runs_handoff_id",
+        "idx_refuter_reviews_created_at",
+        "idx_investigation_candidates_open_plane_target",
+        "idx_target_endpoints_auth_blocked",
+        "idx_device_services_open_first_seen",
+        "idx_scans_verify_templates",
+        "idx_scans_model_intake_completed",
+        "idx_exposure_target_facts_stale",
+    }
+    assert expected <= set(names)
+
+
+def test_refuter_and_verify_queries_avoid_full_row_bloat():
+    from api.arsenal_routes.router import _REFUTER_FINDING_COLUMNS
+    from api.exposure.service_rows import VERIFY_FINDINGS_SQL
+
+    for heavy in ("request", "response", "description", "remediation"):
+        assert heavy not in _REFUTER_FINDING_COLUMNS
+    assert "to_jsonb(findings)" not in VERIFY_FINDINGS_SQL

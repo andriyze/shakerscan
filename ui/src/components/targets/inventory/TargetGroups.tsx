@@ -86,7 +86,7 @@ export function DomainGroup({ group, open, onToggle, onDiscovered, onDomainDelet
       <span className="rounded-full bg-gray-800 px-2 py-0.5 text-[11px] text-gray-400">
         {counts.badge}
       </span>
-      {!open && children.length > 0 && <SeverityPills compact counts={combinedSeverity(group.targets)} />}
+      {!open && children.length > 0 && <SeverityPills compact counts={group.severity_counts ?? combinedSeverity(group.targets)} />}
       <span className="ml-auto flex items-center gap-2">
         {batch.length > 1 && featureEnabled('batch_scan') && <Link href={domainBatchHref(group.root_domain, batch, group.members_truncated)}
           title={batch.length > SCAN_BATCH_MAX || group.members_truncated

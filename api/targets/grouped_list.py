@@ -21,10 +21,10 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping, Sequence
 
 try:
-    from list_contract import ListPlan, ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
+    from list_contract import EXACT_COUNT_CAP, ListPlan, ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
     from target_cohort_sql import cohort_filter_sql, fill_url_classes
 except ModuleNotFoundError:  # package import layout
-    from ..list_contract import ListPlan, ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
+    from ..list_contract import EXACT_COUNT_CAP, ListPlan, ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time
     from ..target_cohort_sql import cohort_filter_sql, fill_url_classes
 
 DEFAULT_MEMBER_LIMIT = 20
@@ -367,14 +367,25 @@ async def grouped_page(
     group_where = ["g.asm_total > 0"] if has_inventory else []
     page_where = group_where + plan.keyset_clauses(params)
     generated_at = await snapshot_time(conn)  # before the page query
+    inline_exact = page.count == "exact" and not plan.keyset_clauses(SqlParams())
+    extra_select = ", count(*) OVER () AS __groups_total" if inline_exact else ""
     rows = await conn.fetch(
-        f"SELECT {plan.select_list} FROM {groups_from}"
+        f"SELECT {plan.select_list}{extra_select} FROM {groups_from}"
         f"{' WHERE ' + ' AND '.join(page_where) if page_where else ''} "
         f"ORDER BY {plan.order_by} LIMIT {plan.fetch_limit}",
         *params.values,
     )
-    total, total_kind = await count_total(conn, page.count, from_sql=groups_from, where=group_where,
-                                          values=filter_values)
+    if inline_exact and rows:
+        raw_total = int(rows[0]["__groups_total"])
+        if raw_total > EXACT_COUNT_CAP:
+            total, total_kind = EXACT_COUNT_CAP, "at_least"
+        else:
+            total, total_kind = raw_total, "exact"
+    elif inline_exact:
+        total, total_kind = 0, "exact"
+    else:
+        total, total_kind = await count_total(conn, page.count, from_sql=groups_from, where=group_where,
+                                              values=filter_values)
     coverage_summary = await asm_summary(conn, where, filter_values) if summary else None
     page_rows = list(rows[: page.limit])
     keys = [row["root_domain"] for row in page_rows]

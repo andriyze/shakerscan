@@ -89,6 +89,7 @@ async def list_investigation_candidates(
     since: Optional[datetime] = Query(None, description="list/v1: candidates changed at or after this time"),
     unversioned_advisories: str = Query(
         "include", description="automatic advisory matches without a known product version: include, exclude or only"),
+    search: Optional[str] = Query(None, max_length=256),
 ):
     """List non-authoritative hunt candidates and their verifier lifecycle.
 
@@ -97,11 +98,12 @@ async def list_investigation_candidates(
     ``status`` takes one status or a comma-separated list. Each candidate carries its target's
     ``target_name`` and ``target_url`` (the host target for a device candidate).
     """
-    plane, target_id, device_target_id, status, limit, offset, cursor, count, fields, since, unversioned = (
+    plane, target_id, device_target_id, status, limit, offset, cursor, count, fields, since, unversioned, search = (
         direct(value) for value in (
             plane, target_id, device_target_id, status, limit, offset, cursor, count, fields, since,
-            unversioned_advisories))
+            unversioned_advisories, search))
     normalized_plane = str(plane or "").strip().lower() or None
+    normalized_search = str(search or "").strip() or None
     statuses = sorted({item.strip().lower() for item in str(status or "").split(",") if item.strip()})
     normalized_status: Any = (statuses[0] if len(statuses) == 1 else statuses) if statuses else None
     if normalized_plane not in (None, *sorted(investigation_candidates.PLANES)):
@@ -124,7 +126,8 @@ async def list_investigation_candidates(
         raise HTTPException(status_code=422, detail="device candidates cannot use target_id")
     params = SqlParams()
     where = candidate_filters(plane=normalized_plane, target_id=target_uuid, device_target_id=device_uuid,
-                              status=normalized_status, params=params, unversioned_advisories=unversioned)
+                              status=normalized_status, params=params, unversioned_advisories=unversioned,
+                              search=normalized_search)
     async with _pool().acquire() as conn:
         if wants_list_v1(cursor=cursor, count=count, fields=fields, since=since):
             page = v1_page(limit=limit, cursor=cursor, sort=None, fields=fields, count=count, since=since)
@@ -132,6 +135,8 @@ async def list_investigation_candidates(
                        "status": ",".join(statuses) or None}
             if unversioned != "include":
                 filters["unversioned_advisories"] = unversioned
+            if normalized_search:
+                filters["search"] = normalized_search
             return await candidates_page(conn, page, where=where, params=params, filters=filters,
                                          transform=_summary_investigation_candidate)
         limit = 100 if limit is None else limit

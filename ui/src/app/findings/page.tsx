@@ -7,6 +7,7 @@ import { useEffect, useState, useRef, Suspense } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
 import Link from '@/components/WorkspaceLink'
 import { getFindings, getFindingGroupsPage, getDomains, bulkUpdateFindings, getFindingResearchProvenance, type Finding, type FindingsSort } from '@/lib/api'
+import { isAbortError } from '@/lib/fetchLayer.mjs'
 import { useUrlFilters } from '@/lib/useUrlFilters'
 import { detailUrlWithReturn } from '@/lib/detailReturnUrl'
 import { STALE_AFTER_DAYS } from '@/lib/findingFreshness'
@@ -137,6 +138,35 @@ function DeepLinkFilterChip({ label, onClear }: { label: string; onClear: () => 
 
 const FINDINGS_FILTER_DEFAULTS: Partial<FindingsFilters> = { sort_by: 'severity', sort_order: 'desc', page: 1 }
 
+const GROUP_CURSORS_KEY = 'shakerscan.findings.groupCursors'
+
+type GroupPageCache = { key: string; cursors: (string | null)[]; groups: number; findings: number }
+
+function readGroupPageCache(): GroupPageCache {
+  if (typeof window === 'undefined') return { key: '', cursors: [null], groups: 0, findings: 0 }
+  try {
+    const raw = window.sessionStorage.getItem(GROUP_CURSORS_KEY)
+    if (!raw) return { key: '', cursors: [null], groups: 0, findings: 0 }
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed.key === 'string' && Array.isArray(parsed.cursors)) {
+      return {
+        key: parsed.key,
+        cursors: parsed.cursors,
+        groups: Number(parsed.groups || 0),
+        findings: Number(parsed.findings || 0),
+      }
+    }
+  } catch { /* ignore storage errors */ }
+  return { key: '', cursors: [null], groups: 0, findings: 0 }
+}
+
+function writeGroupPageCache(cache: GroupPageCache) {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(GROUP_CURSORS_KEY, JSON.stringify(cache))
+  } catch { /* ignore storage errors */ }
+}
+
 function FindingsContent() {
   const { filters, setFilter, setFilters } = useUrlFilters<FindingsFilters>({
     defaults: FINDINGS_FILTER_DEFAULTS,
@@ -145,17 +175,19 @@ function FindingsContent() {
 
   const [findings, setFindings] = useState<Finding[]>([])
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const hasLoadedRef = useRef(false)
   const fetchSeqRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
   const [domains, setDomains] = useState<string[]>([])
   const [total, setTotal] = useState(0)
   // Groups the engine formed over every match (null: the browser groups the loaded rows).
   const [serverGroups, setServerGroups] = useState<FindingGroup<Finding>[] | null>(null)
   const [groupTotal, setGroupTotal] = useState(0)
-  // Cursors of the group pages reached so far, for the filters and sort they were issued under.
-  const groupPages = useRef<{ key: string; cursors: (string | null)[]; groups: number; findings: number }>(
-    { key: '', cursors: [null], groups: 0, findings: 0 })
+  // Cursors of the group pages reached so far, persisted in sessionStorage so Back from a finding
+  // detail view restores Page 2+ instead of resetting to Page 1.
+  const groupPages = useRef<GroupPageCache>(readGroupPageCache())
   const [hiddenOlder, setHiddenOlder] = useState(0)
   const [searchInput, setSearchInput] = useState<string>(filters.search || '')
   const searchTimeout = useRef<NodeJS.Timeout | null>(null)
@@ -225,7 +257,7 @@ function FindingsContent() {
   const hasActiveFilters = Boolean(
     severityFilter || proofFilter || (statusView !== 'all' && statusView !== 'active') || sourceTypeFilter || domainFilter ||
     scanIdFilter || targetIdFilter || aiTargetIdFilter || deviceTargetIdFilter || drivenByFilter || researchCampaignFilter ||
-    searchQuery || lastSeenFilter ||
+    searchQuery || lastSeenFilter || freshnessFilter !== 'all' ||
     firstSeenWithinFilter || resolvedWithinFilter ||
     verificationVerdictFilter || verificationModeFilter || verifiedOnlyFilter
   )
@@ -257,11 +289,18 @@ function FindingsContent() {
   }, [searchInput, searchQuery, setFilter])
 
   useEffect(() => {
-    fetchFindings()
+    const controller = new AbortController()
+    abortRef.current?.abort()
+    abortRef.current = controller
+    void fetchFindings(controller.signal)
+    return () => {
+      controller.abort()
+    }
   }, [severityFilter, statusFilter, sourceTypeFilter, domainFilter, scanIdFilter, targetIdFilter, aiTargetIdFilter, deviceTargetIdFilter, drivenByFilter, researchCampaignFilter, searchQuery, lastSeenFilter, firstSeenWithinFilter, resolvedWithinFilter, verificationVerdictFilter, verificationModeFilter, verifiedOnlyFilter, proofFilter, freshnessFilter, rawPage, sortBy, sortOrder, pageSize])
 
-  async function fetchFindings() {
+  async function fetchFindings(signal?: AbortSignal, options?: { invalidateGroupCache?: boolean }) {
     const seq = ++fetchSeqRef.current
+    if (hasLoadedRef.current) setRefreshing(true)
     try {
       // One set of filters for the list and for the count of what its freshness window hides.
       const scope: NonNullable<Parameters<typeof getFindings>[0]> = {
@@ -286,18 +325,22 @@ function FindingsContent() {
         driven_by: drivenByFilter === 'autonomous_research' ? 'autonomous_research' : undefined,
         research_campaign_id: researchCampaignFilter || undefined,
       }
+      const hiddenOlderPromise = countHiddenOlder(scope, seq, signal)
       if (grouped) {
         const sort = `${sortOrder === 'desc' ? '-' : ''}${sortBy}` as FindingsSort
         const pagesKey = JSON.stringify([scope, sort])
-        if (groupPages.current.key !== pagesKey) groupPages.current = { key: pagesKey, cursors: [null], groups: 0, findings: 0 }
+        if (options?.invalidateGroupCache || groupPages.current.key !== pagesKey) {
+          groupPages.current = { key: pagesKey, cursors: [null], groups: 0, findings: 0 }
+          writeGroupPageCache(groupPages.current)
+        }
         const cursor = groupPages.current.cursors[rawPage - 1]
         // Group pages are reached in order; a page number without its cursor starts again.
         if (cursor === undefined) {
           setFilter('page', undefined)
           return
         }
-        const result = await getFindingGroupsPage(scope, { limit: GROUP_PAGE_SIZE, cursor, sort })
-        if (seq !== fetchSeqRef.current) return
+        const result = await getFindingGroupsPage(scope, { limit: GROUP_PAGE_SIZE, cursor, sort }, signal)
+        if (signal?.aborted || seq !== fetchSeqRef.current) return
         if (result) {
           const pages = groupPages.current
           if (result.next_cursor) pages.cursors[rawPage] = result.next_cursor
@@ -305,16 +348,25 @@ function FindingsContent() {
             pages.groups = result.total
             pages.findings = result.findings_total ?? 0
           }
+          writeGroupPageCache(pages)
           const groups = groupsFromServer(result.groups)
+          // If bulk triage emptied page 2+, redirect back to page 1 so counts & rows stay consistent.
+          if (groups.length === 0 && rawPage > 1) {
+            groupPages.current = { key: pagesKey, cursors: [null], groups: 0, findings: 0 }
+            writeGroupPageCache(groupPages.current)
+            setFilter('page', undefined)
+            return
+          }
           setServerGroups(groups)
           setGroupTotal(pages.groups)
           setFindings(groups.flatMap((group) => group.members))
           setTotal(pages.findings)
-          await countHiddenOlder(scope, seq)
-          if (seq !== fetchSeqRef.current) return
+          await hiddenOlderPromise
+          if (signal?.aborted || seq !== fetchSeqRef.current) return
           setLoadError(false)
           hasLoadedRef.current = true
           setLoading(false)
+          setRefreshing(false)
           return
         }
       }
@@ -325,8 +377,8 @@ function FindingsContent() {
         sort_order: sortOrder,
         limit: pageSize,
         offset: (rawPage - 1) * pageSize
-      })
-      if (seq !== fetchSeqRef.current) return
+      }, signal)
+      if (signal?.aborted || seq !== fetchSeqRef.current) return
       const fetchedTotal = data.total || 0
       const maxPage = Math.max(1, Math.ceil(fetchedTotal / pageSize))
 
@@ -339,13 +391,14 @@ function FindingsContent() {
 
       setFindings(data.findings || [])
       setTotal(fetchedTotal)
-      await countHiddenOlder(scope, seq)
-      if (seq !== fetchSeqRef.current) return
+      await hiddenOlderPromise
+      if (signal?.aborted || seq !== fetchSeqRef.current) return
       setLoadError(false)
       hasLoadedRef.current = true
       setLoading(false)
+      setRefreshing(false)
     } catch (err) {
-      if (seq !== fetchSeqRef.current) return
+      if (signal?.aborted || isAbortError(err) || seq !== fetchSeqRef.current) return
       console.error('Failed to fetch findings:', err)
       if (hasLoadedRef.current) {
         // Keep existing data on background refresh failures
@@ -354,12 +407,13 @@ function FindingsContent() {
         setLoadError(true)
       }
       setLoading(false)
+      setRefreshing(false)
     }
   }
 
   // Count what the Current view excludes, so the page can say so rather than quietly showing a
   // shorter list.
-  async function countHiddenOlder(scope: NonNullable<Parameters<typeof getFindings>[0]>, seq: number) {
+  async function countHiddenOlder(scope: NonNullable<Parameters<typeof getFindings>[0]>, seq: number, signal?: AbortSignal) {
     if (freshnessFilter !== 'current') {
       if (seq === fetchSeqRef.current) setHiddenOlder(0)
       return
@@ -371,10 +425,10 @@ function FindingsContent() {
         not_seen_within_days: STALE_AFTER_DAYS,
         limit: 1,
         offset: 0,
-      })
-      if (seq === fetchSeqRef.current) setHiddenOlder(Number(older?.total || 0))
-    } catch {
-      if (seq === fetchSeqRef.current) setHiddenOlder(0)
+      }, signal)
+      if (!signal?.aborted && seq === fetchSeqRef.current) setHiddenOlder(Number(older?.total || 0))
+    } catch (err) {
+      if (!signal?.aborted && !isAbortError(err) && seq === fetchSeqRef.current) setHiddenOlder(0)
     }
   }
 
@@ -446,7 +500,7 @@ function FindingsContent() {
       const result = await bulkUpdateFindings(ids, status)
       toast.success(triageOutcomeMessage(result.updated, status, result.not_found))
       clearSelection()
-      await fetchFindings()
+      await fetchFindings(undefined, { invalidateGroupCache: true })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to update findings')
     } finally {
@@ -736,6 +790,7 @@ function FindingsContent() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-gray-400 tabular-nums" aria-live="polite">
             <span className="font-medium text-gray-200">{countSummary}</span>
+            {refreshing && <span className="ml-2 text-xs text-blue-300">Updating…</span>}
             {freshnessFilter === 'current' && (
               <span className="text-gray-500">{` · seen in the last ${STALE_AFTER_DAYS} days`}</span>
             )}
@@ -819,7 +874,7 @@ function FindingsContent() {
           />
         )
       ) : (
-        <Card className="overflow-hidden">
+        <Card className={cn('overflow-hidden transition-opacity', refreshing && 'opacity-60')}>
           {selecting && (
             <div className="flex items-center gap-3 border-b border-gray-800 px-4 py-2.5">
               <label className="flex items-center gap-2 text-sm text-gray-300">

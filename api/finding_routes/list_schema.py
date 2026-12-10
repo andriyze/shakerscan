@@ -146,8 +146,17 @@ FINDING_CERTIFICATE_SQL = "COALESCE(evidence->>'certificate_sha256', evidence->'
 FINDINGS_LIST_INDEXES: tuple[tuple[str, str], ...] = (
     # Keyset for the default list order: severity, then last seen, then id.
     ("idx_findings_severity_keyset", f"findings (severity_rank, (COALESCE(last_seen_at, {EPOCH})), id)"),
+    ("idx_findings_status_severity_keyset", f"findings (status, severity_rank, (COALESCE(last_seen_at, {EPOCH})), id)"),
+    ("idx_findings_target_status_severity_keyset",
+     f"findings (target_id, status, severity_rank, (COALESCE(last_seen_at, {EPOCH})), id)"),
     ("idx_findings_last_seen_keyset", f"findings ((COALESCE(last_seen_at, {EPOCH})), id)"),
     ("idx_findings_first_seen_keyset", f"findings ((COALESCE(first_seen_at, {EPOCH})), id)"),
+    ("idx_findings_cvss_keyset", "findings (cvss_score DESC NULLS LAST, id DESC)"),
+    ("idx_findings_status_severity_first_seen", "findings (status, severity, first_seen_at DESC)"),
+    ("idx_findings_status_severity_last_seen",
+     "findings (status, severity, last_seen_at DESC NULLS LAST, first_seen_at DESC NULLS LAST)"),
+    ("idx_findings_research_driven_by",
+     "findings ((evidence->'research'->>'driven_by')) WHERE (evidence->'research'->>'driven_by') IS NOT NULL"),
     # Per-asset active counts (exposure, inventory, dashboard).
     # Covering: severity and needs-verification counts read the index alone.
     ("idx_findings_active_target_counts",

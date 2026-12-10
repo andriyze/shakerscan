@@ -544,9 +544,10 @@ async def list_findings(
     )
 
     async with _pool().acquire() as conn, without_jit(conn):
-        order = legacy_order(sort_by, sort_order, ranked=await severity_rank_ready(conn))
+        ranked = await severity_rank_ready(conn)
+        order = legacy_order(sort_by, sort_order, ranked=ranked)
         params = SqlParams()
-        where = filters.clauses(params)
+        where = filters.clauses(params, ranked=ranked)
         # Proof is the canonical projection stated in SQL (proof_sql.py), so a proof filter is one
         # more WHERE clause the database pages and counts; the rare row SQL cannot decide is
         # projected in Python first and enters that clause by id.

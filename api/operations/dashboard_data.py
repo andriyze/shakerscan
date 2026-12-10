@@ -162,7 +162,8 @@ DASHBOARD_COHORT_VIEWS = ("operational", "production", "staging", "non_operation
 
 
 async def recent_latest_scans(conn: Any, limit: int = 10, *,
-                              cohorts: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
+                              cohorts: tuple[str, ...] | None = None,
+                              _url_classes_filled: bool = False) -> list[dict[str, Any]]:
     """The newest completed scan of each of the ``limit`` most recently scanned subjects.
 
     Equivalent to DISTINCT ON (subject) ... ORDER BY created_at DESC LIMIT n, without sorting
@@ -179,7 +180,8 @@ async def recent_latest_scans(conn: Any, limit: int = 10, *,
     base = SqlParams()
     cohort_sql = ""
     if cohorts:
-        await fill_url_classes(conn)
+        if not _url_classes_filled:
+            await fill_url_classes(conn)
         cohort_sql = (" AND (target_id IS NULL OR target_id IN (SELECT t.id FROM targets t WHERE "
                       f"{cohort_filter_sql('t', cohorts, base)}))")
     where = f"{_RECENT_SCAN_FILTER}{cohort_sql}"
@@ -231,8 +233,14 @@ async def recent_latest_scans(conn: Any, limit: int = 10, *,
 async def recent_scans_by_cohort(conn: Any, limit: int = 10) -> dict[str, list[dict[str, Any]]]:
     """``recent_latest_scans`` for each dashboard cohort view (the view's own walk, so a scoped
     view lists its own latest results rather than the slice of the global list that matched)."""
-    return {view: await recent_latest_scans(conn, limit=limit, cohorts=COHORT_VIEWS[view])
-            for view in DASHBOARD_COHORT_VIEWS}
+    # Fill target_url_classes once across all 4 cohort walks instead of hashing every target URL 4x.
+    await fill_url_classes(conn)
+    return {
+        view: await recent_latest_scans(
+            conn, limit=limit, cohorts=COHORT_VIEWS[view], _url_classes_filled=True,
+        )
+        for view in DASHBOARD_COHORT_VIEWS
+    }
 
 
 async def recent_blocker_findings(conn: Any, limit: int = 10) -> list[dict[str, Any]]:

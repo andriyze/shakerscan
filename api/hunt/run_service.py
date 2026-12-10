@@ -1941,8 +1941,18 @@ class HuntRunService:
             )
             params.extend([int(limit), max(0, int(offset))])
             rows = await connection.fetch(
-                f"SELECT h.*, COALESCE(t.url, d.primary_locator) AS target_url,"
-                f" COALESCE(t.name, d.name) AS target_name, t.root_domain"
+                "SELECT h.id, h.target_kind, h.target_id, h.device_target_id, h.objective, h.status,"
+                " h.budget_profile, h.policy_json, h.budget_json, h.budget_revision, h.budget_used_json,"
+                " h.final_debrief, h.created_at, h.updated_at, h.completed_at, h.stop_reason,"
+                " jsonb_strip_nulls(jsonb_build_object("
+                "   'skills', CASE WHEN h.context_pack ? 'skills'"
+                "     THEN jsonb_build_object('bound', h.context_pack->'skills'->'bound') END,"
+                "   'target_skill', h.context_pack->'target_skill',"
+                "   'hunt_start_contract', CASE WHEN h.context_pack ? 'hunt_start_contract'"
+                "     THEN jsonb_build_object('policy_adjustments', h.context_pack->'hunt_start_contract'->'policy_adjustments') END"
+                " )) AS context_pack,"
+                " COALESCE(t.url, d.primary_locator) AS target_url,"
+                " COALESCE(t.name, d.name) AS target_name, t.root_domain"
                 f"{joins}{where}"
                 f" ORDER BY {order_column} {direction} NULLS LAST, h.id"
                 f" LIMIT ${len(params) - 1} OFFSET ${len(params)}",

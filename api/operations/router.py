@@ -1469,11 +1469,15 @@ async def _compute_dashboard() -> dict[str, Any]:
         # Docker socket and Redis reads: off the event loop, so other requests are not held up.
         worker_snapshot = await asyncio.to_thread(_worker_freshness_snapshot)
         asm_state = await _dashboard_asm_state(conn)
+        ai_target_rows = await _dashboard_ai_target_rows(conn)
+        model_intake_untrusted = await _dashboard_model_intake_untrusted(conn)
         action_center = await _build_dashboard_action_center(
             conn, worker_snapshot=worker_snapshot, counts=counts, asm_state=asm_state,
+            ai_target_rows=ai_target_rows, model_intake_untrusted=model_intake_untrusted,
         )
         product_status = await _build_dashboard_product_status(
             conn, worker_snapshot=worker_snapshot, counts=counts, asm_state=asm_state,
+            ai_target_rows=ai_target_rows, model_intake_untrusted=model_intake_untrusted,
         )
         # Open hunt leads across both planes: not yet verified (promoted to a real
         # finding), refuted, or expired. Single COUNT, no joins.
@@ -1527,12 +1531,56 @@ async def _dashboard_asm_state(conn) -> Any:
         return None
 
 
+async def _dashboard_ai_target_rows(conn) -> list[Any] | None:
+    try:
+        return list(await conn.fetch("""
+            SELECT id, name, target_type, endpoint_url, production_mode, metadata_json
+            FROM ai_targets
+            WHERE is_active = true
+            ORDER BY production_mode DESC, updated_at DESC
+            LIMIT 250
+        """))
+    except Exception as exc:
+        reraise_statement_timeout(exc)
+        return None
+
+
+async def _dashboard_model_intake_untrusted(conn) -> tuple[int, list[Any]] | None:
+    try:
+        rows = await conn.fetch("""
+            WITH latest AS (
+                SELECT DISTINCT ON (COALESCE(target_id::text, target_url))
+                    id, target_url, completed_at,
+                    COALESCE(result #>> '{model_intake,summary,signature_verification_status}', '') AS signature_status,
+                    COALESCE(result #>> '{model_intake,summary,signature_verified}', 'false') AS signature_verified
+                FROM scans
+                WHERE run_kind = 'model_intake' AND status = 'completed'
+                ORDER BY COALESCE(target_id::text, target_url), completed_at DESC NULLS LAST, created_at DESC
+            ),
+            untrusted AS (
+                SELECT * FROM latest
+                WHERE signature_status <> 'verified' OR signature_verified <> 'true'
+            )
+            SELECT u.*, count(*) OVER () AS untrusted_total
+            FROM untrusted u
+            ORDER BY u.completed_at DESC NULLS LAST
+            LIMIT 5
+        """)
+        total = int(rows[0]["untrusted_total"]) if rows else 0
+        return total, list(rows)
+    except Exception as exc:
+        reraise_statement_timeout(exc)
+        return None
+
+
 async def _build_dashboard_product_status(
     conn,
     *,
     worker_snapshot: dict[str, Any] | None = None,
     counts: "dashboard_data.DashboardCounts | None" = None,
     asm_state: Any = None,
+    ai_target_rows: list[Any] | None = None,
+    model_intake_untrusted: tuple[int, list[Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Compact cross-product status cards for dashboard navigation.
 
@@ -1659,7 +1707,7 @@ async def _build_dashboard_product_status(
     try:
         if counts is None:
             raise LookupError("summary counts unavailable")
-        target_rows = await conn.fetch("""
+        target_rows = ai_target_rows if ai_target_rows is not None else await conn.fetch("""
             SELECT id, name, target_type, endpoint_url, production_mode, metadata_json
             FROM ai_targets
             WHERE is_active = true
@@ -1730,23 +1778,26 @@ async def _build_dashboard_product_status(
     try:
         if counts is None:
             raise LookupError("summary counts unavailable")
-        trust_row = await conn.fetchrow("""
-            WITH latest AS (
-                SELECT DISTINCT ON (COALESCE(target_id::text, target_url))
-                    id, target_url, completed_at,
-                    COALESCE(result #>> '{model_intake,summary,signature_verification_status}', '') AS signature_status,
-                    COALESCE(result #>> '{model_intake,summary,signature_verified}', 'false') AS signature_verified
-                FROM scans
-                WHERE run_kind = 'model_intake' AND status = 'completed'
-                ORDER BY COALESCE(target_id::text, target_url), completed_at DESC NULLS LAST, created_at DESC
-            )
-            SELECT COUNT(*) AS untrusted_latest
-            FROM latest
-            WHERE signature_status <> 'verified' OR signature_verified <> 'true'
-        """)
+        if model_intake_untrusted is not None:
+            untrusted = int(model_intake_untrusted[0])
+        else:
+            trust_row = await conn.fetchrow("""
+                WITH latest AS (
+                    SELECT DISTINCT ON (COALESCE(target_id::text, target_url))
+                        id, target_url, completed_at,
+                        COALESCE(result #>> '{model_intake,summary,signature_verification_status}', '') AS signature_status,
+                        COALESCE(result #>> '{model_intake,summary,signature_verified}', 'false') AS signature_verified
+                    FROM scans
+                    WHERE run_kind = 'model_intake' AND status = 'completed'
+                    ORDER BY COALESCE(target_id::text, target_url), completed_at DESC NULLS LAST, created_at DESC
+                )
+                SELECT COUNT(*) AS untrusted_latest
+                FROM latest
+                WHERE signature_status <> 'verified' OR signature_verified <> 'true'
+            """)
+            untrusted = int(_record_map(trust_row).get("untrusted_latest") or 0)
         # Active findings from Model Intake (source or tool).
         active_findings = counts.model_intake_active()
-        untrusted = int(_record_map(trust_row).get("untrusted_latest") or 0)
         if active_findings:
             status = "critical"
             summary = f"{active_findings} active Model Intake finding(s) need review."
@@ -1897,6 +1948,8 @@ async def _build_dashboard_action_center(
     worker_snapshot: dict[str, Any] | None = None,
     counts: "dashboard_data.DashboardCounts | None" = None,
     asm_state: Any = None,
+    ai_target_rows: list[Any] | None = None,
+    model_intake_untrusted: tuple[int, list[Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Server-derived operator action feed for the dashboard.
 
@@ -2248,21 +2301,25 @@ async def _build_dashboard_action_center(
         pass
 
     try:
-        model_rows = await conn.fetch("""
-            WITH latest AS (
-                SELECT DISTINCT ON (COALESCE(target_id::text, target_url))
-                    id, target_url, completed_at,
-                    COALESCE(result #>> '{model_intake,summary,signature_verification_status}', '') AS signature_status,
-                    COALESCE(result #>> '{model_intake,summary,signature_verified}', 'false') AS signature_verified
-                FROM scans
-                WHERE run_kind = 'model_intake' AND status = 'completed'
-                ORDER BY COALESCE(target_id::text, target_url), completed_at DESC NULLS LAST, created_at DESC
-            )
-            SELECT * FROM latest
-            WHERE signature_status <> 'verified' OR signature_verified <> 'true'
-            ORDER BY completed_at DESC NULLS LAST
-            LIMIT 5
-        """)
+        model_rows = (
+            model_intake_untrusted[1]
+            if model_intake_untrusted is not None
+            else await conn.fetch("""
+                WITH latest AS (
+                    SELECT DISTINCT ON (COALESCE(target_id::text, target_url))
+                        id, target_url, completed_at,
+                        COALESCE(result #>> '{model_intake,summary,signature_verification_status}', '') AS signature_status,
+                        COALESCE(result #>> '{model_intake,summary,signature_verified}', 'false') AS signature_verified
+                    FROM scans
+                    WHERE run_kind = 'model_intake' AND status = 'completed'
+                    ORDER BY COALESCE(target_id::text, target_url), completed_at DESC NULLS LAST, created_at DESC
+                )
+                SELECT * FROM latest
+                WHERE signature_status <> 'verified' OR signature_verified <> 'true'
+                ORDER BY completed_at DESC NULLS LAST
+                LIMIT 5
+            """)
+        )
         if model_rows:
             samples = []
             for row in model_rows[:3]:
@@ -2292,13 +2349,17 @@ async def _build_dashboard_action_center(
         pass
 
     try:
-        ai_rows = await conn.fetch("""
-            SELECT id, name, target_type, endpoint_url, production_mode, metadata_json
-            FROM ai_targets
-            WHERE is_active = true
-            ORDER BY production_mode DESC, updated_at DESC
-            LIMIT 100
-        """)
+        ai_rows = (
+            ai_target_rows[:100]
+            if ai_target_rows is not None
+            else await conn.fetch("""
+                SELECT id, name, target_type, endpoint_url, production_mode, metadata_json
+                FROM ai_targets
+                WHERE is_active = true
+                ORDER BY production_mode DESC, updated_at DESC
+                LIMIT 100
+            """)
+        )
         missing_targets: list[dict[str, Any]] = []
         for row in ai_rows:
             target = row_to_dict(row)

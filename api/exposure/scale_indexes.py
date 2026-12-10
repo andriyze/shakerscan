@@ -25,6 +25,11 @@ SETTLED_PREDICATE = f"status = 'active' AND NOT COALESCE({needs_verification_sql
 # (index name, table, definition after "ON"), built CONCURRENTLY by runtime/loop_scale_indexes.py.
 EXPOSURE_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("idx_findings_active_settled_target", "findings", f"findings (target_id) WHERE {SETTLED_PREDICATE}"),
+    (
+        "idx_exposure_target_facts_stale",
+        "exposure_target_facts",
+        "exposure_target_facts (target_id) WHERE state <> 'fresh:exposure-facts/1'",
+    ),
 )
 
 __all__ = ["EXPOSURE_SCALE_INDEXES", "NEEDS_ANALYST", "NEEDS_VERDICTS", "SETTLED_PREDICATE", "needs_verification_sql"]

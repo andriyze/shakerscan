@@ -3241,12 +3241,21 @@ REFUTER_FINDING_DELTA_SCAN_WINDOW = 2000
 REFUTER_FINDING_DELTA_TARGET_WINDOW = 200
 
 
+_REFUTER_FINDING_COLUMNS = (
+    "id, fingerprint, target_id, ai_target_id, device_target_id, scan_id, "
+    "title, url, status, severity, source, tool, "
+    "last_verification_verdict, last_verification_status, ai_classification_source, "
+    "evidence, last_seen_at, first_seen_at"
+)
+
+
 async def _refuter_window_findings(conn, finding_window: int) -> list[Any]:
     """Active findings worth a refuter review, in severity order then newest seen.
 
     The same rows as one query ordered by a severity CASE. Critical and high are read one
     severity at a time and stop at the window; the remaining weak claims (medium, low, other) are
-    one read, so at most one pass over the findings that are neither.
+    one read, so at most one pass over the findings that are neither. Projects only the columns
+    ``_finding_refuter_trigger`` reads (never full request/response/description TOAST blobs).
     """
     findings: list[Any] = []
     for severity in ("critical", "high"):
@@ -3254,8 +3263,8 @@ async def _refuter_window_findings(conn, finding_window: int) -> list[Any]:
         if remaining <= 0:
             return findings
         findings.extend(await conn.fetch(
-            """
-            SELECT *
+            f"""
+            SELECT {_REFUTER_FINDING_COLUMNS}
             FROM findings
             WHERE status = 'active' AND severity = $2
             ORDER BY last_seen_at DESC NULLS LAST, first_seen_at DESC NULLS LAST
@@ -3267,7 +3276,7 @@ async def _refuter_window_findings(conn, finding_window: int) -> list[Any]:
     if remaining > 0:
         findings.extend(await conn.fetch(
             f"""
-            SELECT *
+            SELECT {_REFUTER_FINDING_COLUMNS}
             FROM findings
             WHERE status = 'active'
               AND (severity IS NULL OR severity NOT IN ('critical', 'high'))
