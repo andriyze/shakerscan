@@ -280,7 +280,30 @@ def destructive_route(path: str) -> bool:
     return False
 
 
-_API_PREFIX = re.compile(r"^((?:/[a-z0-9_-]{1,32})?/(?:api|rest|v[0-9]{1,2})(?:/v[0-9]{1,2})?)(?=/|$)", re.I)
+_API_PREFIX = re.compile(r"^((?:/([a-z0-9_-]{1,32}))?/(api|rest|v[0-9]{1,2})(?:/v[0-9]{1,2})?)(?=/|$)", re.I)
+# A segment naming an API: a version segment under one is an API root (``/services/v1``).
+_API_SEGMENT = re.compile(r"(?:api|apis|rest|graphql|gql|rpc|jsonrpc|json|services?|gateway|backend|v[0-9]{1,2})", re.I)
+# Static files, built assets and locales: nothing under one is an API root (``/static/v2``,
+# ``/en/v1``, ``/assets/api``).
+_NOT_API_SEGMENT = re.compile(
+    r"(?:static|assets?|public|css|js|scripts?|styles?|img|images?|icons?|fonts?|media|dist|build|vendor|"
+    r"lib|libs|themes?|docs?|uploads?|files|downloads?|[a-z]{2}(?:[-_][a-z]{2,4})?)", re.I)
+
+
+def api_root(route: str) -> str | None:
+    """The API root a route sits under (``/api``, ``/api/v1``, ``/hub/api``, ``/v2``), or None.
+
+    A mounted root (``/hub/api``) counts unless its first segment is a static, asset or locale
+    directory; a bare version under a first segment (``/static/v2``, ``/en/v1``) counts only
+    when that segment names an API (``/rest/v1``, ``/services/v2``)."""
+    match = _API_PREFIX.match(route)
+    if not match:
+        return None
+    lead, word = match.group(2), match.group(3).lower()
+    if lead is not None and (_NOT_API_SEGMENT.fullmatch(lead) or (
+            word not in {"api", "rest"} and not _API_SEGMENT.fullmatch(lead))):
+        return None
+    return match.group(1)
 # A framework's validation answer that names the inputs a route requires (FastAPI/pydantic
 # ``"loc": ["query", "id"]``, and the plain "missing parameter 'x'" wording of other stacks).
 _LOC_FIELD = re.compile(r'"loc"\s*:\s*\[\s*"(query|body|form)"\s*,\s*"([A-Za-z_][A-Za-z0-9_.-]{0,63})"')
@@ -641,7 +664,7 @@ class Sweep(EngineLogins):
 
     @staticmethod
     def _api_route(route: str) -> bool:
-        return bool(_API_PREFIX.match(route))
+        return api_root(route) is not None
 
     def _count(self, name: str) -> None:
         self.counts[name] = self.counts.get(name, 0) + 1
@@ -981,7 +1004,7 @@ class Sweep(EngineLogins):
                 if route not in self.answers:  # an endpoint back for its new inputs was read already
                     targets.append(route)
             elif method == "POST" and "default_credentials" in (item.get("untested") or ()) and (
-                    "/api" in route or _API_PREFIX.match(route)):
+                    "/api" in route or api_root(route)):
                 self.logins.setdefault(route, (route, _login_user_field(item.get("params")), "password", True))
             elif method == "POST" and _LOGIN_PATH.search(route) and "{" not in route:
                 json_logins.append((route, _login_user_field(item.get("params"))))
@@ -1049,7 +1072,7 @@ class Sweep(EngineLogins):
             self.answers[route] = (response.get("status"), len(str(response.get("body_sample") or "")),
                                    str(html.get("title") or "")[:200])
             if _LOGIN_PATH.search(route) and response.get("status") in {405, 400} and (
-                    "/api" in route or _API_PREFIX.match(route)):
+                    "/api" in route or api_root(route)):
                 self.logins.setdefault(route, (route, "username", "password", True))
             if response.get("status") == 401 and "basic" in (response.get("challenge_schemes") or ()):
                 self.basic_logins.setdefault(path.split("/")[1] if path.count("/") else "", path)
@@ -1071,9 +1094,9 @@ class Sweep(EngineLogins):
         counts: dict[str, int] = {}
         for item in items:
             _method, _, route = str(item.get("endpoint") or "").partition(" ")
-            match = _API_PREFIX.match(route)
-            if match:
-                counts[match.group(1)] = counts.get(match.group(1), 0) + 1
+            root = api_root(route)
+            if root:
+                counts[root] = counts.get(root, 0) + 1
         # The roots most mapped routes sit under first.
         roots = sorted(counts, key=lambda root: (-counts[root], root))
         found: list[str] = []

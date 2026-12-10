@@ -436,6 +436,51 @@ def test_route_names_are_tried_under_each_api_root_against_a_control():
     assert list(API_ROUTE_WORDS) == list(dict.fromkeys(bundled))
 
 
+@pytest.mark.parametrize("route, root", [
+    ("/api/users", "/api"), ("/api/v1/chat", "/api/v1"), ("/rest/v2/items", "/rest/v2"),
+    ("/v1/orders", "/v1"), ("/hub/api/users", "/hub/api"), ("/shop/api/v1/orders", "/shop/api/v1"),
+    ("/services/v2/x", "/services/v2"), ("/graphql/v1", "/graphql/v1"), ("/gateway/v3/a", "/gateway/v3"),
+])
+def test_api_root_counts_plausible_api_roots(route, root):
+    assert server_sweep.api_root(route) == root
+
+
+@pytest.mark.parametrize("route", [
+    "/static/v2/app.css", "/en/v1/page", "/en-US/v2/page", "/pt_BR/api/x", "/assets/api/x",
+    "/public/v1/a", "/js/v1/app", "/img/v2/a.png", "/fonts/v1/a", "/media/v1/a", "/dist/v2/a",
+    "/build/api/a", "/docs/v1/intro", "/blog/v2/post", "/about", "/static/app.js",
+])
+def test_api_root_refuses_static_asset_locale_and_other_directories(route):
+    assert server_sweep.api_root(route) is None
+
+
+def test_route_names_are_not_tried_under_static_or_locale_directories():
+    class Site(_Engine):
+        async def call(self, capability, values, key):
+            if capability == "http.request" and values.get("method") == "GET":
+                self.calls.append((capability, dict(values), key))
+                return _answer(404, '{"detail":"Not Found"}')
+            return await super().call(capability, values, key)
+
+    engine = Site()
+    state = {}
+    report = {"open": [{"endpoint": f"GET {route}", "untested": ["review"], "params": []} for route in (
+        "/static/v2/app.css", "/en/v1/home", "/de/v2/home", "/assets/api/icons", "/public/v1/x",
+        "/api/v1/status", "/services/v2/ping")]}
+
+    async def record(worklist):
+        pass
+
+    asyncio.run(Sweep(call=engine.call, create_candidate=engine.create, state=state, live=engine.live)
+                .run(_run(), report, load_report=None, record=record))
+    assert state["sweep_stats"]["api_roots"] == ["/api/v1", "/services/v2"]
+    guessed = {v["path"] for cap, v, _ in engine.calls if cap == "http.request"}
+    for root in ("/static/v2", "/en/v1", "/de/v2", "/assets/api", "/public/v1"):
+        assert not any(path.startswith(root + "/shakerscan-absent-") for path in guessed), root
+        assert f"{root}/users" not in guessed, root
+    assert "/api/v1/users" in guessed and "/services/v2/users" in guessed
+
+
 def test_an_anonymous_answer_from_a_product_management_route_queues_its_proof():
     class Product(_Engine):
         async def call(self, capability, values, key):
