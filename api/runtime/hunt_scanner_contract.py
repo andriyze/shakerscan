@@ -54,23 +54,28 @@ HUNT_SCANNER_SESSION_PROPERTIES: Mapping[str, Any] = MappingProxyType({
         "description": "Run signed in with this session of the Hunt; or name as_principal "
                        "or request_bindings instead, only one.",
     },
-    # The session cookie this Hunt's own login captured (an http.request Set-Cookie capture),
-    # sent as the Cookie header of every request: the capture's reference, never its value.
+    # A session cookie or bearer/API token this Hunt's own login captured (an http.request
+    # Set-Cookie or JSON/header capture, or a withheld_ref), sent as the named header on every
+    # request: the capture's reference, never its value.
     "request_bindings": {
         "type": "array", "minItems": 1, "maxItems": 1,
-        "description": "Run signed in with the session cookie a login of this Hunt captured: "
-                       "[{source_action_id, capture_name, header: \"Cookie\"}] naming an "
-                       "http.request Set-Cookie capture. Needs active testing.",
+        "description": "Run signed in with a session cookie or token a login of this Hunt captured: "
+                       "[{source_action_id, capture_name, header: \"Cookie\"}] for Set-Cookie, or "
+                       "[{source_action_id, capture_name, header: \"Authorization\", prefix: \"Bearer \"}] "
+                       "(or withheld_ref). Needs active testing.",
         "items": {
             "type": "object", "additionalProperties": False,
-            "required": ["source_action_id", "capture_name", "header"],
+            "required": ["header"],
+            "oneOf": [{"required": ["source_action_id", "capture_name"]}, {"required": ["withheld_ref"]}],
             "properties": {
+                "withheld_ref": {"type": "string", "maxLength": 80},
                 "source_action_id": {
                     "type": "string", "maxLength": 36,
                     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
                 },
                 "capture_name": {"type": "string", "pattern": r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$"},
-                "header": {"type": "string", "enum": ["Cookie"]},
+                "header": {"type": "string", "pattern": r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,120}$"},
+                "prefix": {"type": "string", "maxLength": 32},
             },
         },
     },

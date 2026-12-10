@@ -786,7 +786,11 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
         {
             "hunt_id": {"type": "string", "format": "uuid"},
             "kind": {"type": "string", "enum": ["summary", "endpoints", "endpoint_groups", "findings", "hypotheses", "principals", "graph_nodes", "graph_edges", "services", "service_intelligence", "scans", "collections", "candidates", "notes", "receipts", "interpretations", "negative_results", "changes", "continue", "attempts", "activity", "traffic", "traffic_body", "coverage_gaps", "coverage"]},
-            "filter": {"type": "object"},
+            "filter": {
+                "type": "object",
+                "description": "Optional filters (for activity: after cursor and wait_seconds 0..15; "
+                               "for traffic_body: transaction_id, offset, limit_chars).",
+            },
             "limit": LIMIT_PROPERTY,
             "cursor": {"type": "string", "maxLength": 2048},
         },
@@ -873,16 +877,21 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
         "Finish an active Hunt with your debrief: it becomes completed (a Hunt that ran out of budget "
         "stays budget_exhausted), its pending permission requests end, and its candidates, evidence "
         "and notes stay as recorded. Refused (409) while an action is still reserved or running: wait "
-        "with shakerscan_hunt_query kind=activity until in_flight_actions is 0, then finish. A web "
-        "Hunt with open coverage is refused (409) unless force with force_reason; while the "
-        "engine's own sweep runs, a finish is kept and applied when it ends. Sending the same debrief again answers the record (already_terminal); a "
-        "different one after the Hunt ended is refused. Nothing can run in the Hunt afterwards.",
+        "with shakerscan_hunt_query kind=activity until in_flight_actions is 0, then finish. Always "
+        "call WITHOUT force first: while the engine's own sweep runs, an unforced finish records your "
+        "debrief (finish_deferred) and lets the engine complete its sweep cleanly; force=true ABORTS "
+        "the running engine sweep immediately and discards its unfinished checks. Only pass force=true "
+        "with force_reason after an unforced finish returns 409 coverage is open. Sending the same "
+        "debrief again answers the record (already_terminal); a different one after the Hunt ended is "
+        "refused. Nothing can run in the Hunt afterwards.",
         {"hunt_id": {"type": "string", "format": "uuid"},
          "summary": {"type": "string", "description": "The debrief: what was tested, what was found and "
                      "proven, and what was not covered (1-20,000 characters)."},
          "next_actions": {"type": "array", "items": {"type": "string"}, "maxItems": 100,
                           "description": "Follow-up work you recommend to the person, one item each."},
-         "force": {"type": "boolean", "description": "Finish with coverage open (needs force_reason)."},
+         "force": {"type": "boolean", "description": "Aborts any running engine sweep immediately and "
+                   "finishes with coverage open (needs force_reason). Omit on your first finish call so "
+                   "a running sweep finishes cleanly via finish_deferred."},
          "force_reason": {"type": "string", "maxLength": 2000, "description": "Why open coverage stays untested."}},
         ("hunt_id", "summary"),
     ),
@@ -2652,13 +2661,16 @@ def _capability_failure(exc: BaseException, identity: Mapping[str, Any]) -> MCPE
         next_call_hint = _next_call_hint(next_call.get("next_call"))
         verify_hint = ""
         if verify:
-            attempt = identity.get("attempt")
-            verify_hint = (
-                f" shakerscan_hunt_verify with attempt {attempt} replays this answer; when the reason says "
-                "another verification was still running, or once you fixed its cause, call it again with "
-                f"attempt {attempt + 1}." if isinstance(attempt, int) and attempt < VERIFY_MAX_ATTEMPT else
-                " This was the last attempt shakerscan_hunt_verify takes for this candidate."
-            )
+            if next_call:
+                verify_hint = " Do not retry shakerscan_hunt_verify for this candidate; run next_call instead."
+            else:
+                attempt = identity.get("attempt")
+                verify_hint = (
+                    f" shakerscan_hunt_verify with attempt {attempt} replays this answer; when the reason says "
+                    "another verification was still running, or once you fixed its cause, call it again with "
+                    f"attempt {attempt + 1}." if isinstance(attempt, int) and attempt < VERIFY_MAX_ATTEMPT else
+                    " This was the last attempt shakerscan_hunt_verify takes for this candidate."
+                )
         said = exc.message
         if (verify_hint or next_call_hint) and not said.rstrip().endswith((".", "!", "?")):
             said = said.rstrip() + "."

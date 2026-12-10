@@ -232,3 +232,29 @@ def test_a_refused_call_carries_its_next_call_to_the_agent():
     assert data["outcome"] == "refused" and data["reason_code"] == "verification_family_unsupported"
     assert data["next_call"] == {"capability": "xss.verify", "input": {"path": "/search?q=1"}}
     assert "Send next_call" in data["recovery"]
+
+
+def test_verify_refusal_with_next_call_does_not_tell_agent_to_retry_verify():
+    detail = {
+        "error": "bola_owned_references_missing",
+        "reason_code": "bola_owned_references_missing",
+        "message": "insufficient distinct owned object references. Send next_call.",
+        "next_call": {
+            "capability": "authz.verify",
+            "input": {"mode": "object", "primary_principal": "primary", "secondary_principal": "secondary",
+                      "routes": ["/hub/api/orders", "/hub/api/orders/1001"]},
+        },
+    }
+    cid = "671186ed-7b66-493a-9944-7a4f81804c47"
+    client = _client({
+        ("POST", f"/hunts/{HUNT}/candidates/{cid}/verify"): (422, {"detail": detail}),
+    })
+    with pytest.raises(mcp.MCPError) as refused:
+        client.call_tool("shakerscan_hunt_verify", {
+            "hunt_id": HUNT,
+            "candidate_id": cid,
+            "attempt": 1,
+        })
+    assert "Do not retry shakerscan_hunt_verify for this candidate; run next_call instead." in refused.value.message
+    assert "call it again with attempt 2" not in refused.value.message
+    assert refused.value.data["next_call"]["capability"] == "authz.verify"

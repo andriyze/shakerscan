@@ -425,9 +425,20 @@ def test_a_scanner_takes_the_hunts_captured_login_as_its_one_identity():
         assert scanner_admission(name, values, ACTIVE) == ("anonymous", True)
     with pytest.raises(CapabilityInputContractError, match="one identity"):
         CAPABILITY_REGISTRY.validate_hunt_input("web.crawl", {"request_bindings": CAPTURED, "as_principal": "primary"})
-    for binding in ({**CAPTURED[0], "header": "Authorization"}, {**CAPTURED[0], "prefix": "x"}):
+    bearer = [{"source_action_id": CAPTURED[0]["source_action_id"], "capture_name": "jwt",
+               "header": "Authorization", "prefix": "Bearer "}]
+    withheld = [{"withheld_ref": "withheld://hunt/6b4cd04e-a1ca-46ba-92c1-90bf3aa505fb/1",
+                 "header": "Authorization", "prefix": "Bearer "}]
+    for valid_bindings in (bearer, withheld):
+        assert _validated("sqli.verify", {"path": "/item?id=1", "request_bindings": valid_bindings})["request_bindings"] == valid_bindings
+        assert scanner_admission("sqli.verify", {"path": "/item?id=1", "request_bindings": valid_bindings}, ACTIVE) == ("anonymous", True)
+    for bad_binding in (
+        {"header": "Authorization"},  # missing capture or withheld_ref
+        {**CAPTURED[0], "withheld_ref": "withheld://hunt/x/1"},  # both sources
+        {**CAPTURED[0], "unexpected": "x"},  # unknown property
+    ):
         with pytest.raises(CapabilityInputContractError):
-            CAPABILITY_REGISTRY.validate_hunt_input("web.crawl", {"request_bindings": [binding]})
+            CAPABILITY_REGISTRY.validate_hunt_input("web.crawl", {"request_bindings": [bad_binding]})
     with pytest.raises(CapabilityInputContractError, match="between 1 and 1"):
         CAPABILITY_REGISTRY.validate_hunt_input("web.crawl", {"request_bindings": CAPTURED * 2})
     with pytest.raises(CapabilityInputContractError, match="unsupported fields: request_bindings"):
@@ -473,3 +484,39 @@ def test_only_a_long_session_cookie_capture_of_this_hunt_is_sent(monkeypatch):
             resolve(value)
     with pytest.raises(HuntDispatchRejected, match="active testing"):
         resolve(("hub_session=hs-2c9e7a41f0b84d3e", True), policy={"active_testing": False})
+
+    # Captured Bearer / header token support with the same fail-closed guards.
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature123456"
+    bearer_binding = [{"source_action_id": CAPTURED[0]["source_action_id"], "capture_name": "jwt",
+                       "header": "Authorization", "prefix": "Bearer "}]
+
+    def resolve_bindings(bindings, value, *, capability="sqli.verify"):
+        captured["value"] = value
+        return asyncio.run(scanner_identity.resolve_scanner_identity(
+            object(), context={}, target=_target(), policy=ACTIVE, approval_receipt_id=None,
+            hunt_id=uuid.uuid4(), capability_name=capability,
+            values={"path": "/item?id=1", "request_bindings": bindings},
+            execution_target=f"{ORIGIN}/item?id=1", session_store=None,
+        ))
+
+    token_id = resolve_bindings(bearer_binding, (jwt, False))
+    assert token_id.headers == {"Authorization": f"Bearer {jwt}"}
+    assert token_id.evidence_principals() == ("captured_session",)
+    with pytest.raises(HuntDispatchRejected, match="at least 16"):
+        resolve_bindings(bearer_binding, ("short-token", False))
+    with pytest.raises(HuntDispatchRejected, match="routing or framing"):
+        resolve_bindings([{"source_action_id": CAPTURED[0]["source_action_id"], "capture_name": "jwt",
+                           "header": "Host"}], (jwt, False))
+    with pytest.raises(HuntDispatchRejected, match="injection marker"):
+        resolve_bindings(bearer_binding, ("token-with-*marker-123456", False), capability="sqli.verify")
+
+    # A prefix only as an Authorization scheme: elsewhere the bare token would not be withheld
+    # where the target echoes it.
+    api_key = [{"source_action_id": CAPTURED[0]["source_action_id"], "capture_name": "jwt",
+                "header": "X-Api-Key"}]
+    assert resolve_bindings(api_key, (jwt, False)).headers == {"X-Api-Key": jwt}
+    for header, prefix in (("X-Api-Key", "Token "), ("Authorization", "Bearer"), ("Authorization", "a b ")):
+        with pytest.raises(HuntDispatchRejected, match="Authorization scheme"):
+            resolve_bindings([{**api_key[0], "header": header, "prefix": prefix}], (jwt, False))
+    with pytest.raises(HuntDispatchRejected, match="Authorization scheme"):
+        resolve_bindings([{**CAPTURED[0], "prefix": "admin=1; "}], ("hub_session=hs-2c9e7a41f0b84d3e", True))
