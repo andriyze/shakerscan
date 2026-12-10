@@ -706,6 +706,7 @@ async def _schedule_health_map_for_schedules(
     seen_failing_targets: set[str] = set()
     min_failure_at = None
     for row in recent_failures:
+        raw_created = row["created_at"] if hasattr(row, "__getitem__") and "created_at" in row else None
         failure = row_to_dict(row)
         tid = str(failure.get("target_id") or "")
         key = (tid, str(failure.get("scan_type") or "quick"))
@@ -716,9 +717,16 @@ async def _schedule_health_map_for_schedules(
                 seen_failing_targets.add(tid)
             except (TypeError, ValueError):
                 pass
-        created = failure.get("created_at")
-        if created is not None and (min_failure_at is None or created < min_failure_at):
-            min_failure_at = created
+        if isinstance(raw_created, datetime):
+            if min_failure_at is None or raw_created < min_failure_at:
+                min_failure_at = raw_created
+        elif isinstance(raw_created, str):
+            try:
+                parsed = datetime.fromisoformat(raw_created.replace("Z", "+00:00"))
+                if min_failure_at is None or parsed < min_failure_at:
+                    min_failure_at = parsed
+            except ValueError:
+                pass
 
     if not failures_by_key:
         return {}

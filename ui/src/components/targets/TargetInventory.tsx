@@ -145,6 +145,15 @@ export function TargetInventory() {
 
   const assets = useMemo(() => groups.flatMap(group => group.targets), [groups])
   const scanningNow = assets.some(asset => asset.scanning)
+  const wasScanningRef = useRef(false)
+  useEffect(() => {
+    if (wasScanningRef.current && !scanningNow) {
+      // Last running scan finished: re-read facets so summary tiles reflect the new state.
+      silentPollRef.current = false
+      refresh()
+    }
+    wasScanningRef.current = scanningNow
+  }, [scanningNow, refresh])
   // Re-read the page every 10 s while a listed target is scanning; paused in a hidden tab.
   // Skip full-estate facets recomputation on background scanning ticks.
   usePoll(async () => { silentPollRef.current = true; refresh() }, { intervalMs: SCANNING_REFRESH_MS, enabled: scanningNow, leading: false, deps: [refresh] })

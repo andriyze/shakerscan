@@ -79,12 +79,20 @@ def candidate_filters(*, plane: str | None, target_id: Any, device_target_id: An
         where.append(UNVERSIONED_ADVISORY_SQL)
     cleaned_search = str(search or "").strip()
     if cleaned_search:
-        pattern = params.add(f"%{cleaned_search}%")
+        escaped = (
+            cleaned_search
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        pattern = params.add(f"%{escaped}%")
         where.append(
-            f"(c.title ILIKE {pattern} OR c.claim ILIKE {pattern} OR c.family ILIKE {pattern}"
-            f" OR c.canonical_locus::text ILIKE {pattern}"
+            f"(c.title ILIKE {pattern} ESCAPE '\\' OR c.claim ILIKE {pattern} ESCAPE '\\'"
+            f" OR c.family ILIKE {pattern} ESCAPE '\\'"
+            f" OR c.canonical_locus::text ILIKE {pattern} ESCAPE '\\'"
             f" OR COALESCE(c.target_id, c.device_target_id) = ANY("
-            f"ARRAY(SELECT id FROM targets WHERE url ILIKE {pattern} OR name ILIKE {pattern})))"
+            f"ARRAY(SELECT id FROM targets WHERE url ILIKE {pattern} ESCAPE '\\'"
+            f" OR name ILIKE {pattern} ESCAPE '\\')))"
         )
     return where or ["true"]
 

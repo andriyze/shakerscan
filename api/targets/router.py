@@ -382,11 +382,11 @@ async def list_targets(
                    t.is_root, t.discovery_source, t.is_active, t.metadata_json,
                    t.last_scanned_at, t.last_score, t.last_grade,
                    t.total_scans, t.active_findings_count, t.created_at,
-                   (SELECT sum(s.n)::bigint FROM (
+                   COALESCE((SELECT sum(s.n)::bigint FROM (
                         SELECT n FROM finding_summary_counts WHERE target_id = t.id AND status = 'active'
                         UNION ALL
                         SELECT n FROM finding_summary_deltas WHERE target_id = t.id AND status = 'active'
-                   ) s HAVING sum(s.n) > 0) AS active_findings,
+                   ) s), 0) AS active_findings,
                    COALESCE(origins.items, '[]'::jsonb) AS origins,
                    {_PENDING_PROPOSALS_SQL},
                    {_authorized_for_active_testing_sql()}
