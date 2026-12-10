@@ -385,7 +385,7 @@ def test_authorization_negatives_are_bound_and_evaluated_from_their_own_records(
                                    target, _ago(days=9))
                 from hunt import authorization_service
 
-                async def states(conn_, *, asset, include_members, limit=1000, repo=None):
+                async def states(conn_, *, asset, include_members, limit=1000, offset=0, repo=None):
                     return {'investigations': [view], 'at_least': False}
                 monkeypatch.setattr(authorization_service, 'asset_investigation_states', states)
                 report = (await operator.get(f'/targets/{target}/knowledge/continue',
