@@ -281,6 +281,31 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 assert completed_hunt_hist["objective"] == "Verify prod authz"
                 assert completed_hunt_hist["findings_count"] == 1
 
+                # An internal asm_recon scan with grade A must NOT overwrite the application grade C
+                await conn.execute(
+                    """
+                    INSERT INTO scans (target_id, target_url, scan_type, run_kind, scan_role, status, score, grade,
+                                       assurance_score, findings_count, created_at, completed_at, result)
+                    VALUES ($1, 'https://app.prod.invalid', 'scan', 'web_dast', 'asm_recon', 'completed', 100, 'A',
+                            10, 0, $2, $2, '{"result":{"risk_assessment_state":"observed","application_observed":true}}'::jsonb)
+                    """,
+                    t_prod, now - timedelta(minutes=5),
+                )
+                # A finding first seen 45 days ago that resurfaced today MUST be dated by resurfacing in the 30d trend
+                await conn.execute(
+                    """
+                    INSERT INTO findings (target_id, fingerprint, title, severity, status, source, tool,
+                                          resurfaced_count, first_seen_at, last_seen_at, evidence)
+                    VALUES ($1, 'fp-old-resurfaced', 'Old Resurfaced Bug', 'medium', 'active', 'scan', 'nuclei',
+                            2, $2, $3, '{}'::jsonb)
+                    """,
+                    t_prod, now - timedelta(days=45), now,
+                )
+                after_asm_and_regress = await analytics_mod.build_estate_analytics(conn, cohort="operational", window_days=30)
+                assert after_asm_and_regress["posture_distribution"]["risk_grades"]["C"] == 1
+                assert after_asm_and_regress["posture_distribution"]["risk_grades"]["A"] == 0
+                assert sum(pt["regressed"] for pt in after_asm_and_regress["trend"]) >= 2
+
                 # Re-archiving an already-archived target preserves its original archive metadata
                 archive_mod = importlib.import_module("targets.archive")
                 first_arch = await archive_mod.archive(pool, t_dead, reason="unreachable", note="first")

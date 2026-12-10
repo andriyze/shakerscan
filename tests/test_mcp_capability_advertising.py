@@ -158,11 +158,13 @@ def test_new_grouped_mcp_actions_and_auth_guards():
     authed = StubEngine(authorized=True)
     hist = _call(authed, "shakerscan_target", action="history", target_id=TARGET, kind="all", limit=10)
     assert hist["kind"] == "all" and HOSTILE not in json.dumps({k: v for k, v in hist.items() if k != "untrusted_data"})
-    _call(authed, "shakerscan_target", action="archive", target_id=TARGET, reason="unreachable")
+    _call(authed, "shakerscan_target", action="archive", target_id=TARGET, archive_reason="unreachable")
+    assert authed.calls[-1][3]["reason"] == "unreachable"
     _call(authed, "shakerscan_target", action="archive_bulk", liveness=["unreachable", "no_dns"],
-          root_domain="example.test", min_consecutive_failures=2)
+          root_domain="example.test", min_consecutive_failures=2, archive_reason="no_dns")
     assert authed.calls[-1][3]["liveness"] == ["unreachable", "no_dns"]
     assert authed.calls[-1][3]["min_consecutive_failures"] == 2
+    assert authed.calls[-1][3]["reason"] == "no_dns"
     _call(authed, "shakerscan_target", action="restore_bulk", target_ids=[TARGET])
     _call(authed, "shakerscan_hunts", action="checkpoint", hunt_id=HUNT)
     _call(authed, "shakerscan_hunts", action="coverage", hunt_id=HUNT)

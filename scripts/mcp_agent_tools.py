@@ -281,43 +281,44 @@ ARGUMENT_DESCRIPTIONS = {
     "advisory_id": "CVE",
     "advisory_status": "status",
     "angle_status": "status",
+    "archive_reason": "reason",
     "budget_profile": "profile",
-    "candidate_id": "candidate",
+    "candidate_id": "id",
     "cohort": "cohort",
-    "contract_id": "contract",
-    "credential_profile_ids": "profile ids",
-    "device_id": "device",
-    "discovery_id": "discovery",
+    "contract_id": "id",
+    "credential_profile_ids": "profiles",
+    "device_id": "id",
+    "discovery_id": "id",
     "endpoint_filter": "subset",
-    "evidence_action_ids": "action ids",
+    "evidence_action_ids": "actions",
     "family": "family",
-    "finding_id": "finding",
+    "finding_id": "id",
     "frequency": "cadence",
-    "handoff_id": "handoff",
-    "hunt_id": "Hunt",
+    "handoff_id": "id",
+    "hunt_id": "id",
     "hypothesis": "text",
-    "hypothesis_id": "hypothesis",
-    "idempotency_key": "dedup key",
+    "hypothesis_id": "id",
+    "idempotency_key": "key",
     "include_candidates": "candidates",
     "include_catalog": "catalog",
-    "include_web_dast": "web DAST",
+    "include_web_dast": "DAST",
     "intel": "kev/briefed",
     "is_active": "active",
-    "jitter_minutes": "jitter min",
+    "jitter_minutes": "jitter",
     "kind": "kind",
-    "limit": "page size",
+    "limit": "limit",
     "liveness": "statuses",
     "locus": "locus",
     "mechanism": "mechanism",
-    "method": "HTTP verb",
-    "min_consecutive_failures": "min fails",
+    "method": "verb",
+    "min_consecutive_failures": "fails",
     "name": "name",
     "note": "note",
     "notes": "notes",
     "offset": "skip",
     "path": "path",
     "policy": "policy",
-    "port_hints": "TCP ports",
+    "port_hints": "ports",
     "profile": "profile",
     "profile_id": "profile",
     "reason": "reason",
@@ -329,7 +330,7 @@ ARGUMENT_DESCRIPTIONS = {
     "schedule_id": "schedule",
     "schedule_kind": "kind",
     "search": "search",
-    "server_name": "SNI host",
+    "server_name": "SNI",
     "sort": "order",
     "status": "status",
     "target": "URL",
@@ -339,7 +340,7 @@ ARGUMENT_DESCRIPTIONS = {
     "targets": "URLs",
     "time_of_day": "HH:MM",
     "timezone": "TZ",
-    "updated_after": "ISO delta",
+    "updated_after": "since",
     "url": "URL",
     "verdict": "verdict",
     "view": "view",
@@ -755,14 +756,20 @@ def _target_request_authorization(client: Any, arguments: dict[str, Any]) -> Any
 
 
 def _target_archive(client: Any, arguments: dict[str, Any]) -> Any:
-    body = {key: arguments[key] for key in ("reason", "note") if key in arguments}
+    body: dict[str, Any] = {}
+    if "archive_reason" in arguments:
+        body["reason"] = arguments["archive_reason"]
+    if "note" in arguments:
+        body["note"] = arguments["note"]
     return _send(client, "POST", f"/targets/{_seg(arguments['target_id'])}/archive", body)
 
 
 def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
     body = {key: arguments[key] for key in ("target_ids", "liveness", "root_domain", "min_consecutive_failures",
-                                            "reason", "note")
+                                            "note")
             if key in arguments}
+    if "archive_reason" in arguments:
+        body["reason"] = arguments["archive_reason"]
     return _send(client, "POST", "/targets/archive/bulk", body)
 
 
@@ -807,7 +814,8 @@ TARGET = Tool(
      "url": {"type": "string", "minLength": 1, "maxLength": 2048},
      "name": {"type": "string", "minLength": 1, "maxLength": 512},
      "reason": {"type": "string", "minLength": 1, "maxLength": 600},
-     "note": {"type": "string", "maxLength": 1000},
+     "archive_reason": {"type": "string", "enum": ["unreachable", "no_dns", "decommissioned", "out_of_scope", "duplicate", "manual"]},
+     "note": {"type": "string", "maxLength": 500},
      "liveness": {"type": "array", "items": {"type": "string", "enum": ["unreachable", "no_dns", "dns_error", "unchecked"]},
                   "minItems": 1, "maxItems": 4},
      "min_consecutive_failures": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -817,8 +825,8 @@ TARGET = Tool(
     {"get": (("target_id",), _target_get),
      "create": (("url", "name"), _target_create),
      "request_authorization": (("target_id", "reason"), _target_request_authorization),
-     "archive": (("target_id", "reason", "note"), _target_archive),
-     "archive_bulk": (("target_ids", "liveness", "root_domain", "min_consecutive_failures", "reason", "note"), _target_archive_bulk),
+     "archive": (("target_id", "archive_reason", "note"), _target_archive),
+     "archive_bulk": (("target_ids", "liveness", "root_domain", "min_consecutive_failures", "archive_reason", "note"), _target_archive_bulk),
      "restore_bulk": (("target_ids",), _target_restore_bulk),
      "liveness": (("target_id",), _target_liveness),
      "posture": (("target_id",), _target_posture),

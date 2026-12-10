@@ -211,7 +211,7 @@ async def build_estate_analytics(
             FROM scans s
             JOIN scoped_targets st ON st.id = s.target_id
             WHERE s.status = 'completed'
-              AND (s.scan_role IS NULL OR s.scan_role <> 'shard')
+              AND COALESCE(s.scan_role, 'standalone') NOT IN ('shard', 'asm_recon', 'parallel_discovery')
               AND COALESCE(s.run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast', 'model_intake')
             ORDER BY s.target_id, s.completed_at DESC NULLS LAST, s.created_at DESC
         ),
@@ -376,11 +376,19 @@ async def build_estate_analytics(
         ),
         f_opened AS (
             SELECT date_trunc('day', f.first_seen_at) AS day,
-                   count(*)::int AS opened,
-                   count(*) FILTER (WHERE COALESCE(f.resurfaced_count, 0) > 0)::int AS regressed
+                   count(*)::int AS opened
             FROM findings f
             JOIN scoped_targets st ON st.id = f.target_id
             WHERE f.first_seen_at >= {since_tr}
+            GROUP BY 1
+        ),
+        f_regressed AS (
+            SELECT date_trunc('day', COALESCE(f.last_seen_at, f.updated_at, f.first_seen_at)) AS day,
+                   count(*)::int AS regressed
+            FROM findings f
+            JOIN scoped_targets st ON st.id = f.target_id
+            WHERE COALESCE(f.resurfaced_count, 0) > 0
+              AND COALESCE(f.last_seen_at, f.updated_at, f.first_seen_at) >= {since_tr}
             GROUP BY 1
         ),
         f_resolved AS (
@@ -395,7 +403,7 @@ async def build_estate_analytics(
             FROM scans s
             JOIN scoped_targets st ON st.id = s.target_id
             WHERE s.status = 'completed' AND s.completed_at >= {since_tr}
-              AND (s.scan_role IS NULL OR s.scan_role <> 'shard')
+              AND COALESCE(s.scan_role, 'standalone') NOT IN ('shard', 'asm_recon', 'parallel_discovery')
             GROUP BY 1
         ),
         h_done AS (
@@ -409,12 +417,13 @@ async def build_estate_analytics(
             to_char(d.day AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
             COALESCE(fo.opened, 0)::int AS opened,
             COALESCE(fr.resolved, 0)::int AS resolved,
-            COALESCE(fo.regressed, 0)::int AS regressed,
+            COALESCE(fg.regressed, 0)::int AS regressed,
             COALESCE(sd.scans_completed, 0)::int AS scans_completed,
             COALESCE(hd.hunts_completed, 0)::int AS hunts_completed
         FROM days d
         LEFT JOIN f_opened fo ON fo.day = d.day
         LEFT JOIN f_resolved fr ON fr.day = d.day
+        LEFT JOIN f_regressed fg ON fg.day = d.day
         LEFT JOIN s_done sd ON sd.day = d.day
         LEFT JOIN h_done hd ON hd.day = d.day
         ORDER BY d.day ASC
