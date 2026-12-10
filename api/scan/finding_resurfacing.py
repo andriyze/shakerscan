@@ -6,7 +6,8 @@ old regression again on every day a later Scan re-observed the finding.
 
 A trigger stamps the column whenever ``resurfaced_count`` rises, so none of the writers that
 reopen a finding has to remember it. Rows that resurfaced before this column existed keep NULL:
-the day they came back was not recorded and is not guessed.
+the day they came back was not recorded and is not guessed. db/init.sql carries the same
+definition for a fresh install.
 """
 from __future__ import annotations
 
