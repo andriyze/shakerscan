@@ -127,17 +127,28 @@ export interface AssetOrigin {
 export interface AssetHistoryItem {
   id: string
   target_id: string
+  record_kind?: 'scans' | 'findings' | 'hunts'
   target_url?: string
   title?: string
+  objective?: string | null
   status?: string | null
   severity?: string
   scan_type?: string
   run_kind?: string
   score?: number | null
   grade?: string | null
+  assurance_score?: number | null
+  risk_assessment_state?: string | null
+  application_observed?: boolean | null
+  findings_count?: number | null
+  proof_state?: string | null
+  resurfaced_count?: number | null
+  last_verification_verdict?: string | null
+  hunt_run_id?: string | null
   created_at: string
+  completed_at?: string | null
 }
-export type AssetHistoryKind = 'scans' | 'findings' | 'hunts'
+export type AssetHistoryKind = 'all' | 'scans' | 'findings' | 'hunts'
 export interface AssetHistory {
   asset_id: string
   kind: AssetHistoryKind

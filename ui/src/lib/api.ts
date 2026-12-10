@@ -3880,6 +3880,111 @@ export async function restoreTarget(targetId: string): Promise<{ id: string; sta
   return res.json()
 }
 
+export interface EstateAnalyticsPriorityFinding {
+  id: string
+  title: string
+  severity: string
+  proof_state: string
+  cwe?: string | null
+  owasp?: string | null
+  url?: string | null
+  source?: string | null
+  tool?: string | null
+  hunt_run_id?: string | null
+  resurfaced_count: number
+  first_seen_at?: string | null
+  last_seen_at?: string | null
+  last_verification_verdict?: string | null
+  target_id: string
+  target_url?: string | null
+  target_name?: string | null
+  root_domain?: string | null
+  cohort?: string | null
+  exposure_class?: string | null
+  known_exploited: boolean
+}
+
+export interface EstateAnalyticsSystemicIssue {
+  title: string
+  title_key: string
+  cwe?: string | null
+  owasp?: string | null
+  severity: string
+  finding_count: number
+  verified_count: number
+  affected_targets: number
+  sample_targets: string[]
+}
+
+export interface EstateAnalyticsSummary {
+  cohort: string
+  window_days: number
+  generated_at: string
+  top_priority_findings: EstateAnalyticsPriorityFinding[]
+  systemic_issues: EstateAnalyticsSystemicIssue[]
+  posture_distribution: {
+    risk_grades: Record<'A' | 'B' | 'C' | 'D' | 'F', number>
+    assurance_bands: Record<'strong' | 'adequate' | 'limited' | 'weak' | 'none', number>
+    not_examined_count: number
+    unreachable_count: number
+  }
+  hunts_summary: {
+    active_count: number
+    awaiting_permission_count: number
+    completed_window_count: number
+    total_hunts: number
+    open_candidates_count: number
+    verified_by_hunt_count: number
+    recent_hunts: Array<{
+      id: string
+      target_id?: string | null
+      target_url?: string | null
+      target_name?: string | null
+      status: string
+      objective?: string | null
+      budget_profile?: string | null
+      created_at?: string | null
+      completed_at?: string | null
+      stop_reason?: string | null
+      verified_findings_count: number
+    }>
+  }
+  coverage_matrix: {
+    total_active_targets: number
+    total_active_assets: number
+    scan_and_hunt: number
+    scan_only: number
+    hunt_only: number
+    stale: number
+    unreachable: number
+    never_scanned: number
+    archived_count: number
+  }
+  trend: Array<{
+    date: string
+    opened: number
+    resolved: number
+    regressed: number
+    scans_completed: number
+    hunts_completed: number
+  }>
+}
+
+export async function getEstateAnalytics(
+  params?: { cohort?: string; window_days?: number },
+  signal?: AbortSignal,
+): Promise<EstateAnalyticsSummary> {
+  const searchParams = new URLSearchParams()
+  if (params?.cohort) searchParams.set('cohort', params.cohort)
+  if (params?.window_days) searchParams.set('window_days', String(params.window_days))
+  return getJson(`${API_URL}/analytics/summary${queryString(searchParams)}`, {
+    signal,
+    heavy: true,
+    maxAgeMs: 25_000,
+    label: 'Failed to load estate analytics summary',
+  })
+}
+
 export async function getExposureChanges(params?: {
   root_domain?: string
   since?: string
@@ -5063,11 +5168,12 @@ export async function getFindings(params?: {
   verified_only?: boolean
   driven_by?: 'autonomous_research'
   research_campaign_id?: string
-  sort_by?: 'severity' | 'first_seen' | 'last_seen' | 'cvss'
+  sort_by?: 'severity' | 'first_seen' | 'last_seen' | 'cvss' | 'priority'
   sort_order?: 'asc' | 'desc'
   include_candidates?: boolean
   include_details?: boolean
   include_archived_targets?: boolean
+  cohort?: string
 }, signal?: AbortSignal): Promise<{
   findings: Finding[]
   total: number
@@ -5106,6 +5212,7 @@ export async function getFindings(params?: {
   if (params?.include_candidates === true) searchParams.set('include_candidates', 'true')
   if (params?.include_details === true) searchParams.set('include_details', 'true')
   if (params?.include_archived_targets === true) searchParams.set('include_archived_targets', 'true')
+  if (params?.cohort) searchParams.set('cohort', params.cohort)
 
   return getJson(`${API_URL}/findings?${searchParams}`, { signal, heavy: true, label: 'Failed to fetch findings' })
 }

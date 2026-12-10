@@ -294,6 +294,13 @@
     "name": "list_ai_test_scenarios"
   },
   {
+    "path": "/analytics/summary",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_analytics_summary"
+  },
+  {
     "path": "/api/v1/findings",
     "methods": [
       "GET"

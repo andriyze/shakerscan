@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 437 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 364 | `api/**/*.py` |
+| Public REST operations | 438 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 365 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2144,6 +2144,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/ai/test-cases` | `list_ai_test_cases` |
 | `GET` | `/ai/test-cases/export` | `export_ai_test_cases` |
 | `GET` | `/ai/test-scenarios` | `list_ai_test_scenarios` |
+| `GET` | `/analytics/summary` | `get_analytics_summary` |
 | `GET` | `/api/v1/findings` | `list_cli_v1_findings` |
 | `GET` | `/api/v1/scan` | `get_cli_v1_scan` |
 | `POST` | `/arsenal/approvals` | `arsenal_create_approval` |

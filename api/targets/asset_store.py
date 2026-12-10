@@ -29,17 +29,96 @@ async def resolve_asset_id(conn: Any, target_id: Any) -> uuid.UUID:
     return asset
 
 
+try:
+    from finding_routes.proof_sql import proof_state_sql
+    from scan.assessment_columns import assessment_sql
+except ModuleNotFoundError:
+    from ..finding_routes.proof_sql import proof_state_sql
+    from ..scan.assessment_columns import assessment_sql
+
+
+_SCAN_RISK_STATE_SQL = assessment_sql('risk_assessment_state', 'r')
+_SCAN_APP_OBS_SQL = assessment_sql('application_observed', 'r')
+_FINDING_PROOF_SQL = proof_state_sql(
+    evidence='r.evidence', severity='r.severity', verdict='r.last_verification_verdict', retest_mode='NULL::text',
+)
+
 HISTORY = {
-    'scans': ('scans', "r.id,r.target_id,r.target_url,r.status,r.run_kind,r.scan_type,r.score,r.grade,r.created_at,r.completed_at", "AND (r.scan_role IS NULL OR r.scan_role <> 'shard')"),
-    'findings': ('findings', 'r.id,r.target_id,r.title,r.severity,r.status,r.tool,r.created_at,r.updated_at', ''),
-    'hunts': ('hunt_runs', "r.id,r.target_id,r.target_kind,to_jsonb(r)->>'status' AS status,r.created_at", ''),
+    'scans': (
+        'scans',
+        f"r.id, r.target_id, r.target_url, r.status, r.run_kind, r.scan_type, r.score, r.grade, "
+        f"r.assurance_score, {_SCAN_RISK_STATE_SQL} AS risk_assessment_state, "
+        f"{_SCAN_APP_OBS_SQL} AS application_observed, r.findings_count, r.created_at, r.completed_at",
+        "AND (r.scan_role IS NULL OR r.scan_role <> 'shard')",
+    ),
+    'findings': (
+        'findings',
+        f"r.id, r.target_id, r.title, r.severity, r.status, r.tool, r.source, "
+        f"r.first_seen_at, r.last_seen_at, r.resolved_at, COALESCE(r.resurfaced_count, 0) AS resurfaced_count, "
+        f"r.last_verification_verdict, r.hunt_run_id, {_FINDING_PROOF_SQL} AS proof_state, "
+        f"r.created_at, r.updated_at",
+        '',
+    ),
+    'hunts': (
+        'hunt_runs',
+        "r.id, r.target_id, r.target_kind, r.status, r.objective AS title, r.objective, "
+        "r.budget_profile, r.stop_reason, r.created_at, r.completed_at, "
+        "(SELECT count(*)::int FROM findings f WHERE f.hunt_run_id = r.id) AS findings_count",
+        '',
+    ),
 }
 
 
 async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit: int = 50, offset: int = 0) -> dict[str, Any]:
-    if kind not in HISTORY:
+    if kind != 'all' and kind not in HISTORY:
         raise HTTPException(400, 'Unknown history kind')
     owner = await resolve_asset_id(conn, target_id)
+    if kind == 'all':
+        scope_cte = "WITH scope AS (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1)"
+        union_sql = f"""
+            SELECT
+                'scans'::text AS record_kind,
+                r.id, r.target_id, r.target_url, NULL::text AS title, r.status,
+                NULL::text AS severity, r.run_kind, r.scan_type, r.score, r.grade,
+                r.assurance_score, {_SCAN_RISK_STATE_SQL} AS risk_assessment_state,
+                r.findings_count, NULL::text AS proof_state, NULL::int AS resurfaced_count,
+                r.created_at, r.completed_at
+            FROM scans r
+            WHERE r.target_id IN (SELECT id FROM scope)
+              AND (r.scan_role IS NULL OR r.scan_role <> 'shard')
+            UNION ALL
+            SELECT
+                'hunts'::text AS record_kind,
+                r.id, r.target_id, NULL::text AS target_url, r.objective AS title, r.status,
+                NULL::text AS severity, r.target_kind AS run_kind, r.budget_profile AS scan_type,
+                NULL::int AS score, NULL::text AS grade,
+                NULL::int AS assurance_score, r.stop_reason AS risk_assessment_state,
+                (SELECT count(*)::int FROM findings f WHERE f.hunt_run_id = r.id) AS findings_count,
+                NULL::text AS proof_state, NULL::int AS resurfaced_count,
+                r.created_at, r.completed_at
+            FROM hunt_runs r
+            WHERE r.target_id IN (SELECT id FROM scope)
+            UNION ALL
+            SELECT
+                'findings'::text AS record_kind,
+                r.id, r.target_id, r.url AS target_url, r.title, r.status,
+                r.severity, r.source AS run_kind, r.tool AS scan_type,
+                NULL::int AS score, NULL::text AS grade,
+                NULL::int AS assurance_score, r.last_verification_verdict AS risk_assessment_state,
+                NULL::int AS findings_count, {_FINDING_PROOF_SQL} AS proof_state,
+                COALESCE(r.resurfaced_count, 0)::int AS resurfaced_count,
+                COALESCE(r.last_seen_at, r.first_seen_at, r.created_at) AS created_at,
+                r.resolved_at AS completed_at
+            FROM findings r
+            WHERE r.target_id IN (SELECT id FROM scope)
+        """
+        total = await conn.fetchval(f"{scope_cte} SELECT count(*) FROM ({union_sql}) u", owner)
+        records = await conn.fetch(
+            f"{scope_cte} SELECT * FROM ({union_sql}) u ORDER BY u.created_at DESC NULLS LAST, u.id DESC LIMIT $2 OFFSET $3",
+            owner, limit, offset,
+        )
+        return {'asset_id': owner, 'kind': 'all', 'items': [dict(row) for row in records],
+                'total': int(total or 0), 'limit': limit, 'offset': offset}
     table, columns, extra = HISTORY[kind]
     where = f"r.target_id IN (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1) {extra}"
     total = await conn.fetchval(f'SELECT count(*) FROM {table} r WHERE {where}', owner)

@@ -1,0 +1,185 @@
+"""Real PostgreSQL 18 integration tests for PR 3: Estate Priority Analytics & Unified Asset History."""
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+import os
+import sys
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+
+@asynccontextmanager
+async def analytics_database():
+    asyncpg = pytest.importorskip("asyncpg")
+    dsn = os.environ.get("TARGET_ASSET_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("TARGET_ASSET_TEST_DATABASE_URL is not configured")
+    admin = await asyncpg.connect(dsn)
+    name = "analytics_test_" + uuid.uuid4().hex
+    pool = None
+    try:
+        await admin.execute(f'CREATE DATABASE "{name}"')
+        pool = await asyncpg.create_pool(dsn, database=name, min_size=1, max_size=4)
+        async with pool.acquire() as conn:
+            await conn.execute((Path(__file__).resolve().parents[1] / "db/init.sql").read_text())
+        api_root = str(Path(__file__).resolve().parents[1] / "api")
+        if api_root not in sys.path:
+            sys.path.insert(0, api_root)
+        retest_contract = importlib.import_module("retest_contract")
+        await retest_contract.run_schema_migrations(pool)
+        yield pool
+    finally:
+        if pool is not None:
+            await pool.close()
+        await admin.execute(f'DROP DATABASE IF EXISTS "{name}"')
+        await admin.close()
+
+
+def test_estate_analytics_and_unified_asset_history_on_real_postgres():
+    async def run():
+        async with analytics_database() as pool:
+            analytics_mod = importlib.import_module("operations.analytics")
+            asset_store = importlib.import_module("targets.asset_store")
+            liveness_mod = importlib.import_module("targets.liveness")
+            list_query = importlib.import_module("finding_routes.list_query")
+            list_contract = importlib.import_module("list_contract")
+            now = datetime.now(timezone.utc)
+
+            async with pool.acquire() as conn:
+                t_prod = await conn.fetchval(
+                    "INSERT INTO targets (url, name, root_domain, is_active, total_scans, last_scanned_at, metadata_json) "
+                    "VALUES ('https://app.prod.invalid', 'Prod App', 'prod.invalid', true, 2, $1, '{\"cohort\":\"production\"}'::jsonb) RETURNING id",
+                    now - timedelta(hours=2),
+                )
+                t_dead = await conn.fetchval(
+                    "INSERT INTO targets (url, name, root_domain, is_active, total_scans, metadata_json) "
+                    "VALUES ('https://dead.prod.invalid', 'Dead Sub', 'prod.invalid', true, 0, '{\"cohort\":\"production\"}'::jsonb) RETURNING id",
+                )
+                t_arch = await conn.fetchval(
+                    "INSERT INTO targets (url, name, root_domain, is_active, total_scans, metadata_json) "
+                    "VALUES ('https://old.prod.invalid', 'Archived Sub', 'prod.invalid', true, 1, '{\"cohort\":\"production\"}'::jsonb) RETURNING id",
+                )
+                archive_mod = importlib.import_module("targets.archive")
+                await archive_mod.archive(pool, t_arch, reason="decommissioned")
+                t_lab = await conn.fetchval(
+                    "INSERT INTO targets (url, name, root_domain, is_active, total_scans, metadata_json) "
+                    "VALUES ('https://lab.test.invalid', 'Lab', 'test.invalid', true, 1, '{\"cohort\":\"lab\"}'::jsonb) RETURNING id",
+                )
+                a_dead = await liveness_mod.asset_id_for(conn, t_dead)
+                await liveness_mod.store_result(conn, a_dead, {
+                    "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
+                    "reason": "timeout", "addresses": [], "ports": [],
+                }, "manual")
+
+                # Completed scan with observed risk grade C and adequate assurance (65)
+                await conn.execute(
+                    """
+                    INSERT INTO scans (target_id, target_url, scan_type, run_kind, status, score, grade,
+                                       assurance_score, findings_count, created_at, completed_at, result)
+                    VALUES ($1, 'https://app.prod.invalid', 'scan', 'web_dast', 'completed', 68, 'C',
+                            65, 2, $2, $2, '{"result":{"risk_assessment_state":"observed","application_observed":true}}'::jsonb)
+                    """,
+                    t_prod, now - timedelta(hours=2),
+                )
+                # Not-examined scan must NOT inflate observed A grades
+                await conn.execute(
+                    """
+                    INSERT INTO scans (target_id, target_url, scan_type, run_kind, status, score, grade,
+                                       assurance_score, findings_count, created_at, completed_at, result)
+                    VALUES ($1, 'https://dead.prod.invalid', 'scan', 'web_dast', 'completed', 100, 'A',
+                            0, 0, $2, $2, '{"result":{"risk_assessment_state":"not_examined","application_observed":false}}'::jsonb)
+                    """,
+                    t_dead, now - timedelta(hours=1),
+                )
+                # Active Hunt on t_prod
+                hid = await conn.fetchval(
+                    """
+                    INSERT INTO hunt_runs (target_kind, target_id, objective, status, budget_profile,
+                                           policy_json, budget_json, budget_used_json, context_pack, created_at, completed_at)
+                    VALUES ('web', $1, 'Verify prod authz', 'completed', 'balanced',
+                            '{"active_testing":true}'::jsonb, '{"max_http_requests":100}'::jsonb,
+                            '{}'::jsonb, '{}'::jsonb, $2, $2)
+                    RETURNING id
+                    """,
+                    t_prod, now - timedelta(hours=1),
+                )
+                proof_contracts = importlib.import_module("proof_contracts")
+                canonical_proof = json.dumps({
+                    "proof_contract_v2": {
+                        "schema_version": "proof-contract/v2",
+                        "contract_id": next(iter(proof_contracts.CANONICAL_PROOF_CONTRACTS)),
+                        "contract_version": "1",
+                        "reexecution": {"required": True, "performed": True, "verifier_build": "test"},
+                        "verdict": "verified",
+                        "promotable": True,
+                        "predicate": {"satisfied": True, "missing": []},
+                    },
+                    "proof_state": "verified",
+                    "triage": {"verified": True},
+                })
+                # Verified high finding (from Hunt) + unverified critical + archived finding + lab finding
+                await conn.execute(
+                    """
+                    INSERT INTO findings (target_id, hunt_run_id, fingerprint, title, severity, status, url, tool, source,
+                                          description, last_verification_verdict, evidence, resurfaced_count, first_seen_at, last_seen_at)
+                    VALUES
+                    ($1, $2, 'fp-p1', 'SQL Injection in /api/orders', 'high', 'active', 'https://app.prod.invalid/api/orders',
+                     'sqlmap', 'deep_hunt', 'd', 'exploited', $6::jsonb, 1, $5, $5),
+                    ($1, NULL, 'fp-p2', 'Missing CSP Header', 'medium', 'active', 'https://app.prod.invalid/',
+                     'nuclei', 'dast', 'd', NULL, '{}'::jsonb, 0, $5, $5),
+                    ($3, NULL, 'fp-arch', 'Archived Critical', 'critical', 'active', 'https://old.prod.invalid/',
+                     'nuclei', 'dast', 'd', 'exploited', $6::jsonb, 0, $5, $5),
+                    ($4, NULL, 'fp-lab', 'Lab Critical', 'critical', 'active', 'https://lab.test.invalid/',
+                     'nuclei', 'dast', 'd', 'exploited', $6::jsonb, 0, $5, $5)
+                    """,
+                    t_prod, hid, t_arch, t_lab, now - timedelta(minutes=30), canonical_proof,
+                )
+
+                summary = await analytics_mod.build_estate_analytics(conn, cohort="operational", window_days=30)
+                # Archived and lab findings MUST be excluded from operational analytics
+                top_titles = [f["title"] for f in summary["top_priority_findings"]]
+                assert top_titles == ["SQL Injection in /api/orders", "Missing CSP Header"]
+                assert summary["top_priority_findings"][0]["proof_state"] == "verified"
+                assert summary["top_priority_findings"][0]["resurfaced_count"] == 1
+                assert summary["systemic_issues"][0]["title"] == "SQL Injection in /api/orders"
+                assert summary["posture_distribution"]["risk_grades"]["C"] == 1
+                assert summary["posture_distribution"]["risk_grades"]["A"] == 0  # not_examined excluded!
+                assert summary["posture_distribution"]["not_examined_count"] == 1
+                assert summary["posture_distribution"]["assurance_bands"]["adequate"] == 1
+                assert summary["posture_distribution"]["unreachable_count"] >= 1
+                assert summary["hunts_summary"]["completed_window_count"] == 1
+                assert summary["hunts_summary"]["verified_by_hunt_count"] == 1
+                assert summary["coverage_matrix"]["scan_and_hunt"] == 1
+                assert summary["coverage_matrix"]["archived_count"] >= 1
+                assert len(summary["trend"]) >= 30
+
+                # Verify Findings priority sort + cohort filter
+                p = list_contract.SqlParams()
+                clauses = list_query.FindingFilters(status="active", cohort="operational").clauses(p)
+                rows, total = await list_query.legacy_page(
+                    conn, where=clauses, values=p.values,
+                    order=list_query.legacy_order("priority", "desc"),
+                    limit=20, offset=0, details=False, project=lambda r: r,
+                )
+                assert total == 2
+                assert [r["title"] for r in rows] == ["SQL Injection in /api/orders", "Missing CSP Header"]
+
+                # Verify unified asset history kind='all' combines scans, hunts, and findings
+                unified = await asset_store.asset_history(conn, t_prod, kind="all", limit=20)
+                assert unified["kind"] == "all"
+                assert unified["total"] == 4  # 1 scan + 1 hunt + 2 findings
+                kinds = {item["record_kind"] for item in unified["items"]}
+                assert kinds == {"scans", "hunts", "findings"}
+
+                hunts_hist = await asset_store.asset_history(conn, t_prod, kind="hunts", limit=20)
+                assert hunts_hist["total"] == 1
+                assert hunts_hist["items"][0]["objective"] == "Verify prod authz"
+                assert hunts_hist["items"][0]["findings_count"] == 1
+
+    asyncio.run(run())

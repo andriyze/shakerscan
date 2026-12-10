@@ -54,6 +54,7 @@ try:
     from operations.discovery import (
         DiscoveryRefused, admit_discovery, discovery_domain, requester,
     )
+    from operations import analytics as estate_analytics
     from operations import dashboard_data
     from list_contract import SqlParams
     from target_filter import parse_target_ids
@@ -75,6 +76,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..scan.detail_bounds import MAX_DETAIL_FINDINGS
     from ..serialization import _decode_json_value, _json_object, _str_list, row_to_dict
     from ..request_guards import reraise_statement_timeout
+    from . import analytics as estate_analytics
     from . import dashboard_data
     from ..list_contract import SqlParams
     from ..target_filter import parse_target_ids
@@ -1440,6 +1442,25 @@ async def get_artifact_storage_health(probe: bool = False):
 
 
 _DASHBOARD_CACHE = dashboard_data.SingleFlightCache()
+_ANALYTICS_CACHE = dashboard_data.SingleFlightCache(ttl=30.0)
+
+
+@router.get("/analytics/summary")
+async def get_analytics_summary(
+    cohort: str = Query("operational", pattern=COHORT_VIEW_PATTERN),
+    window_days: int = Query(30, ge=7, le=90),
+):
+    """Cohort-scoped estate priority summary: top broken findings, systemic issues, posture vs assurance, Hunts, coverage, and trends."""
+    cohort_value = _direct_query_value(cohort) or "operational"
+    days_value = int(_direct_query_value(window_days) or 30)
+
+    async def _compute():
+        async with _pool().acquire() as conn:
+            return await estate_analytics.build_estate_analytics(
+                conn, cohort=cohort_value, window_days=days_value,
+            )
+
+    return await _ANALYTICS_CACHE.get(f"{cohort_value}:{days_value}", _compute)
 
 
 @router.get("/dashboard")

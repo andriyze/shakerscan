@@ -210,6 +210,11 @@
     "operation_id": "list_ai_test_scenarios_ai_test_scenarios_get"
   },
   {
+    "path": "/analytics/summary",
+    "method": "get",
+    "operation_id": "get_analytics_summary_analytics_summary_get"
+  },
+  {
     "path": "/api/v1/findings",
     "method": "get",
     "operation_id": "list_cli_v1_findings_api_v1_findings_get"

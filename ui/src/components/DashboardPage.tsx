@@ -7,12 +7,13 @@ import { pluralize, workerCapacityLabel, workerCountLabel } from '@/lib/labels'
 import Link from '@/components/WorkspaceLink'
 import { AlertTriangle, ArrowRight, CheckCircle2, CircleHelp, ListTodo, Lock, Minus, Plus, RadioTower, ScanLine, Server, ShieldAlert, Target, Trash2, Workflow } from 'lucide-react'
 import {
-  clearQueue, formatDate, getDashboard, getExposureAssets, getGradeColor, getGungnirStatus,
+  clearQueue, formatDate, getDashboard, getEstateAnalytics, getExposureAssets, getGradeColor, getGungnirStatus,
   getMissionTimeline, getQueueStats, getTargetsGroupedPage, getWorkers, scaleWorkers, startGungnir,
-  stopGungnir, type DashboardActionItem, type DashboardResponse, type ExposureAssetsResponse,
+  stopGungnir, type DashboardActionItem, type DashboardResponse, type EstateAnalyticsSummary, type ExposureAssetsResponse,
   type GroupedDomain, type GroupedTargetsAsmSummary, type GungnirStatus, type QueueStats,
   type Scan, type TimelineEvent, type WorkerStats, type TargetCohort,
 } from '@/lib/api'
+import { DashboardAnalyticsSection } from './DashboardAnalyticsSection'
 import { isAbortError } from '@/lib/fetchLayer.mjs'
 import { totalLabel, type ListV1Page } from '@/lib/listPage.mjs'
 import { usePoll } from '@/lib/usePoll'
@@ -73,6 +74,7 @@ function DashboardContent() {
   const [exposureFailedView, setExposureFailedView] = useState<CohortView | null>(null)
   const [groupsState, setGroupsState] = useState<{ view: CohortView; page: (ListV1Page<GroupedDomain> & { asm_summary?: GroupedTargetsAsmSummary }) | null } | null>(null)
   const [timelineState, setTimelineState] = useState<{ view: CohortView; events: TimelineEvent[] } | null>(null)
+  const [analyticsState, setAnalyticsState] = useState<{ view: CohortView; summary: EstateAnalyticsSummary | null } | null>(null)
   const [overviewFailedView, setOverviewFailedView] = useState<CohortView | null>(null)
   const [dashboardLoading, setDashboardLoading] = useState(true)
   const [dashboardError, setDashboardError] = useState<string | null>(null)
@@ -184,7 +186,7 @@ function DashboardContent() {
   const fetchOverview = useCallback(async (signal?: AbortSignal) => {
     const view = cohortView
     const cohortParam = view === 'all' ? undefined : view
-    const [groupsResult, timelineResult] = await Promise.allSettled([
+    const [groupsResult, timelineResult, analyticsResult] = await Promise.allSettled([
       featureEnabled('asm')
         ? getTargetsGroupedPage({
           limit: COVERAGE_GROUPS, member_limit: COVERAGE_MEMBERS, sort: '-active_findings_count',
@@ -194,10 +196,12 @@ function DashboardContent() {
       featureEnabled('timeline')
         ? getMissionTimeline({ limit: 12, cohort: cohortParam }, signal)
         : Promise.resolve({ events: [] }),
+      getEstateAnalytics({ cohort: view, window_days: 30 }, signal).catch(() => null),
     ])
     if (signal?.aborted) return
     if (groupsResult.status === 'fulfilled') setGroupsState({ view, page: groupsResult.value })
     if (timelineResult.status === 'fulfilled') setTimelineState({ view, events: timelineResult.value.events || [] })
+    if (analyticsResult.status === 'fulfilled') setAnalyticsState({ view, summary: analyticsResult.value })
     const failed = [groupsResult, timelineResult].find((result) => result.status === 'rejected')
     if (failed && failed.status === 'rejected' && !isAbortError(failed.reason)) {
       setOverviewFailedView(view)
@@ -312,6 +316,8 @@ function DashboardContent() {
   })
   const exposureLoading = posture === 'loading'
   const groupsPage = groupsState && groupsState.view === cohortView ? groupsState.page : null
+  const analyticsSummary = analyticsState && analyticsState.view === cohortView ? analyticsState.summary : null
+  const analyticsLoading = !analyticsState || analyticsState.view !== cohortView
   const timeline = useMemo(
     () => (timelineState && timelineState.view === cohortView ? timelineState.events : []),
     [timelineState, cohortView],
@@ -622,6 +628,8 @@ function DashboardContent() {
 
       </WorkspaceFeature>
       <WorkspaceFeature name="asm"><CoverageOverview exposure={scopedExposure} exposureState={posture} onRetry={exposurePoll.refresh} coverage={coverage} scope={coverageScope} loading={exposureLoading || overviewLoading} /></WorkspaceFeature>
+
+      <DashboardAnalyticsSection analytics={analyticsSummary} loading={analyticsLoading} cohortView={cohortView} />
 
       <ActionCenter items={scopedActions.filter(item => item.href && navigationAllowed(item.href))}
         openSevere={cohortView === 'all'

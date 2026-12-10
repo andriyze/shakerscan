@@ -310,6 +310,7 @@ surfaces:
       - /system/*
       - /timeline
       - /dashboard
+      - /analytics/summary
       - /artifacts/*
     files: ["api/operations/router.py"]
 

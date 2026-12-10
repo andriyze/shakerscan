@@ -86,6 +86,9 @@ export function getSortOrderLabel(sortBy: SortOption, sortOrder: SortOrder): str
   if (sortBy === 'cvss') {
     return sortOrder === 'desc' ? 'Highest first' : 'Lowest first'
   }
+  if (sortBy === 'priority') {
+    return sortOrder === 'desc' ? 'Highest priority first' : 'Lowest priority first'
+  }
   return sortOrder === 'desc' ? 'Critical first' : 'Info first'
 }
 

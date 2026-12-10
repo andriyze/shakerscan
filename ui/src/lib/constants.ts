@@ -10,6 +10,7 @@ export const FINDING_STATUSES = ['active', 'resolved', 'false_positive', 'accept
 export type FindingStatus = typeof FINDING_STATUSES[number]
 
 export const SORT_OPTIONS = [
+  { value: 'priority', label: 'Priority' },
   { value: 'severity', label: 'Severity' },
   { value: 'first_seen', label: 'First Seen' },
   { value: 'last_seen', label: 'Last Seen' },

@@ -33,11 +33,13 @@ try:
         ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time,
     )
     from scan.finding_observations import observed_by_scan_sql
+    from target_cohort_sql import cohort_filter_sql, view_cohorts
 except ModuleNotFoundError:  # package import in host-side tests
     from ..list_contract import (
         ListSpec, Page, SortKey, SqlParams, count_total, snapshot_time,
     )
     from ..scan.finding_observations import observed_by_scan_sql
+    from ..target_cohort_sql import cohort_filter_sql, view_cohorts
 
 from .hunt_scope import finding_hunt_predicate
 from .intel import annotate_finding_rows_async, read_intel_sources_safe
@@ -208,6 +210,7 @@ class FindingFilters:
     resolved_within_days: Optional[int] = None
     updated_after: Optional[datetime] = None
     include_archived_targets: bool = False
+    cohort: Optional[str] = None
 
     def fingerprint(self) -> dict[str, Any]:
         """The values a list/v1 cursor is bound to."""
@@ -325,6 +328,12 @@ class FindingFilters:
                 "(f.target_id IS NULL OR NOT EXISTS ("
                 "SELECT 1 FROM targets _arch WHERE _arch.id = f.target_id AND _arch.is_active = false))"
             )
+        if self.cohort and self.cohort != "all":
+            cohorts = view_cohorts(self.cohort)
+            if cohorts:
+                where.append(
+                    f"f.target_id IN (SELECT _ct.id FROM targets _ct WHERE {cohort_filter_sql('_ct', cohorts, params)})"
+                )
         return where
 
 
@@ -458,6 +467,15 @@ def legacy_order(sort_by: Optional[str], sort_order: str, *, ranked: bool = True
         return [(column, "ASC NULLS LAST"), ("f.id", "ASC")]
     if sort_by == "cvss":
         return [("f.cvss_score", f"{direction} NULLS LAST"), ("f.id", direction)]
+    if sort_by == "priority":
+        rank = SEVERITY_RANK_SORT_SQL if ranked else SEVERITY_RANK_UNRANKED_SORT_SQL
+        return [
+            (f"({VERIFIED_FILTER_SQL})", direction),
+            (rank, direction),
+            ("(COALESCE(f.resurfaced_count, 0) > 0)", direction),
+            (LAST_SEEN_SORT_SQL, "DESC"),
+            ("f.id", "DESC"),
+        ]
     # Severity (most severe first for desc); the newest sighting first within a severity always.
     rank = SEVERITY_RANK_SORT_SQL if ranked else SEVERITY_RANK_UNRANKED_SORT_SQL
     return [(rank, direction), (LAST_SEEN_SORT_SQL, "DESC"), ("f.id", "DESC")]
