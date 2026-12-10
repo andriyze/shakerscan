@@ -65,53 +65,105 @@ def _active_target_cte(cohort: str, params: SqlParams) -> str:
     """
 
 
-async def build_estate_analytics(
-    conn: Any,
-    *,
-    cohort: str = "operational",
-    window_days: int = 30,
-) -> dict[str, Any]:
-    """Compute a bounded, sub-200ms estate analytics snapshot for ``cohort`` over ``window_days``."""
-    bounded_days = max(7, min(int(window_days or 30), 90))
-    now = datetime.now(timezone.utc)
-    since = now - timedelta(days=bounded_days)
+TOP_PRIORITY_LIMIT = 12
+SYSTEMIC_LIMIT = 10
+# A systemic issue's key: the trimmed lower-cased title, compared byte-wise (grouping by it under a
+# linguistic collation sorted every active finding's title).
+_TITLE_KEY_SQL = 'lower(btrim(f.title)) COLLATE "C"'
 
-    await fill_url_classes(conn)
+# The priority order after "verified first" (the proof key is applied by reading verified rows first).
+_TOP_ORDER_SQL = """
+            f.severity_rank DESC,
+            (COALESCE(f.resurfaced_count, 0) > 0) DESC,
+            (st.exposure_class = 'public') DESC,
+            (st.cohort = 'production') DESC,
+            COALESCE(f.last_seen_at, f.first_seen_at, f.created_at) DESC NULLS LAST,
+            f.id DESC"""
 
-    # 1. Top priority active broken findings (verified first, then severity, resurfaced, public, prod, recency).
-    p_top = SqlParams()
-    cte_top = _active_target_cte(cohort, p_top)
-    top_rows = await conn.fetch(
-        f"""
-        WITH {cte_top}
-        SELECT
+
+async def _fetch_top_rows(conn: Any, cohort: str) -> list[Any]:
+    """The top ``TOP_PRIORITY_LIMIT`` active findings in ``cohort``: verified first, then priority.
+
+    Verified rows are read from the proof candidates alone (idx_findings_proof_candidates). When
+    fewer than the limit are verified, every verified row is known, so the first ``limit`` rows of
+    the priority order (no proof key) hold at least the missing number of unverified rows once the
+    verified ones are dropped; the proof projection then runs on those rows only.
+    """
+    columns = f"""
             f.id, f.title, f.severity, f.severity_rank, f.cwe, f.owasp,
             f.url, f.source, f.tool, f.hunt_run_id,
             COALESCE(f.resurfaced_count, 0) AS resurfaced_count,
             f.first_seen_at, f.last_seen_at, f.last_verification_verdict,
             st.id AS target_id, st.url AS target_url, st.name AS target_name,
             st.root_domain, st.cohort, st.exposure_class,
-            {_PROOF_SQL} AS proof_state,
             LEFT(CONCAT_WS(' ',
                 NULLIF(f.evidence->>'cve', ''), NULLIF(f.evidence->>'cve_id', ''),
                 NULLIF(f.evidence->>'advisory_id', ''), NULLIF(f.evidence->>'template_id', ''),
                 NULLIF(f.title, ''), NULLIF(f.fingerprint, '')
-            ), 512) AS _intel_cve_hint
+            ), 512) AS _intel_cve_hint"""
+    params = SqlParams()
+    cte = _active_target_cte(cohort, params)
+    verified = await conn.fetch(
+        f"""
+        WITH {cte}
+        SELECT {columns}, {_PROOF_SQL} AS proof_state
         FROM findings f
         JOIN scoped_targets st ON st.id = f.target_id
-        WHERE f.status = 'active'
-        ORDER BY
-            ({VERIFIED_FILTER_SQL}) DESC,
-            f.severity_rank DESC,
-            (COALESCE(f.resurfaced_count, 0) > 0) DESC,
-            (st.exposure_class = 'public') DESC,
-            (st.cohort = 'production') DESC,
-            COALESCE(f.last_seen_at, f.first_seen_at, f.created_at) DESC NULLS LAST,
-            f.id DESC
-        LIMIT 12
+        WHERE f.status = 'active' AND {VERIFIED_FILTER_SQL}
+        ORDER BY {_TOP_ORDER_SQL}
+        LIMIT {TOP_PRIORITY_LIMIT}
         """,
-        *p_top.values,
+        *params.values,
     )
+    if len(verified) >= TOP_PRIORITY_LIMIT:
+        return list(verified)
+    params = SqlParams()
+    cte = _active_target_cte(cohort, params)
+    page = await conn.fetch(
+        f"""
+        WITH {cte},
+        page AS MATERIALIZED (
+            SELECT {columns}, f.evidence, f.created_at
+            FROM findings f
+            JOIN scoped_targets st ON st.id = f.target_id
+            WHERE f.status = 'active'
+            ORDER BY {_TOP_ORDER_SQL}
+            LIMIT {TOP_PRIORITY_LIMIT}
+        )
+        SELECT f.*, {_PROOF_SQL} AS proof_state, ({VERIFIED_FILTER_SQL}) AS _verified
+        FROM page f
+        ORDER BY {_TOP_ORDER_SQL.replace("st.", "f.")}
+        """,
+        *params.values,
+    )
+    rest = [row for row in page if not row["_verified"]]
+    return [*verified, *rest][:TOP_PRIORITY_LIMIT]
+
+
+async def build_estate_analytics(
+    conn: Any,
+    *,
+    cohort: str = "operational",
+    window_days: int = 30,
+) -> dict[str, Any]:
+    """Compute a bounded estate analytics snapshot for ``cohort`` over ``window_days``.
+
+    Not sub-200ms at scale. Measured on PostgreSQL 18 limited to 2 CPUs with a synthetic estate of
+    6,000 active targets and 210,000 active findings (median of 7 runs): the whole snapshot takes
+    about 0.47 s for cohort ``all`` and 0.72 s for ``operational`` (2.5 s and 0.92 s before the
+    top-priority and systemic reads were bounded); of that, the top-priority read is about 70 ms
+    and the systemic grouping 0.3-0.36 s. The API caches the snapshot per cohort and window
+    (operations/router.py ``_ANALYTICS_CACHE``).
+    """
+    bounded_days = max(7, min(int(window_days or 30), 90))
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=bounded_days)
+
+    await fill_url_classes(conn)
+
+    # 1. Top priority active broken findings (verified first, then severity, resurfaced, public, prod, recency),
+    # in two bounded reads rather than one sort keyed on the proof projection of every active row.
+    top_rows = await _fetch_top_rows(conn, cohort)
     top_items = [
         {
             "id": str(row["id"]),
@@ -145,32 +197,58 @@ async def build_estate_analytics(
         item.pop("_intel_cve_hint", None)
         item["known_exploited"] = bool(item.get("known_exploited"))
 
-    # 2. Systemic cross-target issues (grouped by normalized title).
+    # 2. Systemic cross-target issues (grouped by normalized title). Ranked from narrow
+    # (title, target) counts grouped in byte order; the proof projection runs on the proof
+    # candidates only; titles, classification and sample targets are read for the ten groups
+    # returned.
     p_sys = SqlParams()
     cte_sys = _active_target_cte(cohort, p_sys)
     sys_rows = await conn.fetch(
         f"""
-        WITH {cte_sys}
-        SELECT
-            min(f.title) AS title,
-            lower(btrim(f.title)) AS title_key,
-            max(NULLIF(f.cwe, '')) AS cwe,
-            max(NULLIF(f.owasp, '')) AS owasp,
-            max(f.severity_rank) AS max_severity_rank,
-            count(*)::int AS finding_count,
-            count(*) FILTER (WHERE {VERIFIED_FILTER_SQL})::int AS verified_count,
-            count(DISTINCT f.target_id)::int AS affected_targets,
-            (array_agg(DISTINCT st.url ORDER BY st.url))[1:3] AS sample_targets
-        FROM findings f
-        JOIN scoped_targets st ON st.id = f.target_id
-        WHERE f.status = 'active'
-        GROUP BY lower(btrim(f.title))
-        ORDER BY
-            count(*) FILTER (WHERE {VERIFIED_FILTER_SQL}) DESC,
-            max(f.severity_rank) DESC,
-            count(DISTINCT f.target_id) DESC,
-            count(*) DESC
-        LIMIT 10
+        WITH {cte_sys},
+        pairs AS (
+            SELECT {_TITLE_KEY_SQL} AS title_key, f.target_id,
+                   count(*) AS finding_count, max(f.severity_rank) AS max_severity_rank
+            FROM findings f
+            WHERE f.status = 'active' AND f.target_id IN (SELECT id FROM scoped_targets)
+            GROUP BY 1, 2
+        ),
+        verified AS (
+            SELECT {_TITLE_KEY_SQL} AS title_key, count(*) AS verified_count
+            FROM findings f
+            WHERE f.status = 'active' AND f.target_id IN (SELECT id FROM scoped_targets)
+              AND {VERIFIED_FILTER_SQL}
+            GROUP BY 1
+        ),
+        ranked AS (
+            SELECT g.*, COALESCE(v.verified_count, 0)::int AS verified_count
+            FROM (
+                SELECT title_key, max(max_severity_rank) AS max_severity_rank,
+                       sum(finding_count)::int AS finding_count, count(*)::int AS affected_targets
+                FROM pairs
+                GROUP BY title_key
+            ) g
+            LEFT JOIN verified v ON v.title_key = g.title_key
+            ORDER BY verified_count DESC, g.max_severity_rank DESC, g.affected_targets DESC,
+                     g.finding_count DESC, g.title_key
+            LIMIT {SYSTEMIC_LIMIT}
+        ),
+        details AS (
+            SELECT {_TITLE_KEY_SQL} AS title_key,
+                   min(f.title) AS title,
+                   max(NULLIF(f.cwe, '')) AS cwe,
+                   max(NULLIF(f.owasp, '')) AS owasp,
+                   (array_agg(DISTINCT st.url ORDER BY st.url))[1:3] AS sample_targets
+            FROM findings f
+            JOIN scoped_targets st ON st.id = f.target_id
+            WHERE f.status = 'active' AND {_TITLE_KEY_SQL} IN (SELECT title_key FROM ranked)
+            GROUP BY 1
+        )
+        SELECT r.*, d.title, d.cwe, d.owasp, d.sample_targets
+        FROM ranked r
+        JOIN details d ON d.title_key = r.title_key
+        ORDER BY r.verified_count DESC, r.max_severity_rank DESC, r.affected_targets DESC,
+                 r.finding_count DESC, r.title_key
         """,
         *p_sys.values,
     )
