@@ -20,6 +20,7 @@ from __future__ import annotations
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any, Mapping
+import re
 import urllib.parse
 
 from .permission_reasons import HuntRefusal
@@ -249,6 +250,10 @@ async def resolve_scanner_identity(
         ) from exc
 
 
+# An Authorization scheme (RFC 9110 token) and the one space before the credential.
+_AUTH_SCHEME_PREFIX = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+ ")
+
+
 async def _captured_login_identity(
     conn: Any, *, run_id: str, target: Any, policy: Mapping[str, Any], capability_name: str,
     binding: Mapping[str, Any], destination: str, run: Mapping[str, Any] | None = None,
@@ -280,10 +285,13 @@ async def _captured_login_identity(
         raise rejected("the Hunt no longer has active testing")
     header_name = str(binding.get("header") or "").strip()
     prefix = str(binding.get("prefix") or "")
-    if not header_name or header_name.lower() in _FORBIDDEN_HEADERS or any(
-        ord(char) < 32 or ord(char) > 126 for char in prefix
-    ):
+    if not header_name or header_name.lower() in _FORBIDDEN_HEADERS:
         raise rejected("workflow bindings cannot change HTTP routing or framing headers")
+    # The scanner's evidence withholds the header's whole value and, for Authorization only, the
+    # credential after its scheme; a prefix anywhere else would leave the bare token readable
+    # wherever the target echoes it.
+    if prefix and (header_name.lower() != "authorization" or _AUTH_SCHEME_PREFIX.fullmatch(prefix) is None):
+        raise rejected("a prefix is sent only as an Authorization scheme followed by one space (Bearer )")
     try:
         if binding.get("withheld_ref"):
             if run is None:

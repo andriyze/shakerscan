@@ -509,3 +509,14 @@ def test_only_a_long_session_cookie_capture_of_this_hunt_is_sent(monkeypatch):
                            "header": "Host"}], (jwt, False))
     with pytest.raises(HuntDispatchRejected, match="injection marker"):
         resolve_bindings(bearer_binding, ("token-with-*marker-123456", False), capability="sqli.verify")
+
+    # A prefix only as an Authorization scheme: elsewhere the bare token would not be withheld
+    # where the target echoes it.
+    api_key = [{"source_action_id": CAPTURED[0]["source_action_id"], "capture_name": "jwt",
+                "header": "X-Api-Key"}]
+    assert resolve_bindings(api_key, (jwt, False)).headers == {"X-Api-Key": jwt}
+    for header, prefix in (("X-Api-Key", "Token "), ("Authorization", "Bearer"), ("Authorization", "a b ")):
+        with pytest.raises(HuntDispatchRejected, match="Authorization scheme"):
+            resolve_bindings([{**api_key[0], "header": header, "prefix": prefix}], (jwt, False))
+    with pytest.raises(HuntDispatchRejected, match="Authorization scheme"):
+        resolve_bindings([{**CAPTURED[0], "prefix": "admin=1; "}], ("hub_session=hs-2c9e7a41f0b84d3e", True))
