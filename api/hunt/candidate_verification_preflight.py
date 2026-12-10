@@ -246,9 +246,9 @@ def web_candidate_preflight(
     if route is None:
         raise CandidateVerificationRefused(422, "verification_route_unresolved")
     method_hint = str(locus.get("method") or context.get("method") or "GET")
-    if family == "mass_assignment" and method_hint.upper() != "POST":
+    if family == "mass_assignment" and method_hint.upper() not in {"POST", "PUT", "PATCH"}:
         raise CandidateVerificationRefused(
             422,
-            "mass_assignment verification requires an explicitly evidenced POST create operation",
+            "mass_assignment verification requires an explicitly evidenced POST, PUT, or PATCH write operation",
         )
     return family, route, method_hint

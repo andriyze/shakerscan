@@ -129,7 +129,7 @@ def _dockerfiles(repo_root: Path) -> list[Path]:
     return sorted(
         path for pattern in ("**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile")
         for path in repo_root.glob(pattern)
-        if path.is_file() and "node_modules" not in path.parts
+        if path.is_file() and "node_modules" not in path.parts and ".claude" not in path.parts
     )
 
 
@@ -412,8 +412,8 @@ _GENERIC_STEMS = frozenset({
 })
 # Cap direct impacted selection on huge cross-cutting diffs so a single PR runner stays fast;
 # full 11-shard certification still runs on push to main and on PRs labeled `full-ci`.
-MAX_IMPACTED_UNIT_FILES = 60
-MAX_IMPACTED_POSTGRES_FILES = 15
+MAX_IMPACTED_UNIT_FILES = 80
+MAX_IMPACTED_POSTGRES_FILES = 30
 
 
 def _impact_tokens(paths: Iterable[str]) -> set[str]:
