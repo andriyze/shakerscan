@@ -217,6 +217,27 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                     f"{__package__}.asset_inputs_migration"
                 ).migrate_asset_inputs
                 await migrate_asset_inputs(conn)
+                # Keep dashboard_metrics view aligned with active-target finding filtering on both
+                # fresh and already-converted databases (retest_contract baseline is frozen).
+                await conn.execute("""
+                    DO $dash_view$
+                    BEGIN
+                        IF to_regclass('public.latest_scans') IS NOT NULL THEN
+                            EXECUTE $view$
+                                CREATE OR REPLACE VIEW dashboard_metrics AS
+                                SELECT
+                                    (SELECT COUNT(*) FROM targets WHERE is_active = true AND COALESCE(discovery_source, 'manual') <> 'model-intake') as total_targets,
+                                    (SELECT COUNT(*) FROM scans WHERE status = 'completed' AND (scan_role IS NULL OR scan_role <> 'shard') AND COALESCE(run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast')) as total_scans,
+                                    (SELECT COUNT(*) FROM scans WHERE status = 'running' AND (scan_role IS NULL OR scan_role <> 'shard') AND COALESCE(run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast')) as running_scans,
+                                    (SELECT COUNT(*) FROM findings WHERE status = 'active' AND COALESCE(source, 'scan') <> 'device' AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))) as active_findings,
+                                    (SELECT COUNT(*) FROM findings WHERE status = 'active' AND severity = 'critical' AND COALESCE(source, 'scan') <> 'device' AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))) as critical_findings,
+                                    (SELECT COUNT(*) FROM findings WHERE status = 'active' AND severity = 'high' AND COALESCE(source, 'scan') <> 'device' AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))) as high_findings,
+                                    (SELECT AVG(score) FROM latest_scans) as avg_score
+                            $view$;
+                        END IF;
+                    END
+                    $dash_view$
+                """)
                 # The frozen baseline is skipped after conversion. New Hunt schema
                 # must also be installed on already-converted instances under this lock.
                 # Leave existing rows virtual rather than rewriting the action ledger.

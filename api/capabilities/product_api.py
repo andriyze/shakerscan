@@ -73,8 +73,9 @@ PRODUCT_APIS: tuple[ProductApi, ...] = (
     _api("Langflow", r"^/api/v1/flows/?$", "is_component", "user_id"),
     _api("Langflow", r"^/api/v1/all$", "base_classes", "display_name", "template"),
     _api("Langflow", r"^/api/v1/users/whoami$", "is_superuser", "create_at"),
+    _api("Langflow", r"^/api/v1/auto_login$", "access_token", "token_type"),
     _api("Jenkins", r"^(?:/jenkins)?/(?:(?:asynchPeople|people|queue|computer)/)?api/json$",
-         r'_class="hudson\.'),
+         r'_class="(?:hudson|jenkins|org\.jenkinsci)\.'),
     _api("Docker Engine API", r"^(?:/v1\.[0-9]{1,2})?/info$", "KernelVersion", "DockerRootDir", "ContainersRunning"),
     _api("Docker Engine API", r"^(?:/v1\.[0-9]{1,2})?/containers/json$", "ImageID", "Names", "Command"),
     _api("Docker Engine API", r"^(?:/v1\.[0-9]{1,2})?/images/json$", "RepoTags", "ParentId"),
@@ -114,13 +115,29 @@ PRODUCT_APIS: tuple[ProductApi, ...] = (
     _api("n8n", r"^/rest/workflows$", r"data=\[", "versionId", "createdAt", "updatedAt"),
     _api("Laravel Horizon", r"^/horizon/api/stats$", "jobsPerMinute", "queueWithMaxRuntime", "recentJobs"),
     _api("Laravel Horizon", r"^/horizon/api/masters$", "supervisors", "pid", "status"),
+    _api("Laravel Ignition", r"^/_ignition/health-check$", "can_execute_commands", "can_edit_files"),
+)
+
+_MOUNT_PREFIXES: tuple[str, ...] = (
+    "/jenkins", "/ollama", "/grafana", "/gitlab", "/solr", "/jupyter", "/ray", "/mlflow",
+    "/langflow", "/comfyui", "/n8n", "/prometheus", "/consul", "/kibana", "/hub",
 )
 
 
 def product_api_for(path: str) -> ProductApi | None:
-    """The product management API a route belongs to, or None."""
+    """The product management API a route belongs to, or None (supports common mount prefixes)."""
     route = str(path or "").split("?", 1)[0]
-    return next((api for api in PRODUCT_APIS if api.route.match(route)), None)
+    direct = next((api for api in PRODUCT_APIS if api.route.match(route)), None)
+    if direct is not None:
+        return direct
+    lower = route.lower()
+    for prefix in _MOUNT_PREFIXES:
+        if lower.startswith(prefix + "/"):
+            stripped = route[len(prefix):]
+            matched = next((api for api in PRODUCT_APIS if api.route.match(stripped)), None)
+            if matched is not None:
+                return matched
+    return None
 
 
 __all__ = ["PRODUCT_APIS", "ProductApi", "product_api_for"]

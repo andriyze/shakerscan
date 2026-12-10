@@ -260,7 +260,7 @@ def destructive_route(path: str) -> bool:
     return False
 
 
-_API_PREFIX = re.compile(r"^(/(?:api|rest|v[0-9]{1,2})(?:/v[0-9]{1,2})?)(?=/|$)", re.I)
+_API_PREFIX = re.compile(r"^((?:/[a-z0-9_-]{1,32})?/(?:api|rest|v[0-9]{1,2})(?:/v[0-9]{1,2})?)(?=/|$)", re.I)
 # A framework's validation answer that names the inputs a route requires (FastAPI/pydantic
 # ``"loc": ["query", "id"]``, and the plain "missing parameter 'x'" wording of other stacks).
 _LOC_FIELD = re.compile(r'"loc"\s*:\s*\[\s*"(query|body|form)"\s*,\s*"([A-Za-z_][A-Za-z0-9_.-]{0,63})"')
@@ -856,10 +856,26 @@ class Sweep(EngineLogins):
                     break
             if templates and writes and "state_changing" not in self.product_checks_run:
                 await self._guarded("product_templates", self._product_templates("state_changing"))
-            # The rounds found nothing new; the queued long verifiers finish before the sweep does.
+            # The rounds found nothing new; the queued long verifiers finish before the sweep does,
+            # unless the planner already finished and the Hunt is inside its final finish window.
             self.state["sweep"] = "draining" if self._long_jobs else "running"
             while self._long_jobs:
-                await asyncio.gather(*list(self._long_jobs), return_exceptions=True)
+                if planner_finished and planner_finished():
+                    from .coverage_map import FINISH_MIN_WALL_SECONDS, wall_remaining_seconds
+                    remaining = wall_remaining_seconds(run)
+                    if remaining is not None and remaining < FINISH_MIN_WALL_SECONDS:
+                        self._note("sweep drain stopped near wall deadline so deferred finish can settle cleanly")
+                        await self._cancel_queued()
+                        break
+                done, _ = await asyncio.wait(list(self._long_jobs), timeout=15.0)
+                for task in done:
+                    if not task.cancelled():
+                        try:
+                            task.exception()
+                        except Exception:
+                            pass
+                if not done and planner_finished and planner_finished():
+                    continue
             self.state["sweep"] = "done"
         except asyncio.CancelledError:
             self.state["sweep"] = "stopped"
@@ -994,6 +1010,8 @@ class Sweep(EngineLogins):
                 self._queue_request_check({"check": "exposure", "method": "GET", "path": path})
             if signal and action and not (principal and signal == "account records"):
                 who = f"the {principal} principal" if principal else "an anonymous caller"
+                # workflow_experiment verifies anonymous data_exposure reads only; signed-in reads
+                # still record a candidate for the planner without firing doomed candidate.verify calls.
                 await self._candidate_and_verify({
                     "family": "data_exposure",
                     "title": f"{path} serves {signal} to {who}",
@@ -1002,7 +1020,7 @@ class Sweep(EngineLogins):
                     "severity": "high" if signal != "a directory index" else "medium",
                     "locus": {"method": "GET", "path": path, **({"principal": principal} if principal else {})},
                     "evidence_refs": [f"action:{action}"],
-                })
+                }, verify=principal is None)
             return response
 
         async def read(route: str) -> None:
@@ -1181,11 +1199,23 @@ class Sweep(EngineLogins):
                         candidate = product_candidate(product, checks, match, action)
                         if candidate is None:
                             continue
-                        identity = (str(match.get("template_id")), candidate["locus"]["path"])
+                        matched_path = candidate["locus"]["path"]
+                        identity = (str(match.get("template_id")), matched_path)
                         if identity in seen:
                             continue
                         seen.add(identity)
                         self._count("product_template_matches")
+                        # Route recognised product management/exposure endpoints directly to
+                        # deterministic request.verify proofs in addition to recording the candidate.
+                        if self.request_verify and checks == "read_only":
+                            if product_api_for(matched_path) is not None:
+                                self._queue_request_check({
+                                    "check": "unauthenticated_api", "method": "GET", "path": matched_path,
+                                })
+                            elif "?" not in matched_path and _EXPOSURE_ROUTE.search(matched_path):
+                                self._queue_request_check({
+                                    "check": "exposure", "method": "GET", "path": matched_path,
+                                })
                         # Only an exposure has a verifier that settles it from an anonymous read.
                         await self._candidate_and_verify(candidate, verify=candidate["family"] == "data_exposure")
 

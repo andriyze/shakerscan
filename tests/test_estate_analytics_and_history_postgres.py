@@ -226,14 +226,85 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 kinds = {item["record_kind"] for item in unified["items"]}
                 assert kinds == {"scans", "hunts", "findings"}
                 # Deterministic retest verification MUST show proof_state='verified' in asset history
+                # and never overload risk_assessment_state with Hunt stop_reason or finding verdict
                 retest_hist = next(i for i in unified["items"] if i["title"] == "Missing CSP Header")
                 assert retest_hist["proof_state"] == "verified"
+                assert retest_hist["risk_assessment_state"] is None
+                assert retest_hist["last_verification_verdict"] == "exploited"
+                hunt_hist_all = next(i for i in unified["items"] if i["record_kind"] == "hunts" and i["id"] == hid)
+                assert hunt_hist_all["risk_assessment_state"] is None
+                assert "stop_reason" in hunt_hist_all
+
+                # Cancelled/failed Hunts on an otherwise un-hunted target must NOT count as "hunted" coverage
+                await conn.execute(
+                    """
+                    INSERT INTO hunt_runs (target_id, target_kind, objective, status, budget_profile,
+                                           policy_json, budget_json, budget_used_json, context_pack, created_at, completed_at)
+                    VALUES ($1, 'web', 'Cancelled hunt', 'cancelled', 'balanced',
+                            '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, $2, $2)
+                    """,
+                    t_dead, now - timedelta(minutes=10),
+                )
+                after_cancel = await analytics_mod.build_estate_analytics(conn, cohort="operational", window_days=30)
+                assert after_cancel["coverage_matrix"]["scan_and_hunt"] == 1
+                assert after_cancel["coverage_matrix"]["hunt_only"] == 0
+
+                # _open_candidates excludes archived targets by default and respects cohort filter
+                findings_router = importlib.import_module("finding_routes.router")
+                await conn.execute(
+                    """
+                    INSERT INTO investigation_candidates (
+                        target_id, plane, family, canonical_locus, fingerprint, title, claim, claimed_severity,
+                        status, first_seen_at, last_seen_at
+                    ) VALUES
+                        ($1, 'web', 'sqli', '{"route":"/prod"}'::jsonb, 'fp-prod', 'Prod candidate', 'claim', 'high', 'new', $4, $4),
+                        ($2, 'web', 'sqli', '{"route":"/dead"}'::jsonb, 'fp-dead', 'Archived candidate', 'claim', 'critical', 'new', $4, $4),
+                        ($3, 'web', 'sqli', '{"route":"/lab"}'::jsonb, 'fp-lab', 'Lab candidate', 'claim', 'high', 'new', $4, $4)
+                    """,
+                    t_prod, t_arch, t_lab, now,
+                )
+                cands_op, cands_op_total = await findings_router._open_candidates(
+                    conn, hunt_id=None, severities=None, target_id=None, root_domain=None,
+                    search=None, seen_within_days=None, include_archived_targets=False, cohort="operational",
+                )
+                assert cands_op_total == 1
+                assert [c["title"] for c in cands_op] == ["Prod candidate"]
+                cands_all_arch, cands_all_arch_total = await findings_router._open_candidates(
+                    conn, hunt_id=None, severities=None, target_id=None, root_domain=None,
+                    search=None, seen_within_days=None, include_archived_targets=True, cohort="all",
+                )
+                assert cands_all_arch_total == 3
 
                 hunts_hist = await asset_store.asset_history(conn, t_prod, kind="hunts", limit=20)
                 assert hunts_hist["total"] == 2
                 completed_hunt_hist = next(i for i in hunts_hist["items"] if i["id"] == hid)
                 assert completed_hunt_hist["objective"] == "Verify prod authz"
                 assert completed_hunt_hist["findings_count"] == 1
+
+                # An internal asm_recon scan with grade A must NOT overwrite the application grade C
+                await conn.execute(
+                    """
+                    INSERT INTO scans (target_id, target_url, scan_type, run_kind, scan_role, status, score, grade,
+                                       assurance_score, findings_count, created_at, completed_at, result)
+                    VALUES ($1, 'https://app.prod.invalid', 'scan', 'web_dast', 'asm_recon', 'completed', 100, 'A',
+                            10, 0, $2, $2, '{"result":{"risk_assessment_state":"observed","application_observed":true}}'::jsonb)
+                    """,
+                    t_prod, now - timedelta(minutes=5),
+                )
+                # A finding first seen 45 days ago that resurfaced today MUST be dated by resurfacing in the 30d trend
+                await conn.execute(
+                    """
+                    INSERT INTO findings (target_id, fingerprint, title, severity, status, source, tool,
+                                          resurfaced_count, first_seen_at, last_seen_at, evidence)
+                    VALUES ($1, 'fp-old-resurfaced', 'Old Resurfaced Bug', 'medium', 'active', 'scan', 'nuclei',
+                            2, $2, $3, '{}'::jsonb)
+                    """,
+                    t_prod, now - timedelta(days=45), now,
+                )
+                after_asm_and_regress = await analytics_mod.build_estate_analytics(conn, cohort="operational", window_days=30)
+                assert after_asm_and_regress["posture_distribution"]["risk_grades"]["C"] == 1
+                assert after_asm_and_regress["posture_distribution"]["risk_grades"]["A"] == 0
+                assert sum(pt["regressed"] for pt in after_asm_and_regress["trend"]) >= 2
 
                 # Re-archiving an already-archived target preserves its original archive metadata
                 archive_mod = importlib.import_module("targets.archive")

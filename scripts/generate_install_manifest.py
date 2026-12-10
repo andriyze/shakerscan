@@ -22,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "install" / "index.sh"
+INSTALLER_HTML = ROOT / "install" / "index.html"
 MANIFEST_PATH = "install/MANIFEST.sha256"
 MANIFEST = ROOT / MANIFEST_PATH
 
@@ -107,6 +108,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"install manifest: {exc}", file=sys.stderr)
         return 2
     if args.check:
+        if INSTALLER_HTML.is_file() and INSTALLER.read_bytes() != INSTALLER_HTML.read_bytes():
+            print(
+                "install/index.html drifted from install/index.sh; run `cp install/index.sh install/index.html`.",
+                file=sys.stderr,
+            )
+            return 1
         current = MANIFEST.read_text(encoding="utf-8") if MANIFEST.is_file() else ""
         if current != rendered:
             expected = {

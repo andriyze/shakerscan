@@ -56,7 +56,7 @@ try:
     from exposure.finding_link import related_exposures
     from list_contract import DEFAULT_LIMIT, MAX_LIMIT, SqlParams, page_params
     from target_filter import parse_target_ids
-    from target_cohort_sql import COHORT_VIEW_PATTERN, fill_url_classes
+    from target_cohort_sql import COHORT_VIEW_PATTERN, cohort_filter_sql, fill_url_classes, view_cohorts
 except ModuleNotFoundError:  # package import in host-side tests
     from ..api_utils import (
         SEVERITY_ORDER, _clean_string_list, _direct_query_value, _int_or_none, _iso_or_none,
@@ -86,7 +86,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..exposure.finding_link import related_exposures
     from ..list_contract import DEFAULT_LIMIT, MAX_LIMIT, SqlParams, page_params
     from ..target_filter import parse_target_ids
-    from ..target_cohort_sql import COHORT_VIEW_PATTERN, fill_url_classes
+    from ..target_cohort_sql import COHORT_VIEW_PATTERN, cohort_filter_sql, fill_url_classes, view_cohorts
 
 
 from .hunt_scope import candidate_hunt_predicate
@@ -586,8 +586,10 @@ async def list_findings(
                 root_domain=root_domain, search=search, seen_within_days=seen_within_days,
                 not_seen_within_days=not_seen_within_days,
                 first_seen_within_days=first_seen_within_days,
-                updated_after=filters.updated_after, sort_by=sort_by,
-                sort_order=sort_order, window=limit + offset,
+                updated_after=filters.updated_after,
+                include_archived_targets=include_archived_targets,
+                cohort=filters.cohort,
+                sort_by=sort_by, sort_order=sort_order, window=limit + offset,
             )
 
         # Each row says whether it can be retested, as its detail does (one read for the page).
@@ -634,11 +636,14 @@ async def _open_candidates(
     conn: Any, *, hunt_id: Optional[str], severities: Optional[list[str]], target_id: Optional[list[uuid.UUID]],
     root_domain: Optional[str], search: Optional[str], seen_within_days: Optional[int],
     not_seen_within_days: Optional[int] = None, first_seen_within_days: Optional[int] = None,
-    updated_after: Optional[datetime] = None, sort_by: Optional[str] = None,
+    updated_after: Optional[datetime] = None, include_archived_targets: bool = False,
+    cohort: Optional[str] = None, sort_by: Optional[str] = None,
     sort_order: str = "desc", window: int = 100,
 ) -> tuple[list[dict[str, Any]], int]:
     """The opt-in candidate side of the legacy list: its first ``window`` rows and its total."""
     order_dir = "DESC" if sort_order == "desc" else "ASC"
+    cparams = SqlParams()
+    cparams.add(list(_CANDIDATE_OPEN_STATUSES))
     candidate_query = """
         SELECT c.id, c.target_id, c.family, c.canonical_locus, c.title,
                c.claimed_severity, c.evidence_refs, c.status,
@@ -651,53 +656,44 @@ async def _open_candidates(
           AND c.status = ANY($1::text[])
           AND (c.verification_context->>'finding_id') IS NULL
     """
-    candidate_params: list = [list(_CANDIDATE_OPEN_STATUSES)]
-    cand_idx = 2
     # Mirror the findings filters that candidates can satisfy.
+    if not include_archived_targets and not target_id and not hunt_id:
+        candidate_query += " AND (c.target_id IS NULL OR t.is_active IS DISTINCT FROM false)"
+    if cohort and cohort != "all":
+        cohorts = view_cohorts(cohort)
+        if cohorts:
+            candidate_query += f" AND c.target_id IS NOT NULL AND ({cohort_filter_sql('t', cohorts, cparams)})"
     if hunt_id:
+        cand_idx = len(cparams.values) + 1
+        cparams.add(uuid.UUID(str(hunt_id)))
         candidate_query += " AND " + candidate_hunt_predicate(cand_idx)
-        candidate_params.append(uuid.UUID(str(hunt_id)))
-        cand_idx += 1
     if severities:
-        candidate_query += f" AND c.claimed_severity = ANY(${cand_idx}::text[])"
-        candidate_params.append(severities)
-        cand_idx += 1
+        candidate_query += f" AND c.claimed_severity = ANY({cparams.add(severities)}::text[])"
     if target_id:
-        candidate_query += f" AND c.target_id = ANY(${cand_idx}::uuid[])"
-        candidate_params.append(list(target_id))
-        cand_idx += 1
+        candidate_query += f" AND c.target_id = ANY({cparams.add(list(target_id))}::uuid[])"
     if root_domain:
+        dom_ref = cparams.add(root_domain)
         candidate_query += f""" AND (
-            t.root_domain = ${cand_idx}
-            OR {host_in_domain_sql("t.url", f"${cand_idx}")}
+            t.root_domain = {dom_ref}
+            OR {host_in_domain_sql("t.url", dom_ref)}
         )"""
-        candidate_params.append(root_domain)
-        cand_idx += 1
     if search:
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pat_ref = cparams.add(f"%{escaped}%")
         candidate_query += f""" AND (
-            c.title ILIKE ${cand_idx}
-            OR c.claim ILIKE ${cand_idx}
-            OR t.url ILIKE ${cand_idx}
+            c.title ILIKE {pat_ref} ESCAPE '\\'
+            OR c.claim ILIKE {pat_ref} ESCAPE '\\'
+            OR t.url ILIKE {pat_ref} ESCAPE '\\'
         )"""
-        candidate_params.append(f"%{search}%")
-        cand_idx += 1
     if seen_within_days:
-        candidate_query += f" AND c.last_seen_at >= NOW() - INTERVAL '1 day' * ${cand_idx}"
-        candidate_params.append(seen_within_days)
-        cand_idx += 1
+        candidate_query += f" AND c.last_seen_at >= NOW() - INTERVAL '1 day' * {cparams.add(seen_within_days)}"
     if not_seen_within_days:
-        candidate_query += f" AND (c.last_seen_at IS NULL OR c.last_seen_at < NOW() - INTERVAL '1 day' * ${cand_idx})"
-        candidate_params.append(not_seen_within_days)
-        cand_idx += 1
+        candidate_query += f" AND (c.last_seen_at IS NULL OR c.last_seen_at < NOW() - INTERVAL '1 day' * {cparams.add(not_seen_within_days)})"
     if first_seen_within_days:
-        candidate_query += f" AND c.first_seen_at >= NOW() - INTERVAL '1 day' * ${cand_idx}"
-        candidate_params.append(first_seen_within_days)
-        cand_idx += 1
+        candidate_query += f" AND c.first_seen_at >= NOW() - INTERVAL '1 day' * {cparams.add(first_seen_within_days)}"
     if updated_after is not None:
-        candidate_query += f" AND COALESCE(c.updated_at, c.last_seen_at, c.first_seen_at) >= ${cand_idx}"
-        candidate_params.append(updated_after.replace(tzinfo=timezone.utc)
-                                if updated_after.tzinfo is None else updated_after)
-        cand_idx += 1
+        ts = updated_after.replace(tzinfo=timezone.utc) if updated_after.tzinfo is None else updated_after
+        candidate_query += f" AND COALESCE(c.updated_at, c.last_seen_at, c.first_seen_at) >= {cparams.add(ts)}"
     if sort_by == "first_seen":
         cand_order = f"c.first_seen_at {order_dir} NULLS LAST"
     elif sort_by == "last_seen":
@@ -716,10 +712,9 @@ async def _open_candidates(
             END {cand_severity_dir}, c.last_seen_at DESC NULLS LAST"""
     candidate_query += f"""
         ORDER BY {cand_order}
-        LIMIT ${cand_idx}
+        LIMIT {cparams.add(window)}
     """
-    candidate_params.append(window)
-    candidate_rows = await conn.fetch(candidate_query, *candidate_params)
+    candidate_rows = await conn.fetch(candidate_query, *cparams.values)
     total = candidate_rows[0]["total_count"] if candidate_rows else 0
     items = []
     for cand_row in candidate_rows:

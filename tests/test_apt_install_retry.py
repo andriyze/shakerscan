@@ -193,7 +193,10 @@ def test_source_symlink_target_is_not_modified(tmp_path):
 
 @pytest.mark.parametrize("image, expected", [
     ("Dockerfile.api", ["ca-certificates", "curl", "jq", "openssl", "libssl3t64", "libbrotli1",
-                        "apt", "libapt-pkg6.0t64"]),
+                        "apt", "libapt-pkg6.0t64",
+                        "dbus", "dbus-bin", "dbus-daemon", "dbus-session-bus-common",
+                        "dbus-system-bus-common", "dbus-user-session", "libdbus-1-3",
+                        "libc6", "libc-bin"]),
 ])
 @pytest.mark.parametrize("updates, status", [((100, 0), 0), ((100,), 100)])
 def test_overlay_installs_recover_from_index_mismatch_without_omitting_packages(
