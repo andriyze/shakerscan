@@ -45,6 +45,7 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("GET", "/ai/test-cases", "List Ai Test Cases"),
     ("GET", "/ai/test-cases/export", "Export Ai Test Cases"),
     ("GET", "/ai/test-scenarios", "List Ai Test Scenarios"),
+    ("GET", "/analytics/summary", "Get Analytics Summary"),
     ("GET", "/api/v1/findings", "List Cli V1 Findings"),
     ("GET", "/api/v1/scan", "Get Cli V1 Scan"),
     ("POST", "/arsenal/approvals", "Arsenal Create Approval"),

@@ -90,6 +90,7 @@ interface FindingsFilters {
   verification_mode?: string
   verified_only?: string
   include_archived_targets?: string
+  cohort?: string
   sort_by?: string
   sort_order?: string
   page?: number
@@ -250,9 +251,12 @@ function FindingsContent() {
   const verificationModeFilter = filters.verification_mode || ''
   const verifiedOnlyFilter = filters.verified_only === 'true'
   const includeArchivedTargets = filters.include_archived_targets === 'true'
+  const cohortFilter = filters.cohort || ''
   const proofFilter = filters.proof_state || ''
   const sortBy = (filters.sort_by || 'severity') as SortOption
   const sortOrder = (filters.sort_order || 'desc') as SortOrder
+  // Priority sort runs on the flat /findings endpoint (list/v1 group_by=issue uses severity/seen/cvss keysets).
+  const effectiveGrouped = grouped && sortBy !== 'priority'
   // Page is 1-based in URL (page=1 is first page)
   const rawPage = Math.max(1, filters.page || 1)
 
@@ -298,7 +302,7 @@ function FindingsContent() {
     return () => {
       controller.abort()
     }
-  }, [severityFilter, statusFilter, sourceTypeFilter, domainFilter, scanIdFilter, targetIdFilter, aiTargetIdFilter, deviceTargetIdFilter, drivenByFilter, researchCampaignFilter, searchQuery, lastSeenFilter, firstSeenWithinFilter, resolvedWithinFilter, verificationVerdictFilter, verificationModeFilter, verifiedOnlyFilter, includeArchivedTargets, proofFilter, freshnessFilter, rawPage, sortBy, sortOrder, pageSize])
+  }, [severityFilter, statusFilter, sourceTypeFilter, domainFilter, scanIdFilter, targetIdFilter, aiTargetIdFilter, deviceTargetIdFilter, drivenByFilter, researchCampaignFilter, searchQuery, lastSeenFilter, firstSeenWithinFilter, resolvedWithinFilter, verificationVerdictFilter, verificationModeFilter, verifiedOnlyFilter, includeArchivedTargets, cohortFilter, proofFilter, freshnessFilter, rawPage, sortBy, sortOrder, pageSize])
 
   async function fetchFindings(signal?: AbortSignal, options?: { invalidateGroupCache?: boolean }) {
     const seq = ++fetchSeqRef.current
@@ -325,11 +329,12 @@ function FindingsContent() {
         verification_mode: verificationModeFilter ? (verificationModeFilter as 'deterministic' | 'ai_driven') : undefined,
         verified_only: verifiedOnlyFilter || undefined,
         include_archived_targets: includeArchivedTargets || undefined,
+        cohort: cohortFilter || undefined,
         driven_by: drivenByFilter === 'autonomous_research' ? 'autonomous_research' : undefined,
         research_campaign_id: researchCampaignFilter || undefined,
       }
       const hiddenOlderPromise = countHiddenOlder(scope, seq, signal)
-      if (grouped) {
+      if (effectiveGrouped) {
         const sort = `${sortOrder === 'desc' ? '-' : ''}${sortBy}` as FindingsSort
         const pagesKey = JSON.stringify([scope, sort])
         if (options?.invalidateGroupCache || groupPages.current.key !== pagesKey) {

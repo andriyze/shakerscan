@@ -223,7 +223,7 @@ async def get_target_asset(target_id: str):
 
 
 @router.get('/targets/{target_id}/history')
-async def get_asset_history(target_id: str, kind: Literal['scans','findings','hunts'] = 'scans',
+async def get_asset_history(target_id: str, kind: Literal['all','scans','findings','hunts'] = 'scans',
                             limit: int = Query(50,ge=1,le=500), offset: int = Query(0,ge=0)):
     async with pool().acquire() as conn:
         return await asset_history(conn,target_id,kind=kind,limit=limit,offset=offset)

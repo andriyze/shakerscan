@@ -220,6 +220,14 @@ for (const width of [390, 1440]) {
             ai_surfaces: 0, verified_assets: 0, unverified_high_assets: 0, fresh_scans: 0, p1_count: 0 } }),
         '/targets/grouped': () => ({ items: [], next_cursor: null, has_more: false, total: 0, total_kind: 'exact', generated_at: now }),
         '/timeline': () => ({ events: [], upcoming: [] }),
+        '/analytics/summary': () => ({
+          cohort: 'operational', window_days: 30, generated_at: now,
+          top_priority_findings: [], systemic_issues: [],
+          posture_distribution: { risk_grades: { A: 0, B: 0, C: 0, D: 0, F: 0 }, assurance_bands: { strong: 0, adequate: 0, limited: 0, weak: 0, none: 0 }, not_examined_count: 0, unreachable_count: 0 },
+          hunts_summary: { active_count: 0, awaiting_permission_count: 0, completed_window_count: 0, total_hunts: 0, open_candidates_count: 0, verified_by_hunt_count: 0, recent_hunts: [] },
+          coverage_matrix: { total_active_targets: 0, total_active_assets: 0, scan_and_hunt: 0, scan_only: 0, hunt_only: 0, stale: 0, unreachable: 0, never_scanned: 0, archived_count: 0 },
+          trend: [],
+        }),
       }
       await mockPageApi(page, { ...empty, '/session/capabilities': () => VIEWER })
       await page.goto('/')
@@ -245,6 +253,14 @@ for (const width of [390, 1440]) {
           started_at: now, uptime_seconds: 60 }),
         '/targets/grouped': () => ({ items: [], next_cursor: null, has_more: false, total: 0, total_kind: 'exact', generated_at: now }),
         '/timeline': () => ({ events: [], upcoming: [] }),
+        '/analytics/summary': () => ({
+          cohort: 'operational', window_days: 30, generated_at: now,
+          top_priority_findings: [], systemic_issues: [],
+          posture_distribution: { risk_grades: { A: 0, B: 0, C: 0, D: 0, F: 0 }, assurance_bands: { strong: 0, adequate: 0, limited: 0, weak: 0, none: 0 }, not_examined_count: 0, unreachable_count: 0 },
+          hunts_summary: { active_count: 0, awaiting_permission_count: 0, completed_window_count: 0, total_hunts: 0, open_candidates_count: 0, verified_by_hunt_count: 0, recent_hunts: [] },
+          coverage_matrix: { total_active_targets: 0, total_active_assets: 0, scan_and_hunt: 0, scan_only: 0, hunt_only: 0, stale: 0, unreachable: 0, never_scanned: 0, archived_count: 0 },
+          trend: [],
+        }),
       }
       const locked = { ...ADMIN, actions: { ...ADMIN.actions, 'ct_monitor.toggle': false },
         reasons: { 'ct_monitor.toggle': 'only an administrator turns the CT monitor on or off' } }
@@ -303,6 +319,14 @@ for (const width of [390, 1440]) {
           started_at: '', uptime_seconds: 0 }),
         '/targets/grouped': () => ({ items: [], next_cursor: null, has_more: false, total: 0, total_kind: 'exact', generated_at: now }),
         '/timeline': () => ({ events: [], upcoming: [] }),
+        '/analytics/summary': () => ({
+          cohort: 'operational', window_days: 30, generated_at: now,
+          top_priority_findings: [], systemic_issues: [],
+          posture_distribution: { risk_grades: { A: 0, B: 0, C: 0, D: 0, F: 0 }, assurance_bands: { strong: 0, adequate: 0, limited: 0, weak: 0, none: 0 }, not_examined_count: 0, unreachable_count: 0 },
+          hunts_summary: { active_count: 0, awaiting_permission_count: 0, completed_window_count: 0, total_hunts: 0, open_candidates_count: 0, verified_by_hunt_count: 0, recent_hunts: [] },
+          coverage_matrix: { total_active_targets: 0, total_active_assets: 0, scan_and_hunt: 0, scan_only: 0, hunt_only: 0, stale: 0, unreachable: 0, never_scanned: 0, archived_count: 0 },
+          trend: [],
+        }),
         'POST /gungnir/start': () => ({ status: 503, json: { detail: 'the CT monitor was not changed: fixture' } }),
       }
       await mockPageApi(page, dashboard)

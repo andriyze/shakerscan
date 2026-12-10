@@ -56,6 +56,7 @@ try:
     from exposure.finding_link import related_exposures
     from list_contract import DEFAULT_LIMIT, MAX_LIMIT, SqlParams, page_params
     from target_filter import parse_target_ids
+    from target_cohort_sql import COHORT_VIEW_PATTERN, fill_url_classes
 except ModuleNotFoundError:  # package import in host-side tests
     from ..api_utils import (
         SEVERITY_ORDER, _clean_string_list, _direct_query_value, _int_or_none, _iso_or_none,
@@ -85,6 +86,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..exposure.finding_link import related_exposures
     from ..list_contract import DEFAULT_LIMIT, MAX_LIMIT, SqlParams, page_params
     from ..target_filter import parse_target_ids
+    from ..target_cohort_sql import COHORT_VIEW_PATTERN, fill_url_classes
 
 
 from .hunt_scope import candidate_hunt_predicate
@@ -430,10 +432,11 @@ async def list_findings(
     updated_after: Optional[datetime] = Query(
         None, description="Findings created or updated at or after this ISO-8601 timestamp.",
     ),
-    sort_by: Optional[str] = Query(None, pattern="^(severity|first_seen|last_seen|cvss)$"),
+    sort_by: Optional[str] = Query(None, pattern="^(severity|first_seen|last_seen|cvss|priority)$"),
     sort_order: Optional[str] = Query("desc", pattern="^(asc|desc)$"),
     include_candidates: bool = False,
     include_archived_targets: bool = False,
+    cohort: Optional[str] = Query(None, pattern=COHORT_VIEW_PATTERN),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0, le=100_000),
     include_details: bool = False,
@@ -469,7 +472,7 @@ async def list_findings(
         "verified_only", "proof_state", "driven_by", "research_campaign_id", "search",
         "seen_within_days", "not_seen_within_days", "first_seen_within_days",
         "resolved_within_days", "updated_after", "sort_by", "sort_order",
-        "include_candidates", "include_archived_targets", "include_details", "include_retest",
+        "include_candidates", "include_archived_targets", "cohort", "include_details", "include_retest",
         "limit", "offset", "group_by",
         *LIST_V1_PARAMETERS,
     }
@@ -504,6 +507,7 @@ async def list_findings(
         first_seen_within_days=first_seen_within_days, resolved_within_days=resolved_within_days,
         updated_after=_direct_query_value(updated_after),
         include_archived_targets=bool(_direct_query_value(include_archived_targets)),
+        cohort=_direct_query_value(cohort),
     )
 
     grouping = parse_group_by(group_by)
@@ -521,6 +525,8 @@ async def list_findings(
         page = page_params(limit=page_size, cursor=cursor, sort=sort, fields=fields,
                            count=count or "none", since=since)
         async with _pool().acquire() as conn, without_jit(conn):
+            if filters.cohort and filters.cohort != "all":
+                await fill_url_classes(conn)
             if grouping:
                 return await groups_page(conn, page, filters=filters, proof_states=proof_states,
                                          project=finding_proof_fields, group_by=grouping,
@@ -547,6 +553,8 @@ async def list_findings(
     )
 
     async with _pool().acquire() as conn, without_jit(conn):
+        if filters.cohort and filters.cohort != "all":
+            await fill_url_classes(conn)
         ranked = await severity_rank_ready(conn)
         order = legacy_order(sort_by, sort_order, ranked=ranked)
         params = SqlParams()

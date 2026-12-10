@@ -1,0 +1,466 @@
+"""Estate-wide priority analytics summary (cohort-scoped, archived-target-excluded, bounded)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+try:
+    from api_utils import _iso_or_none
+    from finding_routes.intel import annotate_finding_rows_async
+    from finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL
+    from list_contract import SqlParams
+    from scan.assessment_columns import assessment_sql
+    from target_cohort_sql import cohort_filter_sql, fill_url_classes, view_cohorts
+except ModuleNotFoundError:
+    from ..api_utils import _iso_or_none
+    from ..finding_routes.intel import annotate_finding_rows_async
+    from ..finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL
+    from ..list_contract import SqlParams
+    from ..scan.assessment_columns import assessment_sql
+    from ..target_cohort_sql import cohort_filter_sql, fill_url_classes, view_cohorts
+
+
+_ASSURANCE_BAND_SQL = """
+CASE
+    WHEN s.assurance_score IS NULL THEN 'none'
+    WHEN s.assurance_score >= 80 THEN 'strong'
+    WHEN s.assurance_score >= 60 THEN 'adequate'
+    WHEN s.assurance_score >= 35 THEN 'limited'
+    WHEN s.assurance_score > 0 THEN 'weak'
+    ELSE 'none'
+END
+"""
+
+_PROOF_SQL = PROOF_STATE_FILTER_SQL
+
+
+def _active_target_cte(cohort: str, params: SqlParams) -> str:
+    """CTE yielding active non-model-intake targets in ``cohort`` with resolved exposure/cohort."""
+    cohorts = view_cohorts(cohort)
+    cohort_clause = f" AND ({cohort_filter_sql('t', cohorts, params)})" if cohorts else ""
+    return f"""
+        scoped_targets AS (
+            SELECT
+                t.id,
+                t.asset_owner_id,
+                t.url,
+                t.name,
+                t.root_domain,
+                t.last_scanned_at,
+                t.total_scans,
+                COALESCE(etf.cohort, NULLIF(lower(t.metadata_json->>'cohort'), ''), 'unclassified') AS cohort,
+                COALESCE(etf.exposure_class, tuc.exposure_class, 'unknown') AS exposure_class
+            FROM targets t
+            LEFT JOIN exposure_target_facts etf ON etf.target_id = t.id
+            LEFT JOIN target_url_classes tuc ON tuc.url_hash = md5(t.url)
+            WHERE t.is_active = true
+              AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
+              {cohort_clause}
+        )
+    """
+
+
+async def build_estate_analytics(
+    conn: Any,
+    *,
+    cohort: str = "operational",
+    window_days: int = 30,
+) -> dict[str, Any]:
+    """Compute a bounded, sub-200ms estate analytics snapshot for ``cohort`` over ``window_days``."""
+    bounded_days = max(7, min(int(window_days or 30), 90))
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=bounded_days)
+
+    await fill_url_classes(conn)
+
+    # 1. Top priority active broken findings (verified first, then severity, resurfaced, public, prod, recency).
+    p_top = SqlParams()
+    cte_top = _active_target_cte(cohort, p_top)
+    top_rows = await conn.fetch(
+        f"""
+        WITH {cte_top}
+        SELECT
+            f.id, f.title, f.severity, f.severity_rank, f.cwe, f.owasp,
+            f.url, f.source, f.tool, f.hunt_run_id,
+            COALESCE(f.resurfaced_count, 0) AS resurfaced_count,
+            f.first_seen_at, f.last_seen_at, f.last_verification_verdict,
+            st.id AS target_id, st.url AS target_url, st.name AS target_name,
+            st.root_domain, st.cohort, st.exposure_class,
+            {_PROOF_SQL} AS proof_state,
+            LEFT(CONCAT_WS(' ',
+                NULLIF(f.evidence->>'cve', ''), NULLIF(f.evidence->>'cve_id', ''),
+                NULLIF(f.evidence->>'advisory_id', ''), NULLIF(f.evidence->>'template_id', ''),
+                NULLIF(f.title, ''), NULLIF(f.fingerprint, '')
+            ), 512) AS _intel_cve_hint
+        FROM findings f
+        JOIN scoped_targets st ON st.id = f.target_id
+        WHERE f.status = 'active'
+        ORDER BY
+            ({VERIFIED_FILTER_SQL}) DESC,
+            f.severity_rank DESC,
+            (COALESCE(f.resurfaced_count, 0) > 0) DESC,
+            (st.exposure_class = 'public') DESC,
+            (st.cohort = 'production') DESC,
+            COALESCE(f.last_seen_at, f.first_seen_at, f.created_at) DESC NULLS LAST,
+            f.id DESC
+        LIMIT 12
+        """,
+        *p_top.values,
+    )
+    top_items = [
+        {
+            "id": str(row["id"]),
+            "title": row["title"],
+            "severity": row["severity"],
+            "proof_state": row["proof_state"],
+            "cwe": row["cwe"],
+            "owasp": row["owasp"],
+            "url": row["url"],
+            "source": row["source"],
+            "tool": row["tool"],
+            "hunt_run_id": str(row["hunt_run_id"]) if row["hunt_run_id"] else None,
+            "resurfaced_count": int(row["resurfaced_count"] or 0),
+            "first_seen_at": _iso_or_none(row["first_seen_at"]),
+            "last_seen_at": _iso_or_none(row["last_seen_at"]),
+            "last_verification_verdict": row["last_verification_verdict"],
+            "target_id": str(row["target_id"]),
+            "target_url": row["target_url"],
+            "target_name": row["target_name"],
+            "root_domain": row["root_domain"],
+            "cohort": row["cohort"],
+            "exposure_class": row["exposure_class"],
+            "_intel_cve_hint": row["_intel_cve_hint"],
+        }
+        for row in top_rows
+    ]
+    if top_items:
+        await annotate_finding_rows_async(top_items)
+    for item in top_items:
+        item.pop("_intel_cve_hint", None)
+        item["known_exploited"] = bool(item.get("known_exploited"))
+
+    # 2. Systemic cross-target issues (grouped by normalized title).
+    p_sys = SqlParams()
+    cte_sys = _active_target_cte(cohort, p_sys)
+    sys_rows = await conn.fetch(
+        f"""
+        WITH {cte_sys}
+        SELECT
+            min(f.title) AS title,
+            lower(btrim(f.title)) AS title_key,
+            max(NULLIF(f.cwe, '')) AS cwe,
+            max(NULLIF(f.owasp, '')) AS owasp,
+            max(f.severity_rank) AS max_severity_rank,
+            count(*)::int AS finding_count,
+            count(*) FILTER (WHERE {VERIFIED_FILTER_SQL})::int AS verified_count,
+            count(DISTINCT f.target_id)::int AS affected_targets,
+            (array_agg(DISTINCT st.url ORDER BY st.url))[1:3] AS sample_targets
+        FROM findings f
+        JOIN scoped_targets st ON st.id = f.target_id
+        WHERE f.status = 'active'
+        GROUP BY lower(btrim(f.title))
+        ORDER BY
+            count(*) FILTER (WHERE {VERIFIED_FILTER_SQL}) DESC,
+            max(f.severity_rank) DESC,
+            count(DISTINCT f.target_id) DESC,
+            count(*) DESC
+        LIMIT 10
+        """,
+        *p_sys.values,
+    )
+    rank_to_sev = {5: "critical", 4: "high", 3: "medium", 2: "low", 1: "info"}
+    systemic_issues = [
+        {
+            "title": row["title"],
+            "title_key": row["title_key"],
+            "cwe": row["cwe"],
+            "owasp": row["owasp"],
+            "severity": rank_to_sev.get(int(row["max_severity_rank"] or 1), "info"),
+            "finding_count": int(row["finding_count"] or 0),
+            "verified_count": int(row["verified_count"] or 0),
+            "affected_targets": int(row["affected_targets"] or 0),
+            "sample_targets": list(row["sample_targets"] or []),
+        }
+        for row in sys_rows
+    ]
+
+    # 3 & 5. Posture distribution (observed grades vs assurance bands) + coverage matrix.
+    p_pos = SqlParams()
+    cte_pos = _active_target_cte(cohort, p_pos)
+    stale_cutoff_param = p_pos.add(now - timedelta(days=30))
+    risk_state_expr = assessment_sql("risk_assessment_state", "s")
+    app_obs_expr = assessment_sql("application_observed", "s")
+    posture_row = await conn.fetchrow(
+        f"""
+        WITH {cte_pos},
+        latest_scan AS (
+            SELECT DISTINCT ON (s.target_id)
+                s.target_id,
+                s.grade,
+                s.score,
+                s.assurance_score,
+                {_ASSURANCE_BAND_SQL} AS assurance_band,
+                {risk_state_expr} AS risk_assessment_state,
+                {app_obs_expr} AS application_observed
+            FROM scans s
+            JOIN scoped_targets st ON st.id = s.target_id
+            WHERE s.status = 'completed'
+              AND (s.scan_role IS NULL OR s.scan_role <> 'shard')
+              AND COALESCE(s.run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast', 'model_intake')
+            ORDER BY s.target_id, s.completed_at DESC NULLS LAST, s.created_at DESC
+        ),
+        hunted AS (
+            SELECT DISTINCT h.target_id
+            FROM hunt_runs h
+            JOIN scoped_targets st ON st.id = h.target_id
+            WHERE h.target_id IS NOT NULL
+        ),
+        per_target AS (
+            SELECT
+                st.id,
+                st.asset_owner_id,
+                st.last_scanned_at,
+                st.total_scans,
+                ls.grade,
+                ls.assurance_band,
+                ls.risk_assessment_state,
+                ls.application_observed,
+                (ls.target_id IS NOT NULL) AS has_scan,
+                (hu.target_id IS NOT NULL) AS has_hunt,
+                lv.status AS liveness_status
+            FROM scoped_targets st
+            LEFT JOIN latest_scan ls ON ls.target_id = st.id
+            LEFT JOIN hunted hu ON hu.target_id = st.id
+            LEFT JOIN target_liveness lv ON lv.target_id = COALESCE(st.asset_owner_id, st.id)
+        )
+        SELECT
+            count(*)::int AS total_active_targets,
+            count(*) FILTER (WHERE asset_owner_id IS NULL)::int AS total_active_assets,
+            count(*) FILTER (WHERE grade = 'A' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_a,
+            count(*) FILTER (WHERE grade = 'B' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_b,
+            count(*) FILTER (WHERE grade = 'C' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_c,
+            count(*) FILTER (WHERE grade = 'D' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_d,
+            count(*) FILTER (WHERE grade = 'F' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_f,
+            count(*) FILTER (WHERE has_scan AND (risk_assessment_state = 'not_examined' OR application_observed IS FALSE))::int AS not_examined_count,
+            count(*) FILTER (WHERE has_scan AND assurance_band = 'strong')::int AS band_strong,
+            count(*) FILTER (WHERE has_scan AND assurance_band = 'adequate')::int AS band_adequate,
+            count(*) FILTER (WHERE has_scan AND assurance_band = 'limited')::int AS band_limited,
+            count(*) FILTER (WHERE has_scan AND assurance_band = 'weak')::int AS band_weak,
+            count(*) FILTER (WHERE has_scan AND assurance_band = 'none')::int AS band_none,
+            count(*) FILTER (WHERE liveness_status IN ('unreachable', 'no_dns'))::int AS unreachable_count,
+            count(*) FILTER (WHERE has_scan AND has_hunt)::int AS scan_and_hunt,
+            count(*) FILTER (WHERE has_scan AND NOT has_hunt)::int AS scan_only,
+            count(*) FILTER (WHERE NOT has_scan AND has_hunt)::int AS hunt_only,
+            count(*) FILTER (WHERE COALESCE(total_scans, 0) > 0 AND last_scanned_at IS NOT NULL AND last_scanned_at <= {stale_cutoff_param})::int AS stale_count,
+            count(*) FILTER (WHERE NOT has_scan AND NOT has_hunt AND COALESCE(total_scans, 0) = 0)::int AS never_scanned_count
+        FROM per_target
+        """,
+        *p_pos.values,
+    )
+    archived_count = int(await conn.fetchval(
+        "SELECT count(*) FROM targets WHERE is_active = false AND asset_owner_id IS NULL "
+        "AND COALESCE(discovery_source, 'manual') <> 'model-intake'"
+    ) or 0)
+
+    # 4. Hunts summary (cohort-scoped where target_id matches scoped_targets).
+    p_h = SqlParams()
+    cte_h = _active_target_cte(cohort, p_h)
+    since_h = p_h.add(since)
+    hunt_counts = await conn.fetchrow(
+        f"""
+        WITH {cte_h},
+        scoped_hunts AS (
+            SELECT h.id, h.status, h.completed_at
+            FROM hunt_runs h
+            JOIN scoped_targets st ON st.id = h.target_id
+        )
+        SELECT
+            count(*) FILTER (WHERE status IN ('active', 'running'))::int AS active_count,
+            count(*) FILTER (WHERE status = 'awaiting_permission')::int AS awaiting_permission_count,
+            count(*) FILTER (WHERE status = 'completed' AND completed_at >= {since_h})::int AS completed_window_count,
+            count(*)::int AS total_hunts
+        FROM scoped_hunts
+        """,
+        *p_h.values,
+    )
+    p_hc = SqlParams()
+    cte_hc = _active_target_cte(cohort, p_hc)
+    open_candidates_count = int(await conn.fetchval(
+        f"""
+        WITH {cte_hc}
+        SELECT count(*)
+        FROM investigation_candidates c
+        JOIN scoped_targets st ON st.id = c.target_id
+        WHERE c.status NOT IN ('verified', 'refuted', 'expired')
+        """,
+        *p_hc.values,
+    ) or 0)
+    p_hv = SqlParams()
+    cte_hv = _active_target_cte(cohort, p_hv)
+    verified_by_hunt_count = int(await conn.fetchval(
+        f"""
+        WITH {cte_hv}
+        SELECT count(*)
+        FROM findings f
+        JOIN scoped_targets st ON st.id = f.target_id
+        WHERE f.status = 'active'
+          AND f.hunt_run_id IS NOT NULL
+          AND {VERIFIED_FILTER_SQL}
+        """,
+        *p_hv.values,
+    ) or 0)
+    p_hr = SqlParams()
+    cte_hr = _active_target_cte(cohort, p_hr)
+    recent_hunt_rows = await conn.fetch(
+        f"""
+        WITH {cte_hr}
+        SELECT
+            h.id, h.target_id, h.status, h.objective, h.budget_profile,
+            h.created_at, h.completed_at, h.stop_reason,
+            st.url AS target_url, st.name AS target_name,
+            (SELECT count(*)::int FROM findings f
+             WHERE f.hunt_run_id = h.id AND {VERIFIED_FILTER_SQL}) AS verified_findings_count
+        FROM hunt_runs h
+        JOIN scoped_targets st ON st.id = h.target_id
+        ORDER BY COALESCE(h.completed_at, h.updated_at, h.created_at) DESC NULLS LAST, h.id DESC
+        LIMIT 5
+        """,
+        *p_hr.values,
+    )
+    recent_hunts = [
+        {
+            "id": str(r["id"]),
+            "target_id": str(r["target_id"]) if r["target_id"] else None,
+            "target_url": r["target_url"],
+            "target_name": r["target_name"],
+            "status": r["status"],
+            "objective": r["objective"],
+            "budget_profile": r["budget_profile"],
+            "created_at": _iso_or_none(r["created_at"]),
+            "completed_at": _iso_or_none(r["completed_at"]),
+            "stop_reason": r["stop_reason"],
+            "verified_findings_count": int(r["verified_findings_count"] or 0),
+        }
+        for r in recent_hunt_rows
+    ]
+
+    # 6. Window trend (daily buckets over window_days).
+    p_tr = SqlParams()
+    cte_tr = _active_target_cte(cohort, p_tr)
+    since_tr = p_tr.add(since)
+    trend_rows = await conn.fetch(
+        f"""
+        WITH {cte_tr},
+        days AS (
+            SELECT generate_series(
+                date_trunc('day', {since_tr}::timestamptz),
+                date_trunc('day', NOW()),
+                interval '1 day'
+            ) AS day
+        ),
+        f_opened AS (
+            SELECT date_trunc('day', f.first_seen_at) AS day,
+                   count(*)::int AS opened,
+                   count(*) FILTER (WHERE COALESCE(f.resurfaced_count, 0) > 0)::int AS regressed
+            FROM findings f
+            JOIN scoped_targets st ON st.id = f.target_id
+            WHERE f.first_seen_at >= {since_tr}
+            GROUP BY 1
+        ),
+        f_resolved AS (
+            SELECT date_trunc('day', f.resolved_at) AS day, count(*)::int AS resolved
+            FROM findings f
+            JOIN scoped_targets st ON st.id = f.target_id
+            WHERE f.status = 'resolved' AND f.resolved_at >= {since_tr}
+            GROUP BY 1
+        ),
+        s_done AS (
+            SELECT date_trunc('day', s.completed_at) AS day, count(*)::int AS scans_completed
+            FROM scans s
+            JOIN scoped_targets st ON st.id = s.target_id
+            WHERE s.status = 'completed' AND s.completed_at >= {since_tr}
+              AND (s.scan_role IS NULL OR s.scan_role <> 'shard')
+            GROUP BY 1
+        ),
+        h_done AS (
+            SELECT date_trunc('day', h.completed_at) AS day, count(*)::int AS hunts_completed
+            FROM hunt_runs h
+            JOIN scoped_targets st ON st.id = h.target_id
+            WHERE h.status = 'completed' AND h.completed_at >= {since_tr}
+            GROUP BY 1
+        )
+        SELECT
+            to_char(d.day AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+            COALESCE(fo.opened, 0)::int AS opened,
+            COALESCE(fr.resolved, 0)::int AS resolved,
+            COALESCE(fo.regressed, 0)::int AS regressed,
+            COALESCE(sd.scans_completed, 0)::int AS scans_completed,
+            COALESCE(hd.hunts_completed, 0)::int AS hunts_completed
+        FROM days d
+        LEFT JOIN f_opened fo ON fo.day = d.day
+        LEFT JOIN f_resolved fr ON fr.day = d.day
+        LEFT JOIN s_done sd ON sd.day = d.day
+        LEFT JOIN h_done hd ON hd.day = d.day
+        ORDER BY d.day ASC
+        """,
+        *p_tr.values,
+    )
+
+    pr = dict(posture_row or {})
+    hc = dict(hunt_counts or {})
+    return {
+        "cohort": cohort,
+        "window_days": bounded_days,
+        "generated_at": now.isoformat(),
+        "top_priority_findings": top_items,
+        "systemic_issues": systemic_issues,
+        "posture_distribution": {
+            "risk_grades": {
+                "A": int(pr.get("grade_a") or 0),
+                "B": int(pr.get("grade_b") or 0),
+                "C": int(pr.get("grade_c") or 0),
+                "D": int(pr.get("grade_d") or 0),
+                "F": int(pr.get("grade_f") or 0),
+            },
+            "assurance_bands": {
+                "strong": int(pr.get("band_strong") or 0),
+                "adequate": int(pr.get("band_adequate") or 0),
+                "limited": int(pr.get("band_limited") or 0),
+                "weak": int(pr.get("band_weak") or 0),
+                "none": int(pr.get("band_none") or 0),
+            },
+            "not_examined_count": int(pr.get("not_examined_count") or 0),
+            "unreachable_count": int(pr.get("unreachable_count") or 0),
+        },
+        "hunts_summary": {
+            "active_count": int(hc.get("active_count") or 0),
+            "awaiting_permission_count": int(hc.get("awaiting_permission_count") or 0),
+            "completed_window_count": int(hc.get("completed_window_count") or 0),
+            "total_hunts": int(hc.get("total_hunts") or 0),
+            "open_candidates_count": open_candidates_count,
+            "verified_by_hunt_count": verified_by_hunt_count,
+            "recent_hunts": recent_hunts,
+        },
+        "coverage_matrix": {
+            "total_active_targets": int(pr.get("total_active_targets") or 0),
+            "total_active_assets": int(pr.get("total_active_assets") or 0),
+            "scan_and_hunt": int(pr.get("scan_and_hunt") or 0),
+            "scan_only": int(pr.get("scan_only") or 0),
+            "hunt_only": int(pr.get("hunt_only") or 0),
+            "stale": int(pr.get("stale_count") or 0),
+            "unreachable": int(pr.get("unreachable_count") or 0),
+            "never_scanned": int(pr.get("never_scanned_count") or 0),
+            "archived_count": archived_count,
+        },
+        "trend": [
+            {
+                "date": r["date"],
+                "opened": int(r["opened"] or 0),
+                "resolved": int(r["resolved"] or 0),
+                "regressed": int(r["regressed"] or 0),
+                "scans_completed": int(r["scans_completed"] or 0),
+                "hunts_completed": int(r["hunts_completed"] or 0),
+            }
+            for r in trend_rows
+        ],
+    }
