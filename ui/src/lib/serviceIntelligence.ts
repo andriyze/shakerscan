@@ -1,4 +1,5 @@
 import { API_URL, getApiErrorMessage } from './apiConfig'
+import { queryString } from './apiPath.mjs'
 import { fetchHeavyRead } from './busyRetry.mjs'
 
 export interface ServiceEvidence {
@@ -253,5 +254,110 @@ export async function submitVerifyScan(request: Record<string, unknown>): Promis
     body: JSON.stringify(request),
   })
   if (!response.ok) throw new Error(await getApiErrorMessage(response, 'Failed to start the verify Scan'))
+  return response.json()
+}
+
+export interface ExposureIntelBundleMeta {
+  status: string
+  bundle_version?: number | null
+  generated_at?: string | null
+  key_id?: string | null
+  source?: string | null
+  reason?: string | null
+}
+
+export interface ExposureIntelStatus {
+  in_force: {
+    status: string
+    source?: 'builtin' | 'external_bundle' | 'operator_pinned' | string | null
+    snapshot_sha256: string | null
+    record_count: number
+    generated_at: string | null
+  }
+  bundle: ExposureIntelBundleMeta
+  trusted_key_ids: string[]
+  high_water_version: number
+  sources: {
+    curated_briefings: boolean
+    vendor_declared_ranges: boolean
+  }
+}
+
+export interface ExposureBriefingCve {
+  id: string
+  severity: string | null
+  title: string | null
+  published: string | null
+  cvss_score: number | null
+  known_exploited: { date_added: string | null; ransomware: boolean } | null
+  epss: { score: number; percentile: number | null } | null
+  products: string[]
+  checks: Array<{ kind: string; id: string; safety?: 'exploit' | 'probe' | string }>
+}
+
+export interface ExposureBriefing {
+  id: string
+  source: string | null
+  published: string | null
+  action: string | null
+  url: string | null
+  cves: ExposureBriefingCve[]
+}
+
+export interface ExposureBriefingsResponse {
+  snapshot: {
+    status: string
+    generated_at: string | null
+    snapshot_sha256: string | null
+    source?: string | null
+    bundle?: ExposureIntelBundleMeta | null
+    record_count: number
+  }
+  sources: {
+    curated_briefings: boolean
+    vendor_declared_ranges: boolean
+  }
+  briefings_available: number
+  withheld_reason: string | null
+  briefings: ExposureBriefing[]
+}
+
+export interface ExposureIntelInstallResult {
+  status: string
+  bundle_version: number | null
+  generated_at: string | null
+  key_id: string | null
+  record_count: number | null
+  replaced_version: number | null
+  snapshot_sha256: string | null
+}
+
+export async function getExposureIntelStatus(signal?: AbortSignal): Promise<ExposureIntelStatus> {
+  const response = await fetch(`${API_URL}/exposure/intel/status`, { signal, cache: 'no-store' })
+  if (!response.ok) throw new Error(await getApiErrorMessage(response, 'Failed to load threat intelligence status'))
+  return response.json()
+}
+
+export async function getExposureBriefings(options: {
+  includeCatalog?: boolean
+  signal?: AbortSignal
+} = {}): Promise<ExposureBriefingsResponse> {
+  const params = new URLSearchParams()
+  if (options.includeCatalog) params.set('include_catalog', 'true')
+  const response = await fetch(`${API_URL}/exposure/briefings${queryString(params)}`, {
+    signal: options.signal,
+    cache: 'no-store',
+  })
+  if (!response.ok) throw new Error(await getApiErrorMessage(response, 'Failed to load curated intelligence briefings'))
+  return response.json()
+}
+
+export async function installExposureIntelBundle(file: File | Blob): Promise<ExposureIntelInstallResult> {
+  const response = await fetch(`${API_URL}/exposure/intel/install`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/gzip' },
+    body: file,
+  })
+  if (!response.ok) throw new Error(await getApiErrorMessage(response, 'Failed to install signed intelligence bundle'))
   return response.json()
 }

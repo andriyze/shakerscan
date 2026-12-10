@@ -2,16 +2,18 @@ import AISettingsPanel from '@/components/AISettingsPanel'
 import EvidenceRetentionPanel from '@/components/EvidenceRetentionPanel'
 import PolicyProfilesPanel from '@/components/PolicyProfilesPanel'
 import ScanExecutionSettingsPanel from '@/components/ScanExecutionSettingsPanel'
+import ThreatIntelligencePanel from '@/components/ThreatIntelligencePanel'
 import WorkerPoolsPanel from '@/components/WorkerPoolsPanel'
 import Link from '@/components/WorkspaceLink'
-import { Boxes, Cpu, FileArchive, Server, ShieldCheck, Sparkles } from 'lucide-react'
+import { Boxes, Cpu, FileArchive, Radio, Server, ShieldCheck, Sparkles } from 'lucide-react'
 import { PageHeader, Tabs } from '@/components/ui'
 
-type SettingsSection = 'automation' | 'ai' | 'policies' | 'workers' | 'evidence'
+type SettingsSection = 'automation' | 'ai' | 'intelligence' | 'policies' | 'workers' | 'evidence'
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'automation', label: 'Automation' },
   { id: 'ai', label: 'AI & verification' },
+  { id: 'intelligence', label: 'Threat intelligence' },
   { id: 'policies', label: 'Release policies' },
   { id: 'workers', label: 'Worker pools' },
   { id: 'evidence', label: 'Evidence & retention' },
@@ -77,6 +79,15 @@ export default async function SettingsPage({
             text="Provider changes are applied only after you select Save. Start with Basic; advanced controls are optional."
           />
           <AISettingsPanel />
+        </section>
+      ) : activeSection === 'intelligence' ? (
+        <section aria-label="Threat intelligence and Cloudflare Zero Wire" className="space-y-4">
+          <IntroBanner
+            icon={<Radio className="h-5 w-5 text-sky-400" />}
+            title="Verified offline advisory intelligence"
+            text="Inspect every Cloudflare Radar Zero Wire briefing and CVE in the loaded snapshot, toggle matching sources, or install a newer Ed25519-signed bundle without restarting."
+          />
+          <ThreatIntelligencePanel />
         </section>
       ) : activeSection === 'policies' ? (
         <section aria-label="Release policies" className="space-y-4">
