@@ -868,6 +868,12 @@ class Sweep(EngineLogins):
                         await self._cancel_queued()
                         break
                 done, _ = await asyncio.wait(list(self._long_jobs), timeout=15.0)
+                for task in done:
+                    if not task.cancelled():
+                        try:
+                            task.exception()
+                        except Exception:
+                            pass
                 if not done and planner_finished and planner_finished():
                     continue
             self.state["sweep"] = "done"
@@ -1185,10 +1191,9 @@ class Sweep(EngineLogins):
                                               "product_window": window}
                     if base != "/":
                         values["path"] = base
-                    async with self._long_gate:
-                        result = await self._safe("templates.scan", values,
-                                                  sweep_key("product", product, checks, base, str(window)),
-                                                  slot_wait_seconds=LONG_SLOT_WAIT_SECONDS)
+                    result = await self._safe("templates.scan", values,
+                                              sweep_key("product", product, checks, base, str(window)),
+                                              slot_wait_seconds=LONG_SLOT_WAIT_SECONDS)
                     action = _action_id(result)
                     for match in template_matches(result):
                         candidate = product_candidate(product, checks, match, action)

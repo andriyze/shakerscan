@@ -47,15 +47,22 @@ def test_submounted_api_prefix_and_higher_prefix_cap():
     assert server_sweep._API_PREFIX.match("/api/v2/items").group(1) == "/api/v2"
 
 
-def test_mass_assignment_preflight_allows_post_put_and_patch():
-    for method in ("POST", "PUT", "PATCH"):
-        cand = {
-            "family": "mass_assignment",
-            "canonical_locus": {"path": "/api/profile", "method": method},
-            "verification_context": {},
-        }
-        family, route, hint = preflight.web_candidate_preflight(cand)
-        assert (family, route, hint) == ("mass_assignment", "/api/profile", method)
+def test_mass_assignment_preflight_matches_post_only_bridge():
+    import pytest
+
+    cand_post = {
+        "family": "mass_assignment",
+        "canonical_locus": {"path": "/api/users", "method": "POST"},
+        "verification_context": {},
+    }
+    assert preflight.web_candidate_preflight(cand_post) == ("mass_assignment", "/api/users", "POST")
+    for method in ("PUT", "PATCH"):
+        with pytest.raises(preflight.CandidateVerificationRefused) as exc:
+            preflight.web_candidate_preflight({
+                **cand_post,
+                "canonical_locus": {"path": "/api/profile", "method": method},
+            })
+        assert exc.value.status_code == 422
 
 
 def test_signed_in_reads_record_candidate_without_firing_anonymous_only_verifier():

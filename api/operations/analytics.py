@@ -220,7 +220,7 @@ async def build_estate_analytics(
             FROM hunt_runs h
             JOIN scoped_targets st ON st.id = h.target_id
             WHERE h.target_id IS NOT NULL
-              AND h.status IN ('completed', 'exhausted')
+              AND h.status IN ('completed', 'budget_exhausted', 'active', 'awaiting_planner')
         ),
         per_target AS (
             SELECT
