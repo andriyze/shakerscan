@@ -2412,6 +2412,13 @@
     "name": "archive_targets_bulk"
   },
   {
+    "path": "/targets/archive/bulk/preview",
+    "methods": [
+      "POST"
+    ],
+    "name": "preview_archive_targets_bulk"
+  },
+  {
     "path": "/targets/dedupe",
     "methods": [
       "POST"
@@ -2452,6 +2459,13 @@
       "POST"
     ],
     "name": "restore_targets_bulk"
+  },
+  {
+    "path": "/targets/restore/bulk/preview",
+    "methods": [
+      "POST"
+    ],
+    "name": "preview_restore_targets_bulk"
   },
   {
     "path": "/targets/{target_id}",

@@ -35,7 +35,7 @@ PERSON_ROUTES = (
     ("POST", r"/targets/[^/]+/findings/[^/]+/(dismiss|reopen)"), ("POST", r"/findings/bulk"),
     ("POST", r"/arsenal/approvals"), ("POST|PATCH|DELETE", r"/finding-exceptions.*"),
     ("POST", r"/targets/[^/]+/knowledge/decisions.*"), ("PUT", r"/settings/.*"), ("PUT", r"/targets/[^/]+/hunt-authority"),
-    ("POST", r"/targets/[^/]+/discovered-secrets/.*"),
+    ("POST", r"/targets/[^/]+/discovered-secrets/.*"), ("POST", r"/targets/(archive|restore)/bulk"),
 )
 
 
@@ -71,6 +71,10 @@ class Engine(mcp.ArsenalClient):
             return {"scan_id": SCAN, "status": "queued"}
         if method == "POST" and route == "/targets":
             return {"id": TARGET, "url": payload["url"], "authorized_for_active_testing": False}
+        if method == "POST" and route in {"/targets/archive/bulk/preview", "/targets/restore/bulk/preview"}:
+            verb = route.split("/")[2]
+            return {"status": "preview", "nothing_changed": True, f"would_{verb}_count": 1, "not_found": [],
+                    "targets": [{"id": TARGET, "url": "https://app.example.test", "name": HOSTILE}]}
         if method == "POST" and route.endswith("/invariants/compile"):
             return {"candidates": [{"title": "Users cannot read others' invoices"}]}
         return {"ok": True, "route": route}
@@ -221,6 +225,26 @@ def test_target_create_never_authorizes_and_an_authorization_request_is_the_pers
     assert sent(engine, "POST") == []
     got = call(engine, "shakerscan_target", action="get", target_id=TARGET)
     assert HOSTILE not in json.dumps({k: v for k, v in got.items() if k != "untrusted_data"})
+
+
+def test_bulk_archive_and_restore_answer_a_preview_and_change_nothing():
+    engine = Engine()
+    answer = call(engine, "shakerscan_target", action="archive_bulk", liveness=["unchecked"], archive_reason="manual",
+                  note="stale")
+    assert answer["status"] == "person_decision_required" and answer["nothing_changed"] is True
+    assert answer["count"] == 1 and "Targets page" in answer["ask_the_person_to_run"]
+    assert answer["untrusted_data"]["targets"][0]["id"] == TARGET
+    assert HOSTILE not in json.dumps({k: v for k, v in answer.items() if k != "untrusted_data"})
+    assert sent(engine) == [("POST", "/targets/archive/bulk/preview")]
+    assert engine.calls[-1][3] == {"liveness": ["unchecked"], "reason": "manual"}
+    engine = Engine()
+    answer = call(engine, "shakerscan_target", action="restore_bulk", target_ids=[TARGET])
+    assert answer["status"] == "person_decision_required" and answer["count"] == 1
+    assert sent(engine) == [("POST", "/targets/restore/bulk/preview")]
+    # Archiving one target stays the agent's own action.
+    engine = Engine()
+    call(engine, "shakerscan_target", action="archive", target_id=TARGET, archive_reason="duplicate")
+    assert sent(engine) == [("POST", f"/targets/{TARGET}/archive")]
 
 
 def test_schedules_use_the_schedule_routes():

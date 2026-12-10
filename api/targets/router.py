@@ -2134,6 +2134,30 @@ async def archive_targets_bulk(request: BulkTargetArchiveRequest):
     )
 
 
+@router.post("/targets/archive/bulk/preview")
+async def preview_archive_targets_bulk(request: BulkTargetArchiveRequest):
+    """The targets ``POST /targets/archive/bulk`` with this body would archive now. Changes nothing."""
+    from .archive import preview_archive_bulk
+    parsed_ids = [_uuid_or_400(tid, "target_id") for tid in (request.target_ids or [])] or None
+    return await preview_archive_bulk(
+        _pool(),
+        target_ids=parsed_ids,
+        liveness=request.liveness,
+        root_domain=request.root_domain,
+        min_consecutive_failures=request.min_consecutive_failures,
+        reason=request.reason,
+        limit=request.limit,
+    )
+
+
+@router.post("/targets/restore/bulk/preview")
+async def preview_restore_targets_bulk(request: BulkTargetRestoreRequest):
+    """The targets ``POST /targets/restore/bulk`` with this body would restore now. Changes nothing."""
+    from .archive import preview_restore_bulk
+    parsed_ids = [_uuid_or_400(tid, "target_id") for tid in request.target_ids]
+    return await preview_restore_bulk(_pool(), target_ids=parsed_ids, limit=request.limit)
+
+
 @router.post("/targets/restore/bulk")
 async def restore_targets_bulk(request: BulkTargetRestoreRequest):
     """Restore up to 500 archived targets and any services archived with them."""

@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 438 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 365 | `api/**/*.py` |
+| Public REST operations | 440 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 367 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2442,12 +2442,14 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/targets` | `list_targets` |
 | `POST` | `/targets` | `create_target` |
 | `POST` | `/targets/archive/bulk` | `archive_targets_bulk` |
+| `POST` | `/targets/archive/bulk/preview` | `preview_archive_targets_bulk` |
 | `POST` | `/targets/dedupe` | `dedupe_targets` |
 | `GET` | `/targets/grouped` | `list_targets_grouped` |
 | `POST` | `/targets/hosts` | `create_host_target` |
 | `GET` | `/targets/inventory` | `target_inventory` |
 | `GET` | `/targets/lookup` | `lookup_target` |
 | `POST` | `/targets/restore/bulk` | `restore_targets_bulk` |
+| `POST` | `/targets/restore/bulk/preview` | `preview_restore_targets_bulk` |
 | `DELETE` | `/targets/{target_id}` | `delete_target` |
 | `GET` | `/targets/{target_id}` | `get_target` |
 | `PATCH` | `/targets/{target_id}` | `update_target` |
