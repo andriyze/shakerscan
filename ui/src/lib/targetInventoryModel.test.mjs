@@ -111,12 +111,18 @@ test('the newest scan grade wins across the network view and web apps', () => {
 test('filters round-trip through the URL and drop unknown values', () => {
   const filters = filtersFromQuery(new URLSearchParams('search=api&authorization=authorized&findings=bogus&sort=risk&archived=1&type=network'))
   assert.deepEqual(filters, { search: 'api', environment: '', authorization: 'authorized', findings: '', activity: '',
-    asset_type: 'network', liveness: '', domain: '', sort: 'risk', archived: true })
+    asset_type: 'network', liveness: '', domain: '', sort: 'risk', archived: true, archived_only: false })
   assert.equal(queryFromFilters(filters), 'search=api&authorization=authorized&asset_type=network&sort=risk&archived=1')
   assert.equal(queryFromFilters(filtersFromQuery(new URLSearchParams(''))), '')
   assert.equal(activeFilterCount(filters), 3)
   assert.deepEqual(inventoryParams(filters, 50, 25), { group_by: 'domain', include_facets: true, offset: 50, limit: 25,
     sort: 'risk', search: 'api', authorization: 'authorized', asset_type: 'network', include_inactive: true })
+  const only = filtersFromQuery(new URLSearchParams('archived=only'))
+  assert.equal(only.archived_only, true)
+  assert.equal(only.archived, false)
+  assert.equal(queryFromFilters(only), 'archived=only')
+  assert.equal(inventoryParams(only, 0, 25).archived_only, true)
+  assert.equal(inventoryParams(only, 0, 25).include_inactive, undefined)
 })
 
 test('a scan covers live web apps, else a bare domain, and New Scan opens prefilled', async () => {

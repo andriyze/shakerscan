@@ -1685,6 +1685,11 @@
     "operation_id": "create_target_targets_post"
   },
   {
+    "path": "/targets/archive/bulk",
+    "method": "post",
+    "operation_id": "archive_targets_bulk_targets_archive_bulk_post"
+  },
+  {
     "path": "/targets/dedupe",
     "method": "post",
     "operation_id": "dedupe_targets_targets_dedupe_post"
@@ -1708,6 +1713,11 @@
     "path": "/targets/lookup",
     "method": "get",
     "operation_id": "lookup_target_targets_lookup_get"
+  },
+  {
+    "path": "/targets/restore/bulk",
+    "method": "post",
+    "operation_id": "restore_targets_bulk_targets_restore_bulk_post"
   },
   {
     "path": "/targets/{target_id}",

@@ -207,6 +207,7 @@ class FindingFilters:
     first_seen_within_days: Optional[int] = None
     resolved_within_days: Optional[int] = None
     updated_after: Optional[datetime] = None
+    include_archived_targets: bool = False
 
     def fingerprint(self) -> dict[str, Any]:
         """The values a list/v1 cursor is bound to."""
@@ -314,6 +315,16 @@ class FindingFilters:
             if ts.tzinfo is None:
                 ts = ts.replace(tzinfo=timezone.utc)
             where.append(f"COALESCE(f.updated_at, f.last_seen_at, f.created_at) >= {params.add(ts)}")
+        # Exclude findings belonging to archived targets by default unless explicitly requested
+        # or scoped to a specific target/device/scan/hunt (whose history must remain readable).
+        explicit_entity_scope = bool(
+            self.target_id or self.device_target_id or self.scan_id or self.hunt_id
+        )
+        if not self.include_archived_targets and not explicit_entity_scope:
+            where.append(
+                "(f.target_id IS NULL OR NOT EXISTS ("
+                "SELECT 1 FROM targets _arch WHERE _arch.id = f.target_id AND _arch.is_active = false))"
+            )
         return where
 
 

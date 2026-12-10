@@ -86,6 +86,7 @@ from scan.assessment_columns import project_scan_assessment_in_background
 from targets.scale_summary import summary_compactor as _summary_compactor
 from targets.liveness import target_liveness_runner as _target_liveness_runner
 from targets.insert_race import fetch_target_upsert
+from targets.archive import assert_target_not_archived
 from scan.finding_verification_overrides import scan_result_verification_overrides, matching_verification_override
 from scan.finding_reconciliation import reconcile_legacy_finding_row
 from scan.admission_actions import _compile_allocated_scan_action_plan, _compile_scan_admission_action_authority
@@ -9468,6 +9469,7 @@ async def _submit_scan(
                 """, normalized_target, request.name, extract_root_domain(normalized_target),
                      _default_asm_enabled_for_new_web_target("manual"),
                      json.dumps(_default_asm_config_for_new_web_target("manual")), method="fetchval")
+            await assert_target_not_archived(conn, target_id)
 
             (
                 collection_refs,
@@ -9963,6 +9965,7 @@ async def _submit_batch(
     """Submit a bounded batch through canonical V2 admission."""
     jobs: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    archived_skipped_count = 0
     targets = list(dict.fromkeys(str(target).strip() for target in request.targets if str(target).strip()))
     for target in targets:
         req = ScanRequest(
@@ -9985,6 +9988,8 @@ async def _submit_batch(
             # from quietly becoming a second admission implementation.
             jobs.append(await submit_scan(req))
         except HTTPException as exc:
+            if exc.status_code == 409 and isinstance(exc.detail, dict) and exc.detail.get("error") == "target_archived":
+                archived_skipped_count += 1
             errors.append({"target": target, "status_code": exc.status_code, "error": exc.detail})
         except Exception:
             logger.exception("Batch scan submission failed for %s", target)
@@ -10000,6 +10005,7 @@ async def _submit_batch(
         "count": len(jobs),
         "queued_count": len(jobs),
         "failed_count": len(errors),
+        "archived_skipped_count": archived_skipped_count,
         "requested_count": len(targets),
         "status": "queued" if not errors else ("partial" if jobs else "failed"),
     }

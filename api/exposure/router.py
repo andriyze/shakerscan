@@ -1134,7 +1134,9 @@ async def exposure_changes(
                    OR f.target_id IN (SELECT id FROM targets WHERE root_domain = $2::text)
                    OR f.ai_target_id IN (SELECT id FROM ai_targets WHERE {ai_domain_sql}))
               AND ($3::uuid[] IS NULL OR f.target_id = ANY($3::uuid[]) OR f.ai_target_id = ANY($3::uuid[])
-                   OR f.device_target_id = ANY($3::uuid[]))"""
+                   OR f.device_target_id = ANY($3::uuid[]))
+              AND ($3::uuid[] IS NOT NULL OR f.target_id IS NULL
+                   OR NOT EXISTS (SELECT 1 FROM targets _arch WHERE _arch.id = f.target_id AND _arch.is_active = false))"""
     finding_columns = """f.title, f.severity, f.first_seen_at, f.resolved_at,
                    COALESCE((SELECT root_domain FROM targets WHERE id = f.target_id),
                             (SELECT name FROM ai_targets WHERE id = f.ai_target_id), f.url) AS subject"""
@@ -1215,6 +1217,7 @@ async def exposure_changes(
             LEFT JOIN ai_targets ait ON s.ai_target_id = ait.id
             WHERE s.status = 'failed' AND s.created_at > $1
               AND (s.scan_role IS NULL OR s.scan_role <> 'shard')
+              AND ($3::uuid[] IS NOT NULL OR s.target_id IS NULL OR t.is_active IS DISTINCT FROM false)
               AND ($2::text IS NULL OR t.root_domain = $2::text
                    OR LOWER(ait.endpoint_url) LIKE '%' || LOWER($2::text) || '%')
               AND ($3::uuid[] IS NULL OR s.target_id = ANY($3::uuid[]) OR s.ai_target_id = ANY($3::uuid[])

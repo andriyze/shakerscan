@@ -173,8 +173,8 @@ export function latestGrade(asset) {
   return candidates[0]?.grade || null
 }
 
-export const FILTER_KEYS = ['search', 'environment', 'authorization', 'findings', 'activity', 'asset_type', 'liveness', 'domain', 'sort', 'archived']
-export const FILTER_DEFAULTS = { search: '', environment: '', authorization: '', findings: '', activity: '', asset_type: '', liveness: '', domain: '', sort: 'name', archived: false }
+export const FILTER_KEYS = ['search', 'environment', 'authorization', 'findings', 'activity', 'asset_type', 'liveness', 'domain', 'sort', 'archived', 'archived_only']
+export const FILTER_DEFAULTS = { search: '', environment: '', authorization: '', findings: '', activity: '', asset_type: '', liveness: '', domain: '', sort: 'name', archived: false, archived_only: false }
 export const LIVENESS_STATUSES = ['live', 'reachable', 'unreachable', 'no_dns', 'dns_error', 'blocked', 'unchecked']
 const ALLOWED = {
   authorization: ['authorized', 'unauthorized'],
@@ -203,7 +203,14 @@ export function filtersFromQuery(params) {
   }
   // The retired single-type views map onto the one inventory.
   if (!filters.asset_type && ['web', 'network'].includes(read('type'))) filters.asset_type = read('type')
-  filters.archived = read('archived') === '1'
+  const archivedParam = read('archived')
+  if (archivedParam === 'only' || read('archived_only') === '1' || read('archived_only') === 'true') {
+    filters.archived_only = true
+    filters.archived = false
+  } else {
+    filters.archived = archivedParam === '1'
+    filters.archived_only = false
+  }
   return filters
 }
 
@@ -212,7 +219,8 @@ export function queryFromFilters(filters) {
   const params = new URLSearchParams()
   for (const key of FILTER_KEYS) {
     const value = filters[key]
-    if (key === 'archived') { if (value) params.set('archived', '1'); continue }
+    if (key === 'archived_only') { if (value) params.set('archived', 'only'); continue }
+    if (key === 'archived') { if (value && !filters.archived_only) params.set('archived', '1'); continue }
     if (value && value !== FILTER_DEFAULTS[key]) params.set(key, String(value))
   }
   return params.toString()
@@ -226,7 +234,8 @@ export function inventoryParams(filters, offset, limit) {
     if (filters[key]) params[key] = filters[key]
   }
   if (filters.domain) params.domain = filters.domain
-  if (filters.archived) params.include_inactive = true
+  if (filters.archived_only) params.archived_only = true
+  else if (filters.archived) params.include_inactive = true
   return params
 }
 
@@ -261,7 +270,8 @@ export function inventoryPageParams(filters, cursor, limit, memberLimit = TARGET
   for (const key of SERVER_FILTERS) {
     if (filters[key]) params[key] = filters[key]
   }
-  if (filters.archived) params.include_inactive = true
+  if (filters.archived_only) params.archived_only = true
+  else if (filters.archived) params.include_inactive = true
   return params
 }
 
@@ -356,7 +366,7 @@ export function targetTotalLabel(total) {
 }
 
 export function activeFilterCount(filters) {
-  return SERVER_FILTERS.filter(key => filters[key]).length + (filters.archived ? 1 : 0)
+  return SERVER_FILTERS.filter(key => filters[key]).length + (filters.archived || filters.archived_only ? 1 : 0)
 }
 
 /** The web addresses a scan of this asset covers: its live web apps, else a bare domain. */

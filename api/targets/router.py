@@ -763,16 +763,24 @@ async def create_target(request: TargetCreate):
                          _default_asm_enabled_for_new_web_target("manual"),
                          json.dumps(_default_asm_config_for_new_web_target("manual")))
 
-                # Adding a target that was archived restores it, as PATCH is_active=true does
-                # (its services archived with it come back; schedules stay paused). The upsert
-                # returned the archived row unchanged, so a re-added target stayed archived:
-                # authorizing it then answered 200 while every reader saw no authorization.
+                # Adding a target that was archived restores it by default, as PATCH is_active=true
+                # does (its services archived with it come back; schedules stay paused). Callers
+                # doing automated intake can pass restore_archived=false to keep an archived
+                # target parked instead of silently reactivating it.
                 restored_services = None
+                archived_existing = False
                 if row.get('is_active') is False:
-                    from .archive import restore_archived_members
-                    restored_services = await restore_archived_members(conn, row['id'])
-                    await conn.execute(
-                        "UPDATE targets SET is_active=true, updated_at=NOW() WHERE id=$1", row['id'])
+                    if getattr(request, 'restore_archived', True):
+                        from .archive import ARCHIVE_META_KEY, ARCHIVED_WITH_KEY, restore_archived_members
+                        restored_services = await restore_archived_members(conn, row['id'])
+                        await conn.execute(
+                            """UPDATE targets SET is_active=true, updated_at=NOW(),
+                                   metadata_json=(COALESCE(metadata_json, '{}'::jsonb) - $2::text) - $3::text
+                               WHERE id=$1""",
+                            row['id'], ARCHIVED_WITH_KEY, ARCHIVE_META_KEY,
+                        )
+                    else:
+                        archived_existing = True
                 response = {
                     'id': str(row['id']),
                     'url': row['url'],
@@ -788,11 +796,15 @@ async def create_target(request: TargetCreate):
                         metadata=_decode_json_value(row.get('metadata_json')) or {},
                     ),
                     'status': ('created' if row['created']
+                               else 'archived' if archived_existing
                                else 'restored' if restored_services is not None else 'already_exists'),
                     # The stored name: a reused target with no name of its own takes the one given
                     # here, which a caller only learned by reading the target again.
                     'name': row.get('name'),
                 }
+                if archived_existing:
+                    response['archived_existing'] = True
+                    response['is_active'] = False
                 if restored_services is not None:
                     response['services_restored'] = restored_services
                 # Surface warning if path/query was stripped
@@ -819,7 +831,7 @@ async def create_target(request: TargetCreate):
                         "to this id address that origin, not the one requested."
                     )
                 authorized_by = getattr(request, "authorized_by", None)
-                if authorized_by:
+                if authorized_by and not archived_existing:
                     try:
                         # One environment for the row, resolved from what is stored. The cohort
                         # the operator picked has to reach authorization -- without it every
@@ -990,7 +1002,18 @@ async def update_target(target_id: str, request: TargetUpdate):
         metadata_patch = dict(request.metadata_json or {})
         if request.cohort is not None:
             metadata_patch["cohort"] = request.cohort
-        if request.metadata_json is not None or request.cohort is not None:
+        if request.is_active is True:
+            if request.metadata_json is not None or request.cohort is not None:
+                updates.append(
+                    f"metadata_json = ((COALESCE(metadata_json, '{{}}'::jsonb) - 'archived_with') - 'archive') || ${param_idx}::jsonb"
+                )
+                params.append(json.dumps(metadata_patch))
+                param_idx += 1
+            else:
+                updates.append(
+                    "metadata_json = (COALESCE(metadata_json, '{}'::jsonb) - 'archived_with') - 'archive'"
+                )
+        elif request.metadata_json is not None or request.cohort is not None:
             updates.append(f"metadata_json = COALESCE(metadata_json, '{{}}'::jsonb) || ${param_idx}::jsonb")
             params.append(json.dumps(metadata_patch))
             param_idx += 1
@@ -2093,11 +2116,43 @@ async def delete_target_principal_expectation(
     }
 
 
+@router.post("/targets/archive/bulk")
+async def archive_targets_bulk(request: BulkTargetArchiveRequest):
+    """Archive up to 500 targets by explicit target_ids or liveness/root_domain filter."""
+    from .archive import archive_bulk
+    parsed_ids = [_uuid_or_400(tid, "target_id") for tid in (request.target_ids or [])] or None
+    return await archive_bulk(
+        _pool(),
+        target_ids=parsed_ids,
+        liveness=request.liveness,
+        root_domain=request.root_domain,
+        reason=request.reason,
+        note=request.note,
+        archived_by=request.archived_by,
+        limit=request.limit,
+    )
+
+
+@router.post("/targets/restore/bulk")
+async def restore_targets_bulk(request: BulkTargetRestoreRequest):
+    """Restore up to 500 archived targets and any services archived with them."""
+    from .archive import restore_bulk
+    parsed_ids = [_uuid_or_400(tid, "target_id") for tid in request.target_ids]
+    return await restore_bulk(_pool(), target_ids=parsed_ids, limit=request.limit)
+
+
 @router.post("/targets/{target_id}/archive")
-async def archive_target(target_id: str):
+async def archive_target(target_id: str, request: Optional[TargetArchiveRequest] = None):
     """Hide inventory and pause future automatic work; retain history and admitted jobs."""
     from .archive import archive
-    return await archive(_pool(), _uuid_or_400(target_id, "target_id"))
+    body = request or TargetArchiveRequest()
+    return await archive(
+        _pool(),
+        _uuid_or_400(target_id, "target_id"),
+        reason=body.reason,
+        note=body.note,
+        archived_by=body.archived_by,
+    )
 
 
 @router.delete("/targets/{target_id}")
@@ -2125,10 +2180,19 @@ async def scan_target(
     request = request or TargetScanRequest()
     async with _pool().acquire() as conn:
         target = await conn.fetchrow(
-            "SELECT url, scan_options FROM targets WHERE id = $1", uuid.UUID(target_id)
+            "SELECT url, scan_options, is_active FROM targets WHERE id = $1", uuid.UUID(target_id)
         )
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
+        if target.get("is_active") is False:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "target_archived",
+                    "target_id": target_id,
+                    "message": "Target is archived; restore it before scanning.",
+                },
+            )
 
     # Historical target defaults remain readable, but old mode fields are never
     # allowed to authorize a new execution.
@@ -3380,6 +3444,34 @@ class TargetCreate(BaseModel):
     # "I own or am authorized to test this target": records the standing authorization for
     # active testing at creation, so no scan of this target asks for a receipt again.
     authorized_by: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    restore_archived: bool = True
+
+
+class TargetArchiveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Optional[Literal["unreachable", "no_dns", "decommissioned", "out_of_scope", "duplicate", "manual"]] = None
+    note: Optional[str] = Field(default=None, max_length=500)
+    archived_by: Optional[str] = Field(default=None, max_length=120)
+
+
+class BulkTargetArchiveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_ids: Optional[list[str]] = Field(default=None, max_length=500)
+    liveness: Optional[list[str]] = Field(default=None, max_length=10)
+    root_domain: Optional[str] = Field(default=None, max_length=255)
+    reason: Optional[Literal["unreachable", "no_dns", "decommissioned", "out_of_scope", "duplicate", "manual"]] = None
+    note: Optional[str] = Field(default=None, max_length=500)
+    archived_by: Optional[str] = Field(default=None, max_length=120)
+    limit: int = Field(default=500, ge=1, le=500)
+
+
+class BulkTargetRestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_ids: list[str] = Field(min_length=1, max_length=500)
+    limit: int = Field(default=500, ge=1, le=500)
 
 
 class TargetAuthorizationRequest(BaseModel):

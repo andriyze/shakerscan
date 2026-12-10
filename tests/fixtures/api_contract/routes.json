@@ -2398,6 +2398,13 @@
     "name": "create_target"
   },
   {
+    "path": "/targets/archive/bulk",
+    "methods": [
+      "POST"
+    ],
+    "name": "archive_targets_bulk"
+  },
+  {
     "path": "/targets/dedupe",
     "methods": [
       "POST"
@@ -2431,6 +2438,13 @@
       "GET"
     ],
     "name": "lookup_target"
+  },
+  {
+    "path": "/targets/restore/bulk",
+    "methods": [
+      "POST"
+    ],
+    "name": "restore_targets_bulk"
   },
   {
     "path": "/targets/{target_id}",

@@ -40,6 +40,7 @@ export interface TargetFilters {
   domain: string
   sort: 'name' | 'risk' | 'recent' | 'created' | string
   archived: boolean
+  archived_only?: boolean
 }
 export const FILTER_KEYS: ReadonlyArray<keyof TargetFilters>
 export const FILTER_DEFAULTS: TargetFilters

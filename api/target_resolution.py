@@ -555,6 +555,7 @@ async def store_discovered_targets(
     added = 0
     failed = 0
     already_known: list[str] = []
+    archived_skipped: list[str] = []
     for name in scannable[: max(0, int(target_limit))]:
         provenance = discovery_provenance.name_provenance(
             name, evidence=evidence, dns_status=discovery_provenance.dns_status_of(name, plan),
@@ -577,7 +578,18 @@ async def store_discovered_targets(
         if str(tag or "").strip().endswith(" 1"):
             added += 1
             continue
-        already_known.append(name)
+        is_archived = False
+        try:
+            existing_active = await conn.fetchval(
+                "SELECT is_active FROM targets WHERE canonical_key = $1", f"web:{name}",
+            )
+            is_archived = existing_active is False
+        except Exception:  # noqa: BLE001
+            is_archived = False
+        if is_archived:
+            archived_skipped.append(name)
+        else:
+            already_known.append(name)
         if observed_at:
             try:
                 await conn.execute(
@@ -591,11 +603,13 @@ async def store_discovered_targets(
     return {
         "provenance": discovery_provenance.run_provenance(
             found=[*planned, *unresolved, *suppressed], plan=plan,
-            already_known=already_known, evidence=evidence,
+            already_known=[*already_known, *archived_skipped], evidence=evidence,
         ),
         "checked": len(scannable) + len(unresolved) + len(suppressed),
         "scannable": len(scannable),
         "added": added,
+        "archived_skipped_count": len(archived_skipped),
+        "archived_skipped": archived_skipped[:_REPORTED_NAME_LIMIT],
         "unresolved_count": len(unresolved),
         "unresolved": unresolved[:_REPORTED_NAME_LIMIT],
         "unknown_count": len(plan.get("unknown") or []),
