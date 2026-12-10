@@ -162,7 +162,8 @@ recorded since, so an agent can follow a capture while it is open. Rows hold met
 query values withheld, body field names and `resource:`/`status:` labels; no cookie, token,
 header or body value is ever in an answer.
 
-No tool answer is larger than 64 KB (`MCP_ANSWER_BYTES`). A list page that would be is cut on a
+No tool answer is larger than 46,000 bytes (`MCP_ANSWER_BYTES`), under the 51,200-byte cut of
+agent hosts such as OpenCode. A list page that would be is cut on a
 row boundary and `next_cursor` resumes at the first row left out; any other answer keeps the
 fields that fit whole and `mcp_view.omitted` names the others with their sizes. A
 `shakerscan_hunt_capability` answer is compact by default: the observations appear once (under
