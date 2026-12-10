@@ -39,8 +39,9 @@ from typing import Any
 
 OPENCODE_BOOTSTRAP_INSTRUCTION = "skills/opencode-bootstrap.md"
 LEGACY_HUNT_SKILL_INSTRUCTION = "skills/hunt/SKILL.md"
-HUNT_SKILL_INSTRUCTION = OPENCODE_BOOTSTRAP_INSTRUCTION
-_MANAGED_OPENCODE_INSTRUCTIONS = frozenset({OPENCODE_BOOTSTRAP_INSTRUCTION, LEGACY_HUNT_SKILL_INSTRUCTION})
+HUNT_SKILL_INSTRUCTION = LEGACY_HUNT_SKILL_INSTRUCTION
+_DEFAULT_OPENCODE_INSTRUCTIONS = (OPENCODE_BOOTSTRAP_INSTRUCTION, LEGACY_HUNT_SKILL_INSTRUCTION)
+_MANAGED_OPENCODE_INSTRUCTIONS = frozenset(_DEFAULT_OPENCODE_INSTRUCTIONS)
 OPENCODE_SCHEMA = "https://opencode.ai/config.json"
 STATE_SCHEMA = "shakerscan-workspace/v1"
 # Every path the client writes in a workspace; none of them may be a link, and nothing under the
@@ -753,17 +754,15 @@ def merge_opencode_config(existing: Mapping, server: Mapping,
     if isinstance(instructions, str):
         instructions = [instructions]
     if isinstance(instructions, list):
-        upgraded = [OPENCODE_BOOTSTRAP_INSTRUCTION if item == LEGACY_HUNT_SKILL_INSTRUCTION else item
-                    for item in instructions]
-        deduped = list(dict.fromkeys(upgraded))
+        deduped = list(dict.fromkeys(instructions))
         if any(item not in _MANAGED_OPENCODE_INSTRUCTIONS for item in deduped):
             kept.append("instructions")
-        config["instructions"] = deduped + (
-            [] if OPENCODE_BOOTSTRAP_INSTRUCTION in deduped else [OPENCODE_BOOTSTRAP_INSTRUCTION])
+        extras = [item for item in deduped if item not in _MANAGED_OPENCODE_INSTRUCTIONS]
+        config["instructions"] = [*_DEFAULT_OPENCODE_INSTRUCTIONS, *extras]
     else:
-        # OpenCode loads AGENTS.md on its own; load the concise capability router so every session
-        # knows all ShakerScan MCP tools and loads the full 60 KB Hunt skill only on demand.
-        config["instructions"] = [OPENCODE_BOOTSTRAP_INSTRUCTION]
+        # OpenCode loads AGENTS.md on its own; preload both the platform capability router and the
+        # Hunt operating skill so Hunts never lose verification/sweep discipline.
+        config["instructions"] = list(_DEFAULT_OPENCODE_INSTRUCTIONS)
     servers = config.get("mcp") if isinstance(config.get("mcp"), Mapping) else {}
     others = [str(name) for name in servers if name != "shakerscan" and name not in extra]
     if others:

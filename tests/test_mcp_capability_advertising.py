@@ -212,7 +212,9 @@ def test_scanner_sh_opencode_launcher_wires_mcp_config(tmp_path):
     functions = (ROOT / "scanner.sh").read_text(encoding="utf-8").rsplit("# Parse arguments", 1)[0]
     runtime = tmp_path / "runtime"
     (runtime / "skills").mkdir(parents=True)
+    (runtime / "skills" / "hunt").mkdir(parents=True)
     (runtime / "skills" / "opencode-bootstrap.md").write_text("# Router\n", encoding="utf-8")
+    (runtime / "skills" / "hunt" / "SKILL.md").write_text("# Hunt\n", encoding="utf-8")
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     fake_oc = fake_bin / "opencode"
@@ -227,4 +229,4 @@ def test_scanner_sh_opencode_launcher_wires_mcp_config(tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     cfg = json.loads((runtime / "opencode.json").read_text(encoding="utf-8"))
     assert cfg["mcp"]["shakerscan"]["command"] == [str(runtime / "scanner.sh"), "mcp"]
-    assert cfg["instructions"] == ["skills/opencode-bootstrap.md"]
+    assert cfg["instructions"] == ["skills/opencode-bootstrap.md", "skills/hunt/SKILL.md"]

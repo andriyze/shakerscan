@@ -173,7 +173,7 @@ def test_opencode_workspaces_load_the_bootstrap_router(monkeypatch, tmp_path, ca
     cli.save_profile("https://scanner.example.com", SECRET)
     assert cli.main(["agent", "opencode", "--workspace", str(tmp_path / "ws"), "--no-launch"]) == 0
     config = json.loads((tmp_path / "ws" / "opencode.json").read_text(encoding="utf-8"))
-    assert config["instructions"] == ["skills/opencode-bootstrap.md"]
+    assert config["instructions"] == ["skills/opencode-bootstrap.md", "skills/hunt/SKILL.md"]
     assert (tmp_path / "ws" / "skills" / "opencode-bootstrap.md").is_file()
     assert (tmp_path / "ws" / "skills" / "hunt" / "SKILL.md").is_file()
     assert "environment" not in config["mcp"]["shakerscan"], "no launch bounds without --allow"

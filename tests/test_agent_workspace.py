@@ -215,7 +215,7 @@ def test_rerunning_agent_keeps_the_persons_own_configuration(tmp_path, capsys):
     opencode = _json(workspace / "opencode.json")
     assert opencode["permission"] == deny, "the deny-list survives"
     assert opencode["model"] == "openrouter/z-ai/glm-5.3-flash"
-    assert opencode["instructions"] == ["skills/opencode-bootstrap.md", "NOTES.md"]
+    assert opencode["instructions"] == ["skills/opencode-bootstrap.md", "skills/hunt/SKILL.md", "NOTES.md"]
     assert opencode["mcp"]["other"] == {"type": "local", "command": ["other-mcp"]}
     assert opencode["mcp"]["shakerscan"]["command"][-3:] == ["mcp", "--url", URL], "the client's own entry is refreshed"
     assert _json(workspace / ".mcp.json")["mcpServers"]["other"] == {"command": "other-mcp"}
