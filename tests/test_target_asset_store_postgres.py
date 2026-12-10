@@ -398,3 +398,55 @@ def test_an_ipv6_web_address_is_authorized_in_the_list_as_the_scan_path_reads_it
             assert rows['2001:db8::2']['authorized_origin_count'] == 0
             assert '2001:db8::1' in [row['locator'] for row in (await list_assets(conn, authorization='authorized'))['targets']]
     asyncio.run(run())
+
+
+def test_inventory_counts_leave_out_a_service_archived_on_its_own(monkeypatch):
+    """The inventory counts the findings the Findings list and Dashboard count: a web service
+    archived on its own no longer adds its findings to its asset's count, severity pills,
+    findings facet or group pills. An archived asset keeps its archived services' findings."""
+    encryption(monkeypatch)
+    async def run():
+        from list_contract import Page
+        from targets.asset_inventory import list_assets_v1
+        async with database() as conn:
+            await prepare(conn)
+            async with conn.transaction():
+                await migrate_target_assets(conn)
+                await migrate_asset_inputs(conn)
+                await install_summary_counts(conn)
+                await install_target_liveness(conn)
+                await install_scan_assessment_columns(conn)
+            from targets.asset_migration import host_url
+            host = await conn.fetchval("INSERT INTO targets(url,name,discovery_source) VALUES($1,'delta.test','host') "
+                                       "RETURNING id", host_url('delta.test'))
+            service = await conn.fetchval("INSERT INTO targets(url) VALUES('https://delta.test:8443') RETURNING id")
+            assert await conn.fetchval('SELECT asset_owner_id FROM targets WHERE id=$1', service) == host
+            await conn.execute("""INSERT INTO findings(target_id,fingerprint,title,severity,status)
+                VALUES($1,'fp-host-low','Host low','low','active'),($2,'fp-svc-high','Service high','high','active')""",
+                host, service)
+
+            async def counts(**kwargs):
+                result = await list_assets(conn, group_by='domain', include_facets=True, **kwargs)
+                row = next(row for row in result['targets'] if row['locator'] == 'delta.test')
+                v1 = await list_assets_v1(conn, Page(limit=20, sort='name'), group_by='domain', **kwargs)
+                group = next(item for item in v1['items'] if item['root_domain'] == 'delta.test')
+                return row, result['facets']['findings'], group['severity_counts']
+
+            row, facet, pills = await counts()
+            assert row['active_findings_count'] == 2
+            assert row['severity_counts'] == {'high': 1, 'low': 1}
+            assert facet['critical_high'] == 1 and pills == {'high': 1, 'low': 1}
+
+            await conn.execute('UPDATE targets SET is_active=false WHERE id=$1', service)
+            row, facet, pills = await counts()
+            assert row['active_findings_count'] == 1
+            assert row['severity_counts'] == {'low': 1}
+            assert facet['critical_high'] == 0 and facet['any'] == 1
+            assert pills == {'low': 1}
+
+            await conn.execute('UPDATE targets SET is_active=false WHERE id=$1', host)
+            row, facet, pills = await counts(archived_only=True)
+            assert row['active_findings_count'] == 2
+            assert row['severity_counts'] == {'high': 1, 'low': 1}
+            assert pills == {'high': 1, 'low': 1}
+    asyncio.run(run())
