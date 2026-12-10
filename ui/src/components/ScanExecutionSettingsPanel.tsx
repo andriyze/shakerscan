@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from '@/components/WorkspaceLink'
 import {
   getAutomationSettings,
   updateAutomationSettings,
@@ -256,6 +257,17 @@ export default function ScanExecutionSettingsPanel() {
             )}
             className="p-3"
           />
+          <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+            <span className="text-gray-500">
+              See which Cloudflare Zero Wire briefings and CVEs are in the loaded snapshot or install a signed bundle.
+            </span>
+            <Link
+              href="/settings?section=intelligence"
+              className="shrink-0 font-medium text-blue-400 hover:text-blue-300"
+            >
+              View synced briefings &amp; CVEs →
+            </Link>
+          </div>
         </div>
       </details>
 
