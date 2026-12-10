@@ -788,8 +788,7 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
             "kind": {"type": "string", "enum": ["summary", "endpoints", "endpoint_groups", "findings", "hypotheses", "principals", "graph_nodes", "graph_edges", "services", "service_intelligence", "scans", "collections", "candidates", "notes", "receipts", "interpretations", "negative_results", "changes", "continue", "attempts", "activity", "traffic", "traffic_body", "coverage_gaps", "coverage"]},
             "filter": {
                 "type": "object",
-                "description": "Optional filters (for activity: after cursor and wait_seconds 0..15; "
-                               "for traffic_body: transaction_id, offset, limit_chars).",
+                "description": "activity: after, wait_seconds 0..15; traffic_body: transaction_id, offset, limit_chars.",
             },
             "limit": LIMIT_PROPERTY,
             "cursor": {"type": "string", "maxLength": 2048},
@@ -877,21 +876,18 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
         "Finish an active Hunt with your debrief: it becomes completed (a Hunt that ran out of budget "
         "stays budget_exhausted), its pending permission requests end, and its candidates, evidence "
         "and notes stay as recorded. Refused (409) while an action is still reserved or running: wait "
-        "with shakerscan_hunt_query kind=activity until in_flight_actions is 0, then finish. Always "
-        "call WITHOUT force first: while the engine's own sweep runs, an unforced finish records your "
-        "debrief (finish_deferred) and lets the engine complete its sweep cleanly; force=true ABORTS "
-        "the running engine sweep immediately and discards its unfinished checks. Only pass force=true "
-        "with force_reason after an unforced finish returns 409 coverage is open. Sending the same "
-        "debrief again answers the record (already_terminal); a different one after the Hunt ended is "
-        "refused. Nothing can run in the Hunt afterwards.",
+        "with shakerscan_hunt_query kind=activity until in_flight_actions is 0, then finish. Call "
+        "without force first: during the engine's sweep it is kept (finish_deferred) until the sweep "
+        "ends; force stops the sweep, so use it (with force_reason) only after a 409 for open "
+        "coverage. Resending the debrief answers already_terminal; a different one is refused. "
+        "Nothing runs afterwards.",
         {"hunt_id": {"type": "string", "format": "uuid"},
          "summary": {"type": "string", "description": "The debrief: what was tested, what was found and "
                      "proven, and what was not covered (1-20,000 characters)."},
          "next_actions": {"type": "array", "items": {"type": "string"}, "maxItems": 100,
                           "description": "Follow-up work you recommend to the person, one item each."},
-         "force": {"type": "boolean", "description": "Aborts any running engine sweep immediately and "
-                   "finishes with coverage open (needs force_reason). Omit on your first finish call so "
-                   "a running sweep finishes cleanly via finish_deferred."},
+         "force": {"type": "boolean", "description": "Finish with coverage open and stop a running "
+                   "sweep (needs force_reason)."},
          "force_reason": {"type": "string", "maxLength": 2000, "description": "Why open coverage stays untested."}},
         ("hunt_id", "summary"),
     ),

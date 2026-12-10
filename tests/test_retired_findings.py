@@ -172,6 +172,10 @@ def test_one_proof_class_maps_to_every_template_of_that_class():
     assert set(_folded_calls(report)) == {
         "nuclei_git_credentials_disclosure_folded_into_exposure_proof",
         "nuclei_web_config_folded_into_exposure_proof",
+        "nuclei_netrc_folded_into_exposure_proof",
+        "nuclei_htpasswd_detection_folded_into_exposure_proof",
+        "nuclei_appsettings_file_disclosure_folded_into_exposure_proof",
+        "nuclei_django_secret_key_folded_into_exposure_proof",
     }
 
 
@@ -370,5 +374,7 @@ def test_a_double_slash_env_template_row_is_superseded_by_the_dotenv_proof():
     kept = without_superseded_duplicates(report, report["findings"])
     assert template not in kept and proof in kept and other_file in kept
     calls = _folded_calls(report)
-    assert set(calls) == {"nuclei_generic_env_folded_into_exposure_proof"}
-    assert calls["nuclei_generic_env_folded_into_exposure_proof"][3] == ["/.env"]
+    env_templates = ("generic_env", "codeigniter_env", "laravel_env")
+    assert set(calls) == {f"nuclei_{name}_folded_into_exposure_proof" for name in env_templates}
+    for name in env_templates:
+        assert calls[f"nuclei_{name}_folded_into_exposure_proof"][3] == ["/.env"]
