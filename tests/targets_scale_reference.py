@@ -41,6 +41,7 @@ DASHBOARD_RECENT_FINDINGS = """
     FROM findings
     WHERE status = 'active' AND severity IN ('critical', 'high')
       AND COALESCE(source, '') <> 'device'
+      AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))
     ORDER BY
         CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3
                       WHEN 'low' THEN 4 ELSE 5 END,
@@ -54,11 +55,13 @@ DASHBOARD_DAST_FINDINGS = """
             WHERE status = 'active' AND severity IN ('critical', 'high')
               AND COALESCE(source, 'scan') NOT IN ('ai_gate', 'ai_session', 'model_intake', 'asm', 'manual')
               AND ai_target_id IS NULL AND COALESCE(tool, '') <> 'model_intake'
+              AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))
         ) AS blockers,
         COUNT(*) FILTER (
             WHERE status = 'active'
               AND COALESCE(source, 'scan') NOT IN ('ai_gate', 'ai_session', 'model_intake', 'asm', 'manual')
               AND ai_target_id IS NULL AND COALESCE(tool, '') <> 'model_intake'
+              AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))
         ) AS active_findings
     FROM findings
 """
@@ -73,18 +76,23 @@ DASHBOARD_DAST_SCANS = """
 """
 
 DASHBOARD_AI_GATE = """SELECT COUNT(*) FROM findings
-    WHERE status = 'active' AND (source = 'ai_gate' OR ai_target_id IS NOT NULL)"""
+    WHERE status = 'active' AND (source = 'ai_gate' OR ai_target_id IS NOT NULL)
+      AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))"""
 DASHBOARD_MODEL_INTAKE = """SELECT COUNT(*) FROM findings
-    WHERE status = 'active' AND (source = 'model_intake' OR tool = 'model_intake')"""
+    WHERE status = 'active' AND (source = 'model_intake' OR tool = 'model_intake')
+      AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))"""
 DASHBOARD_DEPLOYMENT = """SELECT
-        COUNT(*) FILTER (WHERE status = 'active' AND severity = 'critical') AS critical,
-        COUNT(*) FILTER (WHERE status = 'active' AND severity = 'high') AS high
+        COUNT(*) FILTER (WHERE status = 'active' AND severity = 'critical'
+          AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))) AS critical,
+        COUNT(*) FILTER (WHERE status = 'active' AND severity = 'high'
+          AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))) AS high
     FROM findings"""
 DASHBOARD_BLOCKERS = """SELECT
         COUNT(*) FILTER (WHERE severity = 'critical') AS critical,
         COUNT(*) FILTER (WHERE severity = 'high') AS high
     FROM findings
-    WHERE status = 'active' AND severity IN ('critical', 'high') AND COALESCE(source, '') <> 'device'"""
+    WHERE status = 'active' AND severity IN ('critical', 'high') AND COALESCE(source, '') <> 'device'
+      AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))"""
 
 
 # --- /targets/grouped enrichment (api/targets/router.py at v2.10.0) -----------------------------

@@ -112,9 +112,14 @@ FROM mcr.microsoft.com/playwright/python:v1.65.2-noble@sha256:38dd67fc654b56b3cb
 # build that fixes CVE-2026-111497, the Brotli decoder's out-of-bounds write (1.1.0-2ubuntu0.1).
 # apt and libapt-pkg6.0t64 likewise, from the base's 2.8.3 to the build that fixes CVE-2026-109518
 # (2.8.4ubuntu0.1).
+# dbus/libdbus-1-3 and libc6/libc-bin likewise, to pick up noble-security fixes for
+# CVE-2026-143951 (1.14.10-4ubuntu4.2) and CVE-2026-136270 (2.39-0ubuntu8.13).
 RUN --mount=type=bind,source=scanner/apt_install.sh,target=/tmp/apt_install.sh,ro \
     sh /tmp/apt_install.sh \
-    ca-certificates curl nmap openssl libbrotli1 apt libapt-pkg6.0t64 bind9-dnsutils jq git bash make gcc libpcap0.8 \
+    ca-certificates curl nmap openssl libbrotli1 apt libapt-pkg6.0t64 \
+    dbus dbus-bin dbus-daemon dbus-session-bus-common dbus-system-bus-common dbus-user-session libdbus-1-3 \
+    libc6 libc-bin \
+    bind9-dnsutils jq git bash make gcc libpcap0.8 \
     iputils-ping dnsutils procps coreutils \
     nikto masscan \
     whois netcat-openbsd traceroute \

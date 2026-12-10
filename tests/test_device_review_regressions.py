@@ -80,7 +80,7 @@ def test_dashboard_queries_explicitly_exclude_the_device_product_plane():
     recent = data[data.index("_RECENT_SCAN_FILTER = "):data.index("def _recent_scan_key(")]
     assert "device_target_id IS NULL" in recent and "device_web_origin" in recent
     findings = data[data.index("async def recent_blocker_findings("):data.index("# --- Single-flight cache")]
-    assert "COALESCE(source, '') <> 'device'" in findings
+    assert "COALESCE(f.source, '') <> 'device'" in findings or "COALESCE(source, '') <> 'device'" in findings
 
 
 def test_bootstrap_schema_contains_device_agent_runs():

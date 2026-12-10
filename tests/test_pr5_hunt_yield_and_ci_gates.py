@@ -128,3 +128,27 @@ def test_install_manifest_check_enforces_html_parity():
 
     assert gen.INSTALLER.read_bytes() == gen.INSTALLER_HTML.read_bytes()
     assert gen.main(["--check"]) == 0
+
+
+def test_network_scan_route_rejects_malformed_target_id_with_400():
+    import pytest
+    from fastapi import HTTPException
+    try:
+        from targets.asset_router import start_target_network_scan
+        from devices.router import DeviceScanRequest
+    except ModuleNotFoundError:
+        from api.targets.asset_router import start_target_network_scan
+        from api.devices.router import DeviceScanRequest
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(start_target_network_scan("not-a-valid-uuid", DeviceScanRequest()))
+    assert exc.value.status_code == 400
+
+
+def test_runtime_dockerfiles_upgrade_dbus_and_glibc_security_packages():
+    from pathlib import Path
+    repo_root = Path(__file__).resolve().parents[1]
+    for rel in ("scanner/Dockerfile", "scanner/Dockerfile.api"):
+        text = (repo_root / rel).read_text(encoding="utf-8")
+        for pkg in ("dbus", "libdbus-1-3", "libc6", "libc-bin"):
+            assert pkg in text, f"{rel} missing security-upgraded package {pkg}"

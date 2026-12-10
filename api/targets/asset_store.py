@@ -84,6 +84,7 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
                 r.id, r.target_id, r.target_url, NULL::text AS title, r.status,
                 NULL::text AS severity, r.run_kind, r.scan_type, r.score, r.grade,
                 r.assurance_score, {_SCAN_RISK_STATE_SQL} AS risk_assessment_state,
+                NULL::text AS stop_reason, NULL::text AS last_verification_verdict,
                 r.findings_count, NULL::text AS proof_state, NULL::int AS resurfaced_count,
                 r.created_at, r.completed_at
             FROM scans r
@@ -95,7 +96,8 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
                 r.id, r.target_id, NULL::text AS target_url, r.objective AS title, r.status,
                 NULL::text AS severity, r.target_kind AS run_kind, r.budget_profile AS scan_type,
                 NULL::int AS score, NULL::text AS grade,
-                NULL::int AS assurance_score, r.stop_reason AS risk_assessment_state,
+                NULL::int AS assurance_score, NULL::text AS risk_assessment_state,
+                r.stop_reason, NULL::text AS last_verification_verdict,
                 (SELECT count(*)::int FROM findings f WHERE f.hunt_run_id = r.id) AS findings_count,
                 NULL::text AS proof_state, NULL::int AS resurfaced_count,
                 r.created_at, r.completed_at
@@ -107,7 +109,8 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
                 r.id, r.target_id, r.url AS target_url, r.title, r.status,
                 r.severity, r.source AS run_kind, r.tool AS scan_type,
                 NULL::int AS score, NULL::text AS grade,
-                NULL::int AS assurance_score, r.last_verification_verdict AS risk_assessment_state,
+                NULL::int AS assurance_score, NULL::text AS risk_assessment_state,
+                NULL::text AS stop_reason, r.last_verification_verdict,
                 NULL::int AS findings_count, {_FINDING_PROOF_SQL} AS proof_state,
                 COALESCE(r.resurfaced_count, 0)::int AS resurfaced_count,
                 COALESCE(r.last_seen_at, r.first_seen_at, r.created_at) AS created_at,
