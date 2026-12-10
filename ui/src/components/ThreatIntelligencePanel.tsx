@@ -532,12 +532,11 @@ export default function ThreatIntelligencePanel() {
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-gray-800/70 text-[11px] uppercase tracking-wider text-gray-500">
-                          <th className="px-4 py-2 font-medium">CVE</th>
+                          <th className="px-3 py-2 font-medium">CVE</th>
                           <th className="px-3 py-2 font-medium">Severity</th>
-                          <th className="px-3 py-2 font-medium">Summary</th>
+                          <th className="px-3 py-2 font-medium">Summary &amp; checks</th>
                           <th className="px-3 py-2 font-medium">Products</th>
                           <th className="px-3 py-2 font-medium">Exploitation</th>
-                          <th className="px-4 py-2 font-medium">Bundled checks</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-800/60">
@@ -545,7 +544,7 @@ export default function ThreatIntelligencePanel() {
                           const epssLabel = formatEpss(cve.epss)
                           return (
                             <tr key={cve.id} className="align-top hover:bg-gray-900/40">
-                              <td className="whitespace-nowrap px-4 py-2.5 font-mono font-medium text-gray-100">
+                              <td className="whitespace-nowrap px-3 py-2.5 font-mono font-medium text-gray-100">
                                 {cve.id}
                               </td>
                               <td className="whitespace-nowrap px-3 py-2.5">
@@ -558,15 +557,32 @@ export default function ThreatIntelligencePanel() {
                                   )}
                                 </span>
                               </td>
-                              <td className="max-w-md px-3 py-2.5 text-gray-300">
-                                <p className="line-clamp-2 leading-5">
+                              <td className="max-w-sm px-3 py-2.5 text-gray-300">
+                                <p className="line-clamp-2 break-words leading-5">
                                   {cve.title || 'No summary in snapshot'}
                                 </p>
+                                {(cve.checks || []).length > 0 && (
+                                  <div className="mt-1.5 flex flex-wrap gap-1">
+                                    {cve.checks.slice(0, 3).map((chk) => (
+                                      <span
+                                        key={`${chk.kind}:${chk.id}`}
+                                        className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200"
+                                      >
+                                        check: {chk.id}
+                                      </span>
+                                    ))}
+                                    {cve.checks.length > 3 && (
+                                      <span className="text-[10px] text-gray-500">
+                                        +{cve.checks.length - 3} checks
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </td>
                               <td className="px-3 py-2.5">
                                 <div className="flex flex-wrap gap-1">
                                   {(cve.products || []).length > 0 ? (
-                                    cve.products.slice(0, 4).map((product) => (
+                                    cve.products.slice(0, 3).map((product) => (
                                       <span
                                         key={product}
                                         className="rounded border border-gray-800 bg-gray-900 px-1.5 py-0.5 font-mono text-[11px] text-gray-300"
@@ -577,9 +593,9 @@ export default function ThreatIntelligencePanel() {
                                   ) : (
                                     <span className="text-gray-600">—</span>
                                   )}
-                                  {(cve.products || []).length > 4 && (
+                                  {(cve.products || []).length > 3 && (
                                     <span className="text-[11px] text-gray-500">
-                                      +{cve.products.length - 4}
+                                      +{cve.products.length - 3}
                                     </span>
                                   )}
                                 </div>
@@ -600,27 +616,6 @@ export default function ThreatIntelligencePanel() {
                                     <span className="text-gray-600">—</span>
                                   ) : null}
                                 </div>
-                              </td>
-                              <td className="px-4 py-2.5">
-                                {(cve.checks || []).length > 0 ? (
-                                  <div className="flex flex-wrap gap-1">
-                                    {cve.checks.slice(0, 3).map((chk) => (
-                                      <span
-                                        key={`${chk.kind}:${chk.id}`}
-                                        className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] text-emerald-200"
-                                      >
-                                        {chk.id}
-                                      </span>
-                                    ))}
-                                    {cve.checks.length > 3 && (
-                                      <span className="text-[11px] text-gray-500">
-                                        +{cve.checks.length - 3}
-                                      </span>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <span className="text-gray-600">—</span>
-                                )}
                               </td>
                             </tr>
                           )
