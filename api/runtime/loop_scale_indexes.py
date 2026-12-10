@@ -308,12 +308,15 @@ async def _build_one(conn: Any, name: str, table: str, definition: str, trgm: di
         required = _REQUIRED_INDEX_TOKENS.get(name)
         if not required:
             return None
-        current_def = await conn.fetchval(
-            "SELECT pg_get_indexdef(c.oid) FROM pg_class c "
-            "WHERE c.relname = $1 AND c.relnamespace = current_schema()::regnamespace",
-            name,
-        )
-        if current_def and required in str(current_def):
+        try:
+            current_def = await conn.fetchval(
+                "SELECT pg_get_indexdef(c.oid) FROM pg_class c "
+                "WHERE c.relname = $1 AND c.relnamespace = current_schema()::regnamespace",
+                name,
+            )
+        except Exception:
+            return None
+        if not isinstance(current_def, str) or required in current_def:
             return None
         report(f"rebuilding outdated definition of {name}")
         await conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
