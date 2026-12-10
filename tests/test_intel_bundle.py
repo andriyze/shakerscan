@@ -313,3 +313,80 @@ def test_install_refuses_below_the_mark_even_when_the_installed_bundle_no_longer
     with pytest.raises(intel_bundle.BundleError):
         intel_bundle.install_bundle(str(v5), str(bundle_dir), floor=6)
     assert intel_bundle.install_bundle(str(v6), str(bundle_dir), floor=6)["bundle_version"] == 6
+
+
+class _RecordingConn:
+    """An asyncpg-shaped connection that records what the CLI install does, in order."""
+
+    def __init__(self, events: list[str], floor: int) -> None:
+        self.events = events
+        self.floor = floor
+
+    def transaction(self):
+        events = self.events
+
+        class _Transaction:
+            async def __aenter__(self):
+                events.append("begin")
+
+            async def __aexit__(self, exc_type, exc, tb):
+                events.append("rollback" if exc_type else "commit")
+                return False
+
+        return _Transaction()
+
+    async def execute(self, sql, *args):
+        if "pg_advisory_xact_lock" in sql:
+            self.events.append(f"lock:{args[0]}")
+
+    async def fetchval(self, sql, *args):
+        if sql.lstrip().upper().startswith("SELECT"):
+            self.events.append("read_floor")
+            return self.floor
+        self.events.append(f"record:{args[0]}")
+        return args[0]
+
+    async def close(self):
+        self.events.append("close")
+
+
+def _cli_install_events(monkeypatch, install) -> list[str]:
+    import types
+
+    events: list[str] = []
+
+    async def connect(url, timeout=None):
+        return _RecordingConn(events, floor=41)
+
+    def fake_install(source, target=None, *, floor=0):
+        events.append(f"install:floor={floor}")
+        return install()
+
+    monkeypatch.setitem(sys.modules, "asyncpg", types.SimpleNamespace(connect=connect))
+    monkeypatch.setenv("DATABASE_URL", "postgresql://example.invalid/shakerscan")
+    monkeypatch.setattr(intel_bundle, "install_bundle", fake_install)
+    return events
+
+
+def test_cli_install_holds_the_api_install_lock_from_floor_read_to_record(monkeypatch):
+    from api.exposure import services_router
+
+    events = _cli_install_events(monkeypatch, lambda: {"bundle_version": 42, "key_id": "k"})
+    result = intel_bundle._install_with_database("bundle.tar.gz", None)
+    assert result["bundle_version"] == 42
+    assert intel_bundle.INSTALL_LOCK == services_router.INTEL_INSTALL_LOCK
+    assert events == [
+        "begin", f"lock:{services_router.INTEL_INSTALL_LOCK}", "read_floor",
+        "install:floor=41", "record:42", "commit", "close",
+    ]
+
+
+def test_cli_install_refusal_releases_the_lock_without_recording(monkeypatch):
+    def refuse():
+        raise intel_bundle.BundleError("rollback_refused")
+
+    events = _cli_install_events(monkeypatch, refuse)
+    with pytest.raises(intel_bundle.BundleError):
+        intel_bundle._install_with_database("bundle.tar.gz", None)
+    assert events[-2:] == ["rollback", "close"]
+    assert not any(event.startswith("record:") for event in events)

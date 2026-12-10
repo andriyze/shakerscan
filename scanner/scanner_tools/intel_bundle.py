@@ -285,6 +285,9 @@ def record_high_water(version: int, directory: str | None = None) -> int:
     return target
 
 
+# Advisory-lock name serialising installs; ``api/exposure/services_router.py`` takes the same one.
+INSTALL_LOCK = "shakerscan:intel_bundle_install"
+
 HIGH_WATER_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS intel_bundle_high_water (
     singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
@@ -500,10 +503,14 @@ def _install_with_database(source: str, target: str | None) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 - any connection failure refuses the install
             raise BundleError("high_water_unavailable") from exc
         try:
-            await conn.execute(HIGH_WATER_SCHEMA_SQL)
-            floor = await database_high_water(conn)
-            result = install_bundle(source, target, floor=floor)
-            await record_database_high_water(conn, result["bundle_version"], result.get("key_id"))
+            # The API upload route holds the same lock: one install at a time across the CLI and
+            # every API process, from reading the floor until the new version is recorded.
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", INSTALL_LOCK)
+                await conn.execute(HIGH_WATER_SCHEMA_SQL)
+                floor = await database_high_water(conn)
+                result = install_bundle(source, target, floor=floor)
+                await record_database_high_water(conn, result["bundle_version"], result.get("key_id"))
             return result
         finally:
             await conn.close()
