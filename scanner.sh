@@ -4269,7 +4269,10 @@ ensure_opencode_mcp_config() {
 import json, sys
 from pathlib import Path
 root = Path(sys.argv[1])
-instructions = ["skills/opencode-bootstrap.md"] if (root / "skills" / "opencode-bootstrap.md").is_file() else []
+instructions = [
+    path for path in ("skills/opencode-bootstrap.md", "skills/hunt/SKILL.md")
+    if (root / path).is_file()
+]
 cfg = {
     "$schema": "https://opencode.ai/config.json",
     "mcp": {

@@ -3313,7 +3313,7 @@ class ArsenalClient:
         if name == "shakerscan_captures":
             result = _bounded_answer(_call_captures(self, dict(arguments)), tool=name)
             return {
-                "content": [{"type": "text", "text": json.dumps(result, sort_keys=True, default=str)}],
+                "content": [{"type": "text", "text": json.dumps(result, sort_keys=True, separators=(",", ":"), default=str)}],
                 "structuredContent": result,
                 "isError": False,
             }
@@ -3692,7 +3692,7 @@ class ArsenalClient:
                         "two long actions at once.")}
             result = _bounded_answer(result, tool=name)
             return {
-                "content": [{"type": "text", "text": json.dumps(result, sort_keys=True, default=str)}],
+                "content": [{"type": "text", "text": json.dumps(result, sort_keys=True, separators=(",", ":"), default=str)}],
                 "structuredContent": result,
                 "isError": False,
             }
