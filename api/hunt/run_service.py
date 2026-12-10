@@ -656,8 +656,9 @@ def public_hunt_action_trace(row: Any) -> dict[str, Any]:
 FIRST_WEB_ACTION = (
     "Map first, then verify: send next_calls in order, then request the pages and API routes they "
     "find (signed in as each principal where a sign-in exists); record a candidate for each "
-    "evidence-backed signal and prove it with the server's verifier (candidate.verify; sqli.verify "
-    "or xss.verify for injection; authz.verify across principals)."
+    "evidence-backed signal and prove it with the server's deterministic verifiers (request.verify "
+    "with its 22 checks, candidate.verify, sqli.verify or xss.verify for injection, authz.verify "
+    "across principals)."
 )
 # A Hunt the engine maps and tests itself (``auto_discovery.testing_authority``): the planner's
 # first minutes go to what no deterministic check does, and its requests feed the engine's sweep.
@@ -670,10 +671,21 @@ ENGINE_WEB_ACTION = (
     "and change, and try multi-step and business-logic paths. With no attached principals, make two "
     "accounts yourself: capture each sign-in's session (http.request capture of the Set-Cookie or the "
     "token) and send signed-in requests with request_bindings; authz.verify takes the two as "
-    "primary_bindings and secondary_bindings, and request.verify check jwt tests a captured token. "
-    "GET /hunts/{id}/coverage "
-    "lists what is mapped and untested; record a candidate for each evidence-backed signal and prove "
-    "it (candidate.verify)."
+    "primary_bindings and secondary_bindings, and request.verify checks jwt, ssrf, path_traversal, "
+    "command_injection, ssti, xxe, nosqli, graphql, mass_assignment, upload, unauthenticated_api, "
+    "exposure and more. Query coverage (shakerscan_hunt_query kind=coverage or GET /hunts/{id}/coverage) "
+    "for what is mapped and untested; record a candidate for each evidence-backed signal and prove "
+    "it (candidate.verify / request.verify)."
+)
+FIRST_NETWORK_ACTION = (
+    "Discover exposed ports and services first (send next_calls), then probe discovered HTTP/TLS "
+    "and native services (service.nse_check, http.request, ssh.exec when granted), record "
+    "evidence-backed candidates, and prove them with the server's verifiers."
+)
+FIRST_DEVICE_ACTION = (
+    "Enumerate this device's exposed ports, services and protocols first (send next_calls), inspect "
+    "service banners and management interfaces (service.nse_check, http.request, ssh.exec when "
+    "granted), record evidence-backed candidates, and prove them."
 )
 _FIRST_WEB_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
     ("http.request", {"method": "GET", "path": "/", "follow_redirects": True},
@@ -682,24 +694,50 @@ _FIRST_WEB_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
     ("web.content_discover", {"wordlist": "common"}, "unlinked paths"),
     ("web.content_discover", {"wordlist": "api"}, "unlinked API routes"),
 )
+_FIRST_NETWORK_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
+    ("ports.discover", {}, "open TCP/UDP ports and listening services on this host"),
+    ("service.nse_check", {}, "service banners, TLS posture, and safe protocol checks"),
+)
+_FIRST_DEVICE_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
+    ("device.scan", {}, "discover services and exposure on the connected device"),
+    ("ports.discover", {}, "open ports and listening services on this device"),
+)
 
 
 def first_calls_for(target_kind: Any, policy: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The ready-to-send first capability calls of a web Hunt, or [] for any other Hunt."""
-    if str(target_kind or "") != "web":
-        return []
+    """The ready-to-send first capability calls of a Hunt for its target kind."""
+    kind = str(target_kind or "")
     allowed = {str(name) for name in policy.get("allowed_capabilities") or ()}
-    # The engine runs the crawl and content discovery itself: the planner starts on the landing page.
-    calls = _FIRST_WEB_CALLS[:1] if engine_maps(target_kind, policy) else _FIRST_WEB_CALLS
+    if kind in COVERAGE_TARGET_KINDS:
+        # The engine runs the crawl and content discovery itself: the planner starts on the landing page.
+        calls = _FIRST_WEB_CALLS[:1] if engine_maps(kind, policy) else _FIRST_WEB_CALLS
+    elif kind == "network":
+        calls = _FIRST_NETWORK_CALLS
+    elif kind == "device":
+        calls = _FIRST_DEVICE_CALLS
+    else:
+        return []
     return [{"capability": name, "input": dict(value), "why": why}
             for name, value, why in calls if name in allowed]
 
 
 def engine_maps(target_kind: Any, policy: Mapping[str, Any]) -> bool:
-    """Whether the engine's own discovery and sweep run for this Hunt (a web Hunt with active
+    """Whether the engine's own discovery and sweep run for this Hunt (a web/API Hunt with active
     testing and an approval, discovery not switched off)."""
     from .auto_discovery import enabled
-    return str(target_kind or "") == "web" and enabled() and testing_authority({"policy": dict(policy)})
+    return str(target_kind or "") in COVERAGE_TARGET_KINDS and enabled() and testing_authority({"policy": dict(policy)})
+
+
+def _next_action_for(target_kind: Any, hunt_id: Any, policy: Mapping[str, Any]) -> str:
+    kind = str(target_kind or "")
+    if kind in COVERAGE_TARGET_KINDS and first_calls_for(kind, policy):
+        return (ENGINE_WEB_ACTION.replace("{id}", str(hunt_id))
+                if engine_maps(kind, policy) else FIRST_WEB_ACTION)
+    if kind == "network" and first_calls_for(kind, policy):
+        return FIRST_NETWORK_ACTION
+    if kind == "device" and first_calls_for(kind, policy):
+        return FIRST_DEVICE_ACTION
+    return f"POST /hunts/{hunt_id}/query"
 
 
 def public_hunt_run(
@@ -761,10 +799,7 @@ def public_hunt_run(
         "target_name": item.get("target_name"),
         "root_domain": item.get("root_domain"),
         "next_action": (
-            ((ENGINE_WEB_ACTION.replace("{id}", str(item.get("id")))
-              if engine_maps(item.get("target_kind"), policy) else FIRST_WEB_ACTION)
-             if first_calls_for(item.get("target_kind"), policy) else
-             f"POST /hunts/{item.get('id')}/query")
+            _next_action_for(item.get("target_kind"), item.get("id"), policy)
             if item.get("status") in {"active", "awaiting_planner"}
             else None
         ),

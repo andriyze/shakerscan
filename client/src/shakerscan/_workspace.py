@@ -37,7 +37,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-HUNT_SKILL_INSTRUCTION = "skills/hunt/SKILL.md"
+OPENCODE_BOOTSTRAP_INSTRUCTION = "skills/opencode-bootstrap.md"
+LEGACY_HUNT_SKILL_INSTRUCTION = "skills/hunt/SKILL.md"
+HUNT_SKILL_INSTRUCTION = OPENCODE_BOOTSTRAP_INSTRUCTION
+_MANAGED_OPENCODE_INSTRUCTIONS = frozenset({OPENCODE_BOOTSTRAP_INSTRUCTION, LEGACY_HUNT_SKILL_INSTRUCTION})
 OPENCODE_SCHEMA = "https://opencode.ai/config.json"
 STATE_SCHEMA = "shakerscan-workspace/v1"
 # Every path the client writes in a workspace; none of them may be a link, and nothing under the
@@ -750,14 +753,17 @@ def merge_opencode_config(existing: Mapping, server: Mapping,
     if isinstance(instructions, str):
         instructions = [instructions]
     if isinstance(instructions, list):
-        if any(item != HUNT_SKILL_INSTRUCTION for item in instructions):
+        upgraded = [OPENCODE_BOOTSTRAP_INSTRUCTION if item == LEGACY_HUNT_SKILL_INSTRUCTION else item
+                    for item in instructions]
+        deduped = list(dict.fromkeys(upgraded))
+        if any(item not in _MANAGED_OPENCODE_INSTRUCTIONS for item in deduped):
             kept.append("instructions")
-        config["instructions"] = [*instructions] + (
-            [] if HUNT_SKILL_INSTRUCTION in instructions else [HUNT_SKILL_INSTRUCTION])
+        config["instructions"] = deduped + (
+            [] if OPENCODE_BOOTSTRAP_INSTRUCTION in deduped else [OPENCODE_BOOTSTRAP_INSTRUCTION])
     else:
-        # OpenCode loads AGENTS.md on its own; the Hunt skill is loaded with it so the permission,
-        # budget and view rules are in every session that drives a Hunt.
-        config["instructions"] = [HUNT_SKILL_INSTRUCTION]
+        # OpenCode loads AGENTS.md on its own; load the concise capability router so every session
+        # knows all ShakerScan MCP tools and loads the full 60 KB Hunt skill only on demand.
+        config["instructions"] = [OPENCODE_BOOTSTRAP_INSTRUCTION]
     servers = config.get("mcp") if isinstance(config.get("mcp"), Mapping) else {}
     others = [str(name) for name in servers if name != "shakerscan" and name not in extra]
     if others:
@@ -902,7 +908,7 @@ def security_view(configs: Mapping[str, Mapping]) -> dict[str, Any]:
             "permission": opencode.get("permission"), "plugin": opencode.get("plugin"),
             "provider": opencode.get("provider"),
             "mcp": {name: value for name, value in servers.items() if name != "shakerscan"},
-            "instructions": [item for item in instructions or () if item != HUNT_SKILL_INSTRUCTION]
+            "instructions": [item for item in instructions or () if item not in _MANAGED_OPENCODE_INSTRUCTIONS]
             if isinstance(instructions, list) else instructions,
         },
         ".mcp.json": {"mcpServers": {name: value for name, value in claude_servers.items() if name != "shakerscan"}},

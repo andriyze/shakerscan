@@ -54,9 +54,8 @@ MIN_FORCE_REASON_CHARS = 10
 # Test classes: the check, and what this engine offers to run it.
 CLASS_GUIDE: Mapping[str, str] = {
     "review": "request it (http.request GET, or artifact.inspect for a file) and read what it returns",
-    "exposure": "request it and read it; a secret, credential, key or private document is a "
-                "data_exposure candidate (candidate.verify proves it); nothing sensitive: record a "
-                "coverage angle with status negative citing the request",
+    "exposure": "prove with request.verify check exposure (or request it and file a data_exposure "
+                "candidate + candidate.verify); nothing sensitive: record a negative coverage angle",
     "default_credentials": "try the built-in default pairs on this login (http.request with a "
                            "request_bindings default_credential entry in form_body or json_body), "
                            "then candidate.verify family default_credentials",
@@ -64,16 +63,17 @@ CLASS_GUIDE: Mapping[str, str] = {
                     "candidate and candidate.verify)",
     "function_authz": "call it as a lower-role principal and anonymously (authz.verify mode "
                       "function, or an access_control/auth_bypass candidate)",
-    "sqli": "sqli.verify on this route and parameter (it proves and records SQL injection itself)",
-    "xss": "xss.verify on this route and parameter (it proves and records XSS itself)",
-    "injection": "send crafted values in the named parameters (command, template, URL/SSRF, "
-                 "path traversal, redirect, XML) with http.request and record what the answer shows",
-    "graphql": "introspection and batching queries with http.request POST; record what the schema "
-               "or answers expose",
-    "upload": "upload a harmless file of a disallowed type and see whether it is stored and served",
-    "unauthenticated_api": "call it anonymously; data or actions without sign-in are an auth_bypass "
-                           "or data_exposure candidate; a refusal (401/403) closes it, otherwise "
-                           "record a candidate or a negative coverage angle",
+    "sqli": "request.verify check sqli or sqli.verify on this route and parameter (proves and records SQLi)",
+    "xss": "request.verify check xss or xss.verify on this route and parameter (proves and records XSS)",
+    "injection": "prove deterministically with request.verify (check command_injection, ssti, ssrf, "
+                 "path_traversal, open_redirect, xxe, nosqli, or crlf) on the named parameters",
+    "graphql": "prove deterministically with request.verify check graphql (introspection, batching, "
+               "or mutation auth checks) on this endpoint",
+    "upload": "prove deterministically with request.verify check upload (disallowed file type upload "
+              "and retrieval) on this endpoint",
+    "unauthenticated_api": "prove deterministically with request.verify check unauthenticated_api "
+                           "(or call anonymously and file auth_bypass/data_exposure + candidate.verify); "
+                           "a refusal (401/403) closes it as a negative coverage angle",
 }
 CLASSES = tuple(CLASS_GUIDE)
 # Classes a deterministic verifier can prove: listed first.
