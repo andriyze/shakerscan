@@ -1541,7 +1541,10 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
                 "path": {"type": "string"},
                 "query": {"type": "object"},
                 "headers": {"type": "object"},
-                "follow_redirects": {"type": "boolean"},
+                "follow_redirects": {
+                    "type": "boolean",
+                    "description": "Follow GET/HEAD redirects; must be false (or omitted) on POST/PUT/PATCH/DELETE.",
+                },
                 "form_prefetch": {"type": "boolean", "description": (
                     "A form POST (form_body) that first GETs its page (form_page, else its own path) "
                     "and sends that form's hidden fields (an anti-CSRF token) and the page's cookies "

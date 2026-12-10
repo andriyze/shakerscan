@@ -169,6 +169,7 @@ async def resolve_scanner_identity(
     conn: Any, *, context: Mapping[str, Any], target: Any, policy: Mapping[str, Any],
     approval_receipt_id: Any, hunt_id: Any, capability_name: str,
     values: Mapping[str, Any], execution_target: str, session_store: Any,
+    run: Mapping[str, Any] | None = None,
 ) -> ScannerIdentity:
     """The headers this scanner call sends, resolved under the Hunt's current authority.
 
@@ -207,7 +208,7 @@ async def resolve_scanner_identity(
         return await _captured_login_identity(
             conn, run_id=str(hunt_id), target=target, policy=policy,
             capability_name=capability_name, binding=values["request_bindings"][0],
-            destination=execution_target,
+            destination=execution_target, run=run,
         )
     try:
         authority = await validate_worker_credential_authority(
@@ -250,16 +251,25 @@ async def resolve_scanner_identity(
 
 async def _captured_login_identity(
     conn: Any, *, run_id: str, target: Any, policy: Mapping[str, Any], capability_name: str,
-    binding: Mapping[str, Any], destination: str,
+    binding: Mapping[str, Any], destination: str, run: Mapping[str, Any] | None = None,
 ) -> ScannerIdentity:
-    """The ``Cookie`` header a login of this Hunt captured, under the rules ``artifact.inspect``
-    applies to it: only a Set-Cookie capture of this Hunt and target, unexpired, whose every
-    value is long enough to be withheld exactly wherever the target echoes it."""
+    """The ``Cookie`` or bearer/API token header a login of this Hunt captured, under the rules
+    ``artifact.inspect`` applies to it: only a Set-Cookie capture (values >= 8 chars) or a
+    captured/withheld token (>= 16 chars) of this Hunt and target, unexpired, carrying no tool
+    injection marker."""
     from .dispatch_authority import HuntDispatchRejected
     try:
-        from runtime.hunt_http_exchange import MIN_SCRUBBED_COOKIE_CHARS, captured_binding, cookie_values
+        from runtime.hunt_http_exchange import (
+            MIN_SCRUBBED_CAPTURE_CHARS, MIN_SCRUBBED_COOKIE_CHARS, _withheld_value,
+            captured_binding, cookie_values,
+        )
+        from runtime.hunt_http_exchange_contract import _FORBIDDEN_HEADERS
     except ModuleNotFoundError:
-        from ..runtime.hunt_http_exchange import MIN_SCRUBBED_COOKIE_CHARS, captured_binding, cookie_values
+        from ..runtime.hunt_http_exchange import (
+            MIN_SCRUBBED_CAPTURE_CHARS, MIN_SCRUBBED_COOKIE_CHARS, _withheld_value,
+            captured_binding, cookie_values,
+        )
+        from ..runtime.hunt_http_exchange_contract import _FORBIDDEN_HEADERS
 
     def rejected(reason: str) -> HuntDispatchRejected:
         return HuntDispatchRejected(
@@ -268,25 +278,42 @@ async def _captured_login_identity(
 
     if policy.get("active_testing") is not True:
         raise rejected("the Hunt no longer has active testing")
-    if str(binding.get("header") or "") != "Cookie":
-        raise rejected("a captured login is sent only as the Cookie header")
+    header_name = str(binding.get("header") or "").strip()
+    prefix = str(binding.get("prefix") or "")
+    if not header_name or header_name.lower() in _FORBIDDEN_HEADERS or any(
+        ord(char) < 32 or ord(char) > 126 for char in prefix
+    ):
+        raise rejected("workflow bindings cannot change HTTP routing or framing headers")
     try:
-        value, is_cookie = await captured_binding(
-            conn, run_id=run_id, target=target, binding=binding, destination=destination)
+        if binding.get("withheld_ref"):
+            if run is None:
+                raise ValueError("withheld_ref binding requires the active Hunt run")
+            value, is_cookie = await _withheld_value(
+                conn, run=run, target=target, reference=str(binding["withheld_ref"])), False
+        else:
+            value, is_cookie = await captured_binding(
+                conn, run_id=run_id, target=target, binding=binding, destination=destination)
     except ValueError as exc:  # expired, another Hunt's or target's, or never captured
         raise rejected(str(exc)) from None
     text = str(value)
-    secrets = cookie_values(text) if is_cookie else []
-    if not secrets or any(len(item) < MIN_SCRUBBED_COOKIE_CHARS for item in secrets):
-        raise rejected(
-            "only a Set-Cookie capture whose values have at least "
-            f"{MIN_SCRUBBED_COOKIE_CHARS} characters is sent")
-    if any(ord(char) < 32 or ord(char) == 127 for char in text):
+    if header_name.lower() == "cookie":
+        secrets = cookie_values(text) if is_cookie else []
+        if not secrets or any(len(item) < MIN_SCRUBBED_COOKIE_CHARS for item in secrets):
+            raise rejected(
+                "only a Set-Cookie capture whose values have at least "
+                f"{MIN_SCRUBBED_COOKIE_CHARS} characters is sent")
+    else:
+        if is_cookie or len(text) < MIN_SCRUBBED_CAPTURE_CHARS:
+            raise rejected(
+                "only a captured token of at least "
+                f"{MIN_SCRUBBED_CAPTURE_CHARS} characters is sent as {header_name}")
+    rendered = prefix + text
+    if not rendered.isascii() or any(ord(char) < 32 or ord(char) == 127 for char in rendered):
         raise rejected("the captured value is not a valid header value")
     tool = CAPABILITY_REGISTRY.require(capability_name).process_tool_name
-    if (marker := header_marker_refusal(tool, text)) is not None:
+    if (marker := header_marker_refusal(tool, rendered)) is not None:
         raise rejected(marker)
-    return ScannerIdentity(headers={"Cookie": text}, principal_slot=CAPTURED_SESSION, session_ref=None)
+    return ScannerIdentity(headers={header_name: rendered}, principal_slot=CAPTURED_SESSION, session_ref=None)
 
 
 __all__ = [

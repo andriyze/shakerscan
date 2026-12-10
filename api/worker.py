@@ -17007,6 +17007,7 @@ async def process_canonical_scanner_capability_job(
                     approval_receipt_id=policy.approval_receipt_id, hunt_id=hunt_id,
                     capability_name=capability_name, values=capability_input,
                     execution_target=execution_target, session_store=PostgresAuthSessionStore(),
+                    run=run,
                 )
                 limits = _worker_hunt_ledger_limits(
                     _worker_json_object(run["budget_json"])

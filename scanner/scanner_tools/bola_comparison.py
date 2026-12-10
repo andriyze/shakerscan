@@ -56,10 +56,17 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 # JSON-style identity field carrying a non-empty, non-boilerplate value:
 #   "email": "a@b.com"  /  "username": "alice"  /  "ssn": "..."  /  "phone": "..."
 _IDENTITY_VALUE_RE = re.compile(
-    r"(?i)\"(user_?name|user_?id|email|full_?name|first_?name|last_?name|"
-    r"phone|ssn|address|account_?(?:id|number)|api_?key|token|balance|"
+    r"(?i)\"(user_?name|user_?id|owner_?id|customer_?id|email|full_?name|first_?name|last_?name|"
+    r"phone|ssn|address|ship_?to|shipping_?address|billing_?address|bill_?to|card_?last4|"
+    r"salary|iban|password_?hash|account_?(?:id|number)|api_?key|token|balance|"
     r"date_?of_?birth|dob)\"\s*:\s*\"?([^\"\n,}\]]+)",
 )
+
+# Explicit owner/principal identifier keys whose small positive integer IDs (1..9)
+# identify a specific user rather than single-character noise ("a", "x", "0").
+_NUMERIC_PRINCIPAL_ID_KEYS = frozenset({
+    "userid", "ownerid", "accountid", "customerid",
+})
 
 # Values that, despite matching an identity key, are boilerplate / empty and
 # should not count as real user data.
@@ -156,7 +163,9 @@ def extract_user_specific_signals(body: str) -> list[str]:
         value = match.group(2).strip().strip('"').strip()
         if _is_placeholder_value(value):
             continue
-        if len(value) < 2:
+        if len(value) < 2 and not (
+            key in _NUMERIC_PRINCIPAL_ID_KEYS and value.isdigit() and int(value) >= 1
+        ):
             continue
         signals.append(f"field:{key}")
         if len(signals) >= 12:

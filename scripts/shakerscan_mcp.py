@@ -786,7 +786,11 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
         {
             "hunt_id": {"type": "string", "format": "uuid"},
             "kind": {"type": "string", "enum": ["summary", "endpoints", "endpoint_groups", "findings", "hypotheses", "principals", "graph_nodes", "graph_edges", "services", "service_intelligence", "scans", "collections", "candidates", "notes", "receipts", "interpretations", "negative_results", "changes", "continue", "attempts", "activity", "traffic", "traffic_body", "coverage_gaps", "coverage"]},
-            "filter": {"type": "object"},
+            "filter": {
+                "type": "object",
+                "description": "Optional filters (for activity: after cursor and wait_seconds 0..15; "
+                               "for traffic_body: transaction_id, offset, limit_chars).",
+            },
             "limit": LIMIT_PROPERTY,
             "cursor": {"type": "string", "maxLength": 2048},
         },
@@ -2652,13 +2656,16 @@ def _capability_failure(exc: BaseException, identity: Mapping[str, Any]) -> MCPE
         next_call_hint = _next_call_hint(next_call.get("next_call"))
         verify_hint = ""
         if verify:
-            attempt = identity.get("attempt")
-            verify_hint = (
-                f" shakerscan_hunt_verify with attempt {attempt} replays this answer; when the reason says "
-                "another verification was still running, or once you fixed its cause, call it again with "
-                f"attempt {attempt + 1}." if isinstance(attempt, int) and attempt < VERIFY_MAX_ATTEMPT else
-                " This was the last attempt shakerscan_hunt_verify takes for this candidate."
-            )
+            if next_call:
+                verify_hint = " Do not retry shakerscan_hunt_verify for this candidate; run next_call instead."
+            else:
+                attempt = identity.get("attempt")
+                verify_hint = (
+                    f" shakerscan_hunt_verify with attempt {attempt} replays this answer; when the reason says "
+                    "another verification was still running, or once you fixed its cause, call it again with "
+                    f"attempt {attempt + 1}." if isinstance(attempt, int) and attempt < VERIFY_MAX_ATTEMPT else
+                    " This was the last attempt shakerscan_hunt_verify takes for this candidate."
+                )
         said = exc.message
         if (verify_hint or next_call_hint) and not said.rstrip().endswith((".", "!", "?")):
             said = said.rstrip() + "."

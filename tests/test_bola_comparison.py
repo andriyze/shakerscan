@@ -127,3 +127,18 @@ def test_all_responses_equivalent_false_when_one_differs():
 def test_all_responses_equivalent_trivial_cases():
     assert all_responses_equivalent([]) is True
     assert all_responses_equivalent(["only one"]) is True
+
+
+def test_single_digit_positive_user_id_and_order_fields_are_user_specific_signals():
+    ticket = '{"id": 3, "user_id": 1, "subject": "Rotate admin password", "status": "closed"}'
+    assert "field:userid" in extract_user_specific_signals(ticket)
+    assert carries_user_specific_data(ticket) is True
+
+    order = '{"id": 1001, "user_id": 1, "ship_to": "1 Market St, SF CA", "card_last4": "4471"}'
+    signals = extract_user_specific_signals(order)
+    assert {"field:userid", "field:shipto", "field:cardlast4"} <= set(signals)
+
+    # Zero and single-letter non-numeric values stay rejected as boilerplate/noise.
+    assert carries_user_specific_data('{"user_id": 0, "status": "ok"}') is False
+    assert carries_user_specific_data('{"user_id": "x", "username": "a"}') is False
+    assert carries_user_specific_data('{"id": 1, "title": "Widget", "price": 19.99}') is False

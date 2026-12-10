@@ -2168,7 +2168,7 @@ def _findings_for_action(
                 findings.append(finding)
         elif kind == "template_match":
             template_id = str(item.get("template_id") or "").strip().lower()
-            matched_url = item.get("matched_at") or item.get("url")
+            matched_url = _normalize_template_url(item.get("matched_at") or item.get("url"))
             # A missing-header template matching the same 401/403/error response that
             # the posture projector rejected is not application evidence.  Keeping it
             # would reintroduce the exact phantom weakness removed from the score path.
@@ -2244,6 +2244,20 @@ def _findings_for_action(
     return [_with_jwt_severity_basis(finding) for finding in calibrate_findings(findings)]
 
 
+def _normalize_template_url(url: Any) -> Any:
+    """Collapse consecutive slashes in a template match URL's path (e.g. ``//.env`` -> ``/.env``)."""
+    if not isinstance(url, str) or not url:
+        return url
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url
+    if not parsed.scheme or not parsed.netloc or "//" not in parsed.path:
+        return url
+    normalized_path = re.sub(r"/{2,}", "/", parsed.path)
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, normalized_path, parsed.query, parsed.fragment))
+
+
 def exposure_path(url: Any) -> str:
     """A URL's path as one exposed file: no query, runs of ``/`` collapsed, no trailing ``/``.
 
@@ -2272,7 +2286,15 @@ _TEMPLATE_EXPOSURE_CLASSES: Mapping[str, frozenset[str]] = MappingProxyType({
     "git-config": frozenset({"version_control_exposure"}),
     "git-credentials-disclosure": frozenset({"configuration_secret_file"}),
     "generic-env": frozenset({"environment_secret_file"}),
+    "codeigniter-env": frozenset({"environment_secret_file"}),
+    "laravel-env": frozenset({"environment_secret_file"}),
     "web-config": frozenset({"configuration_secret_file"}),
+    "netrc": frozenset({"configuration_secret_file"}),
+    "htpasswd-detection": frozenset({"configuration_secret_file"}),
+    "appsettings-file-disclosure": frozenset({"configuration_secret_file"}),
+    "server-private-keys": frozenset({"private_key_material"}),
+    "aws-credentials": frozenset({"cloud_credential_material"}),
+    "django-secret-key": frozenset({"cloud_credential_material", "configuration_secret_file"}),
     "openapi": frozenset({"api_specification_secret"}),
 })
 _CORROBORATING_TEMPLATE_SAMPLES = 10

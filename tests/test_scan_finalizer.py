@@ -1832,6 +1832,45 @@ def test_corroborating_templates_past_the_sample_cap_are_counted():
     assert proof["evidence"]["corroborating_template_count"] == 13
 
 
+def test_normalize_template_url_collapses_double_slashes_and_folds_corroborated_templates():
+    assert finalizer_module._normalize_template_url("http://example.test:8000//api/.env?x=1") == (
+        "http://example.test:8000/api/.env?x=1"
+    )
+    assert finalizer_module._normalize_template_url("https://example.test/clean/path") == (
+        "https://example.test/clean/path"
+    )
+    proven_key = {
+        "tool": "shakerscan_exposure_probe",
+        "proof_state": "verified",
+        "severity": "critical",
+        "title": "Sensitive exposure: private key material",
+        "url": "http://example.test:8000/id_rsa",
+        "evidence": {"exposure_class": "private_key_material"},
+    }
+    nuclei_key = {
+        "tool": "nuclei",
+        "proof_state": "candidate",
+        "severity": "high",
+        "title": "SSL/SSH/TLS/JWT Keys - Detect",
+        "url": "http://example.test:8000//id_rsa",
+        "evidence": {"template_id": "server-private-keys"},
+    }
+    unproven_env = {
+        "tool": "nuclei",
+        "proof_state": "candidate",
+        "severity": "high",
+        "title": "Laravel - Sensitive Information Disclosure",
+        "url": "http://example.test:8000/.env",
+        "evidence": {"template_id": "laravel-env"},
+    }
+    kept = finalizer_module._merge_template_candidates_into_exposure_proofs(
+        [proven_key, nuclei_key, unproven_env],
+    )
+    assert kept == [proven_key, unproven_env]
+    assert proven_key["evidence"]["corroborating_template_count"] == 1
+    assert proven_key["evidence"]["corroborating_templates"][0]["template_id"] == "server-private-keys"
+
+
 def test_a_url_with_an_unreadable_port_does_not_fail_finalization():
     """Tool output can carry a URL whose port is not a number (a masked or malformed URL);
     comparing it must not raise, which failed the whole Scan and lost its results."""

@@ -1680,9 +1680,13 @@ BOLA_RESOURCE_ID_KEYS = {
 
 BOLA_SENSITIVE_FIELD_KEYS = {
     "email", "username", "phone", "mobile", "mobile_num", "mobilenum",
-    "address", "street", "zip", "postal_code", "vin", "license_plate",
-    "card", "card_number", "credit_card", "token", "jwt", "secret",
-    "api_key", "apikey", "password", "ssn", "dob", "balance", "amount",
+    "address", "street", "zip", "postal_code", "ship_to", "shipping_address",
+    "billing_address", "bill_to", "vin", "license_plate",
+    "card", "card_number", "credit_card", "card_last4", "iban",
+    "account_number", "routing_number", "salary",
+    "token", "access_token", "refresh_token", "jwt", "secret", "client_secret",
+    "api_key", "apikey", "password", "password_hash", "private_key",
+    "ssn", "dob", "balance", "amount",
 }
 
 
