@@ -182,7 +182,10 @@ uploads the snapshot for inspection; it reads no secret. Run it with `publish_re
 check the publisher. Its `publish` job runs only on `main` and only in the protected
 `intel-publish` environment, which must hold the secret `INTEL_BUNDLE_SIGNING_KEY` (the contents
 of the private key file); the variable `INTEL_BUNDLE_TRUSTED_KEY` holds `<key_id>=<public_key>`
-from the `keygen` output. Neither exists until a maintainer creates them, so publishing is off.
+from the `keygen` output. A missing setting fails the publish job before version resolution.
+After configuring both values, dispatch the workflow from `main` with `publish_release` enabled.
+Confirm that `intel-latest` contains `shakerscan-intel-latest.tar.gz` and verify the archive with
+the pinned public key before announcing it.
 Each publish creates a new, immutable `intel-<YYYYMMDDNN>` release (the next free serial for the
 UTC day) and never uploads over an existing one; a version that already exists, or that is not
 higher than every published version and the signed version `intel-latest` serves, is refused.

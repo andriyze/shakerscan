@@ -80,6 +80,9 @@ async def _exercise(pool):
         )
         a1 = await asset_id_for(conn, t1)
         a2 = await asset_id_for(conn, t2)
+        for scheduled in (a1, t1):
+            await conn.execute("""INSERT INTO schedules(target_id,frequency,is_active,next_run_at)
+                VALUES($1,'daily',true,NOW())""", scheduled)
         # 1. Liveness failure streak tracking (keyed on root asset id as check_asset does)
         await store_result(conn, a1, {
             "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
@@ -114,8 +117,11 @@ async def _exercise(pool):
 
     # 2. The preview names exactly what the bulk archive then archives, and changes nothing.
     preview = await preview_archive_bulk(pool, liveness=["unreachable", "no_dns"], root_domain="archtest.invalid")
-    assert preview["nothing_changed"] is True and preview["would_archive_count"] == 1
+    assert preview["nothing_changed"] is True and preview["would_archive_count"] == 2
     assert [row["id"] for row in preview["targets"]] == [str(a1)]
+    assert preview["selected_active_count"] == 1
+    assert set(preview["affected_target_ids"]) == {str(a1), str(t1)}
+    assert preview["would_pause_schedule_count"] == 2
     assert preview["reason"] == "unreachable"
     async with pool.acquire() as conn:
         assert await conn.fetchval("SELECT is_active FROM targets WHERE id = $1", a1) is True
@@ -125,6 +131,7 @@ async def _exercise(pool):
         note="Cleaned up dead DNS", archived_by="operator",
     )
     assert bulk_res["archived_count"] == 1
+    assert bulk_res["targets_archived"] == bulk_res["schedules_paused"] == 2
     assert bulk_res["reason"] == "unreachable"
     assert str(a1) in bulk_res["target_ids"]
 
@@ -182,10 +189,24 @@ async def _exercise(pool):
     missing = uuid.uuid4()
     preview = await preview_restore_bulk(pool, target_ids=[a1, t2, missing])
     assert preview["nothing_changed"] is True
-    assert (preview["would_restore_count"], preview["already_active_count"]) == (1, 1)
+    assert (preview["would_restore_count"], preview["already_active_count"]) == (2, 1)
     assert [row["id"] for row in preview["targets"]] == [str(a1)] and preview["not_found"] == [str(missing)]
+    assert preview["selected_restorable_count"] == 1
+    assert set(preview["affected_target_ids"]) == {str(a1), str(t1)}
+    async with pool.acquire() as conn:
+        replacement = await conn.fetchval(
+            """INSERT INTO targets(url, name, discovery_source, is_active)
+                VALUES('host://dead.archtest.invalid', 'replacement', 'host', true) RETURNING id""")
+    blocked = await preview_restore_bulk(pool, target_ids=[a1])
+    assert blocked["conflicting_target_ids"] == [str(a1)]
+    assert blocked["would_restore_count"] == blocked["selected_restorable_count"] == 0
+    refused = await restore_bulk(pool, target_ids=[a1])
+    assert refused["status"] == "failed"
+    assert refused["restored_count"] == refused["services_restored"] == 0
     async with pool.acquire() as conn:
         assert await conn.fetchval("SELECT is_active FROM targets WHERE id = $1", a1) is False
+        assert await conn.fetchval("SELECT is_active FROM targets WHERE id = $1", t1) is False
+        await conn.execute("DELETE FROM targets WHERE id = $1", replacement)
     restore_res = await restore_bulk(pool, target_ids=[a1])
     assert restore_res["restored_count"] == 1
     async with pool.acquire() as conn:

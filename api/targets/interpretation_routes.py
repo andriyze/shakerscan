@@ -48,11 +48,12 @@ def pool():
 async def get_target_interpretations(target_id: str, request: Request, kind: KindFilter | None = None,
                                      status: StatusFilter | None = None,
                                      negative_state: StateFilter | None = None, hunt_id: str | None = None,
-                                     limit: int = Query(100, ge=1, le=LIST_LIMIT)):
+                                     limit: int = Query(100, ge=1, le=LIST_LIMIT),
+                                     offset: int = Query(0, ge=0)):
     _operator(request)
     async with pool().acquire() as conn:
         return await operator_list(conn, target_id, kind=kind, status=status, negative_state=negative_state,
-                                   hunt_id=hunt_id, limit=limit)
+                                   hunt_id=hunt_id, limit=limit, offset=offset)
 
 
 @router.post('/targets/{target_id}/interpretations', status_code=201)
@@ -90,12 +91,13 @@ async def post_retract_hunt_interpretations(target_id: str, hunt_id: str, body: 
 
 @router.get('/targets/{target_id}/negative-results')
 async def get_target_negative_results(target_id: str, request: Request, state: StateFilter | None = None,
-                                      source: SourceFilter | None = None, limit: int = Query(50, ge=1, le=50)):
+                                      source: SourceFilter | None = None, limit: int = Query(50, ge=1, le=50),
+                                      offset: int = Query(0, ge=0)):
     _operator(request)
     async with pool().acquire() as conn:
         row = await target_metadata_row(conn, target_id)
         return await negative_results(conn, row['id'], device=True, audience='operator', state=state,
-                                      source=source, limit=limit)
+                                      source=source, limit=limit, offset=offset)
 
 
 @router.get('/targets/{target_id}/knowledge/changes')

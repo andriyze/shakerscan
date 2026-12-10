@@ -83,6 +83,27 @@ function empty(): Record<string, MockHandler> {
 
 const latestResult = (page: Page) => page.getByRole('link', { name: /app\.example\.test/ }).first()
 
+test('dashboard issue links and trend counters preserve the displayed scope', async ({ page }) => {
+  const routes = populated()
+  const baseAnalytics = routes['/analytics/summary']
+  routes['/analytics/summary'] = async (url, request) => ({
+    ...await baseAnalytics(url, request) as Record<string, unknown>,
+    systemic_issues: [{ title_key: 'fixture', title: 'Shared issue fixture', affected_targets: 2,
+      finding_count: 4, verified_count: 1 }],
+    trend: Array.from({ length: 30 }, (_, index) => ({
+      date: `2026-10-${String(index + 1).padStart(2, '0')}`,
+      opened: index < 16 ? 20 : 1,
+      resolved: index < 16 ? 10 : 2,
+    })),
+  })
+  await mockPageApi(page, routes)
+  await page.goto('/?cohort=production')
+  await expect(page.getByRole('link', { name: 'Shared issue fixture' }))
+    .toHaveAttribute('href', /[?&]cohort=production(?:&|$)/)
+  await expect(page.getByText('+14 opened', { exact: true })).toBeVisible()
+  await expect(page.getByText('-28 resolved', { exact: true })).toBeVisible()
+})
+
 test('populated dashboard shows queue, posture, latest results and activity', async ({ page }) => {
   const api = await mockPageApi(page, populated())
   await visitAndAuditPage(page, '/', 800)

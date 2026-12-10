@@ -205,7 +205,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "c47706c809291604609bf56f38fa63917db0da96557c6e3119f8bc383951eeb8",
+  "contract_sha256": "9aff51d483effcfe2cba87bcdf4e93e47690a40640543e3684930bc4c4101d12",
   "openapi": "3.1.0",
   "operation_count": 439,
   "operations": {
@@ -2973,7 +2973,7 @@
     "GET /targets/{target_id}/interpretations": {
       "deprecated": false,
       "operation_id": "get_target_interpretations_targets__target_id__interpretations_get",
-      "parameters_sha256": "c2e4699cfb7b7646b98fafe13abd9e8389b404d88e97c4a7c8f93447b0452bfd",
+      "parameters_sha256": "58308a61efcb86644888e01bf654a6669e58bb9238f4402b3b61c7228010b82d",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -3104,7 +3104,7 @@
     "GET /targets/{target_id}/negative-results": {
       "deprecated": false,
       "operation_id": "get_target_negative_results_targets__target_id__negative_results_get",
-      "parameters_sha256": "4bd8e40673b2ce3305c01f9cdfebac3532bc321a4f062a5bc17c5e9f52fb7412",
+      "parameters_sha256": "8c316a8081068f328afc3b52bb26580fd5133a89bc1f748396a0020eea4a9b91",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",

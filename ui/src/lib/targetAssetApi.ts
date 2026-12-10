@@ -225,6 +225,13 @@ export const archiveTargetAsset = (id: string, input?: { reason?: ArchiveReason;
     input ? json('POST', input) : { method: 'POST' },
   )
 
+export interface BulkTargetOutcome {
+  status: string
+  failed_count?: number
+  failed?: { target_id: string; error: string }[]
+  not_found_count?: number
+}
+
 export const bulkArchiveTargets = (input: {
   target_ids?: string[]
   liveness?: LivenessStatus[]
@@ -234,20 +241,17 @@ export const bulkArchiveTargets = (input: {
   note?: string
   archived_by?: string
   limit?: number
-}) => request<{
-  status: string
+}) => request<BulkTargetOutcome & {
   reason: string
   archived_count: number
   already_archived_count: number
-  failed_count?: number
   targets_archived: number
   schedules_paused: number
   target_ids: string[]
 }>('/targets/archive/bulk', json('POST', input))
 
 export const bulkRestoreTargets = (targetIds: string[]) =>
-  request<{
-    status: string
+  request<BulkTargetOutcome & {
     restored_count: number
     already_active_count: number
     services_restored: number

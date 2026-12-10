@@ -93,8 +93,8 @@ export function DashboardAnalyticsSection({
 
   const trend = analytics.trend.slice(-14)
   const maxTrend = Math.max(1, ...trend.map((d) => Math.max(d.opened, d.resolved)))
-  const totalOpened = analytics.trend.reduce((acc, d) => acc + d.opened, 0)
-  const totalResolved = analytics.trend.reduce((acc, d) => acc + d.resolved, 0)
+  const totalOpened = trend.reduce((acc, d) => acc + d.opened, 0)
+  const totalResolved = trend.reduce((acc, d) => acc + d.resolved, 0)
   const priorityHref = cohortView && cohortView !== 'all'
     ? `/findings?status=active&sort_by=priority&cohort=${encodeURIComponent(cohortView)}`
     : '/findings?status=active&sort_by=priority'
@@ -174,7 +174,7 @@ export function DashboardAnalyticsSection({
                 <li key={issue.title_key} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
                   <div className="min-w-0 flex-1">
                     <Link
-                      href={`/findings?status=active&search=${encodeURIComponent(issue.title)}`}
+                      href={`/findings?status=active&search=${encodeURIComponent(issue.title)}${cohortView && cohortView !== 'all' ? `&cohort=${encodeURIComponent(cohortView)}` : ''}`}
                       className="block truncate text-sm font-medium text-gray-100 hover:text-blue-300"
                     >
                       {issue.title}

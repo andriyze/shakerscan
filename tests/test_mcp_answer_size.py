@@ -74,6 +74,22 @@ def test_the_answer_bound_leaves_margin_under_the_agent_cut():
     assert mcp.MCP_ANSWER_BYTES <= AGENT_OUTPUT_CUT - 2_048
 
 
+def test_truncation_metadata_is_subject_to_the_answer_bound():
+    payload = {f"field {index} " + "x" * 2200: {"value": "y" * 50000} for index in range(40)}
+    result = mcp._bounded_answer(payload, tool="fixture")
+    assert mcp._size(result) <= mcp.MCP_ANSWER_BYTES
+    assert result["mcp_view"]["truncated"] is True
+
+
+def test_late_row_eviction_clears_the_cursor():
+    payload = {"next_cursor": "next-page", "rows": [{"title": "b" * 900} for _ in range(42)]}
+    payload.update({f"field {index} " + "x" * 1600: {"value": "y" * 50000} for index in range(10)})
+    result = mcp._bounded_answer(payload, tool="fixture")
+    assert "rows" in result["mcp_view"]["dropped_to_fit"]
+    assert result["next_cursor"] is None
+    assert result["mcp_view"]["cursor_cleared"] is True
+
+
 @pytest.mark.parametrize("count", [150, 190, 230, 400])
 def test_a_large_compact_hunt_get_is_sent_whole_under_the_cut(count):
     record = {"hunt_id": HUNT, "status": "active", "target_id": "t-1", "objective": "find flaws",

@@ -776,6 +776,8 @@ def _bulk_preview(client: Any, verb: str, path: str, body: dict[str, Any]) -> An
         f"targets_bulk_{verb}", BULK_IN_UI.format(verb=verb.capitalize()),
         f"Bulk {verb} is a person's decision: nothing changed. Show the person this preview.",
         count=count, not_found=preview.get("not_found") or [],
+        **{key: preview[key] for key in ("selected_active_count", "selected_restorable_count", "affected_target_ids",
+                                        "would_pause_schedule_count", "conflicting_target_ids") if key in preview},
         untrusted_data={"note": UNTRUSTED_NOTE, "targets": targets})
 
 
