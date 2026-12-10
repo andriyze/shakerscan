@@ -331,7 +331,7 @@ export function TargetInventory() {
   }
   const sections = groupSections(groups)
   const chosenAssets = assets.filter(asset => selected.has(asset.id))
-  const firstRun = !loading && !error && facets?.total === 0 && !query.search.trim()
+  const firstRun = !loading && !error && facets?.total === 0 && !query.search.trim() && !query.archived && !query.archived_only
 
   return <div className={selected.size ? 'pb-24' : ''}>
     <PageHeader title="Targets" description="Every domain, host and device you test — one inventory for Scan and Hunt."
