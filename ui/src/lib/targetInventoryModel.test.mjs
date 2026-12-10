@@ -4,7 +4,7 @@ import test from 'node:test'
 import {
   activeFilterCount, filtersFromQuery, groupSections, inventoryParams, isDomainGroup, latestGrade,
   originLabel, parsePortList, parseTargetInput, parseTargetLines, queryFromFilters, relativeTime,
-  severitySummary,
+  severitySummary, archiveModalDefaults,
 } from './targetInventoryModel.mjs'
 
 test('a bare domain becomes a host and a web app whose scheme is detected on first scan', () => {
@@ -312,4 +312,12 @@ test('a truncated domain group counts its subdomains the same way in every label
   assert.equal(whole.listedNote, null)
   assert.equal(whole.more, 0)
   assert.equal(domainGroupCounts({ memberCount: 2, loaded: 1, hasRoot: true, truncated: false }).badge, '2 targets · 1 subdomain')
+})
+
+test('archiving unreachable targets asks for three consecutive failed checks by default', () => {
+  // Probes run every 12 hours: a single failed probe (one outage on the scanner's side) must not
+  // be enough to archive up to 500 targets with one click.
+  assert.deepEqual(archiveModalDefaults('unreachable'),
+    { mode: 'unreachable', reason: 'unreachable', note: '', minFailures: 3 })
+  assert.equal(archiveModalDefaults('selected').minFailures, 3)
 })

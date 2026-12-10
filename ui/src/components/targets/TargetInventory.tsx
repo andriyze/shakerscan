@@ -12,8 +12,8 @@ import {
 } from '@/lib/targetAssetApi'
 import { usePoll } from '@/lib/usePoll'
 import {
-  domainPageFromBody, filtersFromQuery, groupSections, inventoryPageFromBody, inventoryPageParams, inventoryTargetTotal,
-  queryFromFilters, targetTotalLabel, DOMAIN_PAGE_TARGETS, TARGETS_PAGE_GROUPS, TARGETS_PAGE_MEMBER_LIMIT,
+  archiveModalDefaults, domainPageFromBody, filtersFromQuery, groupSections, inventoryPageFromBody, inventoryPageParams, inventoryTargetTotal,
+  queryFromFilters, targetTotalLabel, ARCHIVE_MIN_FAILURES_DEFAULT, DOMAIN_PAGE_TARGETS, TARGETS_PAGE_GROUPS, TARGETS_PAGE_MEMBER_LIMIT,
   type InventoryTargetTotal,
 } from '@/lib/targetInventoryModel.mjs'
 import { AddTargetsDialog } from './inventory/AddTargetsDialog'
@@ -350,7 +350,7 @@ export function TargetInventory() {
         onChange={change}
         searchRef={searchInput}
         onArchiveUnreachable={mayEdit && (!hasNarrowingFilters || visibleUnreachableIds.length > 0)
-          ? () => setArchiveModal({ mode: 'unreachable', reason: 'unreachable', note: '', minFailures: 1 })
+          ? () => setArchiveModal(archiveModalDefaults('unreachable'))
           : undefined}
       />
       {query.domain && <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-blue-500/30 bg-blue-500/[0.06] px-3 py-2 text-sm" data-testid="target-domain-view">
@@ -392,7 +392,7 @@ export function TargetInventory() {
         <span className="px-2 text-sm font-medium text-white">{selected.size} selected</span>
         {mayScan && chosenAssets.some(asset => asset.is_active) && <Button size="sm" loading={busy === 'bulk'} onClick={() => void bulkScan()}><Play className="h-3.5 w-3.5" aria-hidden="true" />Scan</Button>}
         {mayEdit && chosenAssets.some(asset => !asset.authorized && asset.is_active) && <Button size="sm" variant="secondary" onClick={() => setAuthorizing(chosenAssets)}><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />Authorize</Button>}
-        {mayEdit && chosenAssets.some(asset => asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'archive'} onClick={() => setArchiveModal({ mode: 'selected', reason: 'unreachable', note: '', minFailures: 1 })}><Archive className="h-3.5 w-3.5" aria-hidden="true" />Archive</Button>}
+        {mayEdit && chosenAssets.some(asset => asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'archive'} onClick={() => setArchiveModal(archiveModalDefaults('selected'))}><Archive className="h-3.5 w-3.5" aria-hidden="true" />Archive</Button>}
         {mayEdit && chosenAssets.some(asset => !asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'restore'} onClick={() => void bulkRestoreSelected()}><RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />Restore</Button>}
         <Button size="sm" variant="ghost" aria-label="Clear selection" onClick={() => setSelected(new Set())}><X className="h-4 w-4" aria-hidden="true" /></Button>
       </div>
@@ -415,7 +415,7 @@ export function TargetInventory() {
             <Select
               aria-label="Minimum failed liveness checks"
               value={String(archiveModal.minFailures)}
-              onChange={event => setArchiveModal({ ...archiveModal, minFailures: Number(event.target.value) || 1 })}
+              onChange={event => setArchiveModal({ ...archiveModal, minFailures: Number(event.target.value) || ARCHIVE_MIN_FAILURES_DEFAULT })}
             >
               <option value="1">1+ failed checks (any currently unreachable)</option>
               <option value="2">2+ consecutive failed checks</option>

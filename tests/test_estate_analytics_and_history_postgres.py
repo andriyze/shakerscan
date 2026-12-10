@@ -323,7 +323,7 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 await liveness_mod.store_result(conn, a_flaky, {
                     "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
                     "reason": "timeout", "addresses": [], "ports": [],
-                }, "manual")
+                }, "schedule")
                 skipped_bulk = await archive_mod.archive_bulk(
                     pool, liveness=["unreachable"], root_domain="prod.invalid", min_consecutive_failures=2,
                 )
@@ -331,7 +331,7 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 await liveness_mod.store_result(conn, a_flaky, {
                     "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
                     "reason": "timeout", "addresses": [], "ports": [],
-                }, "manual")
+                }, "schedule")
                 done_bulk = await archive_mod.archive_bulk(
                     pool, liveness=["unreachable"], root_domain="prod.invalid", min_consecutive_failures=2,
                 )

@@ -80,26 +80,40 @@ async def _exercise(pool):
         )
         a1 = await asset_id_for(conn, t1)
         a2 = await asset_id_for(conn, t2)
-        # 1. Liveness failure streak tracking (keyed on root asset id as check_asset does)
-        await store_result(conn, a1, {
+        # 1. Liveness failure streak tracking (keyed on root asset id as check_asset does).
+        # Only automatic probes build the streak: a "Check now" failure leaves it unchanged.
+        unreachable = {
             "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
             "reason": "connection timed out", "addresses": [], "ports": [],
-        }, "manual")
-        lv1 = public_liveness(await conn.fetchrow(
-            f"SELECT {LIVENESS_COLUMNS} FROM targets t {LIVENESS_JOIN} WHERE t.id = $1", a1,
-        ))
+        }
+
+        async def streak_of(asset_id):
+            return public_liveness(await conn.fetchrow(
+                f"SELECT {LIVENESS_COLUMNS} FROM targets t {LIVENESS_JOIN} WHERE t.id = $1", asset_id,
+            ))
+
+        await store_result(conn, a1, unreachable, "schedule")
+        lv1 = await streak_of(a1)
         assert lv1["consecutive_failures"] == 1
         assert lv1["unreachable_since"] is not None
         first_since = lv1["unreachable_since"]
 
+        await store_result(conn, a1, unreachable, "manual")
+        await store_result(conn, a1, unreachable, "manual")
+        assert (await streak_of(a1))["consecutive_failures"] == 1
+
+        await store_result(conn, a1, unreachable, "schedule")
+        assert (await streak_of(a1))["consecutive_failures"] == 2
+        # Two failed automatic probes are below the default threshold of three.
+        early = await preview_archive_bulk(pool, liveness=["unreachable", "no_dns"], root_domain="archtest.invalid")
+        assert early["would_archive_count"] == 0
+
         await store_result(conn, a1, {
             "status": "no_dns", "dns": "no_record", "reachable": False, "live": False,
             "reason": "NXDOMAIN", "addresses": [], "ports": [],
-        }, "manual")
-        lv2 = public_liveness(await conn.fetchrow(
-            f"SELECT {LIVENESS_COLUMNS} FROM targets t {LIVENESS_JOIN} WHERE t.id = $1", a1,
-        ))
-        assert lv2["consecutive_failures"] == 2
+        }, "schedule")
+        lv2 = await streak_of(a1)
+        assert lv2["consecutive_failures"] == 3
         assert lv2["unreachable_since"] == first_since
 
         await store_result(conn, a2, {

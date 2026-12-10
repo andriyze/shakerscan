@@ -84,3 +84,7 @@ export function findDomainGroup(rootDomain: string, fetchPage: (cursor: string |
 export function domainGroupCounts(input: { memberCount: number; loaded: number; hasRoot: boolean; truncated: boolean }): {
   badge: string; hiddenLabel: string; listedNote: string | null; more: number
 }
+export const ARCHIVE_MIN_FAILURES_DEFAULT: number
+export function archiveModalDefaults<M extends 'selected' | 'unreachable'>(mode: M): {
+  mode: M; reason: 'unreachable'; note: string; minFailures: number
+}

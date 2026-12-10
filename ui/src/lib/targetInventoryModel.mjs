@@ -483,3 +483,12 @@ export function domainGroupCounts({ memberCount, loaded, hasRoot, truncated }) {
     more,
   }
 }
+
+// Liveness probes run every 12 hours: one failed probe can be a single outage on the scanner's
+// side, so "archive unreachable" asks for three consecutive failures unless the operator lowers it.
+export const ARCHIVE_MIN_FAILURES_DEFAULT = 3
+
+/** The archive dialog's starting values. */
+export function archiveModalDefaults(mode) {
+  return { mode, reason: 'unreachable', note: '', minFailures: ARCHIVE_MIN_FAILURES_DEFAULT }
+}
