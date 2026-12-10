@@ -202,6 +202,27 @@ def test_tools_list_stays_within_its_budget():
     assert size <= TOOLS_LIST_BUDGET, f"tools/list grew to {size} bytes (budget {TOOLS_LIST_BUDGET})"
 
 
+def test_argument_descriptions_keep_their_retry_and_pause_semantics():
+    # Cut to one word ("key", "active", "fails", "skip") to fit the tools/list budget, these lost
+    # what an agent must know: a retry with the same key writes nothing new, and is_active=false
+    # pauses a schedule. The bytes were found elsewhere; the budget above is unchanged.
+    arsenal, contract = _real_contracts()
+    client = mcp.ArsenalClient("http://127.0.0.1:8080")
+    client.request_json = lambda method, path, payload=None: arsenal if path == "/arsenal/commands" else contract
+    client.serves_route = lambda method, path: True
+    described: dict[str, set[str]] = {}
+    grouped = {"shakerscan_scans", "shakerscan_schedules", "shakerscan_target"}
+    for tool in client.list_tools():
+        if tool["name"] not in grouped:
+            continue
+        for name, schema in tool["inputSchema"].get("properties", {}).items():
+            described.setdefault(name, set()).add(schema.get("description") or "")
+    assert all("retry" in text for text in described["idempotency_key"]), described["idempotency_key"]
+    assert all("pauses" in text for text in described["is_active"]), described["is_active"]
+    assert all("in a row" in text for text in described["min_consecutive_failures"])
+    assert all(len(text.split()) > 1 for text in described["offset"]), described["offset"]
+
+
 # --- a deployment's two MCP servers -------------------------------------------------------------
 
 
