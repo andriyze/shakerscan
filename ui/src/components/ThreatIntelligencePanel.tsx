@@ -53,6 +53,11 @@ function sourceLabel(source: string | null | undefined): string {
   return source || 'Snapshot'
 }
 
+function briefingSourceLabel(source: string | null | undefined): string {
+  if (source === 'cloudflare_zero_wire') return 'Cloudflare Radar Zero Wire'
+  return source || 'Curated briefing'
+}
+
 function formatTimestamp(iso: string | null | undefined): string {
   if (!iso) return 'Unknown'
   const date = new Date(iso)
@@ -203,7 +208,7 @@ export default function ThreatIntelligencePanel() {
               <h2 className="text-base font-semibold text-gray-100">Offline intelligence snapshot &amp; sync</h2>
             </div>
             <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-400">
-              Upstream signed bundles rebuild daily at <span className="font-mono text-gray-300">06:00 UTC</span> from CISA KEV, FIRST EPSS, and Cloudflare Radar Zero Wire.
+              Signed offline bundles package NVD advisories alongside CISA KEV, FIRST EPSS, and curated vulnerability briefings (such as Cloudflare Radar Zero Wire).
               To preserve the offline trust boundary, this engine never fetches remote feeds on its own — install a signed <span className="font-mono text-gray-300">.tar.gz</span> bundle below or via CLI to update live with zero restart.
             </p>
           </div>
@@ -285,7 +290,7 @@ export default function ThreatIntelligencePanel() {
           </div>
 
           <div className="rounded-md border border-gray-800 bg-gray-950/60 p-3">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-gray-500">Cloudflare Zero Wire</div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-gray-500">Curated briefings</div>
             <div className="mt-1 text-sm font-semibold text-gray-100">
               {loading ? '—' : `${summary.briefingsCount} briefings · ${summary.cvesCount} CVEs`}
             </div>
@@ -505,7 +510,7 @@ export default function ThreatIntelligencePanel() {
                         )}
                       </div>
                       <div className="mt-1 text-[11px] text-gray-500">
-                        Published {briefing.published || 'Unknown'} · Source: Cloudflare Radar Zero Wire ·{' '}
+                        Published {briefing.published || 'Unknown'} · Source: {briefingSourceLabel(briefing.source)} ·{' '}
                         {briefing.cves.length} CVE{briefing.cves.length === 1 ? '' : 's'}
                       </div>
                     </div>
