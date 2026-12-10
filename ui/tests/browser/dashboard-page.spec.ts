@@ -84,8 +84,8 @@ test('populated dashboard shows queue, posture, latest results and activity', as
   expect(api.unhandled).toEqual([])
   // The gateway's query allowlist must accept exactly what the dashboard sends.
   expect(queryNames(api, '/exposure/assets')).toEqual(['cohort', 'count', 'limit'])
-  expect(queryNames(api, '/targets/grouped')).toEqual(['count', 'limit', 'member_limit', 'sort', 'sort_by', 'sort_order'])
-  expect(queryNames(api, '/timeline')).toEqual(['limit'])
+  expect(queryNames(api, '/targets/grouped')).toEqual(['cohort', 'count', 'limit', 'member_limit', 'sort', 'sort_by', 'sort_order', 'summary'])
+  expect(queryNames(api, '/timeline')).toEqual(['cohort', 'limit'])
 })
 
 test('empty dashboard says there is nothing yet instead of showing zeros as results', async ({ page }) => {

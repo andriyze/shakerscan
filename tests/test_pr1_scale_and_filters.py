@@ -1,12 +1,25 @@
 """Regression tests for large-estate scale optimizations and filter fixes (PR 1)."""
 from __future__ import annotations
 
-import pytest
+import importlib
+import sys
+from pathlib import Path
+
+_API_DIR = str(Path(__file__).resolve().parents[1] / "api")
+if _API_DIR not in sys.path:
+    sys.path.insert(0, _API_DIR)
+
+
+def _load(module: str):
+    try:
+        return importlib.import_module(module)
+    except ModuleNotFoundError:
+        return importlib.import_module(f"api.{module}")
 
 
 def test_finding_filters_emit_severity_rank_when_ranked():
-    from api.finding_routes.list_query import FindingFilters
-    from api.list_contract import SqlParams
+    FindingFilters = _load("finding_routes.list_query").FindingFilters
+    SqlParams = _load("list_contract").SqlParams
 
     params_single = SqlParams()
     clauses_single = FindingFilters(severities=["high"]).clauses(params_single, ranked=True)
@@ -24,8 +37,8 @@ def test_finding_filters_emit_severity_rank_when_ranked():
 
 
 def test_candidate_filters_supports_server_side_search():
-    from api.investigation_routes.list_query import candidate_filters
-    from api.list_contract import SqlParams
+    candidate_filters = _load("investigation_routes.list_query").candidate_filters
+    SqlParams = _load("list_contract").SqlParams
 
     params = SqlParams()
     clauses = candidate_filters(
@@ -40,14 +53,14 @@ def test_candidate_filters_supports_server_side_search():
 
 
 def test_target_asset_locator_guards_inet_cast_for_hostnames():
-    from api.targets.asset_schema import TARGET_ASSET_LOCATOR_SQL
+    TARGET_ASSET_LOCATOR_SQL = _load("targets.asset_schema").TARGET_ASSET_LOCATOR_SQL
 
     assert "IF position(':' in locator) > 0 OR locator ~ '^[0-9][0-9a-fx.]+$' THEN" in TARGET_ASSET_LOCATOR_SQL
     assert "RETURN host(locator::inet);" in TARGET_ASSET_LOCATOR_SQL
 
 
 def test_loop_scale_indexes_include_estate_indexes_without_duplicates():
-    from api.runtime.loop_scale_indexes import LOOP_SCALE_INDEXES
+    LOOP_SCALE_INDEXES = _load("runtime.loop_scale_indexes").LOOP_SCALE_INDEXES
 
     names = [name for name, _table, _definition in LOOP_SCALE_INDEXES]
     assert len(names) == len(set(names)), "duplicate index names in LOOP_SCALE_INDEXES"
@@ -76,8 +89,8 @@ def test_loop_scale_indexes_include_estate_indexes_without_duplicates():
 
 
 def test_refuter_and_verify_queries_avoid_full_row_bloat():
-    from api.arsenal_routes.router import _REFUTER_FINDING_COLUMNS
-    from api.exposure.service_rows import VERIFY_FINDINGS_SQL
+    _REFUTER_FINDING_COLUMNS = _load("arsenal_routes.router")._REFUTER_FINDING_COLUMNS
+    VERIFY_FINDINGS_SQL = _load("exposure.service_rows").VERIFY_FINDINGS_SQL
 
     for heavy in ("request", "response", "description", "remediation"):
         assert heavy not in _REFUTER_FINDING_COLUMNS

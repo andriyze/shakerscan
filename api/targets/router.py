@@ -644,6 +644,7 @@ async def list_domains(
     limit: Optional[int] = Query(None, ge=1, le=5000),
 ):
     """List unique root domains from DAST, host/device, and AI targets."""
+    search, limit = direct(search), direct(limit)
     cleaned_search = (search or "").strip().lower()
     async with _pool().acquire() as conn:
         if cleaned_search:
@@ -653,7 +654,7 @@ async def list_domains(
                 FROM targets
                 WHERE root_domain IS NOT NULL AND is_active = true
                   AND char_length(btrim(root_domain)) BETWEEN 1 AND 253
-                  AND COALESCE(discovery_source, 'manual') <> 'model-intake'
+                  AND COALESCE(discovery_source, 'manual') NOT IN ('model-intake','host')
                   AND root_domain ILIKE $1
                 ORDER BY root_domain
             """, pattern)
@@ -663,7 +664,7 @@ async def list_domains(
                 FROM targets
                 WHERE root_domain IS NOT NULL AND is_active = true
                   AND char_length(btrim(root_domain)) BETWEEN 1 AND 253
-                  AND COALESCE(discovery_source, 'manual') <> 'model-intake'
+                  AND COALESCE(discovery_source, 'manual') NOT IN ('model-intake','host')
                 ORDER BY root_domain
             """)
         ai_rows = await conn.fetch("""
