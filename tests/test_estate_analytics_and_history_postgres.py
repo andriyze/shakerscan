@@ -291,20 +291,39 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                     """,
                     t_prod, now - timedelta(minutes=5),
                 )
-                # A finding first seen 45 days ago that resurfaced today MUST be dated by resurfacing in the 30d trend
+                # A regression is counted on the day it resurfaced, not on every later day a Scan
+                # re-observes the finding: this one came back 20 days ago and was seen again today.
+                resurfaced_day = now - timedelta(days=20)
                 await conn.execute(
                     """
                     INSERT INTO findings (target_id, fingerprint, title, severity, status, source, tool,
-                                          resurfaced_count, first_seen_at, last_seen_at, evidence)
+                                          resurfaced_count, first_seen_at, last_seen_at, last_resurfaced_at, evidence)
                     VALUES ($1, 'fp-old-resurfaced', 'Old Resurfaced Bug', 'medium', 'active', 'scan', 'nuclei',
-                            2, $2, $3, '{}'::jsonb)
+                            2, $2, $3, $4, '{}'::jsonb)
                     """,
-                    t_prod, now - timedelta(days=45), now,
+                    t_prod, now - timedelta(days=45), now, resurfaced_day,
                 )
+                # Reopening a resolved finding stamps the day it came back (trigger on resurfaced_count).
+                await conn.execute("UPDATE findings SET status = 'resolved', resolved_at = $1 WHERE fingerprint = 'fp-p1'",
+                                   now - timedelta(minutes=20))
+                await conn.execute(
+                    "UPDATE findings SET status = 'active', resolved_at = NULL, last_seen_at = NOW(), "
+                    "resurfaced_count = resurfaced_count + 1 WHERE fingerprint = 'fp-p1'"
+                )
+                # A later re-observation that does not reopen it leaves the stamp alone.
+                stamped = await conn.fetchval("SELECT last_resurfaced_at FROM findings WHERE fingerprint = 'fp-p1'")
+                assert stamped is not None
+                await conn.execute("UPDATE findings SET last_seen_at = NOW(), resurfaced_count = resurfaced_count "
+                                   "WHERE fingerprint = 'fp-p1'")
+                assert await conn.fetchval(
+                    "SELECT last_resurfaced_at FROM findings WHERE fingerprint = 'fp-p1'") == stamped
                 after_asm_and_regress = await analytics_mod.build_estate_analytics(conn, cohort="operational", window_days=30)
                 assert after_asm_and_regress["posture_distribution"]["risk_grades"]["C"] == 1
                 assert after_asm_and_regress["posture_distribution"]["risk_grades"]["A"] == 0
-                assert sum(pt["regressed"] for pt in after_asm_and_regress["trend"]) >= 2
+                regressed_by_day = {pt["date"]: pt["regressed"] for pt in after_asm_and_regress["trend"]}
+                assert regressed_by_day[resurfaced_day.strftime("%Y-%m-%d")] == 1
+                assert regressed_by_day[stamped.astimezone(timezone.utc).strftime("%Y-%m-%d")] == 1
+                assert sum(regressed_by_day.values()) == 2
 
                 # Re-archiving an already-archived target preserves its original archive metadata
                 archive_mod = importlib.import_module("targets.archive")
@@ -323,7 +342,7 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 await liveness_mod.store_result(conn, a_flaky, {
                     "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
                     "reason": "timeout", "addresses": [], "ports": [],
-                }, "manual")
+                }, "schedule")
                 skipped_bulk = await archive_mod.archive_bulk(
                     pool, liveness=["unreachable"], root_domain="prod.invalid", min_consecutive_failures=2,
                 )
@@ -331,7 +350,7 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 await liveness_mod.store_result(conn, a_flaky, {
                     "status": "unreachable", "dns": "resolves", "reachable": False, "live": False,
                     "reason": "timeout", "addresses": [], "ports": [],
-                }, "manual")
+                }, "schedule")
                 done_bulk = await archive_mod.archive_bulk(
                     pool, liveness=["unreachable"], root_domain="prod.invalid", min_consecutive_failures=2,
                 )

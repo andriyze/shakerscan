@@ -1325,6 +1325,7 @@ CREATE TABLE findings (
     last_seen_at TIMESTAMPTZ DEFAULT NOW(),
     resolved_at TIMESTAMPTZ,
     resurfaced_count INTEGER DEFAULT 0,
+    last_resurfaced_at TIMESTAMPTZ,
 
     -- AI analysis (optional)
     ai_verdict TEXT,  -- true_positive, false_positive, needs_review
@@ -1832,6 +1833,22 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_bind_finding_observation_scans
 BEFORE INSERT OR UPDATE OF scan_id ON findings
 FOR EACH ROW EXECUTE FUNCTION bind_finding_observation_scans();
+
+-- When a finding last came back after it was resolved: stamped whenever resurfaced_count rises.
+-- The startup migration (api/targets/asset_migration.py, with the SQL in
+-- api/scan/finding_resurfacing.py) installs this exact definition on existing databases.
+CREATE OR REPLACE FUNCTION stamp_finding_resurfaced_at() RETURNS TRIGGER AS $$
+BEGIN
+    IF COALESCE(NEW.resurfaced_count, 0) > COALESCE(OLD.resurfaced_count, 0) THEN
+        NEW.last_resurfaced_at = NOW();
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_stamp_finding_resurfaced_at
+BEFORE UPDATE OF resurfaced_count ON findings
+FOR EACH ROW EXECUTE FUNCTION stamp_finding_resurfaced_at();
 
 -- Which findings each Scan observed: one row per Scan and finding, written by a trigger whenever
 -- a finding is saved with a scan_id. findings.scan_id moves to the latest Scan that saw the

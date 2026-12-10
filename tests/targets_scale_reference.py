@@ -144,8 +144,11 @@ GROUPED_ASM = """
 # --- /targets/inventory (api/targets/asset_inventory.py at v2.10.0) -----------------------------
 
 def old_inventory_fragments(ai: Any) -> dict[str, str]:
-    """The correlated per-asset fragments the summary replaced, over the module's own MEMBERS."""
-    active = f"findings f WHERE f.status='active' AND f.target_id IN {ai.MEMBERS}"
+    """The correlated per-asset fragments the summary replaced, over the members the module counts.
+
+    COUNTED_MEMBERS leaves out a service archived on its own (as the Findings list does); the
+    summary join must agree with it."""
+    active = f"findings f WHERE f.status='active' AND f.target_id IN {ai.COUNTED_MEMBERS}"
     return {
         "active": active,
         "risk": f"""(SELECT COALESCE(sum(CASE f.severity WHEN 'critical' THEN 1000 WHEN 'high' THEN 100

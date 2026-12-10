@@ -464,7 +464,11 @@ async def check_with_deadline(plan: CheckPlan, *, lookup: Lookup | None = None) 
 
 async def store_result(conn: Any, asset_id: uuid.UUID, result: Mapping[str, Any], trigger: str) -> None:
     recheck = DNS_ERROR_RECHECK_SECONDS if result["status"] == DNS_ERROR else RECHECK_SECONDS
+    trigger = trigger if trigger in TRIGGERS else "schedule"
     is_failure = result["status"] in (UNREACHABLE, NO_DNS)
+    # The failure streak gates "archive unreachable"; it counts automatic probes only, so a
+    # run of "Check now" clicks during one outage cannot build it up in minutes.
+    counts_failure = is_failure and trigger != "manual"
     is_healthy = result["status"] in (LIVE, REACHABLE)
     await conn.execute("""INSERT INTO target_liveness(target_id, status, dns, reachable, live, addresses, ports,
             reason, trigger, checked_at, next_check_at, requested_at, requested_by, claimed_until,
@@ -472,7 +476,7 @@ async def store_result(conn: Any, asset_id: uuid.UUID, result: Mapping[str, Any]
         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, now(), now() + make_interval(secs => $10),
                 NULL, NULL, NULL,
                 CASE WHEN $11::boolean THEN now() ELSE NULL END,
-                CASE WHEN $11::boolean THEN 1 ELSE 0 END,
+                CASE WHEN $13::boolean THEN 1 ELSE 0 END,
                 now())
         ON CONFLICT (target_id) DO UPDATE SET status=EXCLUDED.status, dns=EXCLUDED.dns,
             reachable=EXCLUDED.reachable, live=EXCLUDED.live, addresses=EXCLUDED.addresses,
@@ -485,15 +489,15 @@ async def store_result(conn: Any, asset_id: uuid.UUID, result: Mapping[str, Any]
                 ELSE target_liveness.unreachable_since
             END,
             consecutive_failures=CASE
-                WHEN $11::boolean THEN COALESCE(target_liveness.consecutive_failures, 0) + 1
+                WHEN $13::boolean THEN COALESCE(target_liveness.consecutive_failures, 0) + 1
                 WHEN $12::boolean THEN 0
                 ELSE COALESCE(target_liveness.consecutive_failures, 0)
             END,
             updated_at=now()""",
                        asset_id, result["status"], result.get("dns"), result.get("reachable"), result.get("live"),
                        json.dumps(result.get("addresses") or []), json.dumps(result.get("ports") or []),
-                       result.get("reason"), trigger if trigger in TRIGGERS else "schedule", float(recheck),
-                       is_failure, is_healthy)
+                       result.get("reason"), trigger, float(recheck),
+                       is_failure, is_healthy, counts_failure)
 
 
 def public_liveness(row: Mapping[str, Any] | None) -> dict[str, Any]:

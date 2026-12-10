@@ -61,7 +61,7 @@ FINDING_SUMMARY_COLUMNS: tuple[str, ...] = (
     "id", "scan_id", "first_seen_scan_id", "last_seen_scan_id", "target_id", "ai_target_id",
     "device_target_id", "hunt_run_id", "fingerprint", "title", "severity", "cvss_score", "tool",
     "cwe", "cwe_name", "owasp", "url", "status", "first_seen_at", "last_seen_at", "resolved_at",
-    "resurfaced_count", "ai_verdict", "ai_confidence", "last_verification_status",
+    "resurfaced_count", "last_resurfaced_at", "ai_verdict", "ai_confidence", "last_verification_status",
     "last_verification_verdict", "last_verification_confidence", "last_verified_at",
     "verification_count", "source", "session_id", "created_at", "updated_at",
     "ai_classification_source", "analyst_verdict", "analyst_verdict_at",
