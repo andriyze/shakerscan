@@ -316,13 +316,18 @@ async def build_estate_analytics(
             SELECT
                 COALESCE(st.asset_owner_id, st.id) AS asset_id,
                 max(st.last_scanned_at) AS last_scanned_at,
-                max(COALESCE(st.total_scans, 0)) AS total_scans
+                max(COALESCE(st.total_scans, 0)) AS total_scans,
+                -- Stale when any scanned member app is stale: one fresh app must not hide another.
+                bool_or(COALESCE(st.total_scans, 0) > 0 AND st.last_scanned_at IS NOT NULL
+                        AND st.last_scanned_at <= {stale_cutoff_param}) AS any_stale
             FROM scoped_targets st
             GROUP BY COALESCE(st.asset_owner_id, st.id)
         ),
-        latest_scan AS (
-            SELECT DISTINCT ON (COALESCE(st.asset_owner_id, st.id))
+        latest_per_target AS (
+            SELECT DISTINCT ON (st.id)
                 COALESCE(st.asset_owner_id, st.id) AS asset_id,
+                s.completed_at,
+                s.created_at,
                 s.grade,
                 s.score,
                 s.assurance_score,
@@ -334,7 +339,20 @@ async def build_estate_analytics(
             WHERE s.status = 'completed'
               AND COALESCE(s.scan_role, 'standalone') NOT IN ('shard', 'asm_recon', 'parallel_discovery')
               AND COALESCE(s.run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast', 'model_intake')
-            ORDER BY COALESCE(st.asset_owner_id, st.id), s.completed_at DESC NULLS LAST, s.created_at DESC
+            ORDER BY st.id, s.completed_at DESC NULLS LAST, s.created_at DESC
+        ),
+        latest_scan AS (
+            -- Each member app's newest Scan, then the asset's worst observed grade among them: an F
+            -- on one app is not hidden by a newer A on another app of the same asset.
+            SELECT DISTINCT ON (lpt.asset_id) lpt.*
+            FROM latest_per_target lpt
+            ORDER BY lpt.asset_id,
+                     (lpt.risk_assessment_state IS DISTINCT FROM 'not_examined'
+                      AND lpt.application_observed IS NOT FALSE) DESC,
+                     CASE left(COALESCE(lpt.grade, ''), 1)
+                         WHEN 'F' THEN 5 WHEN 'D' THEN 4 WHEN 'C' THEN 3 WHEN 'B' THEN 2 WHEN 'A' THEN 1
+                         ELSE 0 END DESC,
+                     lpt.completed_at DESC NULLS LAST, lpt.created_at DESC
         ),
         hunted AS (
             SELECT COALESCE(st.asset_owner_id, st.id) AS asset_id,
@@ -353,6 +371,7 @@ async def build_estate_analytics(
                 sa.asset_id,
                 sa.last_scanned_at,
                 sa.total_scans,
+                sa.any_stale,
                 ls.grade,
                 ls.assurance_band,
                 ls.risk_assessment_state,
@@ -390,7 +409,7 @@ async def build_estate_analytics(
             count(*) FILTER (WHERE has_scan AND has_hunt)::int AS scan_and_hunt,
             count(*) FILTER (WHERE has_scan AND NOT has_hunt)::int AS scan_only,
             count(*) FILTER (WHERE NOT has_scan AND has_hunt)::int AS hunt_only,
-            count(*) FILTER (WHERE COALESCE(total_scans, 0) > 0 AND last_scanned_at IS NOT NULL AND last_scanned_at <= {stale_cutoff_param})::int AS stale_count,
+            count(*) FILTER (WHERE COALESCE(any_stale, false))::int AS stale_count,
             count(*) FILTER (WHERE NOT has_scan AND NOT has_hunt AND COALESCE(total_scans, 0) = 0)::int AS never_scanned_count
         FROM per_asset
         """,

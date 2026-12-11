@@ -450,3 +450,43 @@ def test_estate_analytics_projects_proof_on_bounded_rows_and_keeps_the_priority_
             assert "GROUP BY lower(btrim(f.title))\n" not in joined  # no linguistic sort of every title
 
     asyncio.run(run())
+
+
+def test_estate_posture_grades_an_asset_by_its_worst_member_app_and_any_stale_app():
+    """Two web apps on one host are one asset: an F on one app is not hidden by a newer A on the
+    other, and one stale app makes the asset stale even when its sibling was scanned today."""
+    async def run():
+        async with analytics_database() as pool:
+            analytics_mod = importlib.import_module("operations.analytics")
+            now = datetime.now(timezone.utc)
+            observed = '{"result":{"risk_assessment_state":"observed","application_observed":true}}'
+            async with pool.acquire() as conn:
+                app_a = await conn.fetchval(
+                    "INSERT INTO targets (url, name, root_domain, is_active, total_scans, last_scanned_at, metadata_json) "
+                    "VALUES ('https://shop.grade.invalid', 'A', 'grade.invalid', true, 1, $1, "
+                    "'{\"cohort\":\"production\"}'::jsonb) RETURNING id", now - timedelta(days=40),
+                )
+                app_b = await conn.fetchval(
+                    "INSERT INTO targets (url, name, root_domain, is_active, total_scans, last_scanned_at, metadata_json) "
+                    "VALUES ('https://shop.grade.invalid:8443', 'B', 'grade.invalid', true, 1, $1, "
+                    "'{\"cohort\":\"production\"}'::jsonb) RETURNING id", now - timedelta(hours=1),
+                )
+                owners = await conn.fetch("SELECT DISTINCT asset_owner_id FROM targets WHERE id = ANY($1::uuid[])",
+                                          [app_a, app_b])
+                assert len(owners) == 1 and owners[0]["asset_owner_id"] is not None
+                for target, grade, url, at in ((app_a, "F", "https://shop.grade.invalid", now - timedelta(days=40)),
+                                               (app_b, "A", "https://shop.grade.invalid:8443", now - timedelta(hours=1))):
+                    await conn.execute(
+                        "INSERT INTO scans (target_id, target_url, scan_type, run_kind, status, score, grade, "
+                        "assurance_score, findings_count, created_at, completed_at, result) "
+                        "VALUES ($1, $2, 'scan', 'web_dast', 'completed', 50, $3, 80, 0, $4, $4, $5::jsonb)",
+                        target, url, grade, at, observed,
+                    )
+                summary = await analytics_mod.build_estate_analytics(conn, cohort="operational", window_days=30)
+                grades = summary["posture_distribution"]["risk_grades"]
+                assert grades["F"] == 1
+                assert grades["A"] == 0
+                assert summary["coverage_matrix"]["total_active_assets"] == 1
+                assert summary["coverage_matrix"]["stale"] == 1
+
+    asyncio.run(run())

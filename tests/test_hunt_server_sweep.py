@@ -1050,3 +1050,17 @@ def test_api_root_keeps_hyphenated_mounted_prefixes_and_skips_locales():
     assert server_sweep.api_root("/en/v1/posts") is None
     assert server_sweep.api_root("/en-us/api/users") is None
     assert server_sweep.api_root("/zh-hans/api/users") is None
+
+
+@pytest.mark.parametrize("route", [
+    "/my/api/orders", "/public/api/v1/users", "/ai/api/chat", "/es/api/x", "/docs/api/x", "/admin/v1/users",
+])
+def test_engine_login_reads_keep_the_broad_api_test_root_counting_does_not_narrow(route):
+    # Cross-account reads as each engine login cover every /api, /rest or /vN route; the narrower
+    # api_root only decides which roots are counted and probed.
+    assert server_sweep.Sweep._api_route(route) is True
+
+
+def test_engine_login_reads_still_skip_routes_without_an_api_segment():
+    assert server_sweep.Sweep._api_route("/about") is False
+    assert server_sweep.Sweep._api_route("/static/app.js") is False

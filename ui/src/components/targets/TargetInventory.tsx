@@ -299,7 +299,11 @@ export function TargetInventory() {
       const outcome = archiveModal.mode === 'unreachable'
         ? (hasNarrowingFilters
           ? await bulkArchiveTargets({
+              // The server keeps only the listed targets that still pass the liveness and
+              // consecutive-failure filter, so a target that failed once is not archived.
               target_ids: visibleUnreachableIds,
+              liveness: bulkArchiveLiveness,
+              min_consecutive_failures: archiveModal.minFailures,
               reason: archiveModal.reason,
               note: archiveModal.note.trim() || undefined,
             })
@@ -443,12 +447,12 @@ export function TargetInventory() {
         <p>
           {archiveModal.mode === 'unreachable'
             ? (hasNarrowingFilters
-              ? `${plural(visibleUnreachableIds.length, 'unreachable target')} matching the current view will be archived.`
+              ? `Of ${plural(visibleUnreachableIds.length, 'unreachable target')} matching the current view, those at or above the failed-check threshold will be archived.`
               : `Targets currently marked unreachable or no DNS${query.domain ? ` under ${query.domain}` : ' across the inventory'} will be archived (up to 500 per batch).`)
             : 'Selected active targets and their linked services will be archived.'}{' '}
           Historical scans, Hunts, and findings are preserved, schedules are paused, and subdomain discovery will not re-add them automatically.
         </p>
-        {archiveModal.mode === 'unreachable' && !hasNarrowingFilters && (
+        {archiveModal.mode === 'unreachable' && (
           <Field label="Minimum failed liveness checks">
             <Select
               aria-label="Minimum failed liveness checks"

@@ -366,7 +366,11 @@ def test_the_loader_attaches_titles_and_reloads_only_a_changed_file(tmp_path):
     first = write("First title")
     loaded = device_advisories.load_verified_snapshot(str(path), first)
     assert loaded["advisories"][0]["title"] == "First title"
-    assert device_advisories.load_verified_snapshot(str(path), first) is loaded  # cached
+    again = device_advisories.load_verified_snapshot(str(path), first)
+    # Cached: the parsed records are shared, not re-read and re-parsed; each caller gets its own
+    # labelled top-level dict so concurrent source/bundle labels cannot race.
+    assert again["advisories"] is loaded["advisories"]
+    assert again is not loaded
     second = write("Second, longer title")
     reloaded = device_advisories.load_verified_snapshot(str(path), second)
     assert reloaded["advisories"][0]["title"] == "Second, longer title"

@@ -666,7 +666,10 @@ class Sweep(EngineLogins):
 
     @staticmethod
     def _api_route(route: str) -> bool:
-        return api_root(route) is not None
+        # Broad on purpose: the engine-login cross-account reads cover any route with an /api,
+        # /rest or /vN segment (``/my/api/orders``, ``/public/api/v1/users``, ``/admin/v1/users``).
+        # The narrower ``api_root`` is only for counting API roots to probe.
+        return bool(_API_PREFIX.match(route))
 
     def _count(self, name: str) -> None:
         self.counts[name] = self.counts.get(name, 0) + 1

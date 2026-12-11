@@ -201,7 +201,7 @@ export default function InvestigationCandidatesPage() {
               {group.candidates.map(candidate => {
                 const targetRef = candidate.plane === 'device' ? candidate.device_target_id : candidate.target_id
                 const sourceHref = targetRef
-                  ? `/hunt?target_id=${encodeURIComponent(targetRef)}`
+                  ? `/hunt?target=${encodeURIComponent(targetRef)}`
                   : '/hunt'
                 return (
                   <Card key={candidate.id} className="p-4" data-testid="candidate-card">

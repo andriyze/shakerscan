@@ -12,6 +12,7 @@ a publisher-declared range is withheld, and without ``curated_briefings`` no bri
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Iterable, Mapping
 
 from .service_intel import (

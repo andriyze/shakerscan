@@ -335,9 +335,10 @@ def test_install_refuses_below_the_mark_even_when_the_installed_bundle_no_longer
 class _RecordingConn:
     """An asyncpg-shaped connection that records what the CLI install does, in order."""
 
-    def __init__(self, events: list[str], floor: int) -> None:
+    def __init__(self, events: list[str], floor: int, opt_in: str | None = "true") -> None:
         self.events = events
         self.floor = floor
+        self.opt_in = opt_in
 
     def transaction(self):
         events = self.events
@@ -357,8 +358,10 @@ class _RecordingConn:
             self.events.append(f"lock:{args[0]}")
 
     async def fetchval(self, sql, *args):
+        if "to_regclass('app_settings')" in sql:
+            return True
         if "app_settings" in sql:
-            return "true"
+            return self.opt_in
         if sql.lstrip().upper().startswith("SELECT"):
             self.events.append("read_floor")
             return self.floor
@@ -369,13 +372,13 @@ class _RecordingConn:
         self.events.append("close")
 
 
-def _cli_install_events(monkeypatch, install) -> list[str]:
+def _cli_install_events(monkeypatch, install, opt_in: str | None = "true") -> list[str]:
     import types
 
     events: list[str] = []
 
     async def connect(url, timeout=None):
-        return _RecordingConn(events, floor=41)
+        return _RecordingConn(events, floor=41, opt_in=opt_in)
 
     def fake_install(source, target=None, *, floor=0):
         events.append(f"install:floor={floor}")
@@ -409,6 +412,17 @@ def test_cli_install_refusal_releases_the_lock_without_recording(monkeypatch):
         intel_bundle._install_with_database("bundle.tar.gz", None)
     assert events[-2:] == ["rollback", "close"]
     assert not any(event.startswith("record:") for event in events)
+
+
+@pytest.mark.parametrize("opt_in", [None, "false", "1"])
+def test_cli_install_refuses_unless_external_bundle_updates_are_enabled(monkeypatch, opt_in):
+    installed = []
+    events = _cli_install_events(monkeypatch, lambda: installed.append(True) or {"bundle_version": 42}, opt_in)
+    with pytest.raises(intel_bundle.BundleError) as refused:
+        intel_bundle._install_with_database("bundle.tar.gz", None)
+    assert refused.value.reason == "external_intel_updates_disabled"
+    assert installed == []
+    assert events[-2:] == ["rollback", "close"]
 
 
 def test_scanner_sh_runs_intel_bundle_from_app_workdir():

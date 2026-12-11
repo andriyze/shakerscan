@@ -582,25 +582,16 @@ def _install_with_database(source: str, target: str | None) -> dict[str, Any]:
             # every API process, from reading the floor until the new version is recorded.
             async with conn.transaction():
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", INSTALL_LOCK)
-                # Enforce the same default-off opt-in gate in Postgres as the API upload/sync routes.
-                try:
+                # The same default-off opt-in the API upload/sync routes enforce, read the way they
+                # read it (only the stored text "true" enables). The table is checked first: a
+                # failed statement would abort this transaction. A database without app_settings
+                # (not yet migrated) has no setting to enforce.
+                if await conn.fetchval("SELECT to_regclass('app_settings') IS NOT NULL"):
                     raw_opt_in = await conn.fetchval(
-                        "SELECT value FROM app_settings WHERE key = 'intel_external_bundle_updates_enabled'"
+                        "SELECT value FROM app_settings WHERE key = $1",
+                        "intel_external_bundle_updates_enabled",
                     )
-                except Exception:
-                    raw_opt_in = None
-                if raw_opt_in is not None and str(raw_opt_in).strip().lower() not in {"1", "true", "yes", "on"}:
-                    raise BundleError("external_intel_updates_disabled")
-                if raw_opt_in is None:
-                    # Distinguish an existing app_settings table with unset (default-off) key from a
-                    # minimal test/bootstrap DB without app_settings.
-                    try:
-                        has_settings_table = await conn.fetchval(
-                            "SELECT to_regclass('app_settings') IS NOT NULL"
-                        )
-                    except Exception:
-                        has_settings_table = False
-                    if has_settings_table is True:
+                    if str(raw_opt_in or "").strip().lower() != "true":
                         raise BundleError("external_intel_updates_disabled")
                 await conn.execute(HIGH_WATER_SCHEMA_SQL)
                 floor = await database_high_water(conn)
