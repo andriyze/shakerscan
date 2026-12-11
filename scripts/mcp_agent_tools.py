@@ -766,23 +766,46 @@ def _target_archive(client: Any, arguments: dict[str, Any]) -> Any:
 
 # Bulk archive and restore are a person's decision: an agent gets the preview, a person acts.
 BULK_IN_UI = "Targets page in the UI: select these targets, then {verb}"
+BULK_PREVIEW_MAX_TARGETS = 100
+BULK_PREVIEW_TARGETS_BYTES = 18_000
+
+
+def _bounded_preview_targets(targets: list[Any]) -> list[Any]:
+    """Keep a leading slice of preview target rows within the MCP answer budget so
+    ``_bounded_answer`` never drops ``untrusted_data`` whole when a bulk preview matches
+    hundreds of targets."""
+    shown: list[Any] = []
+    used = 0
+    for row in targets[:BULK_PREVIEW_MAX_TARGETS]:
+        cost = len(json.dumps(row, sort_keys=True, default=str)) + 2
+        if shown and used + cost > BULK_PREVIEW_TARGETS_BYTES:
+            break
+        shown.append(row)
+        used += cost
+    return shown
 
 
 def _bulk_preview(client: Any, verb: str, path: str, body: dict[str, Any]) -> Any:
     preview = _send(client, "POST", path, body)
-    targets = preview.get("targets") or []
+    targets = list(preview.get("targets") or [])
+    shown = _bounded_preview_targets(targets)
     count = preview.get(f"would_{verb}_count", len(targets))
+    extra: dict[str, Any] = {}
+    if len(shown) < len(targets):
+        extra["targets_shown"] = len(shown)
+        extra["targets_total"] = len(targets)
     return person_decision(
         f"targets_bulk_{verb}", BULK_IN_UI.format(verb=verb.capitalize()),
         f"Bulk {verb} is a person's decision: nothing changed. Show the person this preview.",
         count=count, not_found=preview.get("not_found") or [],
         **{key: preview[key] for key in ("selected_active_count", "selected_restorable_count", "affected_target_ids",
                                         "would_pause_schedule_count", "conflicting_target_ids") if key in preview},
-        untrusted_data={"note": UNTRUSTED_NOTE, "targets": targets})
+        **extra,
+        untrusted_data={"note": UNTRUSTED_NOTE, "targets": shown})
 
 
 def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
-    body = {key: arguments[key] for key in ("target_ids", "liveness", "root_domain", "min_consecutive_failures")
+    body = {key: arguments[key] for key in ("target_ids", "liveness", "root_domain", "min_consecutive_failures", "limit")
             if key in arguments}
     if "archive_reason" in arguments:
         body["reason"] = arguments["archive_reason"]
@@ -790,8 +813,10 @@ def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
 
 
 def _target_restore_bulk(client: Any, arguments: dict[str, Any]) -> Any:
-    return _bulk_preview(client, "restore", "/targets/restore/bulk/preview",
-                         {"target_ids": list(arguments["target_ids"])})
+    body: dict[str, Any] = {"target_ids": list(arguments["target_ids"])}
+    if "limit" in arguments:
+        body["limit"] = arguments["limit"]
+    return _bulk_preview(client, "restore", "/targets/restore/bulk/preview", body)
 
 
 def _target_liveness(client: Any, arguments: dict[str, Any]) -> Any:
@@ -843,8 +868,8 @@ TARGET = Tool(
      "create": (("url", "name"), _target_create),
      "request_authorization": (("target_id", "reason"), _target_request_authorization),
      "archive": (("target_id", "archive_reason", "note"), _target_archive),
-     "archive_bulk": (("target_ids", "liveness", "root_domain", "min_consecutive_failures", "archive_reason", "note"), _target_archive_bulk),
-     "restore_bulk": (("target_ids",), _target_restore_bulk),
+     "archive_bulk": (("target_ids", "liveness", "root_domain", "min_consecutive_failures", "archive_reason", "note", "limit"), _target_archive_bulk),
+     "restore_bulk": (("target_ids", "limit"), _target_restore_bulk),
      "liveness": (("target_id",), _target_liveness),
      "posture": (("target_id",), _target_posture),
      "history": (("target_id", "kind", "limit", "offset"), _target_history),

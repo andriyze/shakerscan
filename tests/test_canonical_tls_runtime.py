@@ -656,3 +656,6 @@ def test_dropped_handshakes_are_not_repeated_past_the_pairs_handshake_allowance(
         if row["protocol"] in {"TLSv1.2", "TLSv1.3"}
     ]
     assert all("accepted_on_repeat" not in row and "repeat_error_type" not in row for row in rows)
+    tls12_row = next(row for row in rows if row["protocol"] == "TLSv1.2")
+    assert "TLSv1.2" in result["observation"]["supported_protocols"]
+    assert tls12_row["supported"] is not False

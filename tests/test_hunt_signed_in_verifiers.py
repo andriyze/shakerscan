@@ -504,9 +504,10 @@ def test_only_a_long_session_cookie_capture_of_this_hunt_is_sent(monkeypatch):
     assert token_id.evidence_principals() == ("captured_session",)
     with pytest.raises(HuntDispatchRejected, match="at least 16"):
         resolve_bindings(bearer_binding, ("short-token", False))
-    with pytest.raises(HuntDispatchRejected, match="routing or framing"):
-        resolve_bindings([{"source_action_id": CAPTURED[0]["source_action_id"], "capture_name": "jwt",
-                           "header": "Host"}], (jwt, False))
+    for forbidden in ("Host", "X-Forwarded-For", "CF-Connecting-IP"):
+        with pytest.raises(HuntDispatchRejected, match="routing, framing, or identity"):
+            resolve_bindings([{"source_action_id": CAPTURED[0]["source_action_id"], "capture_name": "jwt",
+                               "header": forbidden}], (jwt, False))
     with pytest.raises(HuntDispatchRejected, match="injection marker"):
         resolve_bindings(bearer_binding, ("token-with-*marker-123456", False), capability="sqli.verify")
 

@@ -100,6 +100,8 @@ test('dashboard issue links and trend counters preserve the displayed scope', as
   await page.goto('/?cohort=production')
   await expect(page.getByRole('link', { name: 'Shared issue fixture' }))
     .toHaveAttribute('href', /[?&]cohort=production(?:&|$)/)
+  await expect(page.getByRole('link', { name: 'Grouped findings →' }))
+    .toHaveAttribute('href', /[?&]cohort=production(?:&|$)/)
   await expect(page.getByText('+14 opened', { exact: true })).toBeVisible()
   await expect(page.getByText('-28 resolved', { exact: true })).toBeVisible()
 })

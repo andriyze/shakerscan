@@ -1753,31 +1753,45 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
         # Clearing next_cursor prevents callers from skipping rows dropped when the page was cut.
         kept["next_cursor"] = None
         view["cursor_cleared"] = True
-    parts: list[str] = []
-    if sliced:
-        parts.append("the fields in sliced were trimmed to a leading prefix to fit")
-    if omitted:
-        parts.append("the fields in omitted (with their sizes) were left out whole")
-    if view.get("cursor_cleared"):
-        parts.append("next_cursor was cleared because advancing it would skip dropped rows")
-    summary_clause = "; ".join(parts) if parts else "some fields were reduced"
-    view["note"] = (
-        f"This answer was larger than one tool answer ({MCP_ANSWER_BYTES} bytes); "
-        f"{summary_clause}. Ask {tool} for less (a narrower filter or a smaller limit) to read them."
-    )
+    def _build_view_note() -> str:
+        parts: list[str] = []
+        if view.get("sliced"):
+            parts.append("the fields in sliced were trimmed to a leading prefix to fit")
+        if omitted:
+            parts.append("the fields in omitted (with their sizes) were left out whole")
+        if view.get("dropped_to_fit"):
+            parts.append("the fields in dropped_to_fit were removed to stay within the answer limit")
+        if view.get("cursor_cleared"):
+            parts.append("next_cursor was cleared because advancing it would skip dropped rows")
+        summary_clause = "; ".join(parts) if parts else "some fields were reduced"
+        return (
+            f"This answer was larger than one tool answer ({MCP_ANSWER_BYTES} bytes); "
+            f"{summary_clause}. Ask {tool} for less (a narrower filter or a smaller limit) to read them."
+        )
+
+    view["note"] = _build_view_note()
     if len(omitted) > OMITTED_KEYS_LISTED:
         largest = sorted(omitted.items(), key=lambda item: (-item[1], item[0]))[:OMITTED_KEYS_LISTED]
         view["omitted"] = dict(sorted(largest))
         view["omitted_unlisted"] = len(omitted) - OMITTED_KEYS_LISTED
     kept["mcp_view"] = view
     # The view itself takes room: give up the largest kept fields until the whole answer fits.
+    evicted = False
     while _size(kept) > MCP_ANSWER_BYTES and len(kept) > 1:
         name = max((key for key in kept if key != "mcp_view"), key=lambda key: _size(kept[key]))
         view.setdefault("dropped_to_fit", []).append(str(name))
+        if isinstance(view.get("sliced"), dict):
+            view["sliced"].pop(str(name), None)
+            if not view["sliced"]:
+                view.pop("sliced", None)
         kept.pop(name)
+        evicted = True
         if isinstance(result[name], list) and result[name] and kept.get("next_cursor") is not None:
             kept["next_cursor"] = None
             view["cursor_cleared"] = True
+        view["note"] = _build_view_note()
+    if evicted:
+        view["note"] = _build_view_note()
     if _size(kept) > MCP_ANSWER_BYTES:
         return {"mcp_view": {
             "truncated": True,
@@ -2691,12 +2705,18 @@ def _capability_failure(exc: BaseException, identity: Mapping[str, Any]) -> MCPE
         said = exc.message
         if (verify_hint or next_call_hint) and not said.rstrip().endswith((".", "!", "?")):
             said = said.rstrip() + "."
+        recovery = (
+            "Do not retry shakerscan_hunt_verify for this candidate. Send next_call with "
+            "shakerscan_hunt_capability (a new idempotency_key): it is the call that proves this claim."
+            if verify and next_call else
+            (VERIFY_REFUSED_RECOVERY if verify else REFUSED_RECOVERY)
+            + (" Send next_call with shakerscan_hunt_capability (a new idempotency_key): "
+               "it is the call that proves this claim." if next_call else "")
+        )
         return MCPError(exc.code, f"Hunt capability {capability} was refused: {said}{verify_hint}{next_call_hint}", {
             "outcome": "refused", "http_status": status, "detail": reason, **_reason_fields(detail),
             **next_call, **identity,
-            "recovery": (VERIFY_REFUSED_RECOVERY if verify else REFUSED_RECOVERY) + (" Send next_call with shakerscan_hunt_capability (a new "
-                                            "idempotency_key): it is the call that proves this claim."
-                                            if next_call else ""),
+            "recovery": recovery,
         }, http_status=status)
     if _retryable_answer(exc):
         retry_after = exc.retry_after if isinstance(exc, MCPError) else None

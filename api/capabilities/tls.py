@@ -370,6 +370,7 @@ async def inspect_tls_origin(
         pair's handshake allowance still covers it and the ``held_back`` handshakes that follow;
         a drop left unrepeated is read as before.
         """
+        nonlocal legacy_only
         if not successful or route_gap is not None:
             return
         for index in sorted(dropped_rows):
@@ -390,6 +391,7 @@ async def inspect_tls_origin(
                 del dropped_rows[index]
                 protocol_results[index] = {**accepted_row(label, snapshot), "accepted_on_repeat": True}
                 successful.append((snapshot, certificate))
+                legacy_only = False
 
     def record_failure(label: str, exc: BaseException) -> None:
         nonlocal route_gap
@@ -497,16 +499,19 @@ async def inspect_tls_origin(
     # completed handshake is the raw probe above).
     await repeat_dropped_rows(held_back=0 if legacy_only else 1)
     if successful:
+        accepted_protocols = {
+            str(snap.get("protocol") or "") for snap, _ in successful if snap.get("protocol")
+        }
         for index, refusal in dropped_rows.items():
             row = protocol_results[index]
-            if row.get("supported") is None:
+            if row.get("supported") is None and str(row.get("protocol") or "") not in accepted_protocols:
                 row["supported"] = False
                 row["refusal"] = refusal
 
     trust = "not_evaluated"
     trust_error_type: str | None = None
     trust_error: dict[str, Any] = {}
-    if successful and not legacy_only:
+    if successful and not legacy_only and handshakes < TLS_HANDSHAKES_PER_PAIR:
         # Chain trust only. The name check is the separate hostname-match evidence: with it on,
         # a publicly trusted certificate issued for another name was also reported as an
         # untrusted chain, one defect counted twice under two titles.

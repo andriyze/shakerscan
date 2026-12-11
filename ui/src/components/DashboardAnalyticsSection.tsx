@@ -160,7 +160,10 @@ export function DashboardAnalyticsSection({
               <Layers className="h-4.5 w-4.5 text-amber-400" aria-hidden="true" />
               <h2 className="text-base font-semibold text-white">Systemic issues across estate</h2>
             </div>
-            <Link href="/findings?status=active" className="text-xs font-medium text-blue-300 hover:underline">
+            <Link
+              href={`/findings?status=active${cohortView && cohortView !== 'all' ? `&cohort=${encodeURIComponent(cohortView)}` : ''}`}
+              className="text-xs font-medium text-blue-300 hover:underline"
+            >
               Grouped findings →
             </Link>
           </div>

@@ -258,3 +258,5 @@ def test_verify_refusal_with_next_call_does_not_tell_agent_to_retry_verify():
     assert "Do not retry shakerscan_hunt_verify for this candidate; run next_call instead." in refused.value.message
     assert "call it again with attempt 2" not in refused.value.message
     assert refused.value.data["next_call"]["capability"] == "authz.verify"
+    assert "Do not retry shakerscan_hunt_verify" in refused.value.data["recovery"]
+    assert "call shakerscan_hunt_verify with the same hunt_id" not in refused.value.data["recovery"]

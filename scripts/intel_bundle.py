@@ -113,8 +113,25 @@ def build(args: argparse.Namespace) -> int:
     return 0
 
 
+def _explicit_trusted_keys(values: list[str]) -> dict[str, bytes]:
+    keys: dict[str, bytes] = {}
+    for entry in values:
+        for item in str(entry or "").split(","):
+            key_id, _, encoded = item.strip().partition("=")
+            if not key_id or not encoded:
+                continue
+            try:
+                raw = intel_bundle._decode_key(encoded)
+            except intel_bundle.BundleError:
+                continue
+            normalized = key_id.strip().lower()
+            if intel_bundle.key_id_for(raw) == normalized:
+                keys[normalized] = raw
+    return keys
+
+
 def verify(args: argparse.Namespace) -> int:
-    keys = intel_bundle.accepted_signers(",".join(args.trusted_key)) if args.trusted_key else None
+    keys = _explicit_trusted_keys(args.trusted_key) if args.trusted_key else None
     source = Path(args.bundle)
     with tempfile.TemporaryDirectory() as scratch:
         directory = source

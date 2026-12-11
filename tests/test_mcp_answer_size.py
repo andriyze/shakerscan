@@ -88,6 +88,9 @@ def test_late_row_eviction_clears_the_cursor():
     assert "rows" in result["mcp_view"]["dropped_to_fit"]
     assert result["next_cursor"] is None
     assert result["mcp_view"]["cursor_cleared"] is True
+    assert "rows" not in (result["mcp_view"].get("sliced") or {})
+    assert "dropped_to_fit" in result["mcp_view"]["note"]
+    assert "next_cursor was cleared" in result["mcp_view"]["note"]
 
 
 @pytest.mark.parametrize("count", [150, 190, 230, 400])

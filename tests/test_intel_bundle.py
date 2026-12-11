@@ -266,6 +266,13 @@ def test_vendor_tool_keygen_build_verify_round_trip(tmp_path):
                               str(tmp_path / "bundle")], cwd=REPO_ROOT,
                              env={**env, intel_bundle.TRUSTED_KEYS_ENV: ""}, capture_output=True, text=True)
     assert refused.returncode == 2 and json.loads(refused.stdout)["reason"] == "untrusted_key"
+    # Passing an explicit --trusted-key verifies strictly against that key rather than merging shipped keys.
+    other_pub = base64.b64encode(intel_bundle.public_key_for(_seed())).decode()
+    other_id = intel_bundle.key_id_for(base64.b64decode(other_pub))
+    wrong = subprocess.run([sys.executable, "scripts/intel_bundle.py", "verify", "--bundle",
+                            str(tmp_path / "bundle.tar.gz"), "--trusted-key", f"{other_id}={other_pub}"],
+                           cwd=REPO_ROOT, env=env, capture_output=True, text=True)
+    assert wrong.returncode == 2 and json.loads(wrong.stdout)["reason"] == "untrusted_key"
 
 
 def test_vendor_tool_refuses_a_private_key_inside_the_checkout():

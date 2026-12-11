@@ -224,7 +224,8 @@ async def _bulk_archive_selection(
               AND t.asset_owner_id IS NULL
               AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
               AND COALESCE(lv.status, 'unchecked') = ANY($1::text[])
-              AND ($4::int <= 1 OR COALESCE(lv.consecutive_failures, 0) >= $4)
+              AND (COALESCE(lv.status, 'unchecked') NOT IN ('unreachable', 'no_dns')
+                   OR COALESCE(lv.consecutive_failures, 0) >= $4)
               AND ($2::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $2
                    OR target_asset_locator(t.url) = $2
                    OR right(COALESCE(target_asset_locator(t.url), ''), char_length($2) + 1) = '.' || $2)

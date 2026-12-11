@@ -95,6 +95,18 @@ async def _exercise(pool):
                 f"SELECT {LIVENESS_COLUMNS} FROM targets t {LIVENESS_JOIN} WHERE t.id = $1", asset_id,
             ))
 
+        # Unchecked targets are selectable even with the default min_consecutive_failures=3.
+        unchecked_preview = await preview_archive_bulk(pool, liveness=["unchecked"], root_domain="archtest.invalid")
+        assert {row["id"] for row in unchecked_preview["targets"]} == {str(a1), str(a2)}
+
+        # A manual-only failure leaves consecutive_failures=0 and must not match min_consecutive_failures=1.
+        await store_result(conn, a1, unreachable, "manual")
+        assert (await streak_of(a1)).get("consecutive_failures", 0) == 0
+        manual_only = await preview_archive_bulk(
+            pool, liveness=["unreachable"], root_domain="archtest.invalid", min_consecutive_failures=1,
+        )
+        assert manual_only["would_archive_count"] == 0
+
         await store_result(conn, a1, unreachable, "schedule")
         lv1 = await streak_of(a1)
         assert lv1["consecutive_failures"] == 1
