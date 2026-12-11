@@ -134,6 +134,10 @@ NETWORK_SERVICE_CPE: dict[str, list[str]] = {
     "pan-os": ["cpe:2.3:o:paloaltonetworks:pan-os"],
     "ivanti-connect-secure": ["cpe:2.3:a:ivanti:connect_secure"],
     "citrix-adc": ["cpe:2.3:a:citrix:netscaler_application_delivery_controller"],
+    "f5-big-ip": ["cpe:2.3:a:f5:big-ip_access_policy_manager", "cpe:2.3:a:f5:big-ip_local_traffic_manager"],
+    "wordpress": ["cpe:2.3:a:wordpress:wordpress"],
+    "openjdk": ["cpe:2.3:a:oracle:openjdk"],
+    "dotnet": ["cpe:2.3:a:microsoft:.net_framework", "cpe:2.3:a:microsoft:asp.net"],
 }
 
 # Curated offline seed. Every bound below was verified against the NVD API 2.0

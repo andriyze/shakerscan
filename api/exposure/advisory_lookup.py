@@ -110,6 +110,51 @@ def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
     body["records_truncated"] = len(shown) > MAX_RECORDS
     if shown:
         body.update(_summary_fields(shown, sources))
+    else:
+        # Day-0 curated briefing CVEs (e.g. a brand-new Zero Wire advisory before NVD publishes
+        # bounded CPE ranges) still carry trusted NVD/KEV/EPSS + briefing metadata for seeded Hunts.
+        use_briefings = bool(sources and sources.get("curated_briefings"))
+        for raw_entry in snapshot.get("briefings") or ():
+            valid = _briefing(raw_entry)
+            if valid is None:
+                continue
+            raw_cves = raw_entry.get("cves") if isinstance(raw_entry, Mapping) else ()
+            if not isinstance(raw_cves, list):
+                continue
+            match = next(
+                (item for item in raw_cves if isinstance(item, Mapping) and str(item.get("id") or "").upper() == advisory_id),
+                None,
+            )
+            if match is None:
+                continue
+            score = match.get("cvss_score")
+            raw_kev = match.get("known_exploited")
+            raw_epss = match.get("epss")
+            raw_checks = match.get("checks") if isinstance(match.get("checks"), list) else ()
+            body.update({
+                "title": text(match.get("title"), 500) or None,
+                "severity": text(match.get("severity"), 30) or "unknown",
+                "published": text(match.get("published"), 40) or valid.get("published"),
+                "cvss_score": float(score) if isinstance(score, (int, float)) and 0 <= score <= 10 else None,
+                "known_exploited": (
+                    {"date_added": text(raw_kev.get("date_added"), 20) or None,
+                     "ransomware": bool(raw_kev.get("ransomware"))}
+                    if isinstance(raw_kev, Mapping) else None
+                ),
+                "epss": (
+                    {"score": float(raw_epss["score"]),
+                     **({"percentile": float(raw_epss["percentile"])}
+                        if isinstance(raw_epss.get("percentile"), (int, float)) else {})}
+                    if isinstance(raw_epss, Mapping) and isinstance(raw_epss.get("score"), (int, float)) else None
+                ),
+                "briefing": valid if use_briefings else None,
+                "checks": [
+                    {"kind": text(c.get("kind"), 40) or "nuclei_template", "id": text(c.get("id"), 120),
+                     **({"safety": text(c.get("safety"), 20)} if text(c.get("safety"), 20) else {})}
+                    for c in raw_checks[:10] if isinstance(c, Mapping) and text(c.get("id"), 120)
+                ],
+            })
+            break
     return body
 
 

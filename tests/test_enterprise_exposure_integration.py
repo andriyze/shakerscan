@@ -177,6 +177,16 @@ def test_list_briefings_merges_snapshot_briefings_catalog_for_cves_outside_advis
     assert iis["cves"][0]["known_exploited"]["date_added"] == "2026-12-10"
     assert res["briefings"][1]["cves"] == []
 
+    # Day-0 Zero Wire CVE lookup enriches seeded Hunts even before NVD adds bounded CPE ranges.
+    from api.exposure.advisory_lookup import lookup_advisory
+    looked = lookup_advisory(snap, "CVE-2026-105519", {"curated_briefings": True, "vendor_declared_ranges": False})
+    assert looked["in_snapshot"] is False and looked["records"] == []
+    assert looked["severity"] == "high" and looked["cvss_score"] == 8.1
+    assert looked["known_exploited"]["date_added"] == "2026-12-10"
+    assert looked["briefing"]["id"] == "microsoft-iis-forms-authentication-bypass"
+    looked_off = lookup_advisory(snap, "CVE-2026-105519", {"curated_briefings": False, "vendor_declared_ranges": False})
+    assert looked_off["briefing"] is None
+
 
 @pytest.mark.asyncio
 async def test_exposure_briefings_route_and_health_summary(monkeypatch):
