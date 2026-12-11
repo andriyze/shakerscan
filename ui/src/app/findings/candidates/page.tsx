@@ -194,9 +194,10 @@ export default function InvestigationCandidatesPage() {
                 </span>
               </h2>
               {group.candidates.map(candidate => {
-                const sourceHref = candidate.plane === 'device'
-                  ? `/hunt?target=${encodeURIComponent(candidate.device_target_id || '')}`
-                  : `/hunt?target_id=${encodeURIComponent(candidate.target_id || '')}`
+                const targetRef = candidate.plane === 'device' ? candidate.device_target_id : candidate.target_id
+                const sourceHref = targetRef
+                  ? `/hunt?target_id=${encodeURIComponent(targetRef)}`
+                  : '/hunt'
                 return (
                   <Card key={candidate.id} className="p-4" data-testid="candidate-card">
                     <div className="flex flex-wrap items-start justify-between gap-3">

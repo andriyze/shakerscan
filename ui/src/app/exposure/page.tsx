@@ -39,16 +39,17 @@ function AssetActionView({ reason, cohort }: {
         <Link href="/exposure" className="text-blue-300 underline">Service inventory</Link>
       } />
       {error ? <ErrorState message={error} /> : !data ? <p role="status">Loading assets…</p> : <>
-        {typeof data.total === 'number' && <p className="text-sm text-gray-400">{data.total} matching assets</p>}
+        {typeof data.total === 'number' && <p className="text-sm text-gray-400">{data.total.toLocaleString()} matching {data.total === 1 ? 'asset' : 'assets'}</p>}
         {data.assets.length ? <Card className="divide-y divide-gray-800">
-          {data.assets.map((asset) => <div key={asset.node_id || asset.id} className="flex flex-wrap justify-between gap-2 p-4">
-            <span className="min-w-0 wrap-anywhere text-gray-200">{asset.label}</span>
-            {reason === 'needs_verification' || reason === 'severe_findings'
-              ? <Link href={asset.findings_href} className="text-blue-300 underline">{
-                reason === 'needs_verification' ? (asset.active_needs_verification || 0) : asset.active_critical + asset.active_high
-              } findings</Link>
-              : asset.latest_scan_id && <Link href={`/scans/${encodeURIComponent(asset.latest_scan_id)}`} className="text-blue-300 underline">Latest scan</Link>}
-          </div>)}
+          {data.assets.map((asset) => {
+            const count = reason === 'needs_verification' ? (asset.active_needs_verification || 0) : asset.active_critical + asset.active_high
+            return <div key={asset.node_id || asset.id} className="flex flex-wrap justify-between gap-2 p-4">
+              <span className="min-w-0 wrap-anywhere text-gray-200">{asset.label}</span>
+              {reason === 'needs_verification' || reason === 'severe_findings'
+                ? <Link href={asset.findings_href} className="text-blue-300 underline">{count.toLocaleString()} {count === 1 ? 'finding' : 'findings'}</Link>
+                : asset.latest_scan_id && <Link href={`/scans/${encodeURIComponent(asset.latest_scan_id)}`} className="text-blue-300 underline">Latest scan</Link>}
+            </div>
+          })}
         </Card> : <EmptyState message="No matching assets" />}
         <div className="flex gap-2">
           <Button variant="secondary" disabled={offset === 0} onClick={() => setOffset(offset - ACTION_PAGE_SIZE)}>Previous</Button>

@@ -210,7 +210,7 @@ export function DashboardAnalyticsSection({
               <h2 className="text-base font-semibold text-white">Observed risk vs examination strength</h2>
             </div>
             <span className="text-xs text-gray-500">
-              {analytics.coverage_matrix.total_active_targets.toLocaleString()} active targets
+              {analytics.coverage_matrix.total_active_targets.toLocaleString()} active {analytics.coverage_matrix.total_active_targets === 1 ? 'target' : 'targets'}
             </span>
           </div>
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
@@ -259,9 +259,19 @@ export function DashboardAnalyticsSection({
             <span className="rounded-md bg-gray-800/80 px-2 py-1 text-gray-300">
               Scan + Hunt: <strong className="tabular-nums text-white">{analytics.coverage_matrix.scan_and_hunt.toLocaleString()}</strong>
             </span>
-            <span className="rounded-md bg-gray-800/80 px-2 py-1 text-gray-300">
-              Not examined: <strong className="tabular-nums text-white">{analytics.posture_distribution.not_examined_count.toLocaleString()}</strong>
-            </span>
+            {analytics.coverage_matrix.never_scanned > 0 && (
+              <span className="rounded-md bg-gray-800/80 px-2 py-1 text-gray-300">
+                Never scanned: <strong className="tabular-nums text-white">{analytics.coverage_matrix.never_scanned.toLocaleString()}</strong>
+              </span>
+            )}
+            {analytics.posture_distribution.not_examined_count > 0 && (
+              <span
+                className="rounded-md bg-gray-800/80 px-2 py-1 text-gray-300"
+                title="Completed scans where the application was unreachable or not observed"
+              >
+                Unreached scans: <strong className="tabular-nums text-white">{analytics.posture_distribution.not_examined_count.toLocaleString()}</strong>
+              </span>
+            )}
             {analytics.posture_distribution.unreachable_count > 0 && (
               <Link
                 href="/targets?liveness=unreachable"

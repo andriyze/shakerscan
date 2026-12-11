@@ -626,12 +626,21 @@ function DashboardContent() {
 
       <WorkspaceFeature name="exposure"><SecurityPosture exposure={scopedExposure} state={posture} onRetry={exposurePoll.refresh} outOfScope={Boolean(outOfScope)} onShowAll={showAllCohorts} /></WorkspaceFeature>
 
-      <WorkspaceFeature name="timeline">{cohortView === 'all' ? (
+      <WorkspaceFeature name="timeline">{rowView === 'all' ? (
         <ChangesStrip storageKey="dashboard" />
       ) : (
-        <Card className="p-4 text-sm text-gray-400">
-          <span className="font-medium text-gray-200">Recent changes are shown per cohort.</span>{' '}
-          Changes recorded before a target was assigned a cohort only appear under All cohorts.
+        <Card className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm text-gray-400">
+          <span>
+            <span className="font-medium text-gray-200">Recent changes are shown under All cohorts.</span>{' '}
+            Switch scope to inspect estate-wide changes across every cohort.
+          </span>
+          <button
+            type="button"
+            onClick={showAllCohorts}
+            className={`shrink-0 rounded-lg border border-gray-700 px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-gray-800 ${FOCUS_RING}`}
+          >
+            Show all cohorts
+          </button>
         </Card>
       )}
 
@@ -715,9 +724,12 @@ function buildCohortActions(exposure: ExposureAssetsResponse | null): DashboardA
   const severe = severeFindingsAction({ critical: metrics.active_critical, high: metrics.active_high })
   const cohort = encodeURIComponent(exposure?.cohort || 'operational')
   if (severe) items.push({ ...severe, href: `/exposure?asset_action=severe_findings&cohort=${cohort}` })
-  if ((metrics.failed_scans || 0) > 0) items.push({ id: 'cohort-failures', priority: 'high', category: 'Reliability', title: 'Review failed assessments', detail: `${metrics.failed_scans} scoped asset${metrics.failed_scans === 1 ? ' has' : 's have'} a failed latest assessment.`, href: `/exposure?asset_action=failed_scan&cohort=${cohort}`, action_label: 'Review failures', count: metrics.failed_scans })
-  if ((metrics.active_needs_verification || 0) > 0) items.push({ id: 'cohort-unverified', priority: 'high', category: 'Evidence', title: 'Reduce unverified risk noise', detail: `${metrics.active_needs_verification} active scoped finding${metrics.active_needs_verification === 1 ? '' : 's'} still need deterministic verification.`, href: `/exposure?asset_action=needs_verification&cohort=${cohort}`, action_label: 'Review evidence', count: metrics.active_needs_verification })
-  if ((metrics.stale_assets || 0) > 0) items.push({ id: 'cohort-stale', priority: 'medium', category: 'Freshness', title: 'Refresh stale assets', detail: `${metrics.stale_assets} scoped asset${metrics.stale_assets === 1 ? '' : 's'} have stale evidence.`, href: `/exposure?asset_action=stale_scan&cohort=${cohort}`, action_label: 'Review stale assets', count: metrics.stale_assets })
+  const failedScans = metrics.failed_scans ?? 0
+  const needsVerification = metrics.active_needs_verification ?? 0
+  const staleAssets = metrics.stale_assets ?? 0
+  if (failedScans > 0) items.push({ id: 'cohort-failures', priority: 'high', category: 'Reliability', title: 'Review failed assessments', detail: `${failedScans.toLocaleString()} scoped asset${failedScans === 1 ? ' has' : 's have'} a failed latest assessment.`, href: `/exposure?asset_action=failed_scan&cohort=${cohort}`, action_label: 'Review failures', count: failedScans })
+  if (needsVerification > 0) items.push({ id: 'cohort-unverified', priority: 'high', category: 'Evidence', title: 'Reduce unverified risk noise', detail: `${needsVerification.toLocaleString()} active scoped finding${needsVerification === 1 ? ' still needs' : 's still need'} deterministic verification.`, href: `/exposure?asset_action=needs_verification&cohort=${cohort}`, action_label: 'Review evidence', count: needsVerification })
+  if (staleAssets > 0) items.push({ id: 'cohort-stale', priority: 'medium', category: 'Freshness', title: 'Refresh stale assets', detail: `${staleAssets.toLocaleString()} scoped asset${staleAssets === 1 ? ' has' : 's have'} stale evidence.`, href: `/exposure?asset_action=stale_scan&cohort=${cohort}`, action_label: 'Review stale assets', count: staleAssets })
   return items
 }
 
@@ -1014,13 +1026,13 @@ function SecurityPosture({ exposure, state, onRetry, outOfScope = false, onShowA
           </div>
           <div className="border-t border-gray-800 px-4 py-3">
             <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-gray-500">Evidence confidence across active findings</span>
-              <span className="text-gray-400">{verified} proven · {needsVerification} awaiting verification</span>
+              <span className="text-gray-500">Evidence confidence across active findings &amp; open leads</span>
+              <span className="tabular-nums text-gray-400">{verified.toLocaleString()} proven · {needsVerification.toLocaleString()} awaiting verification</span>
             </div>
             <div
               className="flex h-2 overflow-hidden rounded-full bg-gray-800"
               data-testid="evidence-confidence-bar"
-              aria-label={`${verified} proven active findings and ${needsVerification} findings needing verification`}
+              aria-label={`${verified} proven active findings and ${needsVerification} findings or leads needing verification`}
             >
               {verified > 0 && <div className="bg-emerald-500" style={{ width: `${verifiedWidth}%` }} />}
               {needsVerification > 0 && <div className="flex-1 bg-amber-500/70" />}
@@ -1158,7 +1170,7 @@ function CoverageOverview({ exposure, exposureState, onRetry, coverage, scope, l
               <span className="ml-auto text-xs tabular-nums text-gray-500">{Math.round(coverage.coverage * 100)}%</span>
             </div>
             <ProgressRow label="Tested endpoints" value={coverage.tested} total={coverage.denominator} color="bg-blue-500" />
-            <p className="mt-2 text-xs text-gray-600">{coverage.tested.toLocaleString()} tested · {coverage.remaining.toLocaleString()} remaining across {(coverage.targetsCount ?? coverage.targets.length).toLocaleString()} inventoried targets</p>
+            <p className="mt-2 text-xs text-gray-600">{coverage.tested.toLocaleString()} tested · {coverage.remaining.toLocaleString()} remaining across {(coverage.targetsCount ?? coverage.targets.length).toLocaleString()} inventoried {pluralize(coverage.targetsCount ?? coverage.targets.length, 'target')}</p>
             {scope.show ? (
               <p className="mt-1 text-xs text-gray-600" data-testid="coverage-scope">
                 {scope.text}{' '}
@@ -1224,7 +1236,7 @@ function LatestResults({ scans, loading, outOfScope = null, hidden = null, onSho
                 </span>
                 <span className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-gray-500">
                   <span>{friendlyScanType(scan)} · {formatDate(scan.completed_at || scan.created_at)}</span>
-                  {typeof scan.findings_count === 'number' ? <span className="tabular-nums">{scan.findings_count} findings</span> : null}
+                  {typeof scan.findings_count === 'number' ? <span className="tabular-nums">{scan.findings_count.toLocaleString()} {pluralize(scan.findings_count, 'finding')}</span> : null}
                   {grade ? (
                     <span className="sm:ml-auto">
                       <span className={`font-medium ${getGradeColor(grade.letter)}`} title={grade.provisional ? PROVISIONAL_GRADE_TITLE : OBSERVED_GRADE_TITLE}>Observed posture {grade.letter}{grade.provisional ? ' (provisional)' : ''}</span>

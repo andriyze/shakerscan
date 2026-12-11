@@ -46,6 +46,10 @@ const nextConfig = {
       // (incl. ?episode_id / ?run query strings) working.
       { source: '/settings/research-agent', destination: '/deep-hunt', permanent: false },
       { source: '/settings/research-agent/:path*', destination: '/deep-hunt/:path*', permanent: false },
+      // Keep common route aliases working without 404 or dynamic-[id] collisions.
+      { source: '/exposure/services', destination: '/exposure', permanent: false },
+      { source: '/scans/new', destination: '/scan/new', permanent: false },
+      { source: '/hunts/:id', destination: '/hunt?run=:id', permanent: false },
     ]
   },
 }

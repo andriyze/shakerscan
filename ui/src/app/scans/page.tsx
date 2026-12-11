@@ -620,18 +620,18 @@ function ScansContent() {
 
           {/* Desktop table layout (lg and up) */}
           <div className="hidden lg:block overflow-x-auto">
-          <table className="w-full min-w-[760px] 2xl:min-w-full">
+          <table className="w-full">
             <thead className="bg-gray-800/50">
               <tr>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Target</th>
-                <th className="hidden xl:table-cell px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Type</th>
-                <th className="hidden 2xl:table-cell px-4 py-3 text-center text-xs font-medium text-gray-400 uppercase">Auth</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Status</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Observed posture</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Findings</th>
-                <th className="hidden xl:table-cell px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Duration</th>
-                <th className="hidden md:table-cell px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Started</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Actions</th>
+                <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Target</th>
+                <th className="hidden 2xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Type</th>
+                <th className="hidden 2xl:table-cell px-3 py-3 text-center text-xs font-medium text-gray-400 uppercase">Auth</th>
+                <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Status</th>
+                <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Observed posture</th>
+                <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Findings</th>
+                <th className="hidden 2xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Duration</th>
+                <th className="hidden xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Started</th>
+                <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-800">
@@ -645,7 +645,7 @@ function ScansContent() {
                 const asmRecon = scan.scan_role === 'asm_recon'
                 return (
                 <tr key={scan.id} className="hover:bg-gray-800/50 transition-colors">
-                  <td className="px-4 py-3 max-w-[20rem]">
+                  <td className="px-3 py-3 max-w-[14rem] xl:max-w-[16rem] 2xl:max-w-[20rem]">
                     <Link
                       href={buildUrl(`/scans/${scan.id}`, {
                         return_status: statusFilter,
@@ -662,7 +662,7 @@ function ScansContent() {
                       {scanTargetLabel(scan)}
                     </Link>
                   </td>
-                  <td className="hidden xl:table-cell px-4 py-3">
+                  <td className="hidden 2xl:table-cell px-3 py-3">
                     <div className="min-w-0">
                       <span className="text-sm text-gray-300">{scanTypeLabel}</span>
                       {(asmBatch || asmRecon || parallelParent || aiTargetType || authenticated) && (
@@ -672,7 +672,7 @@ function ScansContent() {
                       )}
                     </div>
                   </td>
-                  <td className="hidden 2xl:table-cell px-4 py-3 text-center">
+                  <td className="hidden 2xl:table-cell px-3 py-3 text-center">
                     {authenticated ? (
                       <span
                         className="inline-flex items-center justify-center text-green-400"
@@ -695,13 +695,13 @@ function ScansContent() {
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     <ScanStatusBadge status={scan.status} />
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     <ObservedPosture scan={scan} />
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     {(scan.findings_count || 0) > 0 ? (
                       <Link
                         href={`/findings?scan_id=${scan.id}&freshness=all`}
@@ -713,15 +713,15 @@ function ScansContent() {
                       <span className="text-sm text-gray-400">0</span>
                     )}
                   </td>
-                  <td className="hidden xl:table-cell whitespace-nowrap px-4 py-3">
+                  <td className="hidden 2xl:table-cell whitespace-nowrap px-3 py-3">
                     <span className="text-sm text-gray-400">
                       {getDurationLabel(scan)}
                     </span>
                   </td>
-                  <td className="hidden md:table-cell whitespace-nowrap px-4 py-3">
+                  <td className="hidden xl:table-cell whitespace-nowrap px-3 py-3">
                     <span className="text-sm text-gray-500">{formatDate(scan.created_at)}</span>
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3">
+                  <td className="whitespace-nowrap px-3 py-3">
                     {!canStartScans && !isAIScan ? null : (scan.status === 'running' || scan.status === 'pending' || scan.status === 'queued') ? (
                       canStartScans && <button
                         onClick={() => setConfirmCancelId(scan.id)}

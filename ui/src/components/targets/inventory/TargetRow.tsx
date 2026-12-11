@@ -81,11 +81,19 @@ export function SeverityPills({ counts, compact = false }: { counts?: TargetAsse
 }
 
 function WebApps({ asset }: { asset: TargetAsset }) {
-  const origins = (asset.origins || []).filter(origin => origin.is_active)
+  const origins = (asset.origins || []).filter(origin => origin.is_active || !asset.is_active)
   const shown = origins.slice(0, 3)
   const ports = asset.service_count || 0
   if (!origins.length && !ports) {
-    return <span className="text-xs text-gray-600">{assetKind(asset) === 'domain' ? 'No web app yet · scan to detect' : 'No services yet · discover to find'}</span>
+    return (
+      <span className="text-xs text-gray-600">
+        {!asset.is_active
+          ? 'Archived · restore to scan'
+          : assetKind(asset) === 'domain'
+            ? 'No web app yet · scan to detect'
+            : 'No services yet · discover to find'}
+      </span>
+    )
   }
   return <span className="flex min-w-0 flex-wrap items-center gap-1.5">
     {shown.map(origin => {

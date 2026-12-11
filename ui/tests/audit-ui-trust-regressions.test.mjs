@@ -123,7 +123,7 @@ test('scoped dashboard keeps install-wide activity visible and hides unattribute
   // command result or scan that lost its target cannot be placed in a cohort, so it is hidden there.
   assert.match(dashboard, /\|\| \(!event\.target_id && !event\.target_url && isInstallWideActivity\(event\)\)/)
   assert.doesNotMatch(dashboard, /isGlobalActivity/)
-  assert.match(dashboard, /Recent changes are shown per cohort/)
+  assert.match(dashboard, /Recent changes are shown under All cohorts/)
   assert.match(dashboard, /Observed posture \{grade\.letter\}/)
   assert.match(dashboard, /assurance\.label.*assurance\.score/)
   assert.match(targets, /gradeTextColor\(grade\)/)

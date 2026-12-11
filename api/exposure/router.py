@@ -1331,7 +1331,7 @@ async def exposure_changes(
             "key": "new_services",
             "label": "New services",
             "count": new_device_services_count + new_web_services_count,
-            "href": href("/exposure/services"),
+            "href": href("/exposure"),
             "examples": sorted(
                 [
                     {

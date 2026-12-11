@@ -92,10 +92,24 @@ export function TargetInventory() {
     return () => clearTimeout(timer)
   }, [filters, query.search])
 
+  // Keep filter state in sync when route search params change while mounted (e.g. navbar links or Back/Forward).
+  const paramsKey = parameters.toString()
+  const lastWrittenSearch = useRef<string | null>(null)
+  useEffect(() => {
+    if (lastWrittenSearch.current !== null && lastWrittenSearch.current === paramsKey) {
+      lastWrittenSearch.current = null
+      return
+    }
+    const fromUrl = filtersFromQuery(new URLSearchParams(paramsKey))
+    setFilters(current => (queryFromFilters(current) === queryFromFilters(fromUrl) ? current : fromUrl))
+    setQuery(current => (queryFromFilters(current) === queryFromFilters(fromUrl) ? current : fromUrl))
+  }, [paramsKey])
+
   useEffect(() => {
     const search = queryFromFilters(query)
     const url = `${window.location.pathname}${search ? `?${search}` : ''}`
     if (url !== `${window.location.pathname}${window.location.search}`) {
+      lastWrittenSearch.current = search
       // Shallow: filters never round-trip through the App Router (see useUrlFilters).
       window.history.replaceState({ ...(window.history.state || {}), __shakerscanFilterEntry: true }, '', url)
     }
@@ -344,7 +358,7 @@ export function TargetInventory() {
   }
   const sections = groupSections(groups)
   const chosenAssets = assets.filter(asset => selected.has(asset.id))
-  const firstRun = !loading && !error && facets?.total === 0 && !query.search.trim() && !query.archived && !query.archived_only
+  const firstRun = !loading && !error && facets?.total === 0 && (facets?.archived_total ?? 0) === 0 && !query.search.trim() && !query.domain && !query.archived && !query.archived_only
 
   return <div className={selected.size ? 'pb-24' : ''}>
     <PageHeader title="Targets" description="Every domain, host and device you test — one inventory for Scan and Hunt."

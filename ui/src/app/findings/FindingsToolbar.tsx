@@ -527,7 +527,7 @@ export function FindingsToolbar({
               </Field>
             )}
             <Field label="Last seen">
-              <Select value={recencyValue} onChange={(e) => handleRecencyChange(e.target.value)}>
+              <Select aria-label="Last seen" value={recencyValue} onChange={(e) => handleRecencyChange(e.target.value)}>
                 <option value="">Any time</option>
                 <option value="days:7">Last 7 days</option>
                 <option value="freshness:current">Last {STALE_AFTER_DAYS} days</option>
@@ -538,7 +538,7 @@ export function FindingsToolbar({
               </Select>
             </Field>
             <Field label="Retest verdict">
-              <Select value={values.verificationVerdict} onChange={(e) => setFilter('verification_verdict', e.target.value || undefined)}>
+              <Select aria-label="Retest verdict" value={values.verificationVerdict} onChange={(e) => setFilter('verification_verdict', e.target.value || undefined)}>
                 <option value="">All verdicts</option>
                 {VERIFICATION_VERDICTS.map((verdict) => (
                   <option key={verdict} value={verdict}>{VERIFICATION_VERDICT_LABELS[verdict]}</option>
@@ -546,7 +546,7 @@ export function FindingsToolbar({
               </Select>
             </Field>
             <Field label="Retest mode">
-              <Select value={values.verificationMode} onChange={(e) => setFilter('verification_mode', e.target.value || undefined)}>
+              <Select aria-label="Retest mode" value={values.verificationMode} onChange={(e) => setFilter('verification_mode', e.target.value || undefined)}>
                 <option value="">All modes</option>
                 <option value="deterministic">Deterministic</option>
                 <option value="ai_driven">AI driven</option>
