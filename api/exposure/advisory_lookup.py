@@ -176,7 +176,6 @@ def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
                 if match is None:
                     continue
                 fields = _catalog_cve_fields(match)
-                body["in_snapshot"] = True
                 body.update({
                     "title": fields["title"], "severity": fields["severity"],
                     "published": fields["published"] or valid.get("published"),
