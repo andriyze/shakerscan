@@ -159,17 +159,21 @@ jobs:
           # commit, never typed by hand; a row that already holds different digests fails closed.
           release_sha="$(gh release view "v${VERSION}" --json targetCommitish --jq .targetCommitish)"
           [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]]
+          # The release note and its index line stop saying "candidate" in the same commit.
+          published_on="$(gh release view "v${VERSION}" --json publishedAt --jq '.publishedAt[0:10]')"
+          [[ "$published_on" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
           python3 scripts/record_release_ledger.py \
             --version "$VERSION" --commit "$release_sha" \
-            --lock release-image-lock.env --ledger RELEASES.md
+            --lock release-image-lock.env --ledger RELEASES.md \
+            --notes-dir docs/releases --published "$published_on"
           if [[ "$(tr -d '[:space:]' < install/STABLE_VERSION)" != "$VERSION" ]]; then
             printf '%s\n' "$VERSION" > install/STABLE_VERSION
           fi
-          if git diff --quiet -- RELEASES.md install/STABLE_VERSION; then
+          if git diff --quiet -- RELEASES.md install/STABLE_VERSION docs/releases; then
             echo "install/STABLE_VERSION already resolves ${VERSION} and the ledger row is recorded; nothing to bump."
             exit 0
           fi
-          git add RELEASES.md install/STABLE_VERSION
+          git add RELEASES.md install/STABLE_VERSION docs/releases
           git commit -m "release: promote ${VERSION} stable channel" \
             -m "Public smoke receipt: ${SMOKE_URL}" \
             -m "Receipt sha256: ${SMOKE_SHA256}" \
