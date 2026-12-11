@@ -36,13 +36,35 @@ _ASSURANCE_BAND_SQL = _build_assurance_band_sql()
 _PROOF_SQL = PROOF_STATE_FILTER_SQL
 
 
+def _scoped_targets_cte(cohort: str, params: SqlParams) -> str:
+    """Lightweight CTE yielding active non-model-intake targets in ``cohort`` without exposure joins."""
+    cohorts = view_cohorts(cohort)
+    cohort_clause = f" AND ({cohort_filter_sql('t', cohorts, params)})" if cohorts else ""
+    return f"""
+        scoped_targets AS MATERIALIZED (
+            SELECT
+                t.id,
+                t.asset_owner_id,
+                t.url,
+                t.name,
+                t.root_domain,
+                t.last_scanned_at,
+                t.total_scans
+            FROM targets t
+            WHERE t.is_active = true
+              AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
+              {cohort_clause}
+        )
+    """
+
+
 def _active_target_cte(cohort: str, params: SqlParams) -> str:
     """CTE yielding active non-model-intake targets in ``cohort`` with resolved exposure/cohort."""
     cohorts = view_cohorts(cohort)
     cohort_clause = f" AND ({cohort_filter_sql('t', cohorts, params)})" if cohorts else ""
     version_ref = params.add(CLASSIFIER_VERSION)
     return f"""
-        scoped_targets AS (
+        scoped_targets AS MATERIALIZED (
             SELECT
                 t.id,
                 t.asset_owner_id,
@@ -203,7 +225,7 @@ async def build_estate_analytics(
     # candidates only; titles, classification and sample targets are read for the ten groups
     # returned.
     p_sys = SqlParams()
-    cte_sys = _active_target_cte(cohort, p_sys)
+    cte_sys = _scoped_targets_cte(cohort, p_sys)
     sys_rows = await conn.fetch(
         f"""
         WITH {cte_sys},
@@ -271,16 +293,24 @@ async def build_estate_analytics(
 
     # 3 & 5. Posture distribution (observed grades vs assurance bands) + coverage matrix.
     p_pos = SqlParams()
-    cte_pos = _active_target_cte(cohort, p_pos)
+    cte_pos = _scoped_targets_cte(cohort, p_pos)
     stale_cutoff_param = p_pos.add(now - timedelta(days=30))
     risk_state_expr = assessment_sql("risk_assessment_state", "s")
     app_obs_expr = assessment_sql("application_observed", "s")
     posture_row = await conn.fetchrow(
         f"""
         WITH {cte_pos},
+        scoped_assets AS (
+            SELECT
+                COALESCE(st.asset_owner_id, st.id) AS asset_id,
+                max(st.last_scanned_at) AS last_scanned_at,
+                max(COALESCE(st.total_scans, 0)) AS total_scans
+            FROM scoped_targets st
+            GROUP BY COALESCE(st.asset_owner_id, st.id)
+        ),
         latest_scan AS (
-            SELECT DISTINCT ON (s.target_id)
-                s.target_id,
+            SELECT DISTINCT ON (COALESCE(st.asset_owner_id, st.id))
+                COALESCE(st.asset_owner_id, st.id) AS asset_id,
                 s.grade,
                 s.score,
                 s.assurance_score,
@@ -292,36 +322,41 @@ async def build_estate_analytics(
             WHERE s.status = 'completed'
               AND COALESCE(s.scan_role, 'standalone') NOT IN ('shard', 'asm_recon', 'parallel_discovery')
               AND COALESCE(s.run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast', 'model_intake')
-            ORDER BY s.target_id, s.completed_at DESC NULLS LAST, s.created_at DESC
+            ORDER BY COALESCE(st.asset_owner_id, st.id), s.completed_at DESC NULLS LAST, s.created_at DESC
         ),
         hunted AS (
-            SELECT DISTINCT h.target_id
+            SELECT DISTINCT COALESCE(st.asset_owner_id, st.id) AS asset_id
             FROM hunt_runs h
             JOIN scoped_targets st ON st.id = h.target_id
             WHERE h.target_id IS NOT NULL
               AND h.status IN ('completed', 'budget_exhausted', 'active', 'awaiting_planner')
         ),
-        per_target AS (
+        per_asset AS (
             SELECT
-                st.id,
-                st.asset_owner_id,
-                st.last_scanned_at,
-                st.total_scans,
+                sa.asset_id,
+                sa.last_scanned_at,
+                sa.total_scans,
                 ls.grade,
                 ls.assurance_band,
                 ls.risk_assessment_state,
                 ls.application_observed,
-                (ls.target_id IS NOT NULL) AS has_scan,
-                (hu.target_id IS NOT NULL) AS has_hunt,
+                (ls.asset_id IS NOT NULL) AS has_scan,
+                (
+                    ls.asset_id IS NOT NULL
+                    AND ls.risk_assessment_state IS DISTINCT FROM 'not_examined'
+                    AND ls.application_observed IS NOT FALSE
+                ) AS has_observed_scan,
+                (hu.asset_id IS NOT NULL) AS has_hunt,
                 lv.status AS liveness_status
-            FROM scoped_targets st
-            LEFT JOIN latest_scan ls ON ls.target_id = st.id
-            LEFT JOIN hunted hu ON hu.target_id = st.id
-            LEFT JOIN target_liveness lv ON lv.target_id = COALESCE(st.asset_owner_id, st.id)
+            FROM scoped_assets sa
+            LEFT JOIN latest_scan ls ON ls.asset_id = sa.asset_id
+            LEFT JOIN hunted hu ON hu.asset_id = sa.asset_id
+            LEFT JOIN target_liveness lv ON lv.target_id = sa.asset_id
         )
         SELECT
             count(*)::int AS total_active_targets,
-            count(*) FILTER (WHERE asset_owner_id IS NULL)::int AS total_active_assets,
+            count(*)::int AS total_active_assets,
+            count(*) FILTER (WHERE has_observed_scan OR has_hunt)::int AS assessed_targets,
             count(*) FILTER (WHERE grade = 'A' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_a,
             count(*) FILTER (WHERE grade = 'B' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_b,
             count(*) FILTER (WHERE grade = 'C' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_c,
@@ -339,7 +374,7 @@ async def build_estate_analytics(
             count(*) FILTER (WHERE NOT has_scan AND has_hunt)::int AS hunt_only,
             count(*) FILTER (WHERE COALESCE(total_scans, 0) > 0 AND last_scanned_at IS NOT NULL AND last_scanned_at <= {stale_cutoff_param})::int AS stale_count,
             count(*) FILTER (WHERE NOT has_scan AND NOT has_hunt AND COALESCE(total_scans, 0) = 0)::int AS never_scanned_count
-        FROM per_target
+        FROM per_asset
         """,
         *p_pos.values,
     )
@@ -352,9 +387,9 @@ async def build_estate_analytics(
         *p_arch.values,
     ) or 0)
 
-    # 4. Hunts summary (cohort-scoped where target_id matches scoped_targets).
+    # 4. Hunts summary (cohort-scoped where target_id matches scoped_targets, sharing one CTE).
     p_h = SqlParams()
-    cte_h = _active_target_cte(cohort, p_h)
+    cte_h = _scoped_targets_cte(cohort, p_h)
     since_h = p_h.add(since)
     hunt_counts = await conn.fetchrow(
         f"""
@@ -373,39 +408,29 @@ async def build_estate_analytics(
                 WHERE pr.status = 'pending' AND pr.expires_at > NOW()
             ) AS awaiting_permission_count,
             count(*) FILTER (WHERE status = 'completed' AND completed_at >= {since_h})::int AS completed_window_count,
-            count(*)::int AS total_hunts
+            count(*)::int AS total_hunts,
+            (
+                SELECT count(*)::int
+                FROM investigation_candidates c
+                JOIN scoped_targets st ON st.id = c.target_id
+                WHERE c.status NOT IN ('verified', 'refuted', 'expired')
+            ) AS open_candidates_count,
+            (
+                SELECT count(*)::int
+                FROM findings f
+                JOIN scoped_targets st ON st.id = f.target_id
+                WHERE f.status = 'active'
+                  AND f.hunt_run_id IS NOT NULL
+                  AND {VERIFIED_FILTER_SQL}
+            ) AS verified_by_hunt_count
         FROM scoped_hunts
         """,
         *p_h.values,
     )
-    p_hc = SqlParams()
-    cte_hc = _active_target_cte(cohort, p_hc)
-    open_candidates_count = int(await conn.fetchval(
-        f"""
-        WITH {cte_hc}
-        SELECT count(*)
-        FROM investigation_candidates c
-        JOIN scoped_targets st ON st.id = c.target_id
-        WHERE c.status NOT IN ('verified', 'refuted', 'expired')
-        """,
-        *p_hc.values,
-    ) or 0)
-    p_hv = SqlParams()
-    cte_hv = _active_target_cte(cohort, p_hv)
-    verified_by_hunt_count = int(await conn.fetchval(
-        f"""
-        WITH {cte_hv}
-        SELECT count(*)
-        FROM findings f
-        JOIN scoped_targets st ON st.id = f.target_id
-        WHERE f.status = 'active'
-          AND f.hunt_run_id IS NOT NULL
-          AND {VERIFIED_FILTER_SQL}
-        """,
-        *p_hv.values,
-    ) or 0)
+    open_candidates_count = int((hunt_counts or {}).get("open_candidates_count") or 0)
+    verified_by_hunt_count = int((hunt_counts or {}).get("verified_by_hunt_count") or 0)
     p_hr = SqlParams()
-    cte_hr = _active_target_cte(cohort, p_hr)
+    cte_hr = _scoped_targets_cte(cohort, p_hr)
     recent_hunt_rows = await conn.fetch(
         f"""
         WITH {cte_hr}
@@ -441,7 +466,7 @@ async def build_estate_analytics(
 
     # 6. Window trend (daily buckets over window_days).
     p_tr = SqlParams()
-    cte_tr = _active_target_cte(cohort, p_tr)
+    cte_tr = _scoped_targets_cte(cohort, p_tr)
     since_tr = p_tr.add(since)
     trend_rows = await conn.fetch(
         f"""
@@ -458,7 +483,7 @@ async def build_estate_analytics(
                    count(*)::int AS opened
             FROM findings f
             JOIN scoped_targets st ON st.id = f.target_id
-            WHERE f.first_seen_at >= {since_tr}
+            WHERE COALESCE(f.first_seen_at, '1970-01-01 00:00:00+00'::timestamptz) >= {since_tr}
             GROUP BY 1
         ),
         f_regressed AS (
@@ -513,6 +538,13 @@ async def build_estate_analytics(
 
     pr = dict(posture_row or {})
     hc = dict(hunt_counts or {})
+    total_active_targets = int(pr.get("total_active_targets") or 0)
+    total_active_assets = int(pr.get("total_active_assets") or 0)
+    scan_and_hunt = int(pr.get("scan_and_hunt") or 0)
+    scan_only = int(pr.get("scan_only") or 0)
+    hunt_only = int(pr.get("hunt_only") or 0)
+    assessed_targets = int(pr.get("assessed_targets") or 0)
+    coverage_pct = round((100.0 * assessed_targets) / total_active_assets, 1) if total_active_assets else 0.0
     return {
         "cohort": cohort,
         "window_days": bounded_days,
@@ -547,11 +579,14 @@ async def build_estate_analytics(
             "recent_hunts": recent_hunts,
         },
         "coverage_matrix": {
-            "total_active_targets": int(pr.get("total_active_targets") or 0),
-            "total_active_assets": int(pr.get("total_active_assets") or 0),
-            "scan_and_hunt": int(pr.get("scan_and_hunt") or 0),
-            "scan_only": int(pr.get("scan_only") or 0),
-            "hunt_only": int(pr.get("hunt_only") or 0),
+            "total_targets": total_active_assets + archived_count,
+            "total_active_targets": total_active_targets,
+            "total_active_assets": total_active_assets,
+            "assessed_targets": assessed_targets,
+            "coverage_pct": coverage_pct,
+            "scan_and_hunt": scan_and_hunt,
+            "scan_only": scan_only,
+            "hunt_only": hunt_only,
             "stale": int(pr.get("stale_count") or 0),
             "unreachable": int(pr.get("unreachable_count") or 0),
             "never_scanned": int(pr.get("never_scanned_count") or 0),

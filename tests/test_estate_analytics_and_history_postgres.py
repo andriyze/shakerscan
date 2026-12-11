@@ -183,11 +183,16 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 assert summary["posture_distribution"]["risk_grades"]["A"] == 0  # not_examined excluded!
                 assert summary["posture_distribution"]["not_examined_count"] == 1
                 assert summary["posture_distribution"]["assurance_bands"]["adequate"] == 1
-                assert summary["posture_distribution"]["unreachable_count"] >= 1
+                assert summary["posture_distribution"]["unreachable_count"] == 1
                 assert summary["hunts_summary"]["active_count"] == 1
                 assert summary["hunts_summary"]["awaiting_permission_count"] == 1
                 assert summary["hunts_summary"]["completed_window_count"] == 1
                 assert summary["hunts_summary"]["verified_by_hunt_count"] == 1
+                assert summary["coverage_matrix"]["total_targets"] == 3
+                assert summary["coverage_matrix"]["total_active_assets"] == 2
+                assert summary["coverage_matrix"]["total_active_targets"] == 2
+                assert summary["coverage_matrix"]["assessed_targets"] == 1
+                assert summary["coverage_matrix"]["coverage_pct"] == 50.0
                 assert summary["coverage_matrix"]["scan_and_hunt"] == 1
                 assert summary["coverage_matrix"]["archived_count"] == 1
                 assert len(summary["trend"]) >= 30
