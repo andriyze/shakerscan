@@ -11,6 +11,7 @@ a publisher-declared range is withheld, and without ``curated_briefings`` no bri
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable, Mapping
 
 from .service_intel import (
@@ -82,6 +83,46 @@ def _summary_fields(records: list[Mapping[str, Any]], sources: Mapping[str, bool
     }
 
 
+def _finite(value: Any, low: float, high: float) -> float | None:
+    """A real number inside [low, high]; ``True``/``False``, NaN and infinities are not numbers
+    here (a NaN would fail the whole JSON answer, a boolean would read as a score of 1)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) and low <= number <= high else None
+
+
+def _catalog_cve_fields(item: Mapping[str, Any]) -> dict[str, Any]:
+    """The bounded public fields of one CVE row in the snapshot's ``briefings`` catalog."""
+    raw_kev = item.get("known_exploited")
+    raw_epss = item.get("epss")
+    score = _finite(raw_epss.get("score"), 0.0, 1.0) if isinstance(raw_epss, Mapping) else None
+    percentile = _finite(raw_epss.get("percentile"), 0.0, 1.0) if isinstance(raw_epss, Mapping) else None
+    raw_products = item.get("products") if isinstance(item.get("products"), list) else ()
+    raw_checks = item.get("checks") if isinstance(item.get("checks"), list) else ()
+    return {
+        "severity": text(item.get("severity"), 30) or "unknown",
+        "title": text(item.get("title"), 500) or None,
+        "published": text(item.get("published"), 40) or None,
+        "cvss_score": _finite(item.get("cvss_score"), 0.0, 10.0),
+        "known_exploited": (
+            {"date_added": text(raw_kev.get("date_added"), 20) or None,
+             "ransomware": bool(raw_kev.get("ransomware"))}
+            if isinstance(raw_kev, Mapping) else None
+        ),
+        "epss": (
+            {"score": score, **({"percentile": percentile} if percentile is not None else {})}
+            if score is not None else None
+        ),
+        "products": sorted({text(p, 120) for p in raw_products if text(p, 120)})[:20],
+        "checks": [
+            {"kind": text(c.get("kind"), 40) or "nuclei_template", "id": text(c.get("id"), 120),
+             **({"safety": text(c.get("safety"), 20)} if text(c.get("safety"), 20) else {})}
+            for c in raw_checks[:10] if isinstance(c, Mapping) and text(c.get("id"), 120)
+        ],
+    }
+
+
 def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
                     sources: Mapping[str, bool] | None) -> dict[str, Any]:
     """``GET /exposure/advisories/{cve_id}``: what the loaded snapshot holds for one CVE."""
@@ -127,32 +168,13 @@ def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
             )
             if match is None:
                 continue
-            score = match.get("cvss_score")
-            raw_kev = match.get("known_exploited")
-            raw_epss = match.get("epss")
-            raw_checks = match.get("checks") if isinstance(match.get("checks"), list) else ()
+            fields = _catalog_cve_fields(match)
             body.update({
-                "title": text(match.get("title"), 500) or None,
-                "severity": text(match.get("severity"), 30) or "unknown",
-                "published": text(match.get("published"), 40) or valid.get("published"),
-                "cvss_score": float(score) if isinstance(score, (int, float)) and 0 <= score <= 10 else None,
-                "known_exploited": (
-                    {"date_added": text(raw_kev.get("date_added"), 20) or None,
-                     "ransomware": bool(raw_kev.get("ransomware"))}
-                    if isinstance(raw_kev, Mapping) else None
-                ),
-                "epss": (
-                    {"score": float(raw_epss["score"]),
-                     **({"percentile": float(raw_epss["percentile"])}
-                        if isinstance(raw_epss.get("percentile"), (int, float)) else {})}
-                    if isinstance(raw_epss, Mapping) and isinstance(raw_epss.get("score"), (int, float)) else None
-                ),
-                "briefing": valid if use_briefings else None,
-                "checks": [
-                    {"kind": text(c.get("kind"), 40) or "nuclei_template", "id": text(c.get("id"), 120),
-                     **({"safety": text(c.get("safety"), 20)} if text(c.get("safety"), 20) else {})}
-                    for c in raw_checks[:10] if isinstance(c, Mapping) and text(c.get("id"), 120)
-                ],
+                "title": fields["title"], "severity": fields["severity"],
+                "published": fields["published"] or valid.get("published"),
+                "cvss_score": fields["cvss_score"], "known_exploited": fields["known_exploited"],
+                "epss": fields["epss"], "briefing": valid if use_briefings else None,
+                "checks": fields["checks"],
             })
             break
     return body
@@ -275,39 +297,7 @@ def list_briefings(
             if not CVE_ID.fullmatch(cid) or cid in seen_cves:
                 continue
             seen_cves.add(cid)
-            raw_kev = item.get("known_exploited")
-            kev_clean = (
-                {"date_added": text(raw_kev.get("date_added"), 20) or None,
-                 "ransomware": bool(raw_kev.get("ransomware"))}
-                if isinstance(raw_kev, Mapping) else None
-            )
-            raw_epss = item.get("epss")
-            epss_clean = (
-                {"score": float(raw_epss["score"]),
-                 **({"percentile": float(raw_epss["percentile"])}
-                    if isinstance(raw_epss.get("percentile"), (int, float)) else {})}
-                if isinstance(raw_epss, Mapping) and isinstance(raw_epss.get("score"), (int, float)) else None
-            )
-            raw_products = item.get("products") if isinstance(item.get("products"), list) else ()
-            products = sorted({text(p, 120) for p in raw_products if text(p, 120)})[:20]
-            raw_checks = item.get("checks") if isinstance(item.get("checks"), list) else ()
-            checks = [
-                {"kind": text(c.get("kind"), 40) or "nuclei_template", "id": text(c.get("id"), 120),
-                 **({"safety": text(c.get("safety"), 20)} if text(c.get("safety"), 20) else {})}
-                for c in raw_checks[:10] if isinstance(c, Mapping) and text(c.get("id"), 120)
-            ]
-            score = item.get("cvss_score")
-            entry["cves"].append({
-                "id": cid,
-                "severity": text(item.get("severity"), 30) or "unknown",
-                "title": text(item.get("title"), 500) or None,
-                "published": text(item.get("published"), 40) or None,
-                "cvss_score": float(score) if isinstance(score, (int, float)) and 0 <= score <= 10 else None,
-                "known_exploited": kev_clean,
-                "epss": epss_clean,
-                "products": products,
-                "checks": checks,
-            })
+            entry["cves"].append({"id": cid, **_catalog_cve_fields(item)})
 
     ordered: list[dict[str, Any]] = []
     for entry in briefings_map.values():
