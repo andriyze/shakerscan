@@ -287,7 +287,9 @@ _API_SEGMENT = re.compile(r"(?:api|apis|rest|graphql|gql|rpc|jsonrpc|json|servic
 # ``/en/v1``, ``/assets/api``).
 _NOT_API_SEGMENT = re.compile(
     r"(?:static|assets?|public|css|js|scripts?|styles?|img|images?|icons?|fonts?|media|dist|build|vendor|"
-    r"lib|libs|themes?|docs?|uploads?|files|downloads?|[a-z]{2}(?:[-_][a-z]{2,4})?)", re.I)
+    r"lib|libs|themes?|docs?|uploads?|files|downloads?|"
+    r"(?:en|es|fr|de|it|pt|nl|ru|uk|pl|cs|sk|sv|da|fi|no|nb|nn|tr|el|hu|ro|bg|hr|sr|sl|ca|eu|gl|he|ar|fa|"
+    r"hi|bn|ta|te|th|vi|id|ms|zh|ja|ko)(?:[-_](?:[a-z]{2}|hans|hant|latn|cyrl))?)", re.I)
 
 
 def api_root(route: str) -> str | None:

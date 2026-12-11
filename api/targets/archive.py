@@ -413,24 +413,55 @@ async def preview_restore_bulk(pool, *, target_ids: Sequence[UUID], limit: int =
     async with pool.acquire() as conn, conn.transaction(isolation='repeatable_read', readonly=True):
         found = await _preview_rows(conn, chosen)
         impact = await conn.fetchrow(f"""
-            WITH ranked AS (
-                SELECT host.*, {_ACTIVE_HOST_CONFLICT} AS active_conflict,
-                       row_number() OVER (
-                           PARTITION BY split_part(host.canonical_key, ':retired:', 1)
-                           ORDER BY array_position($1::uuid[], host.id)
-                       ) AS restore_order
-                FROM targets host WHERE host.id=ANY($1::uuid[]) AND NOT host.is_active
+            WITH direct_hosts AS (
+                SELECT host.id AS host_id,
+                       split_part(host.canonical_key, ':retired:', 1) AS base_key,
+                       array_position($1::uuid[], host.id) AS claim_pos,
+                       {_ACTIVE_HOST_CONFLICT} AS active_conflict
+                FROM targets host
+                WHERE host.id = ANY($1::uuid[]) AND NOT host.is_active
+                  AND host.discovery_source IS NOT DISTINCT FROM 'host'
+            ), auto_hosts AS (
+                SELECT host.id AS host_id,
+                       split_part(host.canonical_key, ':retired:', 1) AS base_key,
+                       array_position($1::uuid[], app.id) AS claim_pos,
+                       {_ACTIVE_HOST_CONFLICT} AS active_conflict
+                FROM targets app
+                JOIN targets host ON host.id = app.asset_owner_id
+                WHERE app.id = ANY($1::uuid[]) AND NOT app.is_active
+                  AND NOT host.is_active AND host.metadata_json->>$2 = app.id::text
+            ), valid_claims AS (
+                SELECT host_id, base_key, MIN(claim_pos) AS first_pos
+                FROM (
+                    SELECT host_id, base_key, claim_pos FROM direct_hosts WHERE NOT active_conflict
+                    UNION ALL
+                    SELECT host_id, base_key, claim_pos FROM auto_hosts WHERE NOT active_conflict
+                ) combined
+                GROUP BY host_id, base_key
+            ), winners AS (
+                SELECT DISTINCT ON (base_key) base_key, host_id
+                FROM valid_claims
+                ORDER BY base_key, first_pos, host_id
             ), selected AS (
-                SELECT *, (active_conflict OR (discovery_source IS NOT DISTINCT FROM 'host' AND restore_order > 1)) AS conflicts
-                FROM ranked
+                SELECT host.*,
+                       (host.discovery_source IS NOT DISTINCT FROM 'host' AND (
+                           {_ACTIVE_HOST_CONFLICT}
+                           OR NOT EXISTS (
+                               SELECT 1 FROM winners w
+                               WHERE w.base_key = split_part(host.canonical_key, ':retired:', 1)
+                                 AND w.host_id = host.id
+                           )
+                       )) AS conflicts
+                FROM targets host
+                WHERE host.id = ANY($1::uuid[]) AND NOT host.is_active
             ), restorable AS (
                 SELECT * FROM selected WHERE NOT conflicts
             ), changing AS (
                 SELECT id FROM restorable
                 UNION SELECT member.id FROM targets member JOIN restorable host ON {_CO_ARCHIVED_MEMBER}
-                UNION SELECT host.id FROM targets host JOIN restorable app ON host.id=app.asset_owner_id
-                      WHERE NOT host.is_active AND host.metadata_json->>$2=app.id::text
-                      AND NOT {_ACTIVE_HOST_CONFLICT}
+                UNION SELECT ah.host_id FROM auto_hosts ah
+                      JOIN winners w ON w.base_key = ah.base_key AND w.host_id = ah.host_id
+                      WHERE NOT ah.active_conflict
             )
             SELECT ARRAY(SELECT id FROM selected WHERE conflicts) AS conflict_ids,
                    (SELECT count(*) FROM changing) AS target_count,

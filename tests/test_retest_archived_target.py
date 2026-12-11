@@ -95,3 +95,27 @@ def test_a_bulk_retest_skips_archived_targets_findings(monkeypatch):
         {"finding_id": "f-archived", "reason": "target_archived"},
         {"finding_id": "f-active", "reason": "retest_by_rescan_only"},
     ]
+
+
+def test_bulk_retest_filter_mode_excludes_archived_targets_before_limit(monkeypatch):
+    seen_queries: list[str] = []
+
+    class _QueryConn(_Conn):
+        async def fetch(self, query, *args):
+            seen_queries.append(query)
+            return []
+
+    class _QueryPool:
+        def acquire(self):
+            class _Ctx:
+                async def __aenter__(self): return _QueryConn()
+                async def __aexit__(self, *_a): return False
+            return _Ctx()
+
+    _patch(monkeypatch, {})
+    monkeypatch.setattr(findings_router, "_pool_provider", lambda: _QueryPool())
+    result = asyncio.run(findings_router.bulk_retest_findings(
+        findings_router.FindingsBulkRetestRequest(root_domain="example.test", limit=10),
+    ))
+    assert result["queued"] == []
+    assert seen_queries and "t.is_active = true" in seen_queries[0]
