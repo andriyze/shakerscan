@@ -41,9 +41,11 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 # Vendor Ed25519 public keys trusted for intelligence bundles: key id -> raw public key (base64).
 # The key id is the first 16 hex characters of SHA-256 over the 32 raw public-key bytes.
-# Empty until the vendor signing key is provisioned; until then only the built-in snapshot (or an
-# operator-pinned key/path) is used, and an installed bundle reports ``untrusted_key``.
-TRUSTED_BUNDLE_KEYS: dict[str, str] = {}
+# Bundles signed by any key here (or operator-pinned via ``SHAKERSCAN_INTEL_TRUSTED_KEYS``) verify
+# automatically; unknown keys still fail closed with ``untrusted_key``.
+TRUSTED_BUNDLE_KEYS: dict[str, str] = {
+    "3c9089636c61e88c": "dlcLq8zDZ8GQJ253vdrexqIIdIYCXFCrlXeBo+NJUUE=",
+}
 
 
 class BundleError(ValueError):

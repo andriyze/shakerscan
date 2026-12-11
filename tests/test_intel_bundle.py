@@ -76,6 +76,16 @@ def test_builtin_constant_matches_the_shipped_snapshot():
     assert head["generated_at"] == device_advisories.BUNDLED_SNAPSHOT_GENERATED_AT
 
 
+def test_shipped_trusted_bundle_keys_are_valid_and_accepted():
+    assert intel_bundle.TRUSTED_BUNDLE_KEYS, "expected at least one shipped vendor signing key"
+    accepted = intel_bundle.accepted_signers("")
+    for key_id, encoded in intel_bundle.TRUSTED_BUNDLE_KEYS.items():
+        raw = base64.b64decode(encoded, validate=True)
+        assert len(raw) == 32
+        assert intel_bundle.key_id_for(raw) == key_id
+        assert accepted.get(key_id) == raw
+
+
 def test_no_bundle_keeps_the_builtin_snapshot(vendor):
     loaded = device_advisories.load_verified_snapshot(None, None)
     assert loaded["status"] == "available"
