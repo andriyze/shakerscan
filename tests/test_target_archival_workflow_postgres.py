@@ -257,6 +257,34 @@ async def _exercise(pool):
         assert "archive" not in (meta or {})
 
 
+def test_an_upsert_on_an_archived_origin_spawns_no_active_host():
+    """POST /targets and manual findings upsert ``SET url = targets.url`` on an archived origin: it
+    keeps its retired host, and no active host appears for the archived asset. A new origin, even
+    one stored archived, still gets its host (as the asset conversion gives every origin one)."""
+    async def run():
+        async with archival_database() as pool:
+            async with pool.acquire() as conn:
+                app = await conn.fetchval(
+                    "INSERT INTO targets (url, name, root_domain) "
+                    "VALUES ('https://shop.zombie.invalid', 'shop', 'zombie.invalid') RETURNING id")
+                host = await asset_id_for(conn, app)
+            await archive(pool, host, reason="decommissioned")
+            async with pool.acquire() as conn:
+                hosts = "SELECT count(*) FROM targets WHERE discovery_source = 'host' AND is_active AND url LIKE $1"
+                assert await conn.fetchval(hosts, "host://shop.zombie.invalid%") == 0
+                await conn.execute(
+                    "INSERT INTO targets (url, name) VALUES ('https://shop.zombie.invalid', 'shop') "
+                    "ON CONFLICT (canonical_key) DO UPDATE SET url = targets.url")
+                assert await conn.fetchval(hosts, "host://shop.zombie.invalid%") == 0
+                assert await conn.fetchval("SELECT asset_owner_id FROM targets WHERE id = $1", app) == host
+                stored = await conn.fetchval(
+                    "INSERT INTO targets (url, name, is_active) "
+                    "VALUES ('https://old.zombie.invalid', 'old', false) RETURNING id")
+                assert await conn.fetchval("SELECT asset_owner_id FROM targets WHERE id = $1", stored) is not None
+
+    asyncio.run(run())
+
+
 def test_default_candidate_reads_and_dashboard_numbers_leave_out_archived_targets():
     """2.20.3 added these filters with tests that only looked for text in the SQL. This runs them:
     open leads of an archived web target and of an archived host (device plane) leave the default

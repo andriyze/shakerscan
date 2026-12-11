@@ -75,6 +75,30 @@ LANGUAGE sql STABLE STRICT AS $$
 $$;
 """
 
+# Reinstalled on every start of a converted database (asset_migration.run_unified_startup), so a
+# change here reaches upgraded installs too: the conversion that installs ASSET_VIEW_SQL runs once.
+ATTACH_ASSET_OWNER_SQL = r"""
+CREATE OR REPLACE FUNCTION attach_target_asset_owner() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE locator text; owner_id uuid;
+BEGIN
+    IF NEW.url !~* '^https?://' OR NEW.discovery_source='model-intake' THEN RETURN NEW; END IF;
+    -- An upsert that touches an archived origin (POST /targets, manual findings) keeps its
+    -- archived owner: re-homing it would spawn an active host for a retired asset. A new row,
+    -- archived or not, still gets its host, as the conversion gives every stored origin one.
+    IF TG_OP = 'UPDATE' AND NOT NEW.is_active THEN RETURN NEW; END IF;
+    locator := target_asset_locator(NEW.url);
+    IF locator IS NULL THEN RETURN NEW; END IF;
+    INSERT INTO targets(url,name,discovery_source,root_domain,metadata_json)
+    VALUES(target_asset_url(locator),locator,'host',NEW.root_domain,
+           jsonb_build_object('environment',COALESCE(NEW.metadata_json->>'environment',NEW.metadata_json->>'cohort','production')))
+    ON CONFLICT(canonical_key) DO UPDATE SET url=targets.url
+    RETURNING id INTO owner_id;
+    UPDATE targets SET asset_owner_id=owner_id WHERE id=NEW.id AND asset_owner_id IS DISTINCT FROM owner_id;
+    RETURN NEW;
+END $$;
+"""
+
 ASSET_VIEW_SQL = r"""
 CREATE OR REPLACE VIEW device_targets AS
 SELECT t.id, t.name, target_asset_locator(t.url) AS primary_locator,
@@ -138,23 +162,7 @@ CREATE OR REPLACE TRIGGER device_target_compatibility_write
 INSTEAD OF INSERT OR UPDATE OR DELETE ON device_targets
 FOR EACH ROW EXECUTE FUNCTION write_device_target_view();
 
-CREATE OR REPLACE FUNCTION attach_target_asset_owner() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE locator text; owner_id uuid;
-BEGIN
-    IF NEW.url !~* '^https?://' OR NEW.discovery_source='model-intake' THEN RETURN NEW; END IF;
-    IF NOT NEW.is_active THEN RETURN NEW; END IF;
-    locator := target_asset_locator(NEW.url);
-    IF locator IS NULL THEN RETURN NEW; END IF;
-    INSERT INTO targets(url,name,discovery_source,root_domain,metadata_json)
-    VALUES(target_asset_url(locator),locator,'host',NEW.root_domain,
-           jsonb_build_object('environment',COALESCE(NEW.metadata_json->>'environment',NEW.metadata_json->>'cohort','production')))
-    ON CONFLICT(canonical_key) DO UPDATE SET url=targets.url
-    RETURNING id INTO owner_id;
-    UPDATE targets SET asset_owner_id=owner_id WHERE id=NEW.id AND asset_owner_id IS DISTINCT FROM owner_id;
-    RETURN NEW;
-END $$;
-CREATE OR REPLACE TRIGGER target_asset_membership
+""" + ATTACH_ASSET_OWNER_SQL + r"""CREATE OR REPLACE TRIGGER target_asset_membership
 AFTER INSERT OR UPDATE OF url ON targets
 FOR EACH ROW EXECUTE FUNCTION attach_target_asset_owner();
 

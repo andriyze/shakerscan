@@ -584,11 +584,10 @@ class RankWarmer:
                intel_sources: Mapping[str, bool] | None = None) -> asyncio.Task | None:
         """The scope's running job, a newly started one, or None when queued behind an active
         slot or an older snapshot pass: waiting scopes start as soon as their slot frees."""
-        snapshot_id = (tuple(_snapshot_key(snapshot)), _matching_intel_sources(intel_sources))
         task = self.running(key)
-        job = (pool, rows_reader, snapshot, matcher, advisory_id, scan_id, intel_sources)
+        job = (pool, rows_reader, snapshot, matcher, advisory_id, scan_id)
         if task is not None:
-            if self._job_snapshots.get(key) == snapshot_id:
+            if self._serves(key, snapshot, intel_sources):
                 return task
             self._queue_pending(key, job)
             return None
@@ -598,6 +597,24 @@ class RankWarmer:
         self._pending.pop(key, None)
         return self._start(key, job)
 
+    def _serves(self, key: tuple, snapshot: Mapping[str, Any], intel_sources: Mapping[str, bool] | None) -> bool:
+        """Whether the running job of ``key`` ranks what this caller asks for. The job reads the
+        operator's sources itself when it starts; until then (``None``) it will rank with the
+        current ones, and a caller that does not know them (the startup and daily warm-up) joins
+        any job on the same snapshot."""
+        job_snapshot, job_sources = self._job_snapshots.get(key, (None, None))
+        if job_snapshot != tuple(_snapshot_key(snapshot)):
+            return False
+        return job_sources is None or intel_sources is None or job_sources == _matching_intel_sources(intel_sources)
+
+    def _record_sources(self, snapshot: Mapping[str, Any], intel_sources: Mapping[str, bool]) -> None:
+        """Record the sources the current job read, so a request with other sources queues a pass."""
+        current = asyncio.current_task()
+        for key, task in self._jobs.items():
+            if task is current:
+                self._job_snapshots[key] = (tuple(_snapshot_key(snapshot)), _matching_intel_sources(intel_sources))
+                return
+
     def _queue_pending(self, key: tuple, job: tuple) -> None:
         self._pending[key] = job
         self._pending.move_to_end(key)
@@ -605,11 +622,13 @@ class RankWarmer:
             self._pending.popitem(last=False)
 
     def _start(self, key: tuple, job: tuple) -> asyncio.Task:
-        pool, rows_reader, snapshot, matcher, advisory_id, scan_id, intel_sources = job
+        pool, rows_reader, snapshot, matcher, advisory_id, scan_id = job
         task = asyncio.create_task(self._run(
             pool, rows_reader, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id))
         self._jobs[key] = task
-        self._job_snapshots[key] = (tuple(_snapshot_key(snapshot)), _matching_intel_sources(intel_sources))
+        # The sources are recorded once the job has read them (``_warm``): the caller's copy may
+        # be older than what the job will rank with.
+        self._job_snapshots[key] = (tuple(_snapshot_key(snapshot)), None)
         task.add_done_callback(lambda done: self._forget(key, done))
         return task
 
@@ -647,6 +666,7 @@ class RankWarmer:
             async with conn.transaction(isolation="repeatable_read", readonly=True):
                 targets = await rows_reader(conn)
                 intel_sources = await load_intel_sources(conn)
+            self._record_sources(snapshot, intel_sources)
             cache = self._large_cache(advisory_id, scan_id, len(targets))
             context = _context(snapshot, intel_sources, advisory_id, scan_id)
             for start in range(0, len(targets), RANK_CHUNK):
