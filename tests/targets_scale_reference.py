@@ -28,6 +28,7 @@ DASHBOARD_RECENT_SCANS = """
           AND device_target_id IS NULL
           AND COALESCE(scan_role, '') <> 'device_web_origin'
           AND COALESCE(run_kind, '') NOT IN ('device_posture','device_probe','device_web_dast')
+          AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = scans.target_id AND t.is_active = true))
         ORDER BY
             COALESCE('target:' || target_id::text, 'ai:' || ai_target_id::text, 'url:' || target_url),
             created_at DESC
@@ -69,7 +70,10 @@ DASHBOARD_DAST_FINDINGS = """
 DASHBOARD_DAST_SCANS = """
     SELECT
         COUNT(*) FILTER (WHERE status IN ('pending', 'queued', 'running')) AS active_scans,
-        COUNT(*) FILTER (WHERE status = 'failed' AND created_at >= NOW() - INTERVAL '7 days') AS recent_failed
+        COUNT(*) FILTER (
+            WHERE status = 'failed' AND created_at >= NOW() - INTERVAL '7 days'
+              AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = scans.target_id AND t.is_active = true))
+        ) AS recent_failed
     FROM scans
     WHERE (scan_role IS NULL OR scan_role <> 'shard')
       AND COALESCE(run_kind, 'dast') NOT IN ('ai_api', 'ai_widget', 'ai_rag', 'ai_trace', 'ai_mcp', 'model_intake')

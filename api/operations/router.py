@@ -518,9 +518,10 @@ async def list_discovery_runs(limit: int = Query(20, ge=1, le=200)):
 @router.get("/discovery/{discovery_id}")
 async def get_discovery(discovery_id: str):
     """Get discovery run details."""
+    discovery_uuid = _uuid_or_400(discovery_id, "discovery_id")
     async with _pool().acquire() as conn:
         discovery = await conn.fetchrow(
-            "SELECT * FROM discovery_runs WHERE id = $1", uuid.UUID(discovery_id)
+            "SELECT * FROM discovery_runs WHERE id = $1", discovery_uuid
         )
         if not discovery:
             raise HTTPException(status_code=404, detail="Discovery run not found")
@@ -1502,11 +1503,17 @@ async def _compute_dashboard() -> dict[str, Any]:
             conn, worker_snapshot=worker_snapshot, counts=counts, asm_state=asm_state,
             ai_target_rows=ai_target_rows, model_intake_untrusted=model_intake_untrusted,
         )
-        # Open hunt leads across both planes: not yet verified (promoted to a real
-        # finding), refuted, or expired. Single COUNT, no joins.
+        # Open hunt leads across both planes on active targets: not yet verified (promoted to a
+        # real finding), refuted, or expired.
         suspected_candidates_count = await conn.fetchval(
-            """SELECT COUNT(*) FROM investigation_candidates
-               WHERE status NOT IN ('verified','refuted','expired')"""
+            """SELECT COUNT(*) FROM investigation_candidates c
+               WHERE c.status NOT IN ('verified','refuted','expired')
+                 AND (COALESCE(c.target_id, c.device_target_id) IS NULL
+                      OR EXISTS (
+                          SELECT 1 FROM targets t
+                          WHERE t.id = COALESCE(c.target_id, c.device_target_id)
+                            AND t.is_active = true
+                      ))"""
         ) or 0
 
     return {
