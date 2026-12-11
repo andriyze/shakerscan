@@ -3950,8 +3950,11 @@ export interface EstateAnalyticsSummary {
     }>
   }
   coverage_matrix: {
+    total_targets?: number
     total_active_targets: number
     total_active_assets: number
+    assessed_targets?: number
+    coverage_pct?: number
     scan_and_hunt: number
     scan_only: number
     hunt_only: number

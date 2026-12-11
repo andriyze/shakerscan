@@ -168,6 +168,8 @@ FINDINGS_LIST_INDEXES: tuple[tuple[str, str], ...] = (
     ("idx_findings_target_created", "findings (target_id, created_at DESC)"),
     ("idx_findings_scan_severity", "findings (scan_id, severity)"),
     ("idx_findings_resolved_at", "findings (resolved_at DESC) WHERE status = 'resolved'"),
+    ("idx_findings_last_resurfaced_at",
+     "findings (last_resurfaced_at DESC) WHERE last_resurfaced_at IS NOT NULL"),
     # Rows that could be proven (proof_sql.verified_candidate_sql): the verified filter and the
     # per-asset verified counts read these instead of projecting proof on every row.
     ("idx_findings_proof_candidates", f"findings (target_id) WHERE {PROOF_CANDIDATE_PREDICATE}"),

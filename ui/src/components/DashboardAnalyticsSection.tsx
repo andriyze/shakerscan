@@ -87,14 +87,17 @@ export function DashboardAnalyticsSection({
   if (!hasAnySignal) return null
 
   const grades = analytics.posture_distribution.risk_grades
-  const gradeTotal = Math.max(1, grades.A + grades.B + grades.C + grades.D + grades.F)
+  const gradedCount = grades.A + grades.B + grades.C + grades.D + grades.F
+  const gradeTotal = Math.max(1, gradedCount)
   const bands = analytics.posture_distribution.assurance_bands
-  const bandTotal = Math.max(1, bands.strong + bands.adequate + bands.limited + bands.weak + bands.none)
+  const bandedCount = bands.strong + bands.adequate + bands.limited + bands.weak + bands.none
+  const bandTotal = Math.max(1, bandedCount)
 
   const trend = analytics.trend.slice(-14)
   const maxTrend = Math.max(1, ...trend.map((d) => Math.max(d.opened, d.resolved)))
   const totalOpened = trend.reduce((acc, d) => acc + d.opened, 0)
   const totalResolved = trend.reduce((acc, d) => acc + d.resolved, 0)
+  const totalRegressed = trend.reduce((acc, d) => acc + (d.regressed || 0), 0)
   const priorityHref = cohortView && cohortView !== 'all'
     ? `/findings?status=active&sort_by=priority&cohort=${encodeURIComponent(cohortView)}`
     : '/findings?status=active&sort_by=priority'
@@ -212,7 +215,10 @@ export function DashboardAnalyticsSection({
           </div>
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             <div>
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-400">Observed risk grades</p>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-xs font-medium uppercase tracking-wide text-gray-400">Observed risk grades</p>
+                <span className="text-[11px] tabular-nums text-gray-500">{gradedCount.toLocaleString()} graded</span>
+              </div>
               <div className="space-y-1.5">
                 {(['A', 'B', 'C', 'D', 'F'] as const).map((g) => (
                   <div key={g} className="flex items-center gap-2 text-xs">
@@ -223,13 +229,16 @@ export function DashboardAnalyticsSection({
                         style={{ width: `${Math.round((grades[g] / gradeTotal) * 100)}%` }}
                       />
                     </div>
-                    <span className="w-8 text-right tabular-nums text-gray-400">{grades[g]}</span>
+                    <span className="w-12 text-right tabular-nums text-gray-400">{grades[g].toLocaleString()}</span>
                   </div>
                 ))}
               </div>
             </div>
             <div>
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-400">Assurance bands</p>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-xs font-medium uppercase tracking-wide text-gray-400">Assurance bands</p>
+                <span className="text-[11px] tabular-nums text-gray-500">{bandedCount.toLocaleString()} scanned</span>
+              </div>
               <div className="space-y-1.5">
                 {(['strong', 'adequate', 'limited', 'weak', 'none'] as const).map((b) => (
                   <div key={b} className="flex items-center gap-2 text-xs">
@@ -240,7 +249,7 @@ export function DashboardAnalyticsSection({
                         style={{ width: `${Math.round((bands[b] / bandTotal) * 100)}%` }}
                       />
                     </div>
-                    <span className="w-8 text-right tabular-nums text-gray-400">{bands[b]}</span>
+                    <span className="w-12 text-right tabular-nums text-gray-400">{bands[b].toLocaleString()}</span>
                   </div>
                 ))}
               </div>
@@ -248,10 +257,10 @@ export function DashboardAnalyticsSection({
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-gray-800/80 pt-3 text-xs">
             <span className="rounded-md bg-gray-800/80 px-2 py-1 text-gray-300">
-              Scan + Hunt: <strong className="tabular-nums text-white">{analytics.coverage_matrix.scan_and_hunt}</strong>
+              Scan + Hunt: <strong className="tabular-nums text-white">{analytics.coverage_matrix.scan_and_hunt.toLocaleString()}</strong>
             </span>
             <span className="rounded-md bg-gray-800/80 px-2 py-1 text-gray-300">
-              Not examined: <strong className="tabular-nums text-white">{analytics.posture_distribution.not_examined_count}</strong>
+              Not examined: <strong className="tabular-nums text-white">{analytics.posture_distribution.not_examined_count.toLocaleString()}</strong>
             </span>
             {analytics.posture_distribution.unreachable_count > 0 && (
               <Link
@@ -259,7 +268,7 @@ export function DashboardAnalyticsSection({
                 className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-medium text-amber-200 hover:bg-amber-500/20"
               >
                 <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                {analytics.posture_distribution.unreachable_count} unreachable
+                {analytics.posture_distribution.unreachable_count.toLocaleString()} unreachable
               </Link>
             )}
             {analytics.coverage_matrix.archived_count > 0 && (
@@ -267,7 +276,7 @@ export function DashboardAnalyticsSection({
                 href="/targets?archived=only"
                 className="ml-auto text-gray-400 hover:text-gray-200 hover:underline"
               >
-                {analytics.coverage_matrix.archived_count} archived
+                {analytics.coverage_matrix.archived_count.toLocaleString()} archived
               </Link>
             )}
           </div>
@@ -285,15 +294,15 @@ export function DashboardAnalyticsSection({
           </div>
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-lg border border-gray-800 bg-gray-900/60 p-2.5">
-              <p className="text-lg font-semibold tabular-nums text-white">{analytics.hunts_summary.active_count}</p>
+              <p className="text-lg font-semibold tabular-nums text-white">{analytics.hunts_summary.active_count.toLocaleString()}</p>
               <p className="text-[11px] text-gray-400">Active hunts</p>
             </div>
             <div className="rounded-lg border border-gray-800 bg-gray-900/60 p-2.5">
-              <p className="text-lg font-semibold tabular-nums text-emerald-300">{analytics.hunts_summary.verified_by_hunt_count}</p>
+              <p className="text-lg font-semibold tabular-nums text-emerald-300">{analytics.hunts_summary.verified_by_hunt_count.toLocaleString()}</p>
               <p className="text-[11px] text-gray-400">Proven by Hunt</p>
             </div>
             <div className="rounded-lg border border-gray-800 bg-gray-900/60 p-2.5">
-              <p className="text-lg font-semibold tabular-nums text-amber-300">{analytics.hunts_summary.open_candidates_count}</p>
+              <p className="text-lg font-semibold tabular-nums text-amber-300">{analytics.hunts_summary.open_candidates_count.toLocaleString()}</p>
               <p className="text-[11px] text-gray-400">Open leads</p>
             </div>
           </div>
@@ -304,23 +313,41 @@ export function DashboardAnalyticsSection({
                 Last 14d opened vs resolved
               </span>
               <span className="tabular-nums">
-                <span className="text-red-300">+{totalOpened} opened</span> · <span className="text-emerald-300">-{totalResolved} resolved</span>
+                <span className="text-red-300">+{totalOpened.toLocaleString()} opened</span> · <span className="text-emerald-300">-{totalResolved.toLocaleString()} resolved</span>
+                {totalRegressed > 0 && <span className="text-orange-300"> · {totalRegressed.toLocaleString()} regressed</span>}
               </span>
             </div>
-            <div className="flex h-12 items-end gap-1 rounded-lg bg-gray-950/60 p-2" aria-label="14-day finding trend">
-              {trend.map((day) => (
-                <div key={day.date} className="flex h-full flex-1 items-end gap-0.5" title={`${day.date}: ${day.opened} opened, ${day.resolved} resolved`}>
-                  <div
-                    className="w-1/2 rounded-t bg-red-500/70"
-                    style={{ height: `${Math.max(day.opened > 0 ? 12 : 0, Math.round((day.opened / maxTrend) * 100))}%` }}
-                  />
-                  <div
-                    className="w-1/2 rounded-t bg-emerald-500/70"
-                    style={{ height: `${Math.max(day.resolved > 0 ? 12 : 0, Math.round((day.resolved / maxTrend) * 100))}%` }}
-                  />
+            {trend.length > 0 && totalOpened === 0 && totalResolved === 0 ? (
+              <div className="flex h-12 items-center justify-center rounded-lg bg-gray-950/60 px-3 text-xs text-gray-500" aria-label="14-day finding trend">
+                No findings opened or resolved in the last 14 days
+              </div>
+            ) : (
+              <>
+                <div className="flex h-12 items-end gap-1 rounded-lg bg-gray-950/60 p-2" aria-label="14-day finding trend">
+                  {trend.map((day) => {
+                    const regressedLabel = day.regressed ? `, ${day.regressed} regressed` : ''
+                    return (
+                      <div key={day.date} className="flex h-full flex-1 items-end gap-0.5" title={`${day.date}: ${day.opened} opened, ${day.resolved} resolved${regressedLabel}`}>
+                        <div
+                          className="w-1/2 rounded-t bg-red-500/70"
+                          style={{ height: `${Math.max(day.opened > 0 ? 12 : 0, Math.round((day.opened / maxTrend) * 100))}%` }}
+                        />
+                        <div
+                          className="w-1/2 rounded-t bg-emerald-500/70"
+                          style={{ height: `${Math.max(day.resolved > 0 ? 12 : 0, Math.round((day.resolved / maxTrend) * 100))}%` }}
+                        />
+                      </div>
+                    )
+                  })}
                 </div>
-              ))}
-            </div>
+                {trend.length >= 2 && (
+                  <div className="mt-1 flex items-center justify-between text-[10px] tabular-nums text-gray-500">
+                    <span>{trend[0].date}</span>
+                    <span>{trend[trend.length - 1].date}</span>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </Card>
       </div>

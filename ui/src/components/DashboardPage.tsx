@@ -5,7 +5,7 @@ import { WorkspaceFeature } from '@/components/WorkspaceBoundary'
 import { Suspense, useCallback, useMemo, useRef, useState } from 'react'
 import { pluralize, workerCapacityLabel, workerCountLabel } from '@/lib/labels'
 import Link from '@/components/WorkspaceLink'
-import { AlertTriangle, ArrowRight, CheckCircle2, CircleHelp, ListTodo, Lock, Minus, Plus, RadioTower, ScanLine, Server, ShieldAlert, Target, Trash2, Workflow } from 'lucide-react'
+import { AlertTriangle, Archive, ArrowRight, CheckCircle2, CircleHelp, Compass, Globe, ListTodo, Lock, Minus, Plus, RadioTower, ScanLine, Server, ShieldAlert, Target, Trash2, Workflow } from 'lucide-react'
 import {
   clearQueue, formatDate, getDashboard, getEstateAnalytics, getExposureAssets, getGradeColor, getGungnirStatus,
   getMissionTimeline, getQueueStats, getTargetsGroupedPage, getWorkers, scaleWorkers, startGungnir,
@@ -197,7 +197,7 @@ function DashboardContent() {
       featureEnabled('timeline')
         ? getMissionTimeline({ limit: 12, cohort: cohortParam }, signal)
         : Promise.resolve({ events: [] }),
-      getEstateAnalytics({ cohort: view, window_days: 30 }, signal),
+      getEstateAnalytics({ cohort: view, window_days: 14 }, signal),
     ])
     if (signal?.aborted) return
     if (groupsResult.status === 'fulfilled') setGroupsState({ view, page: groupsResult.value })
@@ -622,6 +622,8 @@ function DashboardContent() {
         </Card>
       ) : null}
 
+      <EstateInventoryStrip analytics={analyticsSummary} loading={analyticsLoading} />
+
       <WorkspaceFeature name="exposure"><SecurityPosture exposure={scopedExposure} state={posture} onRetry={exposurePoll.refresh} outOfScope={Boolean(outOfScope)} onShowAll={showAllCohorts} /></WorkspaceFeature>
 
       <WorkspaceFeature name="timeline">{cohortView === 'all' ? (
@@ -886,6 +888,77 @@ function ExposureUnavailable({ onRetry, compact = false }: { onRetry: () => void
   )
 }
 
+function EstateInventoryStrip({ analytics, loading }: { analytics: EstateAnalyticsSummary | null; loading: boolean }) {
+  if (loading && !analytics) {
+    return (
+      <Card className="overflow-hidden" aria-label="Target inventory and coverage loading">
+        <div className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-20" />)}
+        </div>
+      </Card>
+    )
+  }
+  const cm = analytics?.coverage_matrix
+  if (!cm) return null
+  const activeAssets = cm.total_active_assets ?? cm.total_active_targets ?? 0
+  const archived = cm.archived_count ?? 0
+  const totalTargets = cm.total_targets ?? (activeAssets + archived)
+  const assessed = cm.assessed_targets ?? (cm.scan_and_hunt + cm.scan_only + cm.hunt_only)
+  const coveragePct = typeof cm.coverage_pct === 'number'
+    ? cm.coverage_pct
+    : (activeAssets > 0 ? Math.round((1000 * assessed) / activeAssets) / 10 : 0)
+  const pctDisplay = Number.isInteger(coveragePct) ? `${coveragePct}%` : `${coveragePct.toFixed(1)}%`
+  const clampedPct = Math.min(100, Math.max(0, coveragePct))
+
+  return (
+    <Card className="overflow-hidden" data-testid="dashboard-inventory-strip">
+      <div className="grid divide-y divide-gray-800 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4">
+        <Link href="/targets" className={`flex items-center gap-3 p-4 hover:bg-gray-800/30 ${FOCUS_RING} focus-visible:ring-inset`}>
+          <span className="rounded-lg bg-blue-500/10 p-2 text-blue-300"><Globe className="h-4 w-4" aria-hidden="true" /></span>
+          <span className="min-w-0">
+            <span className="block text-xs text-gray-500">Total targets</span>
+            <span className="block text-2xl font-semibold tabular-nums text-white" data-testid="kpi-total-targets">{totalTargets.toLocaleString()}</span>
+            <span className="block truncate text-xs text-gray-500">
+              {activeAssets.toLocaleString()} active · {archived.toLocaleString()} archived
+            </span>
+          </span>
+        </Link>
+        <Link href="/targets?archived=only" className={`flex items-center gap-3 p-4 hover:bg-gray-800/30 ${FOCUS_RING} focus-visible:ring-inset`}>
+          <span className="rounded-lg bg-gray-700/40 p-2 text-gray-300"><Archive className="h-4 w-4" aria-hidden="true" /></span>
+          <span className="min-w-0">
+            <span className="block text-xs text-gray-500">Archived targets</span>
+            <span className="block text-2xl font-semibold tabular-nums text-white" data-testid="kpi-archived-targets">{archived.toLocaleString()}</span>
+            <span className="block truncate text-xs text-gray-500">paused &amp; excluded from active risk</span>
+          </span>
+        </Link>
+        <Link href="/targets" className={`flex items-center gap-3 p-4 hover:bg-gray-800/30 ${FOCUS_RING} focus-visible:ring-inset`}>
+          <span className="rounded-lg bg-cyan-500/10 p-2 text-cyan-300"><Target className="h-4 w-4" aria-hidden="true" /></span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-xs text-gray-500">Target coverage</span>
+            <span className="block text-2xl font-semibold tabular-nums text-white" data-testid="kpi-target-coverage">{pctDisplay}</span>
+            <span className="mt-1 block h-1.5 w-full overflow-hidden rounded-full bg-gray-800" aria-hidden="true">
+              <span className="block h-full rounded-full bg-cyan-500" style={{ width: `${clampedPct}%` }} />
+            </span>
+            <span className="mt-1 block truncate text-xs text-gray-500">
+              {assessed.toLocaleString()} of {activeAssets.toLocaleString()} active examined
+            </span>
+          </span>
+        </Link>
+        <Link href="/hunts" className={`flex items-center gap-3 p-4 hover:bg-gray-800/30 ${FOCUS_RING} focus-visible:ring-inset`}>
+          <span className="rounded-lg bg-purple-500/10 p-2 text-purple-300"><Compass className="h-4 w-4" aria-hidden="true" /></span>
+          <span className="min-w-0">
+            <span className="block text-xs text-gray-500">Scan + Hunt depth</span>
+            <span className="block text-2xl font-semibold tabular-nums text-white" data-testid="kpi-scan-and-hunt">{cm.scan_and_hunt.toLocaleString()}</span>
+            <span className="block truncate text-xs text-gray-500">
+              {cm.scan_only.toLocaleString()} scan-only · {cm.never_scanned.toLocaleString()} never scanned
+            </span>
+          </span>
+        </Link>
+      </div>
+    </Card>
+  )
+}
+
 function SecurityPosture({ exposure, state, onRetry, outOfScope = false, onShowAll }: { exposure: ExposureAssetsResponse | null; state: PostureState; onRetry: () => void; outOfScope?: boolean; onShowAll?: () => void }) {
   const loading = state === 'loading'
   const metrics = state === 'ready' ? exposure?.metrics : undefined
@@ -895,7 +968,9 @@ function SecurityPosture({ exposure, state, onRetry, outOfScope = false, onShowA
   const fresh = metrics?.fresh_scans || 0
   const assetCount = metrics?.asset_count || 0
   const proofTotal = verified + needsVerification
-  const verifiedWidth = proofTotal ? Math.max(2, (verified / proofTotal) * 100) : 0
+  const verifiedWidth = proofTotal > 0 && verified > 0
+    ? (needsVerification > 0 ? Math.min(98, Math.max(2, (verified / proofTotal) * 100)) : 100)
+    : 0
   const primary = verified > 0
     ? { href: '/findings?status=active&proof_state=verified', label: 'Review proven risk' }
     : p1 > 0
@@ -942,9 +1017,13 @@ function SecurityPosture({ exposure, state, onRetry, outOfScope = false, onShowA
               <span className="text-gray-500">Evidence confidence across active findings</span>
               <span className="text-gray-400">{verified} proven · {needsVerification} awaiting verification</span>
             </div>
-            <div className="flex h-2 overflow-hidden rounded-full bg-gray-800" aria-label={`${verified} proven active findings and ${needsVerification} findings needing verification`}>
-              <div className="bg-emerald-500" style={{ width: `${verifiedWidth}%` }} />
-              <div className="flex-1 bg-amber-500/70" />
+            <div
+              className="flex h-2 overflow-hidden rounded-full bg-gray-800"
+              data-testid="evidence-confidence-bar"
+              aria-label={`${verified} proven active findings and ${needsVerification} findings needing verification`}
+            >
+              {verified > 0 && <div className="bg-emerald-500" style={{ width: `${verifiedWidth}%` }} />}
+              {needsVerification > 0 && <div className="flex-1 bg-amber-500/70" />}
             </div>
           </div>
         </>
@@ -1062,7 +1141,7 @@ function CoverageOverview({ exposure, exposureState, onRetry, coverage, scope, l
             <div className="mb-3 flex items-center gap-2">
               <Target className="h-4 w-4 text-gray-500" />
               <h3 className="text-sm font-medium text-gray-200">Asset freshness</h3>
-              {metrics ? <span className="ml-auto text-xs text-gray-600">{totalAssets} {pluralize(totalAssets, 'asset')}</span> : null}
+              {metrics ? <span className="ml-auto text-xs tabular-nums text-gray-600">{totalAssets.toLocaleString()} {pluralize(totalAssets, 'asset')}</span> : null}
             </div>
             {exposureState === 'unavailable' ? <ExposureUnavailable onRetry={onRetry} compact /> : (
               <div className="grid gap-2.5">

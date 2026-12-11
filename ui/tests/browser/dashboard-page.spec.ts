@@ -48,11 +48,11 @@ function populated(): Record<string, MockHandler> {
       upcoming: [],
     }),
     '/analytics/summary': () => ({
-      cohort: 'operational', window_days: 30, generated_at: now,
+      cohort: 'operational', window_days: 14, generated_at: now,
       top_priority_findings: [], systemic_issues: [],
       posture_distribution: { risk_grades: { A: 0, B: 0, C: 1, D: 0, F: 0 }, assurance_bands: { strong: 0, adequate: 1, limited: 0, weak: 0, none: 0 }, not_examined_count: 0, unreachable_count: 0 },
       hunts_summary: { active_count: 0, awaiting_permission_count: 0, completed_window_count: 0, total_hunts: 0, open_candidates_count: 0, verified_by_hunt_count: 0, recent_hunts: [] },
-      coverage_matrix: { total_active_targets: 1, total_active_assets: 1, scan_and_hunt: 0, scan_only: 1, hunt_only: 0, stale: 0, unreachable: 0, never_scanned: 0, archived_count: 0 },
+      coverage_matrix: { total_targets: 3, total_active_targets: 2, total_active_assets: 2, assessed_targets: 1, coverage_pct: 50, scan_and_hunt: 0, scan_only: 1, hunt_only: 0, stale: 0, unreachable: 0, never_scanned: 1, archived_count: 1 },
       trend: [],
     }),
   }
@@ -71,11 +71,11 @@ function empty(): Record<string, MockHandler> {
     '/targets/grouped': () => ({ items: [], next_cursor: null, has_more: false, total: 0, total_kind: 'exact', generated_at: now }),
     '/timeline': () => ({ events: [], upcoming: [] }),
     '/analytics/summary': () => ({
-      cohort: 'operational', window_days: 30, generated_at: now,
+      cohort: 'operational', window_days: 14, generated_at: now,
       top_priority_findings: [], systemic_issues: [],
       posture_distribution: { risk_grades: { A: 0, B: 0, C: 0, D: 0, F: 0 }, assurance_bands: { strong: 0, adequate: 0, limited: 0, weak: 0, none: 0 }, not_examined_count: 0, unreachable_count: 0 },
       hunts_summary: { active_count: 0, awaiting_permission_count: 0, completed_window_count: 0, total_hunts: 0, open_candidates_count: 0, verified_by_hunt_count: 0, recent_hunts: [] },
-      coverage_matrix: { total_active_targets: 0, total_active_assets: 0, scan_and_hunt: 0, scan_only: 0, hunt_only: 0, stale: 0, unreachable: 0, never_scanned: 0, archived_count: 0 },
+      coverage_matrix: { total_targets: 0, total_active_targets: 0, total_active_assets: 0, assessed_targets: 0, coverage_pct: 0, scan_and_hunt: 0, scan_only: 0, hunt_only: 0, stale: 0, unreachable: 0, never_scanned: 0, archived_count: 0 },
       trend: [],
     }),
   }
@@ -110,6 +110,9 @@ test('populated dashboard shows queue, posture, latest results and activity', as
   const api = await mockPageApi(page, populated())
   await visitAndAuditPage(page, '/', 800)
   await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible()
+  await expect(page.getByTestId('kpi-total-targets')).toHaveText('3')
+  await expect(page.getByTestId('kpi-archived-targets')).toHaveText('1')
+  await expect(page.getByTestId('kpi-target-coverage')).toHaveText('50%')
   await expect(page.getByText('scans pending', { exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Security posture' })).toBeVisible()
   await expect(page.getByText('Proven active risk', { exact: true })).toBeVisible()
@@ -132,6 +135,8 @@ test('empty dashboard says there is nothing yet instead of showing zeros as resu
   await visitAndAuditPage(page, '/', 800)
   await expect(page.getByText('No scan results yet. Add a target and run the first scan.')).toBeVisible()
   await expect(page.getByText('No meaningful activity has been recorded yet.')).toBeVisible()
+  // Zero active findings must leave the evidence confidence bar empty (no solid amber bar).
+  await expect(page.getByTestId('evidence-confidence-bar').locator('div')).toHaveCount(0)
   expect(api.unhandled).toEqual([])
 })
 
