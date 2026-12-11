@@ -352,8 +352,8 @@ def fetch_cves_for_cpe(cpe: str, sleep_seconds: float, max_per_cpe: int) -> list
     return collected[:max_per_cpe]
 
 
-def fetch_cve_by_id(cve_id: str, sleep_seconds: float) -> dict:
-    payload = nvd_request({"cveId": cve_id}, sleep_seconds)
+def fetch_cve_by_id(cve_id: str, sleep_seconds: float, max_retries: int = 5) -> dict:
+    payload = nvd_request({"cveId": cve_id}, sleep_seconds, max_retries)
     vulnerabilities = payload.get("vulnerabilities", [])
     if not vulnerabilities:
         raise NvdError(f"{cve_id}: no NVD record")
@@ -1052,7 +1052,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sleep", type=float, default=6.0,
                         help="seconds between NVD requests (default 6, unauthenticated limit)")
     parser.add_argument("--offline", action="store_true",
-                        help="emit only the built-in curated seed; no network access")
+                        help="emit only the built-in curated seed; no network access "
+                             "(except --fetch-zero-wire-cves, when given)")
     parser.add_argument("--network-services", action="store_true",
                         help="query every built-in network/web service product (NETWORK_SERVICE_CPE)")
     parser.add_argument("--base", metavar="PATH", default=None,
@@ -1068,7 +1069,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--zero-wire", metavar="FILE", default=None,
                         help="Cloudflare Radar Zero Wire RSS feed: mark the CVEs a briefing names")
     parser.add_argument("--fetch-zero-wire-cves", action="store_true",
-                        help="fetch NVD records (best-effort) for Zero Wire CVEs missing from --base")
+                        help="fetch NVD records (best-effort) for Zero Wire CVEs missing from --base; "
+                             "the one network access --offline still allows")
+    parser.add_argument("--zero-wire-fetch-budget", type=float, default=480.0, metavar="SECONDS",
+                        help="stop fetching Zero Wire CVEs from NVD after this long (default 480)")
     parser.add_argument("--templates", metavar="DIR", default=None,
                         help="nuclei templates directory: name the checks that exist for a CVE")
     parser.add_argument("--self-check", action="store_true",
@@ -1200,11 +1204,19 @@ def main(argv: list[str] | None = None) -> int:
             allowed_keys = resolve_allowed_keys(args)
             vendor_prefixes = curated_cpe_prefixes(args.cpe) if args.vendor_ranges else None
             print(f"fetching {len(missing_zw_cves)} Zero Wire CVE(s) missing from base via NVD", file=sys.stderr)
+            # Best-effort means bounded: one retry per CVE and one budget for the whole pass, so an
+            # NVD outage or throttling cannot run the job into its timeout and lose the day's
+            # KEV/EPSS/briefing refresh. CVEs left over keep their briefing entry without NVD detail.
+            deadline = time.monotonic() + max(0.0, args.zero_wire_fetch_budget)
             for index, cve_id in enumerate(missing_zw_cves, start=1):
+                if time.monotonic() >= deadline:
+                    print(f"  Zero Wire NVD budget ({args.zero_wire_fetch_budget:.0f}s) spent; "
+                          f"skipped {len(missing_zw_cves) - index + 1} CVE(s)", file=sys.stderr)
+                    break
                 if index > 1:
                     time.sleep(args.sleep)
                 try:
-                    wrapper = fetch_cve_by_id(cve_id, args.sleep)
+                    wrapper = fetch_cve_by_id(cve_id, args.sleep, max_retries=1)
                 except NvdError as exc:
                     print(f"  [{index}/{len(missing_zw_cves)}] {cve_id}: NVD lookup skipped ({exc})", file=sys.stderr)
                     continue

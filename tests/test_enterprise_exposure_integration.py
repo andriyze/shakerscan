@@ -188,6 +188,68 @@ def test_list_briefings_merges_snapshot_briefings_catalog_for_cves_outside_advis
     assert looked_off["briefing"] is None
 
 
+def test_briefing_catalog_numbers_that_are_not_real_scores_are_dropped_not_served():
+    """A boolean read as a score of 1.0, and a NaN fails JSON encoding of the whole answer."""
+    import json
+
+    from api.exposure.advisory_lookup import lookup_advisory
+    snap = _snapshot(_briefing_record("CVE-2026-1001", "older-briefing", "2026-11-01", product="nginx"))
+    snap["briefings"] = [{
+        "id": "odd-numbers", "source": "cloudflare_zero_wire", "published": "2026-12-10",
+        "cves": [
+            {"id": "CVE-2026-200001", "cvss_score": True, "epss": {"score": True, "percentile": 0.5}},
+            {"id": "CVE-2026-200002", "cvss_score": float("nan"), "epss": {"score": float("nan")}},
+            {"id": "CVE-2026-200003", "cvss_score": 9.8, "epss": {"score": 7.5, "percentile": float("inf")}},
+            {"id": "CVE-2026-200004", "cvss_score": 9.8, "epss": {"score": 0.4, "percentile": float("inf")}},
+        ],
+    }]
+    sources = {"curated_briefings": True, "vendor_declared_ranges": False}
+    res = list_briefings(snap, sources)
+    json.dumps(res, allow_nan=False)  # what the API response encoder requires
+    by_id = {row["id"]: row for row in res["briefings"][0]["cves"]}
+    assert by_id["CVE-2026-200001"]["cvss_score"] is None and by_id["CVE-2026-200001"]["epss"] is None
+    assert by_id["CVE-2026-200002"]["cvss_score"] is None and by_id["CVE-2026-200002"]["epss"] is None
+    assert by_id["CVE-2026-200003"]["cvss_score"] == 9.8 and by_id["CVE-2026-200003"]["epss"] is None
+    assert by_id["CVE-2026-200004"]["epss"] == {"score": 0.4}
+    for cve in by_id:
+        looked = lookup_advisory(snap, cve, sources)
+        json.dumps(looked, allow_nan=False)
+        assert looked["cvss_score"] == by_id[cve]["cvss_score"] and looked["epss"] == by_id[cve]["epss"]
+
+
+@pytest.mark.parametrize("score", [10**400, -(10**400)], ids=["large-positive", "large-negative"])
+@pytest.mark.parametrize("field", ["cvss_score", "score", "percentile"])
+@pytest.mark.asyncio
+async def test_briefing_catalog_drops_integer_scores_that_cannot_be_converted_to_float(score, field, monkeypatch):
+    import json
+
+    cve = {"id": "CVE-2026-200005", "cvss_score": 9.8,
+           "epss": {"score": 0.4, "percentile": 0.5}}
+    (cve if field == "cvss_score" else cve["epss"])[field] = score
+    # These are valid JSON integers. An out-of-range score must not break either catalog reader.
+    snap = _snapshot()
+    snap["briefings"] = json.loads(json.dumps([{
+        "id": "oversized-score", "source": "cloudflare_zero_wire", "published": "2026-12-10",
+        "cves": [cve],
+    }]))
+    monkeypatch.setattr(services_router, "load_service_intelligence", lambda: (snap, None))
+    app = FastAPI()
+    app.state.db_pool = _FakePool(_FakeConn({"intel_curated_briefings_enabled": "true"}))
+    app.include_router(services_router.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        listed_response = await client.get("/exposure/briefings")
+        looked_response = await client.get(f"/exposure/advisories/{cve['id']}")
+        assert listed_response.status_code == looked_response.status_code == 200
+        listed = listed_response.json()["briefings"][0]["cves"][0]
+        looked = looked_response.json()
+    for result in (listed, looked):
+        json.dumps(result, allow_nan=False)
+        assert result["cvss_score"] == (None if field == "cvss_score" else 9.8)
+        assert result["epss"] == (
+            None if field == "score" else {"score": 0.4} if field == "percentile"
+            else {"score": 0.4, "percentile": 0.5})
+
+
 @pytest.mark.asyncio
 async def test_exposure_briefings_route_and_health_summary(monkeypatch):
     snap = _snapshot(_briefing_record("CVE-2026-2002", "zero-wire-demo", "2026-12-01"))

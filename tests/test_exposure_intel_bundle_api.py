@@ -403,6 +403,57 @@ async def test_intel_sync_downloads_verifies_activates_and_rejects_disallowed_re
         assert refused.value.status_code == 502
 
 
+@pytest.mark.asyncio
+async def test_intel_sync_gives_up_on_a_download_that_outlasts_its_total_deadline(monkeypatch):
+    """The per-read timeout restarts on every chunk; only a total deadline bounds a slow sender."""
+    import asyncio
+
+    conn = _TransactionalConn()
+    _, router_bundle = services_router._intel_bundle_modules()
+
+    async def slow_download(dest_path: str) -> int:
+        await asyncio.sleep(30)
+        return 1
+
+    def never(path, *, floor):
+        raise AssertionError("an unfinished download must not be installed")
+
+    monkeypatch.setattr(services_router, "_download_official_intel_bundle", slow_download)
+    monkeypatch.setattr(services_router, "_INTEL_SYNC_TOTAL_SECONDS", 0.05)
+    monkeypatch.setattr(router_bundle, "install_bundle", never)
+    async with AsyncClient(transport=ASGITransport(app=_app(conn)), base_url="http://test") as client:
+        res = await client.post("/exposure/intel/sync")
+    assert res.status_code == 502, res.text
+    assert res.json()["detail"]["error"] == "intel_bundle_sync_failed"
+    assert conn.events == []
+
+
+@pytest.mark.asyncio
+async def test_intel_sync_download_never_requests_a_redirect_target_outside_github(monkeypatch, tmp_path):
+    import httpx
+
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        if request.url.host == "github.com":
+            return httpx.Response(302, headers={"location": "https://evil.example/bundle.tar.gz"})
+        return httpx.Response(200, content=b"attacker bytes")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        services_router.httpx, "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    dest = tmp_path / "bundle.tar.gz"
+    with pytest.raises(services_router.HTTPException) as refused:
+        await services_router._download_official_intel_bundle(str(dest))
+    assert refused.value.status_code == 502
+    assert refused.value.detail["error"] == "intel_bundle_sync_refused"
+    assert requested == [services_router.OFFICIAL_INTEL_BUNDLE_URL]
+    assert not dest.exists()
+
+
 def test_publish_intel_bundle_workflow_is_valid_and_pinned():
     path = ROOT / ".github" / "workflows" / "publish-intel-bundle.yml"
     raw = path.read_text(encoding="utf-8")

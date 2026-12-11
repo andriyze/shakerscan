@@ -398,6 +398,20 @@ def test_authorization_negatives_are_bound_and_evaluated_from_their_own_records(
                                                 params={'source': 'authorization_workflow'})).json()
                 assert negatives['rows'][0]['applicability']['state'] == 'needs_revalidation'
                 assert negatives['rows'][0]['applicability']['derived'] is True
+                assert negatives['has_more'] is False
+
+                # The scan of proposals stops at the counting cap. With proposals still unread
+                # behind it, the list must say more exist instead of reading as complete.
+                unsettled = {**view, 'state': 'awaiting_approval', 'outcome': None}
+
+                async def many(conn_, *, asset, include_members, limit=1000, offset=0, repo=None):
+                    return {'investigations': [unsettled] * limit, 'at_least': True}
+                monkeypatch.setattr(authorization_service, 'asset_investigation_states', many)
+                monkeypatch.setattr(authorization_service, 'MAX_COUNTED_INVESTIGATIONS', 100)
+                capped = (await operator.get(f'/targets/{target}/negative-results',
+                                             params={'source': 'authorization_workflow'})).json()
+                assert capped['rows'] == [] and capped['has_more'] is True
+                assert capped['truncated_sources'] == ['authorization_workflow']
     asyncio.run(run())
 
 

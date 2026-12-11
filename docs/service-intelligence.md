@@ -164,6 +164,12 @@ or https URL>` verifies a bundle inside the engine and activates it, refusing a 
 `bundle_version` than the recorded mark (even when the installed bundle no longer verifies; with a
 configured database that cannot be reached it refuses) and keeping the previous bundle as
 `results/intel.previous`.
+`POST /exposure/intel/sync` (the sync action on Settings → Threat Intelligence; a person's decision,
+never an agent's and never run on its own) downloads `shakerscan-intel-latest.tar.gz` from the
+project's `intel-latest` GitHub release and runs the same checks. The URL is fixed, redirects are
+followed only within GitHub's release hosts over HTTPS, and the download stops at 36 MiB or 180
+seconds. It is the only outbound request the API makes for intelligence; an air-gapped host uses
+the upload or `./scanner.sh intel install` instead.
 Bundles are built and signed with `scripts/intel_bundle.py` (`keygen`, `build`, `verify`); the
 private key never belongs in a checkout.
 
