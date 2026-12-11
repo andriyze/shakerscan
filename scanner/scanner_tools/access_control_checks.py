@@ -1688,6 +1688,12 @@ BOLA_SENSITIVE_FIELD_KEYS = {
     "api_key", "apikey", "password", "password_hash", "private_key",
     "ssn", "dob", "balance", "amount",
 }
+_BOLA_SENSITIVE_FIELD_NORMALIZED = frozenset(k.replace("_", "") for k in BOLA_SENSITIVE_FIELD_KEYS)
+
+
+def _is_sensitive_field_name(key: str) -> bool:
+    lowered = key.strip().lower()
+    return lowered in BOLA_SENSITIVE_FIELD_KEYS or lowered.replace("_", "") in _BOLA_SENSITIVE_FIELD_NORMALIZED
 
 
 def _parse_json_body(body: str) -> Any | None:
@@ -1796,7 +1802,7 @@ def _extract_resource_refs_from_json(body: str) -> list[dict[str, Any]]:
             continue
         sensitive_fields = sorted(
             str(k) for k in obj.keys()
-            if isinstance(k, str) and k.strip().lower() in BOLA_SENSITIVE_FIELD_KEYS
+            if isinstance(k, str) and _is_sensitive_field_name(k)
         )
         keys_lower = {str(k).strip().lower(): str(k) for k in obj.keys() if isinstance(k, str)}
         for lowered, original_key in keys_lower.items():
@@ -1920,7 +1926,7 @@ def _sensitive_fields_from_body(body: str) -> list[str]:
     fields: set[str] = set()
     for obj in _flatten_json_objects(parsed):
         for key in obj.keys():
-            if isinstance(key, str) and key.strip().lower() in BOLA_SENSITIVE_FIELD_KEYS:
+            if isinstance(key, str) and _is_sensitive_field_name(key):
                 fields.add(key)
     return sorted(fields)[:20]
 

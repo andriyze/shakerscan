@@ -666,7 +666,10 @@ class Sweep(EngineLogins):
 
     @staticmethod
     def _api_route(route: str) -> bool:
-        return api_root(route) is not None
+        # Broad on purpose: the engine-login cross-account reads cover any route with an /api,
+        # /rest or /vN segment (``/my/api/orders``, ``/public/api/v1/users``, ``/admin/v1/users``).
+        # The narrower ``api_root`` is only for counting API roots to probe.
+        return bool(_API_PREFIX.match(route))
 
     def _count(self, name: str) -> None:
         self.counts[name] = self.counts.get(name, 0) + 1
@@ -794,7 +797,8 @@ class Sweep(EngineLogins):
     async def run(self, run: Mapping[str, Any], report: Mapping[str, Any] | None = None, *,
                   load_report: Callable[[], Awaitable[Mapping[str, Any] | None]] | None = None,
                   record: Callable[[list[str]], Awaitable[Any]] | None = None,
-                  planner_finished: Callable[[], bool] | None = None) -> None:
+                  planner_finished: Callable[[], bool] | None = None,
+                  load_run: Callable[[], Awaitable[Mapping[str, Any] | None]] | None = None) -> None:
         policy = _json(run.get("policy_json"))
         allowed = {str(name) for name in policy.get("allowed_capabilities") or ()}
         writes = bool(policy.get("allow_state_changing_http"))
@@ -906,7 +910,15 @@ class Sweep(EngineLogins):
             self.state["sweep"] = "draining" if self._long_jobs else "running"
             while self._long_jobs:
                 if planner_finished and planner_finished():
-                    remaining = _wall_remaining_seconds(run)
+                    current_run = run
+                    if load_run is not None:
+                        try:
+                            refreshed = await load_run()
+                            if isinstance(refreshed, Mapping):
+                                current_run = refreshed
+                        except Exception:  # noqa: BLE001
+                            pass
+                    remaining = _wall_remaining_seconds(current_run)
                     if remaining is not None and remaining < _DRAIN_FINISH_MIN_WALL_SECONDS:
                         self._note("sweep drain stopped near wall deadline so deferred finish can settle cleanly")
                         await self._cancel_queued()
@@ -918,8 +930,6 @@ class Sweep(EngineLogins):
                             task.exception()
                         except Exception:
                             pass
-                if not done and planner_finished and planner_finished():
-                    continue
             self.state["sweep"] = "done"
         except asyncio.CancelledError:
             self.state["sweep"] = "stopped"

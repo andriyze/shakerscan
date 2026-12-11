@@ -758,7 +758,8 @@ def prepare_workspace(
             for name, endpoint in remote.items()})
         _workspace.write_config(root, "opencode.json", config)
         notes += filter(None, [_workspace.kept_note(
-            "opencode.json", kept, f"mcp.shakerscan and the {_workspace.HUNT_SKILL_INSTRUCTION} instruction")])
+            "opencode.json", kept,
+            "mcp.shakerscan and the ShakerScan bootstrap/Hunt skill instructions")])
         written.append("opencode.json")
         _retire_legacy_agent_guide(workspace)
         after = _workspace.fingerprint(_workspace.security_view(_workspace.quiet_configs(root)))

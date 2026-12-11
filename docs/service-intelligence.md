@@ -280,11 +280,16 @@ own cursor as `next_cursor`); repeat it once `ranking.state` is `complete`.
 Additional threat-intelligence routes:
 - `GET /exposure/briefings` — lists curated Zero Wire briefings from the loaded intelligence snapshot.
 - `GET /exposure/intel/status` — reports the active snapshot source (`builtin` vs. installed offline
-  bundle), version, generation timestamp, SHA-256, signing key ID, and record count.
+  bundle), version, generation timestamp, SHA-256, signing key ID, record count, and opt-in flags.
 - `POST /exposure/intel/install` — hot-installs an Ed25519-signed offline threat-intelligence bundle
-  (`.tar.gz`) without restarting the stack or contacting external services. A default install
-  trusts no signing key and refuses every bundle until the operator pins one with
-  `SHAKERSCAN_INTEL_TRUSTED_KEYS` (see Signed intelligence bundles above).
+  (`.tar.gz`) without restarting the stack or contacting external services. Disabled by default until
+  the operator explicitly enables `intel_external_bundle_updates`. Official bundles signed by the
+  pinned vendor key (`3c9089636c61e88c`) verify out of the box; custom bundles require pinning their
+  public key via `SHAKERSCAN_INTEL_TRUSTED_KEYS` (see Signed intelligence bundles above).
+- `POST /exposure/intel/sync` — on-demand operator action (person-only, disabled by default until
+  `intel_external_bundle_updates` is enabled) that downloads `shakerscan-intel-latest.tar.gz` from
+  GitHub Releases and verifies it through the same Ed25519 signature, SHA-256, freshness, and
+  high-water checks.
 
 `scan_id` keeps only the listeners that Scan observed, on the Scan's own target (404 for an unknown
 Scan, 422 when `target_id` or `target_kind` names another target). The evidence window is the same, so

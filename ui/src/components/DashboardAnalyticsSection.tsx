@@ -274,7 +274,7 @@ export function DashboardAnalyticsSection({
             )}
             {analytics.posture_distribution.unreachable_count > 0 && (
               <Link
-                href="/targets?liveness=unreachable"
+                href="/targets?liveness=unreachable_any"
                 className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-medium text-amber-200 hover:bg-amber-500/20"
               >
                 <AlertTriangle className="h-3 w-3" aria-hidden="true" />
@@ -298,7 +298,7 @@ export function DashboardAnalyticsSection({
               <Compass className="h-4.5 w-4.5 text-purple-400" aria-hidden="true" />
               <h2 className="text-base font-semibold text-white">Hunts &amp; {analytics.window_days}-day velocity</h2>
             </div>
-            <Link href="/hunts" className="text-xs font-medium text-blue-300 hover:underline">
+            <Link href="/hunt" className="text-xs font-medium text-blue-300 hover:underline">
               All hunts →
             </Link>
           </div>

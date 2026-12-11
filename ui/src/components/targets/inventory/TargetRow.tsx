@@ -161,6 +161,7 @@ export function TargetRow({ asset, selected, onSelect, actions, busy, nested = f
   const managed = useWorkspaceIsManaged()
   const mayScan = useCan('scans.start')
   const mayEdit = useCan('targets.edit')
+  const mayDeleteRecords = useCan('records.delete')
   // Starting a Hunt (POST /hunts) is decided as Stop is: hunts.manage.
   const mayHunt = useCan('hunts.manage')
   const webApps = (asset.origins || []).filter(origin => origin.is_active).length
@@ -225,7 +226,7 @@ export function TargetRow({ asset, selected, onSelect, actions, busy, nested = f
           {mayScan && <MenuItem icon={<CalendarClock />} href={`/schedules?create=true&target_id=${schedule}`}>Schedule scans</MenuItem>}
         </>}
         <MenuItem icon={<ExternalLink />} href={`/targets/${asset.id}/asset`}>Open details</MenuItem>
-        {mayEdit && <><MenuSeparator />
+        {mayEdit && mayDeleteRecords && <><MenuSeparator />
         <DeleteRecordsButton selection={{ kind: 'target', target_id: asset.id }} archived={!asset.is_active} subject={boundedDisplayText(asset.url || asset.locator, 200)}
           label={asset.is_active ? 'Archive or delete…' : 'Delete…'} variant="ghost"
           className="w-full justify-start px-3! text-red-300 hover:bg-red-500/10"

@@ -754,10 +754,13 @@ def merge_opencode_config(existing: Mapping, server: Mapping,
     if isinstance(instructions, str):
         instructions = [instructions]
     if isinstance(instructions, list):
-        deduped = list(dict.fromkeys(instructions))
-        if any(item not in _MANAGED_OPENCODE_INSTRUCTIONS for item in deduped):
+        deduped: list[Any] = []
+        for item in instructions:
+            if item not in deduped:
+                deduped.append(item)
+        if any(not (isinstance(item, str) and item in _MANAGED_OPENCODE_INSTRUCTIONS) for item in deduped):
             kept.append("instructions")
-        extras = [item for item in deduped if item not in _MANAGED_OPENCODE_INSTRUCTIONS]
+        extras = [item for item in deduped if not (isinstance(item, str) and item in _MANAGED_OPENCODE_INSTRUCTIONS)]
         config["instructions"] = [*_DEFAULT_OPENCODE_INSTRUCTIONS, *extras]
     else:
         # OpenCode loads AGENTS.md on its own; preload both the platform capability router and the

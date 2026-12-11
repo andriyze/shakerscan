@@ -6,8 +6,10 @@ before NVD analysed it. Neither is used until an operator enables it in Settings
 (``PUT /settings/automation``). The choice is durable (``app_settings``) and read where service
 intelligence is computed; a value that cannot be read counts as off.
 
-Enabling a source fetches nothing: it only lets data already in the verified snapshot take part
-in candidate matching and ranking. It grants no authority and changes no score.
+Enabling a matching source (``curated_briefings`` or ``vendor_declared_ranges``) fetches nothing:
+it only lets data already in the verified snapshot take part in candidate matching and ranking.
+External bundle downloads and uploads are gated separately behind ``external_bundle_updates``
+(off by default). Neither grants authority or changes any score.
 """
 from __future__ import annotations
 

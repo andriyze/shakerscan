@@ -197,6 +197,13 @@ ROUTES: tuple[PersonRoute, ...] = (
                 command="shakerscan knowledge review {target_id}"),
     PersonRoute("POST", "/targets/{target_id}/invariants/{contract_id}/approve",
                 "approving an access-control contract", "read GET /targets/{target_id}/invariants"),
+    # Bulk target archival / restoration (up to 500 targets, pausing schedules and hiding findings).
+    PersonRoute("POST", "/targets/archive/bulk",
+                "bulk archiving targets, pausing their schedules, and excluding their findings from default views",
+                "preview first with POST /targets/archive/bulk/preview"),
+    PersonRoute("POST", "/targets/restore/bulk",
+                "bulk restoring archived targets into the active inventory",
+                "preview first with POST /targets/restore/bulk/preview"),
     # Fleet membership.
     PersonRoute("POST", "/fleet/join-tokens", "issuing a fleet join token", "read GET /fleet/nodes"),
     PersonRoute("DELETE", "/fleet/join-tokens/{token_id}", "revoking a fleet join token",

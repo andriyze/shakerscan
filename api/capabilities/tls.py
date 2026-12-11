@@ -495,16 +495,36 @@ async def inspect_tls_origin(
     # A peer that completed any TLS handshake (modern, default, or legacy) and closed or reset a
     # pinned handshake is a TLS-intolerant implementation dropping a version it does not speak, not
     # a network gap: the same address answered moments earlier. With no version accepted it stays
-    # unknown. The drop was repeated once first (again here for a legacy-only peer, whose first
-    # completed handshake is the raw probe above).
+    # unknown. The drop is repeated once first (again here for a legacy-only peer, whose first
+    # completed handshake is the raw probe above); an unrepeated drop stays unknown rather than
+    # promoting a verified refusal from one transient disconnect.
+    tls13_before_repeat = any(
+        item.get("protocol") == "TLSv1.3" and item.get("supported") is True
+        for item in protocol_results
+    )
     await repeat_dropped_rows(held_back=0 if legacy_only else 1)
+    if (
+        route_gap is None
+        and legacy_probes
+        and not tls13_before_repeat
+        and any(item.get("protocol") == "TLSv1.3" and item.get("supported") is True for item in protocol_results)
+    ):
+        post_quantum = await probe_tls13_key_exchange(
+            selected_address, port, parsed.hostname, timeout=float(attempt_timeout),
+            connect=plain_connection, tls13_supported=True,
+        )
+        attempts += int(post_quantum.get("probe_connections") or 0)
     if successful:
         accepted_protocols = {
             str(snap.get("protocol") or "") for snap, _ in successful if snap.get("protocol")
         }
         for index, refusal in dropped_rows.items():
             row = protocol_results[index]
-            if row.get("supported") is None and str(row.get("protocol") or "") not in accepted_protocols:
+            if (
+                index in repeated_rows
+                and row.get("supported") is None
+                and str(row.get("protocol") or "") not in accepted_protocols
+            ):
                 row["supported"] = False
                 row["refusal"] = refusal
 

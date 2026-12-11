@@ -95,6 +95,8 @@ PERSON_ONLY = {
     ("DELETE", "/targets/{target_id}/discovered-secrets/{secret_id}/grants/{grant_target_id}"),
     ("DELETE", "/fleet/join-tokens/{token_id}"),
     ("POST", "/credential-profiles/{profile_id}/grants"), ("POST", "/targets/{target_id}/skill/confirm"),
+    ("POST", "/targets/archive/bulk"),
+    ("POST", "/targets/restore/bulk"),
     ("POST", "/exposure/intel/install"),
     ("POST", "/exposure/intel/sync"),
 }
@@ -117,6 +119,10 @@ NOT_A_DECISION = {
     # Reviewed and left to the agent, though they sit beside a decision:
     ("POST", "/hunts/{hunt_id}/authorization-investigations/{proposal_id}/skip"):
         "records a deferral that sends nothing, grants nothing and can be reconsidered",
+    ("POST", "/targets/archive/bulk/preview"):
+        "read-only dry-run preview of bulk archival; mutates nothing",
+    ("POST", "/targets/restore/bulk/preview"):
+        "read-only dry-run preview of bulk restoration; mutates nothing",
 }
 
 
@@ -127,7 +133,7 @@ def _served() -> set[tuple[str, str]]:
 
 def test_every_person_only_decision_is_listed():
     listed = {(entry.method, entry.template) for entry in routes.ROUTES}
-    assert len(PERSON_ONLY) == 34
+    assert len(PERSON_ONLY) == 36
     assert PERSON_ONLY <= listed
     assert BODY_DEPENDENT <= listed
     assert listed == PERSON_ONLY | BODY_DEPENDENT, "a new entry is named here as well"

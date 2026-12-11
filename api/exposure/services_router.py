@@ -321,7 +321,21 @@ async def _activate_intel_bundle_archive(pool, archive_path: str) -> dict:
         transaction = getattr(conn, "transaction", None)
         async with transaction() if transaction is not None else contextlib.nullcontext():
             if transaction is not None:
-                await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", INTEL_INSTALL_LOCK)
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", intel_bundle.INSTALL_LOCK)
+            # Re-verify opt-in inside the advisory lock to close TOCTOU if the setting was disabled mid-upload/sync.
+            sources = await load_intel_sources(conn)
+            if not bool(sources.get("external_bundle_updates")):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error": "external_intel_updates_disabled",
+                        "message": (
+                            "External vulnerability-intelligence bundle downloads and uploads are disabled by default. "
+                            "Enable 'External intelligence bundle downloads & uploads' in Settings -> Threat intelligence or run: "
+                            "shakerscan api PUT /settings/automation '{\"intel_external_bundle_updates\":true}'"
+                        ),
+                    },
+                )
             await conn.execute(intel_bundle.HIGH_WATER_SCHEMA_SQL)
             floor = await intel_bundle.database_high_water(conn)
             try:
@@ -361,7 +375,17 @@ async def _activate_intel_bundle_archive(pool, archive_path: str) -> dict:
 def _validate_official_sync_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or host not in _INTEL_SYNC_ALLOWED_HOSTS:
+    try:
+        port = parsed.port
+    except ValueError:
+        port = -1
+    if (
+        parsed.scheme != "https"
+        or host not in _INTEL_SYNC_ALLOWED_HOSTS
+        or port not in (None, 443)
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         raise HTTPException(
             status_code=502,
             detail={
@@ -461,7 +485,7 @@ async def _require_external_bundle_updates_enabled(pool) -> None:
                 "error": "external_intel_updates_disabled",
                 "message": (
                     "External vulnerability-intelligence bundle downloads and uploads are disabled by default. "
-                    "Enable 'External intelligence bundle updates' in Settings -> Threat intelligence or run: "
+                    "Enable 'External intelligence bundle downloads & uploads' in Settings -> Threat intelligence or run: "
                     "shakerscan api PUT /settings/automation '{\"intel_external_bundle_updates\":true}'"
                 ),
             },
@@ -481,20 +505,30 @@ async def exposure_intel_install(request: Request):
         raise HTTPException(status_code=503, detail="Database is not ready")
     await _require_external_bundle_updates_enabled(pool)
 
-    total = 0
-    with tempfile.TemporaryDirectory(prefix="shakerscan-intel-upload-") as staging_dir:
-        archive_path = os.path.join(staging_dir, "bundle.tar.gz")
-        with open(archive_path, "wb") as handle:
+    async def _receive_upload(dest_path: str) -> int:
+        received = 0
+        with open(dest_path, "wb") as handle:
             async for chunk in request.stream():
                 if not chunk:
                     continue
-                total += len(chunk)
-                if total > MAX_INTEL_BUNDLE_UPLOAD_BYTES:
+                received += len(chunk)
+                if received > MAX_INTEL_BUNDLE_UPLOAD_BYTES:
                     raise HTTPException(
                         status_code=413,
                         detail=f"Intelligence bundle exceeds {MAX_INTEL_BUNDLE_UPLOAD_BYTES} bytes",
                     )
-                handle.write(chunk)
+                await asyncio.to_thread(handle.write, chunk)
+        return received
+
+    with tempfile.TemporaryDirectory(prefix="shakerscan-intel-upload-") as staging_dir:
+        archive_path = os.path.join(staging_dir, "bundle.tar.gz")
+        try:
+            total = await asyncio.wait_for(_receive_upload(archive_path), _INTEL_SYNC_TOTAL_SECONDS)
+        except asyncio.TimeoutError:
+            raise HTTPException(
+                status_code=408,
+                detail=f"Intelligence bundle upload timed out after {int(_INTEL_SYNC_TOTAL_SECONDS)} seconds",
+            ) from None
         if total == 0:
             raise HTTPException(
                 status_code=422,

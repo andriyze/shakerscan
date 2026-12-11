@@ -320,7 +320,11 @@ async def _captured_login_identity(
     rendered = prefix + text
     if not rendered.isascii() or any(ord(char) < 32 or ord(char) == 127 for char in rendered):
         raise rejected("the captured value is not a valid header value")
+    if len(rendered.encode("ascii")) > 8_192:
+        raise rejected("the captured header value exceeds the maximum allowed header length")
     tool = CAPABILITY_REGISTRY.require(capability_name).process_tool_name
+    if (marker := header_marker_refusal(tool, header_name)) is not None:
+        raise rejected(marker)
     if (marker := header_marker_refusal(tool, rendered)) is not None:
         raise rejected(marker)
     return ScannerIdentity(headers={header_name: rendered}, principal_slot=CAPTURED_SESSION, session_ref=None)

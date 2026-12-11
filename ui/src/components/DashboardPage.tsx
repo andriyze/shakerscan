@@ -206,12 +206,16 @@ function DashboardContent() {
       setAnalyticsState({ view, summary: analyticsResult.value })
       setAnalyticsFailedView((current) => current === view ? null : current)
     } else if (!isAbortError(analyticsResult.reason)) {
-      setAnalyticsState({ view, summary: null })
+      // Preserve previously loaded analytics for this view on transient poll failure so
+      // EstateInventoryStrip does not vanish; still surface the retry banner for this view.
+      setAnalyticsState((current) => current?.view === view && current.summary ? current : { view, summary: null })
       setAnalyticsFailedView(view)
     }
-    const failed = [groupsResult, timelineResult].find((result) => result.status === 'rejected')
+    const failed = [groupsResult, timelineResult, analyticsResult].find((result) => result.status === 'rejected')
     if (failed && failed.status === 'rejected' && !isAbortError(failed.reason)) {
-      setOverviewFailedView(view)
+      if (failed !== analyticsResult) {
+        setOverviewFailedView(view)
+      }
       throw failed.reason
     }
     setOverviewFailedView((current) => current === view ? null : current)
@@ -222,7 +226,7 @@ function DashboardContent() {
   usePoll(fetchWorkers, { intervalMs: WORKERS_REFRESH_MS, enabled: workersVisible })
   usePoll(fetchGungnirStatus, { intervalMs: GUNGNIR_REFRESH_MS, enabled: gungnirVisible })
   const exposurePoll = usePoll(fetchExposure, { intervalMs: OVERVIEW_REFRESH_MS, deps: [cohortView] })
-  usePoll(fetchOverview, { intervalMs: OVERVIEW_REFRESH_MS, deps: [cohortView] })
+  const overviewPoll = usePoll(fetchOverview, { intervalMs: OVERVIEW_REFRESH_MS, deps: [cohortView] })
 
   const settle = (work: Promise<unknown>) => work.then(() => true, () => false)
 
@@ -243,8 +247,10 @@ function DashboardContent() {
   const handleManualRefresh = async () => {
     if (refreshing) return
     setRefreshing(true)
+    exposurePoll.refresh()
+    overviewPoll.refresh()
     const [ok] = await Promise.all([
-      settle(fetchDashboard()), settle(fetchOverview()), settle(fetchExposure()),
+      settle(fetchDashboard()),
       settle(fetchWorkers()), settle(fetchQueueStats()),
     ])
     setRefreshing(false)
@@ -624,7 +630,7 @@ function DashboardContent() {
 
       <EstateInventoryStrip analytics={analyticsSummary} loading={analyticsLoading} />
 
-      <WorkspaceFeature name="exposure"><SecurityPosture exposure={scopedExposure} state={posture} onRetry={exposurePoll.refresh} outOfScope={Boolean(outOfScope)} onShowAll={showAllCohorts} /></WorkspaceFeature>
+      <WorkspaceFeature name="exposure"><SecurityPosture exposure={scopedExposure} state={posture} onRetry={exposurePoll.refresh} outOfScope={Boolean(outOfScope)} onShowAll={showAllCohorts} cohortView={cohortView} /></WorkspaceFeature>
 
       <WorkspaceFeature name="timeline">{cohortView === 'all' ? (
         <ChangesStrip storageKey="dashboard" />
@@ -651,7 +657,7 @@ function DashboardContent() {
         analytics={analyticsSummary}
         loading={analyticsLoading}
         error={analyticsFailedView === cohortView}
-        onRetry={() => void settle(fetchOverview())}
+        onRetry={overviewPoll.refresh}
         cohortView={cohortView}
       />
 
@@ -738,9 +744,10 @@ function CohortScopeBar({ value, onChange, counts }: { value: CohortView; onChan
   const production = counts.production || 0
   const staging = counts.staging || 0
   const unclassified = counts.unclassified || 0
-  // Hide the cohort bar when every target is in a single operational/unclassified bucket and no
-  // non-default filter is active — avoids wasting top-of-dashboard space when nothing is filtered.
-  const hasMultipleCohorts = nonOperational > 0 || (production > 0 && staging > 0)
+  // Hide the cohort bar only when every target sits in a single operational/unclassified bucket
+  // and no non-default filter is active — keep it visible for production + unclassified or staging + unclassified.
+  const operationalBuckets = [production > 0, staging > 0, unclassified > 0].filter(Boolean).length
+  const hasMultipleCohorts = nonOperational > 0 || operationalBuckets > 1
   if (!hasMultipleCohorts && value === 'operational') {
     return null
   }
@@ -956,7 +963,7 @@ function EstateInventoryStrip({ analytics, loading }: { analytics: EstateAnalyti
             </span>
           </span>
         </Link>
-        <Link href="/hunts" className={`flex items-center gap-3 p-4 hover:bg-gray-800/30 ${FOCUS_RING} focus-visible:ring-inset`}>
+        <Link href="/hunt" className={`flex items-center gap-3 p-4 hover:bg-gray-800/30 ${FOCUS_RING} focus-visible:ring-inset`}>
           <span className="rounded-lg bg-purple-500/10 p-2 text-purple-300"><Compass className="h-4 w-4" aria-hidden="true" /></span>
           <span className="min-w-0">
             <span className="block text-xs text-gray-500">Scan + Hunt depth</span>
@@ -971,8 +978,10 @@ function EstateInventoryStrip({ analytics, loading }: { analytics: EstateAnalyti
   )
 }
 
-function SecurityPosture({ exposure, state, onRetry, outOfScope = false, onShowAll }: { exposure: ExposureAssetsResponse | null; state: PostureState; onRetry: () => void; outOfScope?: boolean; onShowAll?: () => void }) {
+function SecurityPosture({ exposure, state, onRetry, outOfScope = false, onShowAll, cohortView = 'operational' }: { exposure: ExposureAssetsResponse | null; state: PostureState; onRetry: () => void; outOfScope?: boolean; onShowAll?: () => void; cohortView?: CohortView }) {
   const loading = state === 'loading'
+  const cohortSuffix = cohortView !== 'all' ? `&cohort=${encodeURIComponent(cohortView)}` : ''
+  const exposureHref = cohortView !== 'all' ? `/exposure?cohort=${encodeURIComponent(cohortView)}` : '/exposure'
   const metrics = state === 'ready' ? exposure?.metrics : undefined
   const verified = metrics?.active_verified || 0
   const needsVerification = metrics?.active_needs_verification || 0
@@ -1019,10 +1028,10 @@ function SecurityPosture({ exposure, state, onRetry, outOfScope = false, onShowA
       ) : (
         <>
           <div className="grid divide-y divide-gray-800 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4">
-            <PostureStat href="/findings?status=active&proof_state=verified" icon={<CheckCircle2 className="h-4 w-4" />} label="Proven active risk" value={verified} hint={`${metrics?.verified_assets || 0} affected ${pluralize(metrics?.verified_assets || 0, 'asset')}`} tone="emerald" />
-            <PostureStat href="/findings?status=active&proof_state=suspected" icon={<CircleHelp className="h-4 w-4" />} label="Needs verification" value={needsVerification} hint={`${metrics?.unverified_high_assets || 0} high-impact ${pluralize(metrics?.unverified_high_assets || 0, 'asset')}`} tone="amber" />
+            <PostureStat href={`/findings?status=active&proof_state=verified${cohortSuffix}`} icon={<CheckCircle2 className="h-4 w-4" />} label="Proven active risk" value={verified} hint={`${metrics?.verified_assets || 0} affected ${pluralize(metrics?.verified_assets || 0, 'asset')}`} tone="emerald" />
+            <PostureStat href={`/exposure?asset_action=needs_verification${cohortSuffix}`} icon={<CircleHelp className="h-4 w-4" />} label="Needs verification" value={needsVerification} hint={`${metrics?.unverified_high_assets || 0} high-impact ${pluralize(metrics?.unverified_high_assets || 0, 'asset')}`} tone="amber" />
             <PostureStat href="/targets?findings=critical_high" icon={<ShieldAlert className="h-4 w-4" />} label="P1 assets" value={p1} hint="highest action priority" tone="red" />
-            <PostureStat href="/exposure" icon={<Target className="h-4 w-4" />} label="Freshly assessed" value={fresh} hint={`of ${assetCount} known ${pluralize(assetCount, 'asset')}`} tone="blue" />
+            <PostureStat href={exposureHref} icon={<Target className="h-4 w-4" />} label="Freshly assessed" value={fresh} hint={`of ${assetCount} known ${pluralize(assetCount, 'asset')}`} tone="blue" />
           </div>
           <div className="border-t border-gray-800 px-4 py-3">
             <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">

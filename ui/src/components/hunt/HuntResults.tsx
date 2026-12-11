@@ -20,23 +20,36 @@ function pathOf(url?: string | null): string {
 function HuntFindings({ huntId, version, recordedCount }: { huntId: string; version: number; recordedCount?: number }) {
   const [findings, setFindings] = useState<Finding[] | null>(null)
   const [total, setTotal] = useState(0)
+  const [candidatesTotal, setCandidatesTotal] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    let cancelled = false
-    getFindings({ hunt_id: huntId, include_candidates: true, limit: FINDING_LIMIT })
-      .then(result => { if (!cancelled) { setFindings(result.findings); setTotal(result.total ?? result.findings.length); setError(null) } })
-      .catch(cause => { if (!cancelled) setError(cause instanceof Error ? cause.message : 'Could not load findings') })
-    return () => { cancelled = true }
+    const controller = new AbortController()
+    getFindings({ hunt_id: huntId, include_candidates: true, limit: FINDING_LIMIT }, controller.signal)
+      .then(result => {
+        if (!controller.signal.aborted) {
+          setFindings(result.findings)
+          setTotal(result.total ?? result.findings.length)
+          setCandidatesTotal(typeof result.candidates_total === 'number' ? result.candidates_total : null)
+          setError(null)
+        }
+      })
+      .catch(cause => {
+        if (!controller.signal.aborted && !(cause instanceof Error && cause.name === 'AbortError')) {
+          setError(cause instanceof Error ? cause.message : 'Could not load findings')
+        }
+      })
+    return () => controller.abort()
   }, [huntId, version])
 
-  const suspectedExtra = recordedCount != null && total > recordedCount ? total - recordedCount : 0
+  const suspectedCount = candidatesTotal ?? (recordedCount != null && total > recordedCount ? total - recordedCount : 0)
+  const findingsCount = Math.max(0, total - suspectedCount)
 
   return <Card className="p-0">
     <div className="flex items-center justify-between gap-3 border-b border-gray-800 p-4">
       <h2 className="font-medium text-white">Findings</h2>
       {findings && <span className="text-xs tabular-nums text-gray-500">
-        {suspectedExtra > 0
-          ? `${total.toLocaleString()} (${recordedCount!.toLocaleString()} findings · ${suspectedExtra.toLocaleString()} suspected)`
+        {suspectedCount > 0
+          ? `${total.toLocaleString()} (${findingsCount.toLocaleString()} findings · ${suspectedCount.toLocaleString()} suspected)`
           : total.toLocaleString()}
       </span>}
     </div>

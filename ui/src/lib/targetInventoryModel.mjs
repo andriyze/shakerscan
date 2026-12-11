@@ -181,7 +181,7 @@ const ALLOWED = {
   findings: ['any', 'critical_high', 'none'],
   activity: ['never', 'scanned', 'scanning'],
   asset_type: ['web', 'network'],
-  liveness: LIVENESS_STATUSES,
+  liveness: [...LIVENESS_STATUSES, 'unreachable_any'],
   sort: ['name', 'risk', 'recent', 'created'],
 }
 // A domain group as the inventory names it: a registrable domain, an address or a LAN name.

@@ -105,32 +105,46 @@ export default function ThreatIntelligencePanel() {
   const [kevOnly, setKevOnly] = useState(false)
   const [withChecksOnly, setWithChecksOnly] = useState(false)
 
+  const loadAbortRef = useRef<AbortController | null>(null)
+
   const loadData = useCallback(async (isRefresh = false) => {
+    loadAbortRef.current?.abort()
+    const controller = new AbortController()
+    loadAbortRef.current = controller
     if (isRefresh) setRefreshing(true)
     else setLoading(true)
     setError(null)
     try {
       const [statusRes, briefingsRes] = await Promise.all([
-        getExposureIntelStatus(),
-        getExposureBriefings({ includeCatalog: true }),
+        getExposureIntelStatus(controller.signal),
+        getExposureBriefings({ includeCatalog: true, signal: controller.signal }),
       ])
+      if (controller.signal.aborted) return
       setStatusData(statusRes)
       setBriefingsData(briefingsRes)
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return
       setError(err instanceof Error ? err.message : 'Failed to load threat intelligence data')
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (!controller.signal.aborted) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }, [])
 
   useEffect(() => {
     void loadData(false)
+    return () => loadAbortRef.current?.abort()
   }, [loadData])
 
   const allBriefings = useMemo<ExposureBriefing[]>(
     () => briefingsData?.briefings || [],
     [briefingsData],
+  )
+  const totalCvesByBriefing = useMemo(
+    () => new Map(allBriefings.map((item) => [item.id, item.cves.length])),
+    [allBriefings],
   )
   const summary = useMemo(() => summarizeBriefings(allBriefings), [allBriefings])
   const filteredBriefings = useMemo(
@@ -282,7 +296,7 @@ export default function ThreatIntelligencePanel() {
           </div>
         </div>
 
-        {!loading && !externalUpdatesEnabled && (
+        {!loading && statusData !== null && !externalUpdatesEnabled && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-gray-800 bg-gray-950/70 px-3 py-2 text-xs text-gray-300">
             <span>
               <strong>Offline release CVE data active:</strong> External bundle downloads and uploads are off by default. Enable them explicitly when you want to sync newer signed bundles or upload a <code className="font-mono text-gray-200">.tar.gz</code> archive.
@@ -376,7 +390,7 @@ export default function ThreatIntelligencePanel() {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-gray-800/80 bg-gray-950/40 px-3 py-2 text-xs text-gray-400">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-gray-500">CLI install:</span>
-            <code className="rounded bg-gray-900 px-1.5 py-0.5 font-mono text-[11px] text-gray-200">
+            <code className="break-all rounded bg-gray-900 px-1.5 py-0.5 font-mono text-[11px] text-gray-200">
               {CLI_INSTALL_COMMAND}
             </code>
           </div>
@@ -402,7 +416,7 @@ export default function ThreatIntelligencePanel() {
             label="External intelligence bundle downloads & uploads"
             description="Off by default — built-in release CVE data is always available offline. Enable this to allow on-demand downloads of signed bundles from GitHub Releases or manual .tar.gz bundle uploads via UI, API, or CLI."
             checked={externalUpdatesEnabled}
-            disabled={loading || savingToggle}
+            disabled={loading || savingToggle || !statusData}
             onChange={(next) =>
               void toggleSource(
                 { intel_external_bundle_updates: next },
@@ -415,7 +429,7 @@ export default function ThreatIntelligencePanel() {
             label="Curated vulnerability briefings (Cloudflare Radar Zero Wire)"
             description="Rank CVE candidates named in Cloudflare Radar Zero Wire briefings early and open Hunt leads for them. A briefing is a prioritisation signal — it is not evidence about a target and changes no score."
             checked={curatedEnabled}
-            disabled={loading || savingToggle}
+            disabled={loading || savingToggle || !statusData}
             onChange={(next) =>
               void toggleSource(
                 { intel_curated_briefings: next },
@@ -428,7 +442,7 @@ export default function ThreatIntelligencePanel() {
             label="Vendor-declared affected ranges"
             description="For CVEs NVD has not analysed yet, match services against the affected versions published by the vendor/CNA. These stay candidates and are labelled; device posture never uses them."
             checked={vendorRangesEnabled}
-            disabled={loading || savingToggle}
+            disabled={loading || savingToggle || !statusData}
             onChange={(next) =>
               void toggleSource(
                 { intel_vendor_declared_ranges: next },
@@ -459,7 +473,7 @@ export default function ThreatIntelligencePanel() {
           </div>
         </div>
 
-        {!loading && !curatedEnabled && (
+        {!loading && statusData !== null && !curatedEnabled && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
             <span>
               <strong>Previewing snapshot catalog:</strong> Curated vulnerability briefings matching is currently turned off. Enable the toggle above to rank these CVEs early in Exposure and Hunts.
@@ -495,6 +509,7 @@ export default function ThreatIntelligencePanel() {
               <button
                 key={level}
                 type="button"
+                aria-pressed={severity === level}
                 onClick={() => setSeverity(level)}
                 className={`rounded-md border px-2.5 py-1 text-xs capitalize transition-colors ${
                   severity === level
@@ -509,6 +524,7 @@ export default function ThreatIntelligencePanel() {
 
           <button
             type="button"
+            aria-pressed={kevOnly}
             onClick={() => setKevOnly((prev) => !prev)}
             className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
               kevOnly
@@ -521,6 +537,7 @@ export default function ThreatIntelligencePanel() {
 
           <button
             type="button"
+            aria-pressed={withChecksOnly}
             onClick={() => setWithChecksOnly((prev) => !prev)}
             className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
               withChecksOnly
@@ -581,7 +598,12 @@ export default function ThreatIntelligencePanel() {
                       </div>
                       <div className="mt-1 text-[11px] text-gray-500">
                         Published {briefing.published || 'Unknown'} · Source: {briefingSourceLabel(briefing.source)} ·{' '}
-                        {briefing.cves.length} CVE{briefing.cves.length === 1 ? '' : 's'}
+                        {(() => {
+                          const totalForBriefing = totalCvesByBriefing.get(briefing.id) ?? briefing.cves.length
+                          return hasFilters && totalForBriefing > briefing.cves.length
+                            ? `${briefing.cves.length} of ${totalForBriefing} CVEs`
+                            : `${briefing.cves.length} CVE${briefing.cves.length === 1 ? '' : 's'}`
+                        })()}
                       </div>
                     </div>
 

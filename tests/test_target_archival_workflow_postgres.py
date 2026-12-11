@@ -122,6 +122,19 @@ async def _exercise(pool):
         # Two failed automatic probes are below the default threshold of three.
         early = await preview_archive_bulk(pool, liveness=["unreachable", "no_dns"], root_domain="archtest.invalid")
         assert early["would_archive_count"] == 0
+        # The inventory's filtered "archive unreachable" sends the visible ids with the filter: the
+        # ids narrow the filter, they do not bypass the consecutive-failure threshold.
+        filtered_ids = await preview_archive_bulk(
+            pool, target_ids=[a1, a2], liveness=["unreachable", "no_dns"], min_consecutive_failures=3,
+        )
+        assert filtered_ids["would_archive_count"] == 0
+        filtered_ids_low = await preview_archive_bulk(
+            pool, target_ids=[a1, a2], liveness=["unreachable", "no_dns"], min_consecutive_failures=2,
+        )
+        assert [row["id"] for row in filtered_ids_low["targets"]] == [str(a1)]
+        # Explicit ids alone stay an explicit selection.
+        explicit_only = await preview_archive_bulk(pool, target_ids=[a1])
+        assert [row["id"] for row in explicit_only["targets"]] == [str(a1)]
 
         await store_result(conn, a1, {
             "status": "no_dns", "dns": "no_record", "reachable": False, "live": False,

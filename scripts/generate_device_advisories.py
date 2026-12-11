@@ -1185,21 +1185,35 @@ def main(argv: list[str] | None = None) -> int:
               f"{', '.join(zero_result_cpes)}", file=sys.stderr)
 
     zero_wire_briefings = load_zero_wire_briefings(args.zero_wire)
+    if args.zero_wire and not zero_wire_briefings:
+        raise SystemExit(
+            f"error: --zero-wire ({args.zero_wire}) yielded 0 briefings; refusing to strip existing briefings "
+            "and publish an empty catalog"
+        )
     nvd_briefing_meta: dict[str, dict[str, Any]] = {}
     if args.fetch_zero_wire_cves and zero_wire_briefings:
-        existing_cves: set[str] = {str(item.get("cve") or "").upper() for item in entries}
+        existing_cves: set[str] = {
+            str(item.get("cve") or "").upper()
+            for item in entries
+            if str(item.get("range_source") or "").lower() != "cna"
+        }
         if args.base:
             with open(args.base, encoding="utf-8") as handle:
                 base_raw = json.load(handle)
             for item in (base_raw.get("advisories") or []) if isinstance(base_raw, dict) else []:
                 if isinstance(item, dict) and item.get("cve"):
-                    existing_cves.add(str(item["cve"]).upper())
-        missing_zw_cves = sorted({
-            str(cid).upper()
-            for briefing in zero_wire_briefings
-            for cid in (briefing.get("cves") or [])
-            if str(cid).upper() not in existing_cves
-        })
+                    if str(item.get("range_source") or "").lower() != "cna":
+                        existing_cves.add(str(item["cve"]).upper())
+        # Preserve newest-briefing-first order (never alphabetical sort, which starves new day-0 CVEs
+        # behind old CVEs when the per-run NVD budget is bounded).
+        missing_zw_cves: list[str] = []
+        seen_zw_cves: set[str] = set()
+        for briefing in zero_wire_briefings:
+            for cid in (briefing.get("cves") or []):
+                upper = str(cid).upper()
+                if upper and upper not in existing_cves and upper not in seen_zw_cves:
+                    seen_zw_cves.add(upper)
+                    missing_zw_cves.append(upper)
         if missing_zw_cves:
             allowed_keys = resolve_allowed_keys(args)
             vendor_prefixes = curated_cpe_prefixes(args.cpe) if args.vendor_ranges else None
@@ -1242,9 +1256,41 @@ def main(argv: list[str] | None = None) -> int:
     epss = load_epss(args.epss)
     checks = load_template_checks(args.templates)
     safety = load_template_safety(args.templates)
-    zw_by_cve = load_zero_wire(args.zero_wire) if args.zero_wire else {}
+    if zero_wire_briefings:
+        scripts_dir = os.path.dirname(os.path.abspath(__file__))
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import zero_wire_intel
+        zw_by_cve = zero_wire_intel.briefings_by_cve(zero_wire_briefings)
+    else:
+        zw_by_cve = {}
     enrich(snapshot["advisories"], kev, epss, checks, safety, zw_by_cve)
     if zero_wire_briefings:
+        # Backfill briefing catalog metadata from snapshot advisories/titles for CVEs already in --base
+        # so multi-briefing older entries do not degrade to severity "unknown" with empty products.
+        titles_map = snapshot.get("titles") if isinstance(snapshot.get("titles"), dict) else {}
+        fetched_from_nvd = set(nvd_briefing_meta)
+        for adv in snapshot.get("advisories") or []:
+            if not isinstance(adv, dict):
+                continue
+            cid = str(adv.get("cve") or "").upper()
+            if not cid or cid in fetched_from_nvd:
+                continue
+            cpe_parts = str(adv.get("cpe") or "").split(":")
+            product = cpe_parts[4].lower() if len(cpe_parts) > 4 and cpe_parts[4] not in ("", "*") else ""
+            meta = nvd_briefing_meta.setdefault(cid, {"products": []})
+            if not meta.get("severity") and adv.get("severity"):
+                meta["severity"] = adv["severity"]
+            if meta.get("cvss_score") is None and isinstance(adv.get("cvss_score"), (int, float)):
+                meta["cvss_score"] = adv["cvss_score"]
+            if not meta.get("title"):
+                title = adv.get("title") or titles_map.get(cid)
+                if title:
+                    meta["title"] = str(title)[:240]
+            if not meta.get("published") and adv.get("published"):
+                meta["published"] = adv["published"]
+            if product and product not in meta["products"]:
+                meta["products"].append(product)
         snapshot["briefings"] = build_briefing_catalog(
             zero_wire_briefings, kev, kev_details, epss, checks, safety, nvd_briefing_meta,
         )

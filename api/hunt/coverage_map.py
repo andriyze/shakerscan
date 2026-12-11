@@ -68,13 +68,13 @@ CLASS_GUIDE: Mapping[str, str] = {
     "injection": "prove deterministically with request.verify (check command_injection, template_injection, "
                  "ssrf, path_traversal, open_redirect, xxe, nosql_injection, ldap_injection, or crlf_injection) "
                  "on the named parameters",
-    "graphql": "prove deterministically with request.verify check graphql (introspection, batching, "
-               "or mutation auth checks) on this endpoint",
+    "graphql": "prove deterministically with request.verify check graphql (introspection, depth/alias/"
+               "directive/suggestion limits, or batching) on this endpoint",
     "upload": "prove deterministically with request.verify check file_upload (disallowed file type upload "
               "and retrieval) on this endpoint",
-    "unauthenticated_api": "prove deterministically with request.verify check unauthenticated_api "
-                           "(or call anonymously and file auth_bypass/data_exposure + candidate.verify); "
-                           "a refusal (401/403) closes it as a negative coverage angle",
+    "unauthenticated_api": "for known product management APIs use request.verify check unauthenticated_api; "
+                           "for custom routes call anonymously and file auth_bypass/data_exposure + candidate.verify "
+                           "(or authz.verify); a refusal (401/403) closes it as a negative coverage angle",
 }
 CLASSES = tuple(CLASS_GUIDE)
 # Classes a deterministic verifier can prove: listed first.
@@ -231,6 +231,7 @@ _VERIFIER_CLASS = {
 _REQUEST_CHECK_CLASS: Mapping[str, tuple[str, ...]] = {
     "sql_injection": ("sqli",), "exposure": ("exposure",), "directory_listing": ("exposure",),
     "unauthenticated_api": ("unauthenticated_api",), "graphql": ("graphql",),
+    "file_upload": ("upload",),
 }
 # "injection" bundles the classes no single check proves: it closes on a route once both checks
 # every input of it gets (command and template injection) have run there.
@@ -444,7 +445,15 @@ class CoverageFold:
             if name == "request.verify" and status == "completed":
                 check = str(values.get("check") or "")
                 inputs = _checked_inputs(values)
-                ledger.close(route, _REQUEST_CHECK_CLASS.get(check, ()), method,
+                closed_classes = _REQUEST_CHECK_CLASS.get(check, ())
+                if check == "unauthenticated_api":
+                    try:
+                        from capabilities.product_api import product_api_for
+                    except ModuleNotFoundError:
+                        from ..capabilities.product_api import product_api_for
+                    if method != "GET" or product_api_for(raw_path or "/") is None:
+                        closed_classes = ()
+                ledger.close(route, closed_classes, method,
                              inputs=inputs if check == "sql_injection" else None)
                 for field in inputs:
                     checked = ran_checks.setdefault((method, route, field), set())

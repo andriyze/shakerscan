@@ -2049,14 +2049,16 @@ async def _build_dashboard_action_center(
 
     try:
         failed_scans = await conn.fetch("""
-            SELECT id, target_url, error_message, created_at
-            FROM scans
-            WHERE status = 'failed'
-              AND (scan_role IS NULL OR scan_role <> 'shard')
-              AND device_target_id IS NULL
-              AND COALESCE(scan_role, '') <> 'device_web_origin'
-              AND COALESCE(run_kind, '') NOT IN ('device_posture','device_probe','device_web_dast')
-            ORDER BY created_at DESC
+            SELECT s.id, s.target_url, s.error_message, s.created_at
+            FROM scans s
+            LEFT JOIN targets t ON t.id = s.target_id
+            WHERE s.status = 'failed'
+              AND (s.scan_role IS NULL OR s.scan_role <> 'shard')
+              AND s.device_target_id IS NULL
+              AND COALESCE(s.scan_role, '') <> 'device_web_origin'
+              AND COALESCE(s.run_kind, '') NOT IN ('device_posture','device_probe','device_web_dast')
+              AND (s.target_id IS NULL OR t.is_active = true)
+            ORDER BY s.created_at DESC
             LIMIT 5
         """)
         if failed_scans:
@@ -2093,6 +2095,7 @@ async def _build_dashboard_action_center(
             FROM schedules s
             JOIN targets t ON s.target_id = t.id
             WHERE s.is_active = true
+              AND t.is_active = true
               AND COALESCE(s.schedule_kind, 'normal_scan') = 'normal_scan'
             ORDER BY s.updated_at DESC
             LIMIT 200

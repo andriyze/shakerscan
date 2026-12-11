@@ -135,11 +135,11 @@ def verify(args: argparse.Namespace) -> int:
     source = Path(args.bundle)
     with tempfile.TemporaryDirectory() as scratch:
         directory = source
-        if not source.is_dir():
-            directory = Path(scratch) / "bundle"
-            directory.mkdir()
-            intel_bundle._extract_archive(str(source), str(directory))
         try:
+            if not source.is_dir():
+                directory = Path(scratch) / "bundle"
+                directory.mkdir()
+                intel_bundle._extract_archive(str(source), str(directory))
             result = intel_bundle.verify_bundle(str(directory), keys=keys)
         except intel_bundle.BundleError as exc:
             print(json.dumps({"status": "refused", "reason": exc.reason}))

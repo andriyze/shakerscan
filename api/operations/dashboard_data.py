@@ -325,8 +325,11 @@ class KeyedSingleFlightCache:
         entry = self._entries.get(key)
         if entry is None:
             if len(self._entries) >= self.max_keys:
-                # Evict the oldest-stored entry to stay bounded.
-                oldest = min(self._entries, key=lambda k: self._entries[k]._stored_at)
+                # Evict the oldest settled entry first so in-flight computations (_stored_at == 0.0)
+                # are not evicted and duplicated under key churn.
+                settled = [k for k, v in self._entries.items() if v._stored_at > 0.0]
+                pool = settled or list(self._entries)
+                oldest = min(pool, key=lambda k: self._entries[k]._stored_at)
                 self._entries.pop(oldest, None)
             entry = SingleFlightCache(ttl=self.ttl)
             self._entries[key] = entry

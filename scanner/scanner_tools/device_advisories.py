@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import threading
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any
@@ -176,6 +177,7 @@ def identity_evidence_tier(service: Any) -> dict[str, Any]:
 # The verified snapshot, parsed once per process and file version (path, pinned digest, inode,
 # size, mtime): a page of services must not re-read and re-hash a multi-megabyte file each time.
 _SNAPSHOT_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_SNAPSHOT_CACHE_LOCK = threading.RLock()
 
 
 def _bundle_module():
@@ -217,13 +219,15 @@ def load_verified_snapshot(
 
 
 def _labelled(result: dict[str, Any], source: str, bundle: dict[str, Any] | None) -> dict[str, Any]:
-    # Labelled in place: a cached snapshot is returned as the same object, not a copy per page.
-    result["source"] = source
+    # Shallow copy the top-level dict so concurrent callers cannot race on source/bundle keys while
+    # sharing the immutable advisories/briefings lists.
+    labelled = dict(result)
+    labelled["source"] = source
     if bundle is not None:
-        result["bundle"] = bundle
+        labelled["bundle"] = bundle
     else:
-        result.pop("bundle", None)
-    return result
+        labelled.pop("bundle", None)
+    return labelled
 
 
 def _load_pinned_snapshot(
@@ -244,7 +248,8 @@ def _load_pinned_snapshot(
         if not stat.S_ISREG(before.st_mode):
             return {"status": "unavailable", "advisories": [], "error": "not_regular_file"}
         cache_key = (location, expected, before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-        cached = _SNAPSHOT_CACHE.get(cache_key)
+        with _SNAPSHOT_CACHE_LOCK:
+            cached = _SNAPSHOT_CACHE.get(cache_key)
         if cached is not None:
             return cached
         if before.st_size > max(1, int(max_bytes)):
@@ -292,8 +297,9 @@ def _load_pinned_snapshot(
             "snapshot_sha256": actual, "record_count": len(records),
             "generated_at": decoded.get("generated_at") if isinstance(decoded, dict) else None,
         }
-        _SNAPSHOT_CACHE.clear()  # one snapshot per process: the one in use
-        _SNAPSHOT_CACHE[cache_key] = result
+        with _SNAPSHOT_CACHE_LOCK:
+            _SNAPSHOT_CACHE.clear()  # one snapshot per process: the one in use
+            _SNAPSHOT_CACHE[cache_key] = result
         return result
     except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
         return {"status": "unavailable", "advisories": [], "error": type(exc).__name__}

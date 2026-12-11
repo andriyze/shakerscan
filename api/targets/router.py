@@ -1031,11 +1031,51 @@ async def update_target(target_id: str, request: TargetUpdate):
             # Restore is the inverse of archive: the host's web apps archived with it come back
             # with it. This runs first, while the host still carries its archive timestamp.
             from .archive import restore_archived_members
+            try:
+                async with conn.transaction():
+                    restored_services = await restore_archived_members(conn, target_uuid)
+                    result = await conn.fetchval(query, *params)
+                    if not result:
+                        raise HTTPException(status_code=404, detail="Target not found")
+            except asyncpg.UniqueViolationError:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An active target with this address already exists.",
+                )
+        elif request.is_active is False:
+            # Deactivating via PATCH must preserve the same archival invariants as POST /archive:
+            # pause schedules, disable ASM, and archive any emptied auto-host or linked members.
+            from .archive import _archive_one_in_conn
+            non_active_updates = [u for u in updates if not u.startswith("is_active =")]
             async with conn.transaction():
-                restored_services = await restore_archived_members(conn, target_uuid)
-                result = await conn.fetchval(query, *params)
-                if not result:
-                    raise HTTPException(status_code=404, detail="Target not found")
+                if non_active_updates:
+                    non_active_params = []
+                    non_active_clauses = []
+                    idx = 1
+                    if request.name is not None:
+                        non_active_clauses.append(f"name = ${idx}")
+                        non_active_params.append(request.name)
+                        idx += 1
+                    if request.scan_options is not None:
+                        non_active_clauses.append(f"scan_options = ${idx}")
+                        non_active_params.append(json.dumps(request.scan_options))
+                        idx += 1
+                    if request.metadata_json is not None or request.cohort is not None:
+                        non_active_clauses.append(
+                            f"metadata_json = COALESCE(metadata_json, '{{}}'::jsonb) || ${idx}::jsonb"
+                        )
+                        non_active_params.append(json.dumps(metadata_patch))
+                        idx += 1
+                    if non_active_clauses:
+                        non_active_clauses.append("updated_at = NOW()")
+                        non_active_params.append(target_uuid)
+                        updated_id = await conn.fetchval(
+                            f"UPDATE targets SET {', '.join(non_active_clauses)} WHERE id = ${idx} RETURNING id",
+                            *non_active_params,
+                        )
+                        if not updated_id:
+                            raise HTTPException(status_code=404, detail="Target not found")
+                await _archive_one_in_conn(conn, target_uuid, reason="manual")
         else:
             result = await conn.fetchval(query, *params)
             if not result:

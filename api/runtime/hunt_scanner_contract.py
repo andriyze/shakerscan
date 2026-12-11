@@ -21,9 +21,15 @@ Two additions to the planner projection of the worker scanners:
 
 from __future__ import annotations
 
+import re
 from types import MappingProxyType
 from typing import Any, Mapping
 import urllib.parse
+
+try:
+    from runtime.hunt_http_exchange_contract import WITHHELD_REF_PATTERN
+except ModuleNotFoundError:
+    from .hunt_http_exchange_contract import WITHHELD_REF_PATTERN
 
 # Worker scanners that can carry an HTTP identity (the fixed adapters' header flags).
 SIGNED_IN_SCANNERS = frozenset({
@@ -173,6 +179,12 @@ def validate_hunt_scanner_input(name: str, value: Mapping[str, Any]) -> None:
     if named > 1:
         raise HuntScannerInputError(
             f"{name} runs as one identity: session_ref, as_principal or request_bindings")
+    for binding in value.get("request_bindings") or ():
+        if isinstance(binding, Mapping) and "withheld_ref" in binding:
+            if not re.fullmatch(WITHHELD_REF_PATTERN, str(binding.get("withheld_ref") or "")):
+                raise HuntScannerInputError(
+                    f"{name}: withheld_ref must match the server's withheld reference format"
+                )
     if not hunt_body_input(value):
         return
     if name not in BODY_INPUT_VERIFIERS:

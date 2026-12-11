@@ -201,8 +201,12 @@ async def _bulk_archive_selection(
     normalized_reason = normalize_archive_reason(reason)
     bounded_limit = max(1, min(int(limit or 500), 500))
     min_failures = max(1, min(int(min_consecutive_failures or 3), 100))
-    if target_ids:
-        return list(dict.fromkeys(target_ids))[:bounded_limit], normalized_reason
+    explicit = list(dict.fromkeys(target_ids or ()))[:bounded_limit] or None
+    if explicit and not liveness:
+        return explicit, normalized_reason
+    # target_ids with a liveness filter (the inventory's filtered "archive unreachable") narrow the
+    # filter to those targets: a listed target that fails the filter, such as one failure below
+    # min_consecutive_failures, is not archived.
     if not liveness:
         raise HTTPException(422, 'Provide target_ids or liveness filter to bulk archive targets')
     from .liveness import STATUSES as LIVENESS_STATUSES
@@ -229,9 +233,10 @@ async def _bulk_archive_selection(
               AND ($2::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $2
                    OR target_asset_locator(t.url) = $2
                    OR right(COALESCE(target_asset_locator(t.url), ''), char_length($2) + 1) = '.' || $2)
+              AND ($5::uuid[] IS NULL OR t.id = ANY($5::uuid[]))
             ORDER BY t.id
             LIMIT $3
-        """, clean_liveness, clean_domain, bounded_limit, min_failures)
+        """, clean_liveness, clean_domain, bounded_limit, min_failures, explicit)
     return [row['id'] for row in rows], normalized_reason
 
 
@@ -368,6 +373,7 @@ async def archive_bulk(
 _CO_ARCHIVED_MEMBER = """member.asset_owner_id=host.id AND member.is_active=false
       AND target_asset_locator(member.url)=target_asset_locator(host.url)
       AND (member.metadata_json->>$2 = host.id::text
+           OR host.metadata_json->>$2 = member.id::text
            OR (member.metadata_json->>$2 IS NULL AND host.is_active=false
                AND member.updated_at=host.updated_at))"""
 _ACTIVE_HOST_CONFLICT = """EXISTS (
@@ -404,6 +410,20 @@ async def restore_archived_members(conn, target_id: UUID) -> int:
                     host['id'], ARCHIVED_WITH_KEY, ARCHIVE_META_KEY)
         except asyncpg.UniqueViolationError:
             pass
+    # If restoring a child web origin whose owning host stayed archived (for example because a
+    # replacement active host with the same locator already exists), re-attach it to that active
+    # host so the restored origin does not vanish from the active inventory or double-count.
+    await conn.execute("""UPDATE targets app
+        SET asset_owner_id = active_host.id
+        FROM targets old_host, targets active_host
+        WHERE app.id = $1
+          AND app.asset_owner_id = old_host.id
+          AND NOT old_host.is_active
+          AND app.url ~* '^https?://'
+          AND active_host.is_active
+          AND active_host.discovery_source = 'host'
+          AND active_host.canonical_key = 'host:' || target_asset_locator(app.url)
+          AND active_host.id <> old_host.id""", target_id)
     return len(restored)
 
 

@@ -11514,7 +11514,7 @@ async def _start_hunt_v2(contract: HuntStartContract) -> dict[str, Any]:
                     ),
                 ),
                 "prior_knowledge": await hunt_prior_knowledge.safe_prior_knowledge(
-                    conn, target_uuid),
+                    conn, target_uuid, target_kind=contract.target_kind),
             }
         elif contract.target_kind == "device":
             if not device or not device["is_active"]:

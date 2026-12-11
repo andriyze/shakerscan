@@ -74,7 +74,7 @@ PRODUCT_APIS: tuple[ProductApi, ...] = (
     _api("Langflow", r"^/api/v1/flows/?$", "is_component", "user_id"),
     _api("Langflow", r"^/api/v1/all$", "base_classes", "display_name", "template"),
     _api("Langflow", r"^/api/v1/users/whoami$", "is_superuser", "create_at"),
-    _api("Langflow", r"^/api/v1/auto_login$", "access_token", "token_type"),
+    _api("Langflow", r"^/api/v1/auto_login$", r'access_token="[^"\s]+"', r'token_type="[^"\s]+"'),
     _api("Jenkins", r"^(?:/jenkins)?/(?:(?:asynchPeople|people|queue|computer)/)?api/json$",
          r'_class="(?:hudson|jenkins|org\.jenkinsci)\.'),
     _api("Docker Engine API", r"^(?:/v1\.[0-9]{1,2})?/info$", "KernelVersion", "DockerRootDir", "ContainersRunning"),

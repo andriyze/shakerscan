@@ -12,6 +12,7 @@ a publisher-declared range is withheld, and without ``curated_briefings`` no bri
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Iterable, Mapping
 
 from .service_intel import (
@@ -119,9 +120,10 @@ def _catalog_cve_fields(item: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "products": sorted({text(p, 120) for p in raw_products if text(p, 120)})[:20],
         "checks": [
-            {"kind": text(c.get("kind"), 40) or "nuclei_template", "id": text(c.get("id"), 120),
+            {"kind": "nuclei_template", "id": text(c.get("id"), 120),
              **({"safety": text(c.get("safety"), 20)} if text(c.get("safety"), 20) else {})}
-            for c in raw_checks[:10] if isinstance(c, Mapping) and text(c.get("id"), 120)
+            for c in raw_checks[:10]
+            if isinstance(c, Mapping) and re.fullmatch(r"[A-Za-z0-9._-]{1,120}", text(c.get("id"), 120) or "")
         ],
     }
 
@@ -156,30 +158,33 @@ def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
         body.update(_summary_fields(shown, sources))
     else:
         # Day-0 curated briefing CVEs (e.g. a brand-new Zero Wire advisory before NVD publishes
-        # bounded CPE ranges) still carry trusted NVD/KEV/EPSS + briefing metadata for seeded Hunts.
+        # bounded CPE ranges) still carry trusted NVD/KEV/EPSS + briefing metadata when curated
+        # briefings are enabled and no withheld-only CNA record exists.
         use_briefings = bool(sources and sources.get("curated_briefings"))
-        for raw_entry in snapshot.get("briefings") or ():
-            valid = _briefing(raw_entry)
-            if valid is None:
-                continue
-            raw_cves = raw_entry.get("cves") if isinstance(raw_entry, Mapping) else ()
-            if not isinstance(raw_cves, list):
-                continue
-            match = next(
-                (item for item in raw_cves if isinstance(item, Mapping) and str(item.get("id") or "").upper() == advisory_id),
-                None,
-            )
-            if match is None:
-                continue
-            fields = _catalog_cve_fields(match)
-            body.update({
-                "title": fields["title"], "severity": fields["severity"],
-                "published": fields["published"] or valid.get("published"),
-                "cvss_score": fields["cvss_score"], "known_exploited": fields["known_exploited"],
-                "epss": fields["epss"], "briefing": valid if use_briefings else None,
-                "checks": fields["checks"],
-            })
-            break
+        if use_briefings and not records:
+            for raw_entry in snapshot.get("briefings") or ():
+                valid = _briefing(raw_entry)
+                if valid is None:
+                    continue
+                raw_cves = raw_entry.get("cves") if isinstance(raw_entry, Mapping) else ()
+                if not isinstance(raw_cves, list):
+                    continue
+                match = next(
+                    (item for item in raw_cves if isinstance(item, Mapping) and str(item.get("id") or "").upper() == advisory_id),
+                    None,
+                )
+                if match is None:
+                    continue
+                fields = _catalog_cve_fields(match)
+                body["in_snapshot"] = True
+                body.update({
+                    "title": fields["title"], "severity": fields["severity"],
+                    "published": fields["published"] or valid.get("published"),
+                    "cvss_score": fields["cvss_score"], "known_exploited": fields["known_exploited"],
+                    "epss": fields["epss"], "briefing": valid,
+                    "checks": fields["checks"],
+                })
+                break
     return body
 
 
@@ -201,6 +206,7 @@ def list_briefings(
     enabled_sources = {
         "curated_briefings": bool(sources and sources.get("curated_briefings")),
         "vendor_declared_ranges": bool(sources and sources.get("vendor_declared_ranges")),
+        "external_bundle_updates": bool(sources and sources.get("external_bundle_updates")),
     }
     body: dict[str, Any] = {
         "snapshot": {

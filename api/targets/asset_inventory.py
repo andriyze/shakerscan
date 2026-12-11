@@ -222,7 +222,11 @@ FILTERS = {
     },
     'asset_type': {'web': WEB_VIEW, 'network': NETWORK_VIEW},
     # docs/target-liveness.md: the stored status; a target never checked is 'unchecked'.
-    'liveness': {status: f"{LIVENESS_STATUS}='{status}'" for status in LIVENESS_STATUSES},
+    # 'unreachable_any' groups both 'unreachable' and 'no_dns' to match Dashboard analytics.
+    'liveness': {
+        **{status: f"{LIVENESS_STATUS}='{status}'" for status in LIVENESS_STATUSES},
+        'unreachable_any': f"{LIVENESS_STATUS} IN ('unreachable','no_dns')",
+    },
 }
 SORTS = {
     # (asset order key, group aggregate, direction)
@@ -505,8 +509,13 @@ async def inventory_facets(conn: Any, query: _Query) -> dict[str, Any]:
     states = row['liveness']
     if isinstance(states, str):
         states = json.loads(states)
+    connected_only = bool(query.parameters[1]) if len(query.parameters) >= 2 else False
+    archived_where = (
+        f"{ROOT_WHERE} AND t.is_active = false AND (NOT $1::boolean OR p.target_id IS NOT NULL)"
+    )
     archived_total = await conn.fetchval(
-        f"SELECT count(*) FROM targets t WHERE {ROOT_WHERE} AND t.is_active = false"
+        f"SELECT count(*) FROM targets t LEFT JOIN target_device_profiles p ON p.target_id=t.id WHERE {archived_where}",
+        connected_only,
     )
     count = lambda key: int(row[key])
     return {
@@ -740,10 +749,13 @@ async def _group_severity_counts(conn: Any, query: _Query, *, from_sql: str,
             WHERE {query.where} AND cache.group_domain = ANY({domains_ref}::text[])
         ),
         group_members AS (
+            SELECT ga.group_domain, ga.asset_id AS target_id
+            FROM group_assets ga
+            UNION ALL
             SELECT ga.group_domain, member.id AS target_id
             FROM group_assets ga
-            JOIN targets member ON member.id = ga.asset_id
-                OR (member.asset_owner_id = ga.asset_id AND (member.is_active OR NOT ga.asset_active))
+            JOIN targets member ON member.asset_owner_id = ga.asset_id
+                AND (member.is_active OR NOT ga.asset_active)
         ),
         per_sev AS (
             SELECT gm.group_domain, s.severity, sum(s.n)::bigint AS total

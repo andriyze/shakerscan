@@ -385,7 +385,17 @@ def _merge_findings_and_candidates(
 
     merged = list(findings_out) + list(candidate_items)
     reverse = sort_order == "desc"
-    if sort_by in ("first_seen", "last_seen", "cvss"):
+    if sort_by == "priority":
+        # Mirror list_query.legacy_order for priority: verified first, then severity
+        # (critical first), then resurfaced, then newest last_seen_at.
+        merged.sort(key=lambda item: str(item.get("last_seen_at") or ""), reverse=True)
+        merged.sort(key=lambda item: int(item.get("resurfaced_count") or 0) > 0, reverse=True)
+        merged.sort(
+            key=lambda item: _FINDING_SEVERITY_ORDER.get(str(item.get("severity") or "").lower(), 6),
+            reverse=not reverse,
+        )
+        merged.sort(key=lambda item: bool(item.get("is_verified")), reverse=reverse)
+    elif sort_by in ("first_seen", "last_seen", "cvss"):
         # NULLS LAST in both directions: partition first, then order the valued rows.
         valued = [item for item in merged if _sort_value(item) is not None]
         nulls = [item for item in merged if _sort_value(item) is None]
@@ -589,7 +599,7 @@ async def list_findings(
                 not_seen_within_days=not_seen_within_days,
                 first_seen_within_days=first_seen_within_days,
                 updated_after=filters.updated_after,
-                include_archived_targets=include_archived_targets,
+                include_archived_targets=filters.include_archived_targets,
                 cohort=filters.cohort,
                 sort_by=sort_by, sort_order=sort_order, window=limit + offset,
             )

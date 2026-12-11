@@ -282,10 +282,12 @@ ARGUMENT_DESCRIPTIONS = {
     "advisory_status": "status",
     "angle_status": "status",
     "archive_reason": "reason",
+    "blocker": "blocker",
     "budget_profile": "profile",
     "candidate_id": "id",
     "cohort": "cohort",
     "contract_id": "id",
+    "coverage_class": "class",
     "credential_profile_ids": "profiles",
     "device_id": "id",
     "discovery_id": "id",
@@ -321,6 +323,7 @@ ARGUMENT_DESCRIPTIONS = {
     "port_hints": "ports",
     "profile": "profile",
     "profile_id": "profile",
+    "proof_gap": "gap",
     "reason": "reason",
     "retention_class": "class",
     "root_domain": "domain",
@@ -486,15 +489,40 @@ def _scan_batch_start(client: Any, arguments: dict[str, Any]) -> Any:
             mcp._IDEMPOTENCY_KEY.reset(token)
     out = {key: res[key] for key in ("status", "queued_count", "failed_count", "archived_skipped_count")
            if key in res and _plain(res[key])}
-    out["jobs"] = [_scan_row(job) for job in (res.get("jobs") or [])[:50]]
+    batch_jobs: list[dict[str, Any]] = []
+    for job in (res.get("jobs") or [])[:50]:
+        if isinstance(job, Mapping):
+            row = _scan_row(job)
+            scan_id = job.get("scan_id") or job.get("id")
+            if scan_id and "scan_id" not in row:
+                row["scan_id"] = scan_id
+            target_val = job.get("target") or job.get("target_url")
+            if target_val and "target" not in row and "target_url" not in row:
+                # Target URLs are operator/target text; keep inside untrusted_data if not plain.
+                row = envelope({**row, "target": target_val}, frozenset({"target"}))
+            batch_jobs.append(row)
+    out["jobs"] = batch_jobs
     if res.get("errors"):
         out["untrusted_data"] = {"note": UNTRUSTED_NOTE, "errors": _short(res["errors"])}
     return out
 
 
 def _scan_logs(client: Any, arguments: dict[str, Any]) -> Any:
-    res = _get(client, f"/scans/{_seg(arguments['scan_id'])}/logs", limit=arguments.get("limit") or 100)
-    return {"scan_id": arguments["scan_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "logs": _short(res)}}
+    req_limit = max(1, min(int(arguments.get("limit") or 50), 100))
+    res = _get(client, f"/scans/{_seg(arguments['scan_id'])}/logs", limit=req_limit)
+    if isinstance(res, Mapping):
+        data = dict(res)
+        for list_key in ("logs", "lines", "entries", "items"):
+            entries = data.get(list_key)
+            if isinstance(entries, list) and len(entries) > 50:
+                # Keep the 50 NEWEST tail lines (never slice [:50] and drop the newest lines).
+                data["omitted_oldest_lines"] = len(entries) - 50
+                data["truncated"] = True
+                data[list_key] = entries[-50:]
+        payload = _short(data)
+    else:
+        payload = _short(res)
+    return {"scan_id": arguments["scan_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "logs": payload}}
 
 
 def _scan_contracts(client: Any, arguments: dict[str, Any]) -> Any:
@@ -512,13 +540,13 @@ def _scan_network_start(client: Any, arguments: dict[str, Any]) -> Any:
     body = {key: arguments[key] for key in ("profile", "safety_profile", "port_hints", "include_web_dast", "server_name")
             if key in arguments}
     started = _send(client, "POST", f"/targets/{_seg(target_id)}/network-scans", body)
-    return {**_pick(started, ("scan_id", "id", "status", "target_id", "device_id")),
+    return {**_pick(started, ("scan_id", "id", "status", "target_id", "device_id", "device_target_id")),
             "follow": "shakerscan_scans action=get view=summary"}
 
 
 SCANS = Tool(
     "shakerscan_scans",
-    "Scans: start (passive default; active needs standing auth), batch_start (max 50 web/api), network_start "
+    "Scans: start (passive default; active needs auth), batch_start (max 50 web/api), network_start "
     "(needs auth), list, get (summary|coverage|result|actions), logs, contracts, cancel.",
     {"scan_id": UUID, "target": {"type": "string", "minLength": 1, "maxLength": 2048},
      "targets": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048},
@@ -667,7 +695,14 @@ def _hunt_checkpoint(client: Any, arguments: dict[str, Any]) -> Any:
 
 
 def _hunt_coverage(client: Any, arguments: dict[str, Any]) -> Any:
-    res = _get(client, f"/hunts/{_seg(arguments['hunt_id'])}/coverage")
+    params: dict[str, Any] = {}
+    if "limit" in arguments:
+        params["limit"] = arguments["limit"]
+    if "offset" in arguments:
+        params["offset"] = arguments["offset"]
+    if "coverage_class" in arguments:
+        params["class"] = arguments["coverage_class"]
+    res = _get(client, f"/hunts/{_seg(arguments['hunt_id'])}/coverage", **params)
     return {"hunt_id": arguments["hunt_id"], "untrusted_data": {"note": UNTRUSTED_NOTE, "coverage": res}}
 
 
@@ -681,7 +716,8 @@ def _hunt_coverage_angle_record(client: Any, arguments: dict[str, Any]) -> Any:
     body = {
         "status": arguments["angle_status"],
         **{key: arguments[key] for key in ("family", "locus", "mechanism", "hypothesis",
-                                           "evidence_action_ids", "candidate_id", "hypothesis_id")
+                                           "blocker", "proof_gap", "evidence_action_ids",
+                                           "candidate_id", "hypothesis_id")
            if key in arguments},
     }
     res = _send(client, "POST", f"/hunts/{_seg(arguments['hunt_id'])}/coverage-angles", body)
@@ -691,28 +727,32 @@ def _hunt_coverage_angle_record(client: Any, arguments: dict[str, Any]) -> Any:
 
 HUNTS = Tool(
     "shakerscan_hunts",
-    "Hunts: list, resume, permissions (person approves), checkpoint, coverage, coverage_angles, coverage_angle_record.",
+    "Hunts: list, resume, permissions, checkpoint, coverage, coverage_angles, coverage_angle_record.",
     {"hunt_id": {"type": "string", "minLength": 1, "maxLength": 128},
      "target_id": UUID, "status": {"type": "string", "minLength": 1, "maxLength": 40},
      "angle_status": {"type": "string", "enum": ["planned", "testing", "negative", "partial", "blocked", "candidate"]},
      "family": {"type": "string", "minLength": 1, "maxLength": 80},
+     "coverage_class": {"type": "string", "minLength": 1, "maxLength": 40},
      "locus": {"type": "object", "maxProperties": 16},
      "mechanism": {"type": "string", "maxLength": 1000},
      "hypothesis": {"type": "string", "maxLength": 8000},
+     "blocker": {"type": "string", "maxLength": 1000},
+     "proof_gap": {"type": "string", "maxLength": 1000},
      "evidence_action_ids": {"type": "array", "items": {"type": "string", "maxLength": 80}, "maxItems": 50},
      "candidate_id": {"type": "string", "maxLength": 80},
      "hypothesis_id": {"type": "string", "maxLength": 80},
      "handoff_id": {"type": "string", "minLength": 1, "maxLength": 36},
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
-     "limit": LIMIT, "cursor": CURSOR},
+     "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}, "cursor": CURSOR},
     {"list": (("status", "target_id", "handoff_id", "updated_after", "limit", "cursor"), _hunt_list),
      "resume": (("hunt_id",), _hunt_resume),
      "permissions": (("hunt_id", "status", "limit"), _hunt_permissions),
      "checkpoint": (("hunt_id",), _hunt_checkpoint),
-     "coverage": (("hunt_id",), _hunt_coverage),
+     "coverage": (("hunt_id", "coverage_class", "limit", "offset"), _hunt_coverage),
      "coverage_angles": (("hunt_id", "status", "family", "limit"), _hunt_coverage_angles),
      "coverage_angle_record": (("hunt_id", "family", "locus", "angle_status", "mechanism", "hypothesis",
-                                "evidence_action_ids", "candidate_id", "hypothesis_id"), _hunt_coverage_angle_record)},
+                                "blocker", "proof_gap", "evidence_action_ids",
+                                "candidate_id", "hypothesis_id"), _hunt_coverage_angle_record)},
     _annotations(read_only=False, open_world=True), "/hunts",
     required={"resume": ("hunt_id",), "checkpoint": ("hunt_id",), "coverage": ("hunt_id",),
               "coverage_angles": ("hunt_id",), "coverage_angle_record": ("hunt_id", "family", "locus", "angle_status")},
@@ -830,8 +870,9 @@ def _target_posture(client: Any, arguments: dict[str, Any]) -> Any:
 
 
 def _target_history(client: Any, arguments: dict[str, Any]) -> Any:
+    limit = min(int(arguments.get("limit") or 20), 100)
     res = _get(client, f"/targets/{_seg(arguments['target_id'])}/history",
-               kind=arguments.get("kind") or "all", limit=arguments.get("limit") or 20,
+               kind=arguments.get("kind") or "all", limit=limit,
                offset=arguments.get("offset") or 0)
     return {"target_id": arguments["target_id"], "kind": arguments.get("kind") or "all",
             "untrusted_data": {"note": UNTRUSTED_NOTE, "history": res}}
@@ -849,8 +890,8 @@ def _target_actions_list(client: Any, arguments: dict[str, Any]) -> Any:
 
 TARGET = Tool(
     "shakerscan_target",
-    "Targets: get, create (never authorizes), request_authorization (person command), archive (when person "
-    "asks), archive_bulk/restore_bulk (preview; person acts), liveness (active probe), posture, history, skill_get, actions_list.",
+    "Targets: get, create (never authorizes), request_authorization (person cmd), archive (when person "
+    "asks), archive_bulk/restore_bulk (preview; person acts), liveness, posture, history, skill_get, actions_list.",
     {"target_id": UUID,
      "target_ids": {"type": "array", "items": UUID, "minItems": 1, "maxItems": 500},
      "url": {"type": "string", "minLength": 1, "maxLength": 2048},
@@ -863,7 +904,7 @@ TARGET = Tool(
      "min_consecutive_failures": {"type": "integer", "minimum": 1, "maximum": 100},
      "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
      "kind": {"type": "string", "enum": ["all", "scans", "hunts", "findings"]},
-     "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
+     "limit": {"type": "integer", "minimum": 1, "maximum": 500}, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
     {"get": (("target_id",), _target_get),
      "create": (("url", "name"), _target_create),
      "request_authorization": (("target_id", "reason"), _target_request_authorization),
@@ -977,7 +1018,7 @@ def _export_hunt(client: Any, arguments: dict[str, Any]) -> Any:
 
 EXPORTS = Tool(
     "shakerscan_exports",
-    "Read-only API exports: evidence (bundle descriptor), scan (result + artifacts), hunt (Hunt record).",
+    "Read-only exports: evidence, scan, hunt.",
     {"finding_id": UUID, "scan_id": UUID, "hunt_id": {"type": "string", "minLength": 1, "maxLength": 128},
      "retention_class": {"type": "string", "enum": ["standard", "short", "audit", "legal_hold", "sensitive"]},
      "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
@@ -1157,10 +1198,10 @@ _ASM_TARGET_VIEWS = ("coverage", "endpoints", "diff", "activity", "policy")
 ASM = Tool(
     "shakerscan_asm",
     "ASM, exposure & discovery. Reads: coverage, endpoints, diff, activity, policy; exposure_assets, "
-    "exposure_services (25/page), exposure_briefings (Zero Wire), exposure_intel_status (Engine 2.18+ only: "
-    "those two reads and advisory_status/intel/sort/include_candidates are silently ignored on older engines), "
+    "exposure_services (25/page), exposure_briefings, exposure_intel_status (Engine 2.18+ only: "
+    "advisory_status/intel/sort/include_candidates are silently ignored on older engines), "
     "exposure_target, advisory, exposure_changes; discovery_list, discovery_get, gungnir_status, domains. "
-    "Actions: discovery_start, recon (passive), improve (active needs standing auth).",
+    "Actions: discovery_start, recon, improve (active needs auth).",
     {"target_id": UUID, "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
      "discovery_id": UUID, "scan_id": UUID,
      "advisory_id": {"type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,19}$"},
@@ -1227,8 +1268,7 @@ def _cred_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
 
 CREDENTIALS = Tool(
     "shakerscan_credentials",
-    "Credential metadata only: profiles, profile, grants, saved_logins, saved_login, saved_login_history. "
-    "UI/CLI manages secrets; Hunts use credential.use.",
+    "Credential metadata only: profiles, profile, grants, saved_logins, saved_login, saved_login_history.",
     {"profile_id": UUID, "target_id": UUID,
      "target_kind": {"type": "string", "enum": ["web", "api", "network", "device"],
                      "description": "Kind with target_id."}, "limit": LIMIT},
@@ -1278,7 +1318,7 @@ def _ac_draft(client: Any, arguments: dict[str, Any]) -> Any:
 
 ACCESS_CONTROL = Tool(
     "shakerscan_access_control",
-    "Principals & access-control contracts: principals, matrix, contracts, verification_plan, draft (compiles rule; person approves).",
+    "Access control: principals, matrix, contracts, verification_plan, draft (person approves).",
     {"target_id": UUID, "contract_id": UUID, "rule_text": {"type": "string", "minLength": 3, "maxLength": 4000},
      "method": {"type": "string", "minLength": 1, "maxLength": 12},
      "path": {"type": "string", "minLength": 1, "maxLength": 1000}, "limit": LIMIT},
@@ -1337,7 +1377,7 @@ def _device_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
 
 DEVICES = Tool(
     "shakerscan_devices",
-    "Connected devices (read-only): list, get, capabilities, readiness.",
+    "Devices (read-only): list, get, capabilities, readiness.",
     {"device_id": UUID, "search": {"type": "string", "minLength": 1, "maxLength": 200}, "limit": LIMIT,
      "cursor": CURSOR},
     {"list": (("search", "limit", "cursor"), _device_list), "get": (("device_id",), _device_read("get")),
@@ -1370,8 +1410,7 @@ def _system_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
 
 SYSTEM = Tool(
     "shakerscan_system",
-    "Estate & runtime (read-only): health, dashboard, analytics (priority findings, systemic issues, posture, "
-    "Hunts, trends), workers, queue, fleet.",
+    "Estate & runtime (read-only): health, dashboard, analytics, workers, queue, fleet.",
     {"cohort": {"type": "string", "enum": ["operational", "non_operational", "all", "production", "staging",
                                            "lab", "demo", "calibration", "internal", "unclassified"]},
      "window_days": {"type": "integer", "minimum": 7, "maximum": 90}},

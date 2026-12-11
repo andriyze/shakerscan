@@ -3994,12 +3994,12 @@ export async function getExposureChanges(params?: {
   root_domain?: string
   since?: string
   days?: number
-}): Promise<ExposureChangesResponse> {
+}, signal?: AbortSignal): Promise<ExposureChangesResponse> {
   const searchParams = new URLSearchParams()
   if (params?.root_domain) searchParams.set('root_domain', params.root_domain)
   if (params?.since) searchParams.set('since', params.since)
   if (params?.days) searchParams.set('days', String(params.days))
-  const res = await fetchHeavyRead(`${API_URL}/exposure/changes${queryString(searchParams)}`)
+  const res = await fetchHeavyRead(`${API_URL}/exposure/changes${queryString(searchParams)}`, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to fetch exposure changes'))
   return res.json()
 }
