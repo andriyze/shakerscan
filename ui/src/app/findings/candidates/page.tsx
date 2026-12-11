@@ -45,6 +45,14 @@ export default function InvestigationCandidatesPage() {
   const [error, setError] = useState(false)
 
   useEffect(() => {
+    const initial = new URLSearchParams(window.location.search).get('search')?.trim()
+    if (initial) {
+      setSearch(initial)
+      setDebouncedSearch(initial)
+    }
+  }, [])
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       const next = search.trim()
       setDebouncedSearch((current) => {
