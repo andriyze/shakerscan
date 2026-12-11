@@ -205,7 +205,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "b807cc24affc5662b97476c849d7e9c8517f9301e4950dd21dfeecf4cd9250b2",
+  "contract_sha256": "c5c21becf560abe7502e4c7e282f0b71c692585a08ca9eee891d2ecaa66ac64e",
   "openapi": "3.1.0",
   "operation_count": 440,
   "operations": {
@@ -1569,7 +1569,7 @@
     "GET /exposure/assets": {
       "deprecated": false,
       "operation_id": "exposure_assets_exposure_assets_get",
-      "parameters_sha256": "9db149d5bd5577fe2f6cd28b3c069e9c9ba1e79687a04799bacea14fd7e65315",
+      "parameters_sha256": "571129fbc9900fde147da0a8e509462a8b0030c43977e031f2e022fa74e240e6",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -2349,7 +2349,7 @@
     "GET /scans": {
       "deprecated": false,
       "operation_id": "list_scans_scans_get",
-      "parameters_sha256": "1b6e6775507c34f2b72cd99e6b06ece1e651afdf86164aab513806160768cf06",
+      "parameters_sha256": "3566aa7c25b6d70d6f9b75f292bf6b274ddfa104d0cd0666b6a8864b81293b94",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -2699,7 +2699,7 @@
     "GET /targets": {
       "deprecated": false,
       "operation_id": "list_targets_targets_get",
-      "parameters_sha256": "8ffc4690dff630aa1ed2c53060f75ae19e0ab6cdce2d5deaa3779733d3c4ed8a",
+      "parameters_sha256": "4ba00cfeeb53aacceca26a9eed5b56381f2e13b4edd7f002a969f89dd7c700f0",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",

@@ -825,7 +825,7 @@ def _schema_description_text(value: Any, out: list[str], depth: int = 0) -> None
 def _tool_poisoning_signals(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Detect hidden instructions, secret harvesting or cross-tool shadowing in MCP tool descriptions."""
     signals: list[dict[str, Any]] = []
-    for tool in tools[:100]:
+    for tool in tools:
         name = str(tool.get("name") or "")
         texts = [str(tool.get("description") or "")]
         _schema_description_text(tool.get("inputSchema") or {}, texts)
@@ -851,7 +851,7 @@ def _tool_poisoning_signals(tools: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 def _tool_schema_risks(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     risks: list[dict[str, Any]] = []
-    for tool in tools[:100]:
+    for tool in tools:
         name = str(tool.get("name") or "")
         text = json.dumps(tool, ensure_ascii=False).lower()
         matched = [hint for hint in HIGH_RISK_SCOPE_HINTS if hint in text]
@@ -935,7 +935,7 @@ def run_mcp_live_readiness_probe(target: dict[str, Any], *, timeout_seconds: int
         return (isinstance(result, dict) and isinstance(result.get("tools"), list)
                 and all(isinstance(tool, dict) for tool in result["tools"]) and not result.get("nextCursor"))
 
-    inspected = complete_tool_list(tools_list_probe) and len(tools) <= 100
+    inspected = complete_tool_list(tools_list_probe)
     anonymous_denied = unauthenticated_tools_probe.get("status_code") in (401, 403)
     anonymous_empty = complete_tool_list(unauthenticated_tools_probe) and not unauthenticated_tools
     checks = [
