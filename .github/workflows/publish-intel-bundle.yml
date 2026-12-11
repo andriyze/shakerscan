@@ -83,6 +83,9 @@ jobs:
           python3 scripts/generate_device_advisories.py \
             --base scanner/data/device_advisories.json \
             --offline \
+            --fetch-zero-wire-cves \
+            --vendor-ranges \
+            --sleep 6.5 \
             --kev /tmp/intel-work/kev.json \
             --epss /tmp/intel-work/epss.csv.gz \
             --zero-wire /tmp/intel-work/zero-wire.rss \

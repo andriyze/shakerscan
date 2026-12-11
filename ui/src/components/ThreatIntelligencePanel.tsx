@@ -528,6 +528,11 @@ export default function ThreatIntelligencePanel() {
                     )}
                   </div>
 
+                  {briefing.cves.length === 0 ? (
+                    <div className="px-4 py-3 text-xs text-gray-500">
+                      No CVE IDs assigned in this briefing yet. Open the Zero Wire briefing for details.
+                    </div>
+                  ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead>
@@ -623,6 +628,7 @@ export default function ThreatIntelligencePanel() {
                       </tbody>
                     </table>
                   </div>
+                  )}
                 </div>
               )
             })}

@@ -97,4 +97,22 @@ test('safeBriefingUrl allows only Cloudflare Zero Wire URLs and formatBriefingTi
   assert.equal(safeBriefingUrl('javascript:alert(1)'), null)
   assert.equal(safeBriefingUrl('https://evil.example/zero-wire/x'), null)
   assert.equal(formatBriefingTitle('php-november-2026-security-release'), 'PHP November 2026 Security Release')
+  assert.equal(formatBriefingTitle('microsoft-iis-forms-authentication-bypass'), 'Microsoft IIS Forms Authentication Bypass')
+  assert.equal(formatBriefingTitle('f5-big-ip-apm-vdi-rce'), 'F5 Big IP APM VDI RCE')
+})
+
+test('filterBriefings keeps 0-CVE briefings when no CVE-specific filter is active', () => {
+  const zeroCve = {
+    id: 'wordpress-7-1-5-template-part-privilege-escalation',
+    source: 'cloudflare_zero_wire',
+    published: '2026-11-18',
+    action: 'Update affected systems',
+    url: 'https://radar.cloudflare.com/zero-wire/wordpress-7-1-5-template-part-privilege-escalation',
+    cves: [],
+  }
+  const list = [...SAMPLE_BRIEFINGS, zeroCve]
+  assert.equal(filterBriefings(list).length, 3)
+  assert.equal(filterBriefings(list, { query: 'wordpress' }).length, 1)
+  assert.equal(filterBriefings(list, { severity: 'critical' }).length, 1)
+  assert.equal(filterBriefings(list, { kevOnly: true }).length, 2)
 })

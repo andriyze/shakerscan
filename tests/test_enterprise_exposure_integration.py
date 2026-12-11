@@ -127,6 +127,57 @@ def test_list_briefings_groups_cves_newest_first_and_respects_opt_in():
     assert len(on["briefings"]) == 2
 
 
+def test_list_briefings_merges_snapshot_briefings_catalog_for_cves_outside_advisories():
+    snap = _snapshot(
+        _briefing_record("CVE-2026-1001", "older-briefing", "2026-11-01", product="nginx", severity="high"),
+    )
+    snap["briefings"] = [
+        {
+            "id": "microsoft-iis-forms-authentication-bypass",
+            "source": "cloudflare_zero_wire",
+            "published": "2026-12-10",
+            "action": "Prioritize patching",
+            "cves": [{
+                "id": "CVE-2026-105519",
+                "severity": "high",
+                "cvss_score": 8.1,
+                "title": "Microsoft Windows Improper Resolution of Path Equivalence Vulnerability",
+                "published": "2026-12-10",
+                "products": ["internet_information_services"],
+                "known_exploited": {"date_added": "2026-12-10", "ransomware": False},
+                "epss": {"score": 0.15, "percentile": 0.9},
+                "checks": [],
+            }],
+        },
+        {
+            "id": "wordpress-7-1-5-template-part-privilege-escalation",
+            "source": "cloudflare_zero_wire",
+            "published": "2026-11-18",
+            "action": "Update affected systems",
+            "cves": [],
+        },
+        # Invalid source / prose injection must be rejected fail-closed.
+        {
+            "id": "../bad",
+            "source": "cloudflare_zero_wire",
+            "published": "2026-12-10",
+            "cves": [],
+        },
+    ]
+    res = list_briefings(snap, {"curated_briefings": True, "vendor_declared_ranges": False})
+    assert res["briefings_available"] == 3
+    assert [b["id"] for b in res["briefings"]] == [
+        "microsoft-iis-forms-authentication-bypass",
+        "wordpress-7-1-5-template-part-privilege-escalation",
+        "older-briefing",
+    ]
+    iis = res["briefings"][0]
+    assert iis["url"] == "https://radar.cloudflare.com/zero-wire/microsoft-iis-forms-authentication-bypass"
+    assert iis["cves"][0]["id"] == "CVE-2026-105519"
+    assert iis["cves"][0]["known_exploited"]["date_added"] == "2026-12-10"
+    assert res["briefings"][1]["cves"] == []
+
+
 @pytest.mark.asyncio
 async def test_exposure_briefings_route_and_health_summary(monkeypatch):
     snap = _snapshot(_briefing_record("CVE-2026-2002", "zero-wire-demo", "2026-12-01"))

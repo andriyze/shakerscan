@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 from .service_intel import (
-    CVE_ID, _component_queries, _exploitation_context, _versionless, applicability, candidate_priority,
+    CVE_ID, _briefing, _component_queries, _exploitation_context, _versionless, applicability, candidate_priority,
     derived_cpes, snapshot_summary,
 )
 from .service_inventory import text
@@ -200,6 +200,69 @@ def list_briefings(
             "products": products,
             "checks": fields.get("checks") or [],
         })
+
+    # Merge the snapshot's validated curated-briefings catalog so briefings whose CVEs are not yet
+    # in the bounded CPE advisory set (for example brand-new Zero Wire advisories) still appear.
+    for raw_entry in snapshot.get("briefings") or ():
+        valid = _briefing(raw_entry)
+        if valid is None:
+            continue
+        bid = str(valid["id"])
+        entry = briefings_map.setdefault(
+            bid,
+            {
+                "id": bid,
+                "source": valid.get("source"),
+                "published": valid.get("published"),
+                "action": valid.get("action"),
+                "url": valid.get("url"),
+                "cves": [],
+            },
+        )
+        seen_cves = {str(item.get("id") or "").upper() for item in entry["cves"]}
+        raw_cves = raw_entry.get("cves") if isinstance(raw_entry, Mapping) else ()
+        if not isinstance(raw_cves, list):
+            continue
+        for item in raw_cves[:50]:
+            if not isinstance(item, Mapping):
+                continue
+            cid = str(item.get("id") or "").upper()
+            if not CVE_ID.fullmatch(cid) or cid in seen_cves:
+                continue
+            seen_cves.add(cid)
+            raw_kev = item.get("known_exploited")
+            kev_clean = (
+                {"date_added": text(raw_kev.get("date_added"), 20) or None,
+                 "ransomware": bool(raw_kev.get("ransomware"))}
+                if isinstance(raw_kev, Mapping) else None
+            )
+            raw_epss = item.get("epss")
+            epss_clean = (
+                {"score": float(raw_epss["score"]),
+                 **({"percentile": float(raw_epss["percentile"])}
+                    if isinstance(raw_epss.get("percentile"), (int, float)) else {})}
+                if isinstance(raw_epss, Mapping) and isinstance(raw_epss.get("score"), (int, float)) else None
+            )
+            raw_products = item.get("products") if isinstance(item.get("products"), list) else ()
+            products = sorted({text(p, 120) for p in raw_products if text(p, 120)})[:20]
+            raw_checks = item.get("checks") if isinstance(item.get("checks"), list) else ()
+            checks = [
+                {"kind": text(c.get("kind"), 40) or "nuclei_template", "id": text(c.get("id"), 120),
+                 **({"safety": text(c.get("safety"), 20)} if text(c.get("safety"), 20) else {})}
+                for c in raw_checks[:10] if isinstance(c, Mapping) and text(c.get("id"), 120)
+            ]
+            score = item.get("cvss_score")
+            entry["cves"].append({
+                "id": cid,
+                "severity": text(item.get("severity"), 30) or "unknown",
+                "title": text(item.get("title"), 500) or None,
+                "published": text(item.get("published"), 40) or None,
+                "cvss_score": float(score) if isinstance(score, (int, float)) and 0 <= score <= 10 else None,
+                "known_exploited": kev_clean,
+                "epss": epss_clean,
+                "products": products,
+                "checks": checks,
+            })
 
     ordered: list[dict[str, Any]] = []
     for entry in briefings_map.values():
