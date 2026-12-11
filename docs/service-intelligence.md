@@ -167,14 +167,12 @@ configured database that cannot be reached it refuses) and keeping the previous 
 Bundles are built and signed with `scripts/intel_bundle.py` (`keygen`, `build`, `verify`); the
 private key never belongs in a checkout.
 
-**What works today.** The engine ships with no trusted vendor key (`TRUSTED_BUNDLE_KEYS` in
-`scanner/scanner_tools/intel_bundle.py` is empty) and the project's publisher is not live: no
-signed `intel-*` bundle has been published yet. A default install therefore fails closed: every
-bundle is refused with `untrusted_key` and the built-in snapshot stays in force. Hot-install works
-only after the operator pins a public key with `SHAKERSCAN_INTEL_TRUSTED_KEYS` and installs bundles
-signed with the matching private key, for example ones the operator builds with
-`scripts/intel_bundle.py`. When the project publishes bundles it will announce the public key to
-pin; until then, do not expect `intel-latest` to exist.
+**What works today.** The engine ships with the project's trusted vendor public key pinned in
+`TRUSTED_BUNDLE_KEYS` (`scanner/scanner_tools/intel_bundle.py`, key id `3c9089636c61e88c`), so
+official bundles signed by that key verify out of the box. Bundles signed by any other key still
+fail closed with `untrusted_key` and keep the built-in snapshot in force unless the operator pins
+additional public keys via `SHAKERSCAN_INTEL_TRUSTED_KEYS` (for example for custom bundles built
+with `scripts/intel_bundle.py`).
 
 The publisher is the **Publish signed intelligence bundle** workflow. Its `build` job runs from any
 branch: it refreshes and self-checks the snapshot, signs and verifies it with a throwaway key and
@@ -193,8 +191,9 @@ higher than every published version and the signed version `intel-latest` serves
 download at that moment can miss a file or get an archive and `.sha256` that disagree; both fail
 closed, and the installer trusts only the signed manifest inside the archive (which pins the
 snapshot digest) and refuses a lower version than the one in force. Use the versioned release for
-a reproducible install. Configure the publisher's public key in `SHAKERSCAN_INTEL_TRUSTED_KEYS` on
-installations that will consume its bundles and recreate the services to apply the change.
+a reproducible install. Releases that ship this pinned key verify official bundles automatically;
+older installations (or operators pinning a rotated/custom key) can set
+`SHAKERSCAN_INTEL_TRUSTED_KEYS` and recreate the services to apply the change.
 
 ### Rows, verification and Hunt
 
