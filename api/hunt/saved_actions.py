@@ -293,10 +293,11 @@ async def retain_hunt_action(conn: Any, run: Mapping) -> dict | None:
         return {"status": "skipped", "reason": "target_host_unknown"}
     # The newest completed actions, read back in the order they ran: the rolling proposal keeps
     # the newest steps, so a long Hunt's latest work is never cut off by its earliest.
+    placeholders = ", ".join(f"${i}" for i in range(3, 3 + len(RETAINED_STEP_FIELDS)))
     actions = await conn.fetch(
-        """SELECT id, capability_name, status, input_summary FROM hunt_actions
-           WHERE hunt_run_id=$1 AND status='completed'
-           ORDER BY completed_at DESC, id DESC LIMIT $2""", run["id"], _LIMIT_ACTIONS,
+        f"""SELECT id, capability_name, status, input_summary FROM hunt_actions
+           WHERE hunt_run_id=$1 AND status='completed' AND capability_name IN ({placeholders})
+           ORDER BY completed_at DESC, id DESC LIMIT $2""", run["id"], _LIMIT_ACTIONS, *RETAINED_STEP_FIELDS,
     )
     steps, evidence = recipe_steps([dict(action) for action in reversed(actions)], host)
     if not steps:

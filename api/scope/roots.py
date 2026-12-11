@@ -67,7 +67,7 @@ CT_OTHER_REGISTRANT = "ct_monitor_other_registrant"
 # row the inventory creates under every web target (``attach_target_asset_owner``; a host a person
 # added is marked ``declared``). Either kind only repeats the root of the target it came from.
 ROOT_SOURCE_SQL = """discovery_source IS DISTINCT FROM 'gungnir-monitor'
-    AND NOT (discovery_source IS NOT DISTINCT FROM 'host'
+    AND NOT ((discovery_source IS NOT DISTINCT FROM 'host' OR url LIKE 'host://%')
              AND metadata_json->>'declared' IS DISTINCT FROM 'true')"""
 
 

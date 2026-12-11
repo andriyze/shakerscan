@@ -2,9 +2,11 @@
 from typing import Any
 from .asset_migration import locator_from_url
 try:
+    from exposure.intel_sources import load_intel_sources
     from exposure.service_store import target_inventory
     from exposure.service_actions import canonical_registry
 except ModuleNotFoundError:
+    from ..exposure.intel_sources import load_intel_sources
     from ..exposure.service_store import target_inventory
     from ..exposure.service_actions import canonical_registry
 
@@ -33,8 +35,11 @@ async def asset_service_knowledge(conn: Any, target_id: Any, *, snapshot=None, m
                   'locator':item['url'],'root_domain':item['root_domain']} for item in members[:MAX_ORIGINS])
     services, warnings = [], []
     truncated = len(members) > MAX_ORIGINS
+    intel_sources = await load_intel_sources(conn)
+    registry = registry or canonical_registry()
     for view in views:
-        result = await target_inventory(conn,view,snapshot or {'status':'unavailable'},matcher,registry or canonical_registry())
+        result = await target_inventory(conn,view,snapshot or {'status':'unavailable'},matcher,registry,
+                                        intel_sources=intel_sources)
         room = MAX_SERVICES - len(services)
         services.extend(result['services'][:room])
         warnings.extend(result['warnings'])

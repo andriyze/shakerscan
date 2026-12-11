@@ -75,7 +75,8 @@ def _archive_meta_payload(
 # service and the host is one the inventory created for it: archiving the last web app on a host
 # left an active host with no origins, counted in the inventory total. A host a person added
 # (``declared``) or one with other active services stays.
-_AUTO_HOST = """host.is_active AND host.discovery_source='host'
+_AUTO_HOST = """host.is_active AND (host.discovery_source='host'
+      OR (host.discovery_source IS NULL AND host.url LIKE 'host://%'))
       AND host.metadata_json->>'declared' IS DISTINCT FROM 'true'"""
 _ARCHIVE_MEMBER = "asset_owner_id=$1 AND target_asset_access_owner(id)=$1"
 _ARCHIVE_EMPTIED_HOST_SQL = f"""UPDATE targets host

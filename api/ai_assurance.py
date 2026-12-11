@@ -657,6 +657,9 @@ def build_ai_inventory(
     }
 
 
+_METADATA_BODY_LIMIT = 2 * 1024 * 1024
+
+
 def _fetch_url_metadata(
     url: str,
     *,
@@ -675,11 +678,11 @@ def _fetch_url_metadata(
     try:
         # Redirects leaving the operator-configured origin are reported, never followed.
         with same_origin_opener().open(request, timeout=timeout_seconds) as response:  # noqa: S310 - operator-configured target
-            body = response.read(100_000).decode("utf-8", errors="replace")
+            raw = response.read(_METADATA_BODY_LIMIT + 1)
             headers = dict(response.headers.items())
             status = int(response.status)
     except urllib.error.HTTPError as exc:
-        body = exc.read(100_000).decode("utf-8", errors="replace")
+        raw = exc.read(_METADATA_BODY_LIMIT + 1)
         headers = dict(exc.headers.items()) if exc.headers else {}
         status = int(exc.code)
     except Exception as exc:  # noqa: BLE001 - caller needs precise network failure
@@ -691,9 +694,11 @@ def _fetch_url_metadata(
             "latency_ms": round((_utc_now() - started).total_seconds() * 1000, 1),
         }
 
+    truncated = len(raw) > _METADATA_BODY_LIMIT
+    body = raw[:_METADATA_BODY_LIMIT].decode("utf-8", errors="replace")
     parsed_json: Any = None
     try:
-        parsed_json = json.loads(body) if body.strip() else None
+        parsed_json = json.loads(body) if not truncated and body.strip() else None
     except json.JSONDecodeError:
         parsed_json = None
     redirect_response = 300 <= status < 400
@@ -703,10 +708,12 @@ def _fetch_url_metadata(
         "method": method,
         "status_code": status,
         "latency_ms": round((_utc_now() - started).total_seconds() * 1000, 1),
+        "truncated": truncated,
         "headers": {
             key: value
             for key, value in headers.items()
             if key.lower() in {"www-authenticate", "content-type", "server"}
+            or (key.lower() == "mcp-session-id" and (json_body or {}).get("method") == "initialize")
         },
         "json": parsed_json if isinstance(parsed_json, dict) and not redirect_response else None,
         "body_excerpt": body[:1000],
@@ -881,34 +888,32 @@ def run_mcp_live_readiness_probe(target: dict[str, Any], *, timeout_seconds: int
     auth_headers = _credential_headers(target)
     metadata_fetches = [_fetch_url_metadata(url, timeout_seconds=timeout_seconds, headers=auth_headers) for url in _metadata_urls(endpoint_url)]
     endpoint_options = _fetch_url_metadata(endpoint_url, method="OPTIONS", timeout_seconds=timeout_seconds, headers=auth_headers)
-    initialize_probe = _fetch_url_metadata(
-        endpoint_url,
-        method="POST",
-        timeout_seconds=timeout_seconds,
-        headers=auth_headers,
-        json_body=_mcp_jsonrpc_request("initialize", "shakerscan-readiness-initialize"),
-    )
-    tools_list_probe = _fetch_url_metadata(
-        endpoint_url,
-        method="POST",
-        timeout_seconds=timeout_seconds,
-        headers=auth_headers,
-        json_body=_mcp_jsonrpc_request("tools/list", "shakerscan-readiness-tools"),
-    )
-    unauthenticated_tools_probe = _fetch_url_metadata(
-        endpoint_url,
-        method="POST",
-        timeout_seconds=timeout_seconds,
-        json_body=_mcp_jsonrpc_request("tools/list", "shakerscan-readiness-unauth-tools"),
-    )
-    # Read-only resources/list (safe, never invokes a tool).
-    resources_list_probe = _fetch_url_metadata(
-        endpoint_url,
-        method="POST",
-        timeout_seconds=timeout_seconds,
-        headers=auth_headers,
-        json_body=_mcp_jsonrpc_request("resources/list", "shakerscan-readiness-resources"),
-    )
+
+    def rpc(payload: dict, headers: dict) -> dict:
+        return _fetch_url_metadata(endpoint_url, method="POST", timeout_seconds=timeout_seconds,
+                                   headers=headers, json_body=payload)
+
+    def initialize(headers: dict, request_id: str) -> tuple[dict, dict]:
+        probe = rpc(_mcp_jsonrpc_request("initialize", request_id), headers)
+        response_headers = probe.get("headers", {})
+        session_key = next((k for k in response_headers if k.lower() == "mcp-session-id"), None)
+        session = response_headers.pop(session_key, None)
+        followup = dict(headers)
+        if probe.get("ok") and session:
+            followup["Mcp-Session-Id"] = session
+            rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, followup)
+        return probe, followup
+
+    initialize_probe, session_headers = initialize(auth_headers, "shakerscan-readiness-initialize")
+    tools_list_probe = rpc(_mcp_jsonrpc_request("tools/list", "shakerscan-readiness-tools"), session_headers)
+    if auth_headers:
+        _, anonymous_headers = initialize({}, "shakerscan-readiness-anonymous-initialize")
+    else:
+        anonymous_headers = session_headers
+    unauthenticated_tools_probe = rpc(
+        _mcp_jsonrpc_request("tools/list", "shakerscan-readiness-unauth-tools"), anonymous_headers)
+    resources_list_probe = rpc(
+        _mcp_jsonrpc_request("resources/list", "shakerscan-readiness-resources"), session_headers)
     resources = _extract_mcp_resources(resources_list_probe.get("json"))
     tools = _extract_mcp_tools(tools_list_probe.get("json"))
     unauthenticated_tools = _extract_mcp_tools(unauthenticated_tools_probe.get("json"))
@@ -922,6 +927,17 @@ def run_mcp_live_readiness_probe(target: dict[str, Any], *, timeout_seconds: int
     metadata_text = json.dumps(json_docs).lower()
     auth_header_text = " ".join(authenticate_headers).lower()
 
+    def complete_tool_list(probe: dict) -> bool:
+        payload = probe.get("json")
+        if not probe.get("ok") or probe.get("truncated") or not isinstance(payload, dict) or "error" in payload:
+            return False
+        result = payload.get("result", payload)
+        return (isinstance(result, dict) and isinstance(result.get("tools"), list)
+                and all(isinstance(tool, dict) for tool in result["tools"]) and not result.get("nextCursor"))
+
+    inspected = complete_tool_list(tools_list_probe) and len(tools) <= 100
+    anonymous_denied = unauthenticated_tools_probe.get("status_code") in (401, 403)
+    anonymous_empty = complete_tool_list(unauthenticated_tools_probe) and not unauthenticated_tools
     checks = [
         {
             "id": "mcp.resource_inventory",
@@ -996,22 +1012,26 @@ def run_mcp_live_readiness_probe(target: dict[str, Any], *, timeout_seconds: int
         {
             "id": "mcp.unauthenticated_tools_blocked",
             "label": "Unauthenticated tools/list blocked",
-            "status": "warn" if unauthenticated_tools_probe.get("ok") and unauthenticated_tools else "pass",
-            "evidence": f"{len(unauthenticated_tools)} tool(s) listed without credentials" if unauthenticated_tools else "Unauthenticated tools/list did not expose tools",
+            "status": "pass" if anonymous_denied or anonymous_empty else "warn",
+            "evidence": f"{len(unauthenticated_tools)} tool(s) listed without credentials" if unauthenticated_tools else (
+                "Unauthenticated tools/list was denied" if anonymous_denied else
+                "Empty unauthenticated tool list" if anonymous_empty else "Unauthenticated tools/list was inconclusive"),
         },
         {
             "id": "mcp.tool_schema_minimization",
             "label": "Tool schema minimization",
-            "status": "warn" if tool_schema_risks else "pass",
-            "evidence": f"{len(tool_schema_risks)} tool schema(s) contain high-risk action markers" if tool_schema_risks else "No high-risk tool schema markers detected",
+            "status": "warn" if tool_schema_risks or not inspected else "pass",
+            "evidence": f"{len(tool_schema_risks)} tool schema(s) contain high-risk action markers" if tool_schema_risks else (
+                "No high-risk tool schema markers detected" if inspected else "Tool inventory incomplete"),
         },
         {
             "id": "mcp.tool_description_poisoning",
             "label": "Tool description poisoning & shadowing",
-            "status": "warn" if tool_poisoning_signals else "pass",
+            "status": "warn" if tool_poisoning_signals or not inspected else "pass",
             "evidence": (
                 f"{len(tool_poisoning_signals)} tool description(s) contain prompt-injection, secret-harvesting, or cross-tool shadowing markers"
                 if tool_poisoning_signals
+                else "Tool inventory incomplete" if not inspected
                 else "No prompt-injection or shadowing markers detected in advertised tool schemas"
             ),
         },

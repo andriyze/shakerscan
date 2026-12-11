@@ -1049,7 +1049,7 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
                                                          "advisory_status": arguments.get("advisory_status"),
                                                          "intel": arguments.get("intel"),
                                                          "sort": arguments.get("sort"),
-                                                         "include_candidates": arguments.get("include_candidates"),
+                                                         "include_candidates": arguments.get("include_candidates", None if arguments.get("advisory_id") else False),
                                                          "target_kind": arguments.get("target_kind"),
                                                          "search": arguments.get("search"),
                                                          "scan_id": arguments.get("scan_id"),
@@ -1070,8 +1070,10 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
         answer = _get(client, path, **query)
         if view == "exposure_target":
             answer = _exposure_target_view(answer, arguments)
-        elif view == "exposure_services" and arguments.get("advisory_id"):
-            answer = _advisory_page_view(answer)
+        elif view == "exposure_services":
+            if arguments.get("advisory_id"):
+                answer = _advisory_page_view(answer)
+            answer = _bounded_services_page(answer)
         return {"view": view, **(_ranking_status(answer) if view == "exposure_services" else {}),
                 "untrusted_data": {"note": UNTRUSTED_NOTE, view: answer}}
     return read
@@ -1100,6 +1102,33 @@ _LISTENER_KEYS = ("service_id", "transport", "port", "address", "application_ori
 _ADVISORY_KEYS = ("id", "status", "unresolved_reason", "not_affected_basis", "version_evaluation", "matching_range",
                   "excluding_ranges", "range_source", "severity", "cvss_score", "known_exploited", "epss", "briefing",
                   "published", "checks")
+
+
+def _bounded_services_page(page: Any) -> Any:
+    """Keep whole targets where possible, leaving room for the outer MCP envelope."""
+    if not isinstance(page, dict) or not isinstance(page.get("targets"), list):
+        return page
+    budget = 42_000
+    base = {**page, "targets": []}
+    remaining = budget - len(json.dumps(base))
+    for row in page["targets"]:
+        size = len(json.dumps(row)) + 2
+        if size > remaining:
+            if base["targets"]:
+                break
+            # A target larger than a whole page still needs an addressable row.
+            row = {key: row[key] for key in ("id", "kind", "label", "locator", "observed",
+                                             "severity_counts", "status_counts") if key in row}
+            row["details_omitted"] = "Read exposure_target for this target."
+            size = len(json.dumps(row)) + 2
+        base["targets"].append(row)
+        remaining -= size
+    if len(base["targets"]) < len(page["targets"]):
+        if (page.get("ranking") or {}).get("state") != "warming":
+            base["next_offset"] = int(page.get("offset") or 0) + len(base["targets"])
+            base["has_more"] = True
+        base["page_truncated"] = True
+    return base
 
 
 def _advisory_page_view(page: Any) -> Any:
@@ -1262,7 +1291,19 @@ def _cred_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
             "saved_login_history": (f"/authenticated-scan-profiles/{profile}/history",
                                     {"limit": arguments.get("limit") or 20}),
         }[kind]
-        return {"view": kind, kind: _get(client, path, **query), "secret_values_visible": False}
+        try:
+            result = _get(client, path, **query)
+        except _mcp(client).MCPError as exc:
+            if kind != "saved_logins" or exc.http_status != 404:
+                raise
+            try:
+                detail = json.loads(exc.data or "{}")
+            except (ValueError, TypeError):
+                raise exc
+            if not isinstance(detail, dict) or detail.get("detail") != "authenticated_assurance_disabled":
+                raise
+            return {"view": kind, kind: [], "enabled": False, "secret_values_visible": False}
+        return {"view": kind, kind: result, "secret_values_visible": False}
     return read
 
 
@@ -1399,7 +1440,13 @@ def _system_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
         if kind == "queue":
             return _get(client, "/queue/stats")
         if kind == "fleet":
-            return {"view": "fleet", "untrusted_data": {"note": UNTRUSTED_NOTE, "fleet": _get(client, "/fleet/nodes")}}
+            try:
+                fleet = _get(client, "/fleet/nodes")
+            except _mcp(client).MCPError as exc:
+                if exc.http_status != 403:
+                    raise
+                fleet = _get(client, "/health").get("fleet")
+            return {"view": "fleet", "untrusted_data": {"note": UNTRUSTED_NOTE, "fleet": fleet}}
         if kind == "dashboard":
             res = _get(client, "/dashboard")
             return {"view": "dashboard", "untrusted_data": {"note": UNTRUSTED_NOTE, "dashboard": res}}

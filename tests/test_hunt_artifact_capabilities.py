@@ -93,7 +93,7 @@ def test_artifact_window_redacts_jwt_and_reports_range_decision(monkeypatch):
     ))
 
     # window 10-99, its preceding context, and the lookahead that masks its end
-    assert seen["headers"] == {"Range": f"bytes=0-{99 + 16_384}"}
+    assert seen["headers"] == {"Range": f"bytes=0-{99 + 16_384}", "Accept-Encoding": "identity"}
     assert result["ok"] is True
     sample = result["observation"]["text_sample"]
     assert "***" in sample

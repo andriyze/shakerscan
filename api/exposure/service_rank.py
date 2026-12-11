@@ -689,10 +689,22 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     # Stream one chunk at a time so peak request memory stays O(RANK_CHUNK) instead of
     # retaining raw scan/device/Hunt/finding metadata for the entire estate at once.
     for start in range(0, len(targets), RANK_CHUNK):
-        chunk = await _read_chunk(
-            conn, targets[start:start + RANK_CHUNK], statements, context, cache,
-            advisory_id=advisory_id, scan_id=scan_id, serve_past_day=True,
-        )
+        if time.monotonic() >= deadline:
+            summaries.extend([None] * (len(targets) - start))
+            any_missing = True
+            break
+        # One slow SQL read can consume the entire allowance. Roll it back to a
+        # savepoint so the route can still read the preview in its outer transaction.
+        try:
+            async with conn.transaction(), asyncio.timeout(max(0, deadline - time.monotonic())):
+                chunk = await _read_chunk(
+                    conn, targets[start:start + RANK_CHUNK], statements, context, cache,
+                    advisory_id=advisory_id, scan_id=scan_id, serve_past_day=True,
+                )
+        except TimeoutError:
+            summaries.extend([None] * (len(targets) - start))
+            any_missing = True
+            break
         if chunk.past_day:
             any_past_day = True
         if chunk.misses:

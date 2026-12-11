@@ -172,6 +172,9 @@ FINDINGS_LIST_INDEXES: tuple[tuple[str, str], ...] = (
      "findings (last_resurfaced_at DESC) WHERE last_resurfaced_at IS NOT NULL"),
     # Rows that could be proven (proof_sql.verified_candidate_sql): the verified filter and the
     # per-asset verified counts read these instead of projecting proof on every row.
+    ("idx_findings_active_priority",
+     f"findings (severity_rank DESC, ((COALESCE(resurfaced_count, 0) > 0)) DESC, "
+     f"(COALESCE(last_seen_at, {EPOCH})) DESC, id DESC) WHERE status = 'active'"),
     ("idx_findings_proof_candidates", f"findings (target_id) WHERE {PROOF_CANDIDATE_PREDICATE}"),
     # The few rows whose proof the SQL projection cannot decide (proof_sql.triage_string_sql).
     ("idx_findings_triage_string", "findings (id) WHERE jsonb_typeof(evidence -> 'triage') = 'string'"),

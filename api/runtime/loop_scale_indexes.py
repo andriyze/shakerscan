@@ -64,6 +64,12 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
         "idx_hunt_actions_timeline", "hunt_actions",
         "hunt_actions (hunt_run_id, (COALESCE(timeline_at, started_at)), id)",
     ),
+    ("idx_hunt_actions_completed_recent", "hunt_actions",
+     "hunt_actions (hunt_run_id, completed_at DESC, id DESC) WHERE status='completed'"),
+    ("idx_scan_actions_service_history", "scan_capability_actions",
+     "scan_capability_actions (scan_id, finished_at DESC NULLS LAST, action_id) "
+     "WHERE capability_name IN ('ports.discover','service.fingerprint','web.probe','web.identify') "
+     "OR (capability_name='http.request' AND action_id='baseline.http')"),
     # The grouped Targets order (root domain, root first, then URL).
     ("idx_targets_root_domain_root_url", "targets", "targets (root_domain, is_root DESC, url)"),
     # Scans of one target newest first; scans in a status newest first (dashboard recent/failed).

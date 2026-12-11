@@ -71,7 +71,7 @@ def _redact_string(value: str) -> str:
         elif index == 3:
             text = pattern.sub(r"\1***@", text)
         elif index == 4:
-            text = pattern.sub("***", text)
+            text = _receipts._mask_synthetic_labels(pattern, text)
         else:
             text = pattern.sub(r"\1***", text)
     return text

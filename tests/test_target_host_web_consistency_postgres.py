@@ -77,6 +77,10 @@ def test_list_targets_says_where_host_assets_are(template_database, monkeypatch)
             assert row["inventory_kind"] == "service" and row["asset_id"] == str(host["id"])
             assert listed["host_assets"]["listed_here"] is False
             assert listed["host_assets"]["list"] == "/targets/inventory"
+            all_rows = await router.list_targets(include_hosts=True, limit=100, offset=0)
+            assert all_rows["total"] == 3
+            assert {r["url"] for r in all_rows["targets"]} == {
+                web["url"], "host://10.10.10.160", "host://10.10.10.161"}
     asyncio.run(run())
 
 
