@@ -46,8 +46,9 @@ def _api(product: str, route: str, *keys: str) -> ProductApi:
 
 
 # Routes and keys are each product's documented answer for that route. Left out on purpose: a
-# route that answers an anonymous caller by design (Jenkins /whoAmI), one read with POST (Laravel
-# Telescope's entry lists: this check sends GET), and one whose answer has no keys of its own
+# route that answers an anonymous caller by design (Jenkins /whoAmI, Ignition /_ignition/health-check),
+# one read with POST (Laravel Telescope's entry lists: this check sends GET), and one whose
+# answer has no keys of its own
 # (Jupyter terminals, ComfyUI /history, Consul catalog/services, Horizon job lists, n8n
 # credentials): a generic application at the same path would answer the same.
 PRODUCT_APIS: tuple[ProductApi, ...] = (
@@ -115,7 +116,6 @@ PRODUCT_APIS: tuple[ProductApi, ...] = (
     _api("n8n", r"^/rest/workflows$", r"data=\[", "versionId", "createdAt", "updatedAt"),
     _api("Laravel Horizon", r"^/horizon/api/stats$", "jobsPerMinute", "queueWithMaxRuntime", "recentJobs"),
     _api("Laravel Horizon", r"^/horizon/api/masters$", "supervisors", "pid", "status"),
-    _api("Laravel Ignition", r"^/_ignition/health-check$", "can_execute_commands", "can_edit_files"),
 )
 
 _MOUNT_PREFIXES: tuple[str, ...] = (
