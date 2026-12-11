@@ -123,7 +123,7 @@ def test_release_images_remove_fixable_runtime_vulnerabilities():
     for dependency in (
         "github.com/getkin/kin-openapi@v0.149.0",
         "github.com/go-git/go-git/v5@v5.19.2",
-        "github.com/klauspost/compress@v1.18.7",
+        "github.com/klauspost/compress@v1.20.2",
         "github.com/labstack/echo/v4@v4.16.1",
         "golang.org/x/mod@v0.41.0",
     ):

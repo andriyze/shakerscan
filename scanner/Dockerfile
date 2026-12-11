@@ -36,6 +36,7 @@ RUN --mount=type=bind,source=scanner/apt_install.sh,target=/tmp/apt_install.sh,r
 # escaped quotes (every Next.js page carries one) took the crawler past 6 GiB in
 # 20 s and got it killed. gotreesitter v0.52.0 parses the same input in 40 MiB.
 # nuclei v3.11.1 is built with go-jose v4.1.4 (CVE-2026-116587, fixed in v4.1.6).
+# Every tool is built with klauspost/compress v1.20.2 (CVE-2026-116591, fixed in v1.20.2).
 # `go get` of a lift below a version some dependency requires would downgrade that
 # dependency, the tool included, so the build stops when a tool no longer resolves to
 # its pinned version.
@@ -58,7 +59,7 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
       go get \
         github.com/getkin/kin-openapi@v0.149.0 \
         github.com/go-git/go-git/v5@v5.19.2 \
-        github.com/klauspost/compress@v1.18.7 \
+        github.com/klauspost/compress@v1.20.2 \
         github.com/labstack/echo/v4@v4.16.1 \
         golang.org/x/crypto@v0.58.0 \
         golang.org/x/mod@v0.41.0 \
