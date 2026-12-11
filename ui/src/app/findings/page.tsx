@@ -680,6 +680,7 @@ function FindingsContent() {
             Vulnerability findings across all scans
             {scanIdFilter && <span className="text-blue-400"> (filtered by scan)</span>}
             {targetIdFilter && <span className="text-blue-400"> (filtered by target)</span>}
+            {deviceTargetIdFilter && <span className="text-blue-400"> (filtered by device)</span>}
           </>
         }
         actions={
@@ -750,7 +751,7 @@ function FindingsContent() {
 
       <RecordDeletionDialog preview={cleanupConfirmOpen ? cleanupPreview : null} subject="findings"
         onClose={() => setCleanupConfirmOpen(false)} onDeleted={() => {
-          setShowCleanup(false); setCleanupPreview(null); void fetchFindings()
+          setShowCleanup(false); setCleanupPreview(null); void fetchFindings(undefined, { invalidateGroupCache: true })
         }} />
 
       <FindingsToolbar
@@ -1033,7 +1034,7 @@ function FindingsContent() {
 
       <RecordDeletionDialog preview={deletePreview} subject="selected findings"
         onClose={() => { deleteRequestKey.current = null; setDeletePreview(null) }}
-        onDeleted={() => { clearSelection(); void fetchFindings() }} />
+        onDeleted={() => { clearSelection(); void fetchFindings(undefined, { invalidateGroupCache: true }) }} />
     </div>
   )
 }

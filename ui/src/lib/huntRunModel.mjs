@@ -71,6 +71,9 @@ export function budgetUsage(hunt, labels = {}, nowMs = Date.now()) {
 export function exhaustedDimension(hunt) {
   const counter = String(hunt?.stop_reason || '').match(/^budget_exhausted:([a-z_]+)/)?.[1]
   if (!counter) return null
+  if ((counter === 'tool_wall_seconds' || counter === 'duration_seconds') && (!hunt?.budget || 'max_duration_seconds' in hunt.budget)) {
+    return 'max_duration_seconds'
+  }
   if (counter in USAGE_KEY) return counter
   const limit = Object.entries(USAGE_KEY).find(([, used]) => used === counter)?.[0]
   return limit || (`max_${counter}` in (hunt?.budget || {}) ? `max_${counter}` : null)
@@ -121,7 +124,9 @@ export function decidedPermissionRequests(rows) {
       status: String(row.status),
       decidedBy: row.decided_by ? String(row.decided_by) : null,
       via: row.decision_via ? (DECISION_VIA_TEXT[row.decision_via] || String(row.decision_via).replaceAll('_', ' ')) : null,
-      decidedAt: row.decided_at ? String(row.decided_at) : null,
+      decidedAt: String(row.status) === 'expired'
+        ? (row.expires_at ? String(row.expires_at) : row.decided_at ? String(row.decided_at) : null)
+        : (row.decided_at ? String(row.decided_at) : null),
     }))
     .sort((left, right) => String(right.decidedAt || '').localeCompare(String(left.decidedAt || '')))
 }

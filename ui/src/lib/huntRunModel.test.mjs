@@ -127,6 +127,7 @@ test('an exhausted stop reason names the limit to extend', async () => {
   assert.equal(exhaustedDimension({ stop_reason: 'budget_exhausted:hosts_attempted' }), 'max_hosts')
   assert.equal(exhaustedDimension({ stop_reason: 'budget_exhausted:http_requests' }), 'max_http_requests')
   assert.equal(exhaustedDimension({ stop_reason: 'budget_exhausted:max_tcp_ports' }), 'max_tcp_ports')
+  assert.equal(exhaustedDimension({ stop_reason: 'budget_exhausted:tool_wall_seconds', budget: { max_duration_seconds: 3600 } }), 'max_duration_seconds')
   assert.equal(exhaustedDimension({ stop_reason: 'budget_exhausted:tool_wall_seconds', budget: {} }), null)
   assert.equal(exhaustedDimension({ stop_reason: 'completed' }), null)
 })

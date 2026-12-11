@@ -110,6 +110,8 @@ export interface InventoryFacets {
   asset_type: {web: number; network: number}
   /** Engines from 2.12 on. */
   liveness?: Record<LivenessStatus, number>
+  /** Engines from 2.20.3 on: archived targets count so toolbar stays visible when all active targets are archived. */
+  archived_total?: number
 }
 
 export interface AssetOrigin {

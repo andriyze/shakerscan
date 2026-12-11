@@ -445,7 +445,14 @@ function ServiceDetails({
                 </button>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {(service.components || []).map((component) => (
+                {Array.from(
+                  new Map(
+                    (service.components || []).map((component) => [
+                      `${String(component.product || '').toLowerCase()}|${String(component.version || '').toLowerCase()}|${String(component.role || '').toLowerCase()}`,
+                      component,
+                    ]),
+                  ).values(),
+                ).map((component) => (
                   <span
                     key={component.id}
                     className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs ${component.product_status === 'identified' ? 'border-teal-500/30 bg-teal-500/10 text-teal-100' : 'border-gray-800 bg-gray-900 text-gray-300'}`}
@@ -583,7 +590,7 @@ function ServiceDetails({
             <p className="mt-1 text-gray-400">{activity.reason}</p>
             {activity.capability && <p className="mt-2 text-xs text-gray-500">Canonical capability: {activity.capability} · risk: {activity.risk_tier} · approval: {activity.required_approval || 'Current run policy'}</p>}
           </div>)}
-          {service.hunt_href && <Link href={service.hunt_href} className="inline-block rounded-sm bg-blue-600 px-4 py-2 text-white hover:bg-blue-500">Prepare investigation in Hunt</Link>}
+          {service.hunt_href && !managed && <Link href={service.hunt_href} className="inline-block rounded-sm bg-blue-600 px-4 py-2 text-white hover:bg-blue-500">Prepare investigation in Hunt</Link>}
         </>}
         {tab === 'evidence' && <>
           {service.evidence_truncated && <p className="text-amber-300">Only the most recent evidence/history entries are shown.</p>}

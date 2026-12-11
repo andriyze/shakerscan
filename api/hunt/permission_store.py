@@ -718,7 +718,7 @@ async def expire_due(conn: Any, hunt_id: Any) -> int:
     """Settle every pending request past its expiry; audited, idempotent."""
     rows = await conn.fetch(
         """UPDATE hunt_permission_requests
-           SET status='expired', decided_at=NOW()
+           SET status='expired', decided_at=LEAST(NOW(), expires_at)
            WHERE hunt_run_id=$1 AND status='pending' AND expires_at <= NOW()
            RETURNING id""",
         uuid.UUID(str(hunt_id)),
@@ -856,7 +856,7 @@ async def expire_due_everywhere(conn: Any, *, hunt_id: Any = None, limit: int = 
     Each settled request gets its audit event, exactly as ``expire_due`` records it. Rows another
     transaction holds are left for the next read instead of waited for."""
     rows = await conn.fetch(
-        """UPDATE hunt_permission_requests SET status='expired', decided_at=NOW()
+        """UPDATE hunt_permission_requests SET status='expired', decided_at=LEAST(NOW(), expires_at)
            WHERE id IN (
                SELECT id FROM hunt_permission_requests
                WHERE status='pending' AND expires_at <= NOW()

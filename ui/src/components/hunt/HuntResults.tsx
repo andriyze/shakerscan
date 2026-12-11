@@ -17,7 +17,7 @@ function pathOf(url?: string | null): string {
   try { const parsed = new URL(url); return `${parsed.host}${parsed.pathname}` } catch { return url }
 }
 
-function HuntFindings({ huntId, version }: { huntId: string; version: number }) {
+function HuntFindings({ huntId, version, recordedCount }: { huntId: string; version: number; recordedCount?: number }) {
   const [findings, setFindings] = useState<Finding[] | null>(null)
   const [total, setTotal] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -29,10 +29,16 @@ function HuntFindings({ huntId, version }: { huntId: string; version: number }) 
     return () => { cancelled = true }
   }, [huntId, version])
 
+  const suspectedExtra = recordedCount != null && total > recordedCount ? total - recordedCount : 0
+
   return <Card className="p-0">
     <div className="flex items-center justify-between gap-3 border-b border-gray-800 p-4">
       <h2 className="font-medium text-white">Findings</h2>
-      {findings && <span className="text-xs text-gray-500">{total}</span>}
+      {findings && <span className="text-xs tabular-nums text-gray-500">
+        {suspectedExtra > 0
+          ? `${total.toLocaleString()} (${recordedCount!.toLocaleString()} findings · ${suspectedExtra.toLocaleString()} suspected)`
+          : total.toLocaleString()}
+      </span>}
     </div>
     {error ? <p role="alert" className="p-4 text-sm text-amber-300">{error}</p>
       : !findings ? <p role="status" className="p-4 text-sm text-gray-400">Loading findings…</p>
@@ -121,7 +127,7 @@ export function HuntResults({ hunt }: { hunt: HuntV2 }) {
       </details>}
     </Card>
 
-    <HuntFindings huntId={hunt.hunt_id} version={version} />
+    <HuntFindings huntId={hunt.hunt_id} version={version} recordedCount={hunt.outcome_summary?.finding_count ?? hunt.outcome_summary?.finding_ids.length} />
 
     {summary && summary.candidate_ids.length > 0 && <Card className="p-5">
       <h2 className="font-medium text-white">Candidate boundaries</h2>

@@ -137,10 +137,8 @@ export default function ThreatIntelligencePanel() {
     () => filterBriefings(allBriefings, { query, severity, kevOnly, withChecksOnly }),
     [allBriefings, query, severity, kevOnly, withChecksOnly],
   )
-  const visibleCveCount = useMemo(
-    () => filteredBriefings.reduce((acc, item) => acc + item.cves.length, 0),
-    [filteredBriefings],
-  )
+  const visibleSummary = useMemo(() => summarizeBriefings(filteredBriefings), [filteredBriefings])
+  const visibleCveCount = visibleSummary.cvesCount
 
   const curatedEnabled = Boolean(statusData?.sources?.curated_briefings)
   const vendorRangesEnabled = Boolean(statusData?.sources?.vendor_declared_ranges)
@@ -211,8 +209,8 @@ export default function ThreatIntelligencePanel() {
   }
 
   const copyCliCommand = async () => {
-    const ok = await copyText(CLI_INSTALL_COMMAND)
-    if (ok) toast.success('Copied CLI command')
+    const result = await copyText(CLI_INSTALL_COMMAND)
+    if (result.ok) toast.success('Copied CLI command')
     else toast.error(`Copy failed: ${CLI_INSTALL_COMMAND}`)
   }
 
@@ -349,7 +347,9 @@ export default function ThreatIntelligencePanel() {
           <div className="rounded-md border border-gray-800 bg-gray-950/60 p-3">
             <div className="text-[11px] font-medium uppercase tracking-wider text-gray-500">Curated briefings</div>
             <div className="mt-1 text-sm font-semibold text-gray-100">
-              {loading ? '—' : `${summary.briefingsCount} briefings · ${summary.cvesCount} CVEs`}
+              {loading
+                ? '—'
+                : `${summary.briefingsCount} briefing${summary.briefingsCount === 1 ? '' : 's'} · ${summary.cvesCount} CVE${summary.cvesCount === 1 ? '' : 's'}`}
             </div>
             <div className="mt-1 text-xs text-gray-400">
               {loading ? '—' : `${summary.kevCount} KEV · ${summary.withChecksCount} with bundled checks`}
@@ -648,7 +648,7 @@ export default function ThreatIntelligencePanel() {
                                     ))}
                                     {cve.checks.length > 3 && (
                                       <span className="text-[10px] text-gray-500">
-                                        +{cve.checks.length - 3} checks
+                                        +{cve.checks.length - 3} check{cve.checks.length - 3 === 1 ? '' : 's'}
                                       </span>
                                     )}
                                   </div>

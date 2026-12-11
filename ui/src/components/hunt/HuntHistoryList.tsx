@@ -220,7 +220,7 @@ export function HuntHistoryList() {
 
       {loading ? (
         <TableSkeleton rows={8} cols={5} />
-      ) : hunts.length === 0 && !loadError ? (
+      ) : loadError ? null : hunts.length === 0 ? (
         <EmptyState
           message={filtered ? 'No hunts match these filters' : 'No hunts yet'}
           hint={filtered
