@@ -209,6 +209,9 @@ ROUTES: tuple[PersonRoute, ...] = (
     PersonRoute("POST", "/exposure/intel/install",
                 "installing a signed vulnerability-intelligence bundle",
                 "read GET /exposure/intel/status"),
+    PersonRoute("POST", "/exposure/intel/sync",
+                "syncing the latest signed vulnerability-intelligence bundle from GitHub Releases",
+                "read GET /exposure/intel/status"),
 )
 
 

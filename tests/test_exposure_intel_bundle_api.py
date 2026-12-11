@@ -333,6 +333,42 @@ async def test_intel_install_holds_one_lock_from_floor_read_to_high_water_record
         assert conn.events[5:] == ["record 8", "commit"]
 
 
+@pytest.mark.asyncio
+async def test_intel_sync_downloads_verifies_activates_and_rejects_disallowed_redirects(monkeypatch):
+    conn = _TransactionalConn()
+    conn.high_water = 9
+    _, router_bundle = services_router._intel_bundle_modules()
+
+    async def fake_download(dest_path: str) -> int:
+        with open(dest_path, "wb") as handle:
+            handle.write(b"signed-archive-bytes")
+        return 20
+
+    monkeypatch.setattr(services_router, "_download_official_intel_bundle", fake_download)
+    monkeypatch.setattr(
+        router_bundle, "install_bundle",
+        lambda path, *, floor: {"bundle_version": 10, "key_id": "3c9089636c61e88c", "record_count": 23198},
+    )
+    monkeypatch.setattr(services_router.service_intel, "invalidate_service_intelligence_cache", lambda: None)
+    async with AsyncClient(transport=ASGITransport(app=_app(conn)), base_url="http://test") as client:
+        ok = await client.post("/exposure/intel/sync")
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["bundle_version"] == 10
+    assert ok.json()["status"] == "installed"
+    assert "record 10" in conn.events
+
+    # Redirect validation refuses non-HTTPS or non-GitHub hosts fail-closed.
+    assert services_router._validate_official_sync_url(services_router.OFFICIAL_INTEL_BUNDLE_URL).startswith("https://")
+    for bad_url in (
+        "http://github.com/andriyze/shakerscan/releases/download/intel-latest/shakerscan-intel-latest.tar.gz",
+        "https://169.254.169.254/latest/meta-data",
+        "https://evil.example/shakerscan-intel-latest.tar.gz",
+    ):
+        with pytest.raises(services_router.HTTPException) as refused:
+            services_router._validate_official_sync_url(bad_url)
+        assert refused.value.status_code == 502
+
+
 def test_publish_intel_bundle_workflow_is_valid_and_pinned():
     path = ROOT / ".github" / "workflows" / "publish-intel-bundle.yml"
     raw = path.read_text(encoding="utf-8")

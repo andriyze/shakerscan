@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 440 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 367 | `api/**/*.py` |
+| Public REST operations | 441 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 368 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2259,6 +2259,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/exposure/graph` | `exposure_graph` |
 | `POST` | `/exposure/intel/install` | `exposure_intel_install` |
 | `GET` | `/exposure/intel/status` | `exposure_intel_status` |
+| `POST` | `/exposure/intel/sync` | `exposure_intel_sync` |
 | `GET` | `/exposure/services` | `exposure_services` |
 | `GET` | `/exposure/targets/{target_id}` | `exposure_target` |
 | `GET` | `/finding-exceptions` | `list_finding_exceptions` |
