@@ -1283,7 +1283,7 @@ async def negative_results(conn: Any, target_id: Any, *, device: bool, audience:
         matched_views: list[tuple[dict[str, Any], str]] = []
         scan_offset = 0
         scan_batch = max(limit, 50)
-        has_more_authz = False
+        has_more_authz = unread_past_cap = False
         while len(matched_views) <= offset + limit and scan_offset < MAX_COUNTED_INVESTIGATIONS:
             batch_limit = min(scan_batch, MAX_COUNTED_INVESTIGATIONS - scan_offset)
             views = await asset_investigation_states(
@@ -1301,7 +1301,10 @@ async def negative_results(conn: Any, target_id: Any, *, device: bool, audience:
             if has_more_authz or not views["at_least"]:
                 break
             scan_offset += batch_limit
-        truncated["authorization_workflow"] = has_more_authz
+            # The scan stops at the counting cap with proposals still unread: say so, instead of
+            # reporting a complete list.
+            unread_past_cap = scan_offset >= MAX_COUNTED_INVESTIGATIONS
+        truncated["authorization_workflow"] = has_more_authz or unread_past_cap
         for view, mapped in matched_views[offset : offset + limit]:
             # A settled refutation is bound by the workflow and evaluated from its own records
             # (hunt/authorization_applicability.py); an inconclusive one settles nothing.
