@@ -52,10 +52,10 @@ function ChangeTile({ category }: { category: ExposureChangeCategory }) {
   const first = category.examples[0]
   const body = (
     <>
-      <div className={`text-lg font-semibold ${tone}`}>{category.count}</div>
+      <div className={`text-lg font-semibold tabular-nums ${tone}`}>{category.count.toLocaleString()}</div>
       <div className="text-[10px] uppercase tracking-wide text-gray-600">{category.label}</div>
       {first && category.count > 0 && (
-        <div className="mt-0.5 line-clamp-2 wrap-break-word text-[11px] leading-4 text-gray-500">{first.label}</div>
+        <div className="mt-0.5 truncate text-[11px] leading-4 text-gray-500">{first.label}</div>
       )}
     </>
   )

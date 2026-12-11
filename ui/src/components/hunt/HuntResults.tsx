@@ -44,16 +44,20 @@ function HuntFindings({ huntId, version, recordedCount }: { huntId: string; vers
       : !findings ? <p role="status" className="p-4 text-sm text-gray-400">Loading findings…</p>
       : findings.length === 0 ? <p className="p-4 text-sm text-gray-500">This Hunt recorded no findings. That is not evidence the target is clean.</p>
       : <ul className="divide-y divide-gray-800/70" aria-label="Hunt findings">
-        {findings.map(finding => <li key={finding.id} className="relative flex items-center gap-3 px-4 py-2.5 hover:bg-gray-800/30">
+        {findings.map(finding => {
+          const href = finding.is_candidate
+            ? `/findings/candidates${finding.title ? `?search=${encodeURIComponent(finding.title)}` : ''}`
+            : `/findings/${finding.id}`
+          return <li key={finding.id} className="relative flex items-center gap-3 px-4 py-2.5 hover:bg-gray-800/30">
           <SeverityBadge severity={finding.severity} />
           <span className="min-w-0 flex-1">
-            <Link href={`/findings/${finding.id}`} className="block truncate text-sm text-gray-100 after:absolute after:inset-0 hover:text-blue-300">{finding.title}</Link>
+            <Link href={href} className="block truncate text-sm text-gray-100 after:absolute after:inset-0 hover:text-blue-300">{finding.title}</Link>
             <span className="block truncate font-mono text-[11px] text-gray-500">{pathOf(finding.url)}</span>
           </span>
           <span className={`shrink-0 rounded-md px-2 py-0.5 text-xs ${isProvenFinding(finding) ? 'bg-emerald-500/10 text-emerald-300' : 'bg-gray-800 text-gray-400'}`}>
             {finding.proof_state || (isProvenFinding(finding) ? 'verified' : 'unverified')}
           </span>
-        </li>)}
+        </li>})}
       </ul>}
     {findings && total > findings.length && <p className="border-t border-gray-800 px-4 py-2.5 text-xs text-gray-500">
       Showing the first {findings.length} of {total}.{' '}
