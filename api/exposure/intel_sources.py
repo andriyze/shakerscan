@@ -17,6 +17,7 @@ from typing import Any, Mapping
 SETTING_KEYS: Mapping[str, str] = {
     "curated_briefings": "intel_curated_briefings_enabled",
     "vendor_declared_ranges": "intel_vendor_declared_ranges_enabled",
+    "external_bundle_updates": "intel_external_bundle_updates_enabled",
 }
 
 

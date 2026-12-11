@@ -162,7 +162,7 @@ async def test_reading_the_optional_source_choice_never_aborts_the_callers_trans
     import asyncpg
     from api.exposure.intel_sources import load_intel_sources
 
-    off = {"curated_briefings": False, "vendor_declared_ranges": False}
+    off = {"curated_briefings": False, "vendor_declared_ranges": False, "external_bundle_updates": False}
     conn = await asyncpg.connect(DATABASE_URL)
     try:
         await conn.execute("SET search_path TO pg_temp")       # no app_settings visible at all
@@ -174,6 +174,10 @@ async def test_reading_the_optional_source_choice_never_aborts_the_callers_trans
         await conn.execute("INSERT INTO app_settings VALUES ('intel_curated_briefings_enabled','true'),"
                            "('intel_vendor_declared_ranges_enabled','false')")
         async with conn.transaction(isolation="repeatable_read", readonly=True):
-            assert await load_intel_sources(conn) == {"curated_briefings": True, "vendor_declared_ranges": False}
+            assert await load_intel_sources(conn) == {
+                "curated_briefings": True,
+                "vendor_declared_ranges": False,
+                "external_bundle_updates": False,
+            }
     finally:
         await conn.close()

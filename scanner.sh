@@ -4149,6 +4149,21 @@ manage_intel_bundle() {
                 echo -e "${RED}Usage: $(cli_hint) intel install <bundle.tar.gz | bundle directory | https URL>${NC}" >&2
                 return 1
             fi
+            # Fail closed unless external intelligence bundle updates are explicitly enabled in Settings.
+            local intel_status_json intel_updates_enabled
+            intel_status_json="$(curl -fsS --max-time 5 "$(api_base_url)/exposure/intel/status" 2>/dev/null || true)"
+            intel_updates_enabled="$(printf '%s' "$intel_status_json" | python3 -c 'import json,sys
+try:
+    data = json.load(sys.stdin)
+    print("true" if bool((data.get("sources") or {}).get("external_bundle_updates")) else "false")
+except Exception:
+    print("unknown")' 2>/dev/null || printf 'unknown')"
+            if [ "$intel_updates_enabled" != "true" ]; then
+                echo -e "${RED}Error: external intelligence bundle downloads and uploads are disabled by default.${NC}" >&2
+                echo "Enable them first in Settings -> Threat intelligence, or run:" >&2
+                echo "  $(cli_hint) api PUT /settings/automation '{\"intel_external_bundle_updates\":true}'" >&2
+                return 1
+            fi
             local incoming="$SCRIPT_DIR/results/intel-incoming.tar.gz"
             rm -rf "$incoming"
             case "$source" in

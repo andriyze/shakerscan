@@ -280,6 +280,7 @@ export interface ExposureIntelStatus {
   sources: {
     curated_briefings: boolean
     vendor_declared_ranges: boolean
+    external_bundle_updates?: boolean
   }
 }
 
@@ -316,6 +317,7 @@ export interface ExposureBriefingsResponse {
   sources: {
     curated_briefings: boolean
     vendor_declared_ranges: boolean
+    external_bundle_updates?: boolean
   }
   briefings_available: number
   withheld_reason: string | null

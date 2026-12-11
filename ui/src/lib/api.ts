@@ -2665,6 +2665,7 @@ export interface AutomationSettings {
   intelligence_sources?: {
     curated_briefings: boolean
     vendor_declared_ranges: boolean
+    external_bundle_updates?: boolean
   }
 }
 
@@ -2674,6 +2675,7 @@ export interface AutomationSettingsUpdate extends ScanExecutionSettingsUpdate {
   approval_receipts_required_for_state_changing_actions?: boolean
   intel_curated_briefings?: boolean
   intel_vendor_declared_ranges?: boolean
+  intel_external_bundle_updates?: boolean
 }
 
 export interface AIProbeResponse {
