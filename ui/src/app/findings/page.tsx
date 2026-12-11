@@ -3,7 +3,7 @@ import { featureEnabled } from '@/lib/workspaceCapabilities'
 import { RecordDeletionDialog } from '@/components/lifecycle/DeleteRecordsButton'
 import { previewRecordDeletion, type DeletionPreview } from '@/lib/dataLifecycle'
 
-import { useEffect, useState, useRef, Suspense } from 'react'
+import { useEffect, useMemo, useState, useRef, Suspense } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
 import Link from '@/components/WorkspaceLink'
 import { getFindings, getFindingGroupsPage, getDomains, bulkUpdateFindings, getFindingResearchProvenance, type Finding, type FindingsSort } from '@/lib/api'
@@ -247,8 +247,12 @@ function FindingsContent() {
   const evidenceScoped = Boolean(scanIdFilter || researchCampaignFilter || huntIdFilter)
   const statusView = effectiveStatusView(filters.status, evidenceScoped)
   const statusFilter = statusView === 'all' ? '' : statusView
+  const sortBy = (filters.sort_by || 'severity') as SortOption
+  const sortOrder = (filters.sort_order || 'desc') as SortOrder
   const grouped = filters.group !== 'off' && !includeCandidates
-  const pageSize = grouped ? GROUPED_PAGE_SIZE : PAGE_SIZE
+  // Priority sort runs on the flat /findings endpoint (list/v1 group_by=issue uses severity/seen/cvss keysets).
+  const effectiveGrouped = grouped && sortBy !== 'priority'
+  const pageSize = effectiveGrouped ? GROUPED_PAGE_SIZE : PAGE_SIZE
   const firstSeenWithinFilter = filters.first_seen_within ? Number(filters.first_seen_within) : 0
   const resolvedWithinFilter = filters.resolved_within ? Number(filters.resolved_within) : 0
   const verificationVerdictFilter = filters.verification_verdict || ''
@@ -257,10 +261,6 @@ function FindingsContent() {
   const includeArchivedTargets = filters.include_archived_targets === 'true'
   const cohortFilter = filters.cohort || ''
   const proofFilter = filters.proof_state || ''
-  const sortBy = (filters.sort_by || 'severity') as SortOption
-  const sortOrder = (filters.sort_order || 'desc') as SortOrder
-  // Priority sort runs on the flat /findings endpoint (list/v1 group_by=issue uses severity/seen/cvss keysets).
-  const effectiveGrouped = grouped && sortBy !== 'priority'
   // Page is 1-based in URL (page=1 is first page)
   const rawPage = Math.max(1, filters.page || 1)
 
@@ -599,7 +599,10 @@ function FindingsContent() {
   const rangeStart = (page - 1) * pageUnit + 1
   const rangeEnd = Math.min(page * pageUnit, pagedCount)
   const dockVisible = selectedIds.size > 0
-  const groups = grouped ? (serverGroups ?? groupFindings(findings)) : []
+  const groups = useMemo(
+    () => (effectiveGrouped ? (serverGroups ?? groupFindings(findings)) : []),
+    [effectiveGrouped, serverGroups, findings],
+  )
   const countSummary = serverGrouped
     ? groupedCountSummary({
       findings: total,
@@ -612,7 +615,7 @@ function FindingsContent() {
       total,
       loaded: findings.length,
       offset: (page - 1) * pageSize,
-      groups: grouped ? groups.length : null,
+      groups: effectiveGrouped ? groups.length : null,
       statusLabel: STATUS_VIEW_NOUNS[statusView],
     })
   function setStatusView(view: StatusView) {
@@ -1021,12 +1024,12 @@ function FindingsContent() {
         </div>
       )}
 
-      {dockVisible && canTriage && (
+      {dockVisible && (canTriage || canDeleteRecords) && (
         <TriageDock
           count={selectedIds.size}
           busy={triageBusy || deleteBusy}
           hideStatus={statusView === 'all' ? undefined : statusView}
-          onTriage={handleBulkTriage}
+          onTriage={canTriage ? handleBulkTriage : undefined}
           onClear={clearSelection}
           onDelete={canDeleteRecords ? handleDeleteSelected : undefined}
         />

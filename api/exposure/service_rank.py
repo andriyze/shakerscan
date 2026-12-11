@@ -312,9 +312,18 @@ def _statements() -> dict[str, Any]:
     }
 
 
+_MATCHING_INTEL_KEYS = ("curated_briefings", "vendor_declared_ranges")
+
+
+def _matching_intel_sources(intel_sources: Mapping[str, bool] | None) -> tuple[tuple[str, bool], ...]:
+    if not intel_sources:
+        return ()
+    return tuple((k, bool(intel_sources.get(k))) for k in _MATCHING_INTEL_KEYS if k in intel_sources)
+
+
 def _context(snapshot: Mapping[str, Any], intel_sources: Mapping[str, bool], advisory_id: str | None,
              scan_id: str | None) -> list[Any]:
-    return [_snapshot_key(snapshot), sorted((intel_sources or {}).items()), advisory_id, scan_id]
+    return [_snapshot_key(snapshot), list(_matching_intel_sources(intel_sources)), advisory_id, scan_id]
 
 
 def utc_day() -> str:
@@ -566,12 +575,13 @@ class RankWarmer:
         return cache
 
     def ensure(self, pool: Any, key: tuple, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, *,
-               advisory_id: str | None = None, scan_id: str | None = None) -> asyncio.Task | None:
+               advisory_id: str | None = None, scan_id: str | None = None,
+               intel_sources: Mapping[str, bool] | None = None) -> asyncio.Task | None:
         """The scope's running job, a newly started one, or None when queued behind an active
         slot or an older snapshot pass: waiting scopes start as soon as their slot frees."""
-        snapshot_id = tuple(_snapshot_key(snapshot))
+        snapshot_id = (tuple(_snapshot_key(snapshot)), _matching_intel_sources(intel_sources))
         task = self.running(key)
-        job = (pool, rows_reader, snapshot, matcher, advisory_id, scan_id)
+        job = (pool, rows_reader, snapshot, matcher, advisory_id, scan_id, intel_sources)
         if task is not None:
             if self._job_snapshots.get(key) == snapshot_id:
                 return task
@@ -590,11 +600,11 @@ class RankWarmer:
             self._pending.popitem(last=False)
 
     def _start(self, key: tuple, job: tuple) -> asyncio.Task:
-        pool, rows_reader, snapshot, matcher, advisory_id, scan_id = job
+        pool, rows_reader, snapshot, matcher, advisory_id, scan_id, intel_sources = job
         task = asyncio.create_task(self._run(
             pool, rows_reader, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id))
         self._jobs[key] = task
-        self._job_snapshots[key] = tuple(_snapshot_key(snapshot))
+        self._job_snapshots[key] = (tuple(_snapshot_key(snapshot)), _matching_intel_sources(intel_sources))
         task.add_done_callback(lambda done: self._forget(key, done))
         return task
 
@@ -708,7 +718,7 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
                 summaries.append(_copy(summary))
     if any_missing or any_past_day:
         warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
-                      advisory_id=advisory_id, scan_id=scan_id)
+                      advisory_id=advisory_id, scan_id=scan_id, intel_sources=intel_sources)
     return summaries
 
 

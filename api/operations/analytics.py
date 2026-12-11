@@ -7,21 +7,25 @@ from typing import Any
 try:
     from api_utils import _iso_or_none
     from finding_routes.intel import annotate_finding_rows_async
-    from finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL
+    from finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL, without_jit
     from hunt.coverage_evidence import executed_action_sql
     from list_contract import SqlParams
     from scan.assessment_columns import assessment_sql
     from scan.scoring import ASSURANCE_BANDS
-    from target_cohort_sql import CLASSIFIER_VERSION, cohort_filter_sql, fill_url_classes, url_hash_sql, view_cohorts
+    from target_cohort_sql import (
+        CLASSIFIER_VERSION, cohort_filter_sql, cohort_sql, fill_url_classes, url_hash_sql, view_cohorts,
+    )
 except ModuleNotFoundError:
     from ..api_utils import _iso_or_none
     from ..finding_routes.intel import annotate_finding_rows_async
-    from ..finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL
+    from ..finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL, without_jit
     from ..hunt.coverage_evidence import executed_action_sql
     from ..list_contract import SqlParams
     from ..scan.assessment_columns import assessment_sql
     from ..scan.scoring import ASSURANCE_BANDS
-    from ..target_cohort_sql import CLASSIFIER_VERSION, cohort_filter_sql, fill_url_classes, url_hash_sql, view_cohorts
+    from ..target_cohort_sql import (
+        CLASSIFIER_VERSION, cohort_filter_sql, cohort_sql, fill_url_classes, url_hash_sql, view_cohorts,
+    )
 
 
 def _build_assurance_band_sql() -> str:
@@ -65,6 +69,10 @@ def _active_target_cte(cohort: str, params: SqlParams) -> str:
     cohorts = view_cohorts(cohort)
     cohort_clause = f" AND ({cohort_filter_sql('t', cohorts, params)})" if cohorts else ""
     version_ref = params.add(CLASSIFIER_VERSION)
+    resolved_cohort_expr = cohort_sql(
+        "t.metadata_json",
+        "COALESCE(tuc.exposure_class = 'internal', false)",
+    )
     return f"""
         scoped_targets AS MATERIALIZED (
             SELECT
@@ -75,7 +83,7 @@ def _active_target_cte(cohort: str, params: SqlParams) -> str:
                 t.root_domain,
                 t.last_scanned_at,
                 t.total_scans,
-                COALESCE(etf.cohort, NULLIF(lower(t.metadata_json->>'cohort'), ''), 'unclassified') AS cohort,
+                COALESCE(etf.cohort, {resolved_cohort_expr}) AS cohort,
                 COALESCE(etf.exposure_class, tuc.exposure_class, 'unknown') AS exposure_class
             FROM targets t
             LEFT JOIN exposure_target_facts etf ON etf.target_id = t.id
@@ -188,7 +196,8 @@ async def build_estate_analytics(
 
     # 1. Top priority active broken findings (verified first, then severity, resurfaced, public, prod, recency),
     # in two bounded reads rather than one sort keyed on the proof projection of every active row.
-    top_rows = await _fetch_top_rows(conn, cohort)
+    async with without_jit(conn):
+        top_rows = await _fetch_top_rows(conn, cohort)
     top_items = [
         {
             "id": str(row["id"]),
@@ -228,7 +237,8 @@ async def build_estate_analytics(
     # returned.
     p_sys = SqlParams()
     cte_sys = _scoped_targets_cte(cohort, p_sys)
-    sys_rows = await conn.fetch(
+    async with without_jit(conn):
+        sys_rows = await conn.fetch(
         f"""
         WITH {cte_sys},
         pairs AS (
@@ -276,7 +286,7 @@ async def build_estate_analytics(
                  r.finding_count DESC, r.title_key
         """,
         *p_sys.values,
-    )
+        )
     rank_to_sev = {5: "critical", 4: "high", 3: "medium", 2: "low", 1: "info"}
     systemic_issues = [
         {
@@ -365,12 +375,12 @@ async def build_estate_analytics(
             count(*)::int AS total_active_targets,
             count(*)::int AS total_active_assets,
             count(*) FILTER (WHERE has_observed_scan OR has_examined_hunt)::int AS assessed_targets,
-            count(*) FILTER (WHERE grade = 'A' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_a,
-            count(*) FILTER (WHERE grade = 'B' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_b,
-            count(*) FILTER (WHERE grade = 'C' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_c,
-            count(*) FILTER (WHERE grade = 'D' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_d,
-            count(*) FILTER (WHERE grade = 'F' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_f,
-            count(*) FILTER (WHERE has_scan AND (risk_assessment_state = 'not_examined' OR application_observed IS FALSE))::int AS not_examined_count,
+            count(*) FILTER (WHERE grade = 'A' AND has_observed_scan)::int AS grade_a,
+            count(*) FILTER (WHERE grade = 'B' AND has_observed_scan)::int AS grade_b,
+            count(*) FILTER (WHERE grade = 'C' AND has_observed_scan)::int AS grade_c,
+            count(*) FILTER (WHERE grade = 'D' AND has_observed_scan)::int AS grade_d,
+            count(*) FILTER (WHERE grade = 'F' AND has_observed_scan)::int AS grade_f,
+            count(*) FILTER (WHERE has_scan AND NOT has_observed_scan)::int AS not_examined_count,
             count(*) FILTER (WHERE has_scan AND assurance_band = 'strong')::int AS band_strong,
             count(*) FILTER (WHERE has_scan AND assurance_band = 'adequate')::int AS band_adequate,
             count(*) FILTER (WHERE has_scan AND assurance_band = 'limited')::int AS band_limited,
@@ -399,7 +409,8 @@ async def build_estate_analytics(
     p_h = SqlParams()
     cte_h = _scoped_targets_cte(cohort, p_h)
     since_h = p_h.add(since)
-    hunt_counts = await conn.fetchrow(
+    async with without_jit(conn):
+        hunt_counts = await conn.fetchrow(
         f"""
         WITH {cte_h},
         scoped_hunts AS (
@@ -420,7 +431,7 @@ async def build_estate_analytics(
             (
                 SELECT count(*)::int
                 FROM investigation_candidates c
-                JOIN scoped_targets st ON st.id = c.target_id
+                JOIN scoped_targets st ON st.id = COALESCE(c.target_id, c.device_target_id)
                 WHERE c.status NOT IN ('verified', 'refuted', 'expired')
             ) AS open_candidates_count,
             (
@@ -434,7 +445,7 @@ async def build_estate_analytics(
         FROM scoped_hunts
         """,
         *p_h.values,
-    )
+        )
     open_candidates_count = int((hunt_counts or {}).get("open_candidates_count") or 0)
     verified_by_hunt_count = int((hunt_counts or {}).get("verified_by_hunt_count") or 0)
     p_hr = SqlParams()
@@ -472,22 +483,26 @@ async def build_estate_analytics(
         for r in recent_hunt_rows
     ]
 
-    # 6. Window trend (daily buckets over window_days).
+    # 6. Window trend (UTC daily buckets over window_days, aligned to UTC midnight so day 0 is
+    # complete and session TimeZone never shifts date labels).
     p_tr = SqlParams()
     cte_tr = _scoped_targets_cte(cohort, p_tr)
-    since_tr = p_tr.add(since)
+    today_utc = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    trend_since = today_utc - timedelta(days=bounded_days - 1)
+    since_tr = p_tr.add(trend_since)
+    today_tr = p_tr.add(today_utc)
     trend_rows = await conn.fetch(
         f"""
         WITH {cte_tr},
         days AS (
             SELECT generate_series(
-                date_trunc('day', {since_tr}::timestamptz),
-                date_trunc('day', NOW()),
+                ({since_tr}::timestamptz AT TIME ZONE 'UTC')::date,
+                ({today_tr}::timestamptz AT TIME ZONE 'UTC')::date,
                 interval '1 day'
-            ) AS day
+            )::date AS day
         ),
         f_opened AS (
-            SELECT date_trunc('day', f.first_seen_at) AS day,
+            SELECT (f.first_seen_at AT TIME ZONE 'UTC')::date AS day,
                    count(*)::int AS opened
             FROM findings f
             JOIN scoped_targets st ON st.id = f.target_id
@@ -497,7 +512,7 @@ async def build_estate_analytics(
         f_regressed AS (
             -- Dated by the resurfacing itself: a finding re-observed daily after one old
             -- regression is not a new regression every day.
-            SELECT date_trunc('day', f.last_resurfaced_at) AS day,
+            SELECT (f.last_resurfaced_at AT TIME ZONE 'UTC')::date AS day,
                    count(*)::int AS regressed
             FROM findings f
             JOIN scoped_targets st ON st.id = f.target_id
@@ -505,14 +520,14 @@ async def build_estate_analytics(
             GROUP BY 1
         ),
         f_resolved AS (
-            SELECT date_trunc('day', f.resolved_at) AS day, count(*)::int AS resolved
+            SELECT (f.resolved_at AT TIME ZONE 'UTC')::date AS day, count(*)::int AS resolved
             FROM findings f
             JOIN scoped_targets st ON st.id = f.target_id
             WHERE f.status = 'resolved' AND f.resolved_at >= {since_tr}
             GROUP BY 1
         ),
         s_done AS (
-            SELECT date_trunc('day', s.completed_at) AS day, count(*)::int AS scans_completed
+            SELECT (s.completed_at AT TIME ZONE 'UTC')::date AS day, count(*)::int AS scans_completed
             FROM scans s
             JOIN scoped_targets st ON st.id = s.target_id
             WHERE s.status = 'completed' AND s.completed_at >= {since_tr}
@@ -520,14 +535,14 @@ async def build_estate_analytics(
             GROUP BY 1
         ),
         h_done AS (
-            SELECT date_trunc('day', h.completed_at) AS day, count(*)::int AS hunts_completed
+            SELECT (h.completed_at AT TIME ZONE 'UTC')::date AS day, count(*)::int AS hunts_completed
             FROM hunt_runs h
             JOIN scoped_targets st ON st.id = h.target_id
             WHERE h.status = 'completed' AND h.completed_at >= {since_tr}
             GROUP BY 1
         )
         SELECT
-            to_char(d.day AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+            to_char(d.day, 'YYYY-MM-DD') AS date,
             COALESCE(fo.opened, 0)::int AS opened,
             COALESCE(fr.resolved, 0)::int AS resolved,
             COALESCE(fg.regressed, 0)::int AS regressed,

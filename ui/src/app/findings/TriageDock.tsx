@@ -32,7 +32,7 @@ export function TriageDock({
   busy: boolean
   /** The active status filter: setting it again would be a no-op, so that verdict is omitted. */
   hideStatus?: string
-  onTriage: (status: FindingStatus) => void
+  onTriage?: (status: FindingStatus) => void
   onClear: () => void
   /** Absent when the workspace does not allow record deletion; the menu is then not rendered. */
   onDelete?: () => void
@@ -80,23 +80,25 @@ export function TriageDock({
         </Button>
         {/* Phones: count, Clear, More on one row and the verdicts as a two-column grid below.
             Wider: everything on one row with the verdicts pushed right and More last. */}
-        <div
-          role="group"
-          aria-label="Set status for selected findings"
-          className="order-last grid w-full grid-cols-2 gap-1.5 sm:order-0 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap sm:items-center"
-        >
-          {verdicts.map((verdict) => (
-            <button
-              key={verdict.status}
-              type="button"
-              disabled={busy}
-              onClick={() => onTriage(verdict.status)}
-              className={cn(VERDICT_BASE, 'justify-center', verdict.classes)}
-            >
-              {verdict.label}
-            </button>
-          ))}
-        </div>
+        {onTriage && (
+          <div
+            role="group"
+            aria-label="Set status for selected findings"
+            className="order-last grid w-full grid-cols-2 gap-1.5 sm:order-0 sm:ml-auto sm:flex sm:w-auto sm:flex-wrap sm:items-center"
+          >
+            {verdicts.map((verdict) => (
+              <button
+                key={verdict.status}
+                type="button"
+                disabled={busy}
+                onClick={() => onTriage(verdict.status)}
+                className={cn(VERDICT_BASE, 'justify-center', verdict.classes)}
+              >
+                {verdict.label}
+              </button>
+            ))}
+          </div>
+        )}
         {onDelete && (
           <div className="relative ml-auto sm:ml-0" ref={menuRef}>
             <Button

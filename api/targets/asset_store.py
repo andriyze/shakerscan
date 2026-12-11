@@ -30,9 +30,11 @@ async def resolve_asset_id(conn: Any, target_id: Any) -> uuid.UUID:
 
 
 try:
+    from finding_routes.list_query import without_jit
     from finding_routes.proof_sql import latest_retest_mode_sql, proof_state_sql
     from scan.assessment_columns import assessment_sql
 except ModuleNotFoundError:
+    from ..finding_routes.list_query import without_jit
     from ..finding_routes.proof_sql import latest_retest_mode_sql, proof_state_sql
     from ..scan.assessment_columns import assessment_sql
 
@@ -78,12 +80,22 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
     owner = await resolve_asset_id(conn, target_id)
     if kind == 'all':
         scope_cte = "WITH scope AS (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1)"
+        count_sql = f"""
+            {scope_cte}
+            SELECT (
+                (SELECT count(*) FROM scans r WHERE r.target_id IN (SELECT id FROM scope)
+                    AND (r.scan_role IS NULL OR r.scan_role <> 'shard'))
+                + (SELECT count(*) FROM hunt_runs r WHERE r.target_id IN (SELECT id FROM scope))
+                + (SELECT count(*) FROM findings r WHERE r.target_id IN (SELECT id FROM scope))
+            )::bigint
+        """
         union_sql = f"""
             SELECT
                 'scans'::text AS record_kind,
                 r.id, r.target_id, r.target_url, NULL::text AS title, r.status,
                 NULL::text AS severity, r.run_kind, r.scan_type, r.score, r.grade,
                 r.assurance_score, {_SCAN_RISK_STATE_SQL} AS risk_assessment_state,
+                {_SCAN_APP_OBS_SQL} AS application_observed,
                 NULL::text AS stop_reason, NULL::text AS last_verification_verdict,
                 r.findings_count, NULL::text AS proof_state, NULL::int AS resurfaced_count,
                 r.created_at, r.completed_at
@@ -97,6 +109,7 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
                 NULL::text AS severity, r.target_kind AS run_kind, r.budget_profile AS scan_type,
                 NULL::int AS score, NULL::text AS grade,
                 NULL::int AS assurance_score, NULL::text AS risk_assessment_state,
+                NULL::boolean AS application_observed,
                 r.stop_reason, NULL::text AS last_verification_verdict,
                 (SELECT count(*)::int FROM findings f WHERE f.hunt_run_id = r.id) AS findings_count,
                 NULL::text AS proof_state, NULL::int AS resurfaced_count,
@@ -110,6 +123,7 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
                 r.severity, r.source AS run_kind, r.tool AS scan_type,
                 NULL::int AS score, NULL::text AS grade,
                 NULL::int AS assurance_score, NULL::text AS risk_assessment_state,
+                NULL::boolean AS application_observed,
                 NULL::text AS stop_reason, r.last_verification_verdict,
                 NULL::int AS findings_count, {_FINDING_PROOF_SQL} AS proof_state,
                 COALESCE(r.resurfaced_count, 0)::int AS resurfaced_count,
@@ -118,17 +132,28 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
             FROM findings r
             WHERE r.target_id IN (SELECT id FROM scope)
         """
-        total = await conn.fetchval(f"{scope_cte} SELECT count(*) FROM ({union_sql}) u", owner)
-        records = await conn.fetch(
-            f"{scope_cte} SELECT * FROM ({union_sql}) u ORDER BY u.created_at DESC NULLS LAST, u.id DESC LIMIT $2 OFFSET $3",
-            owner, limit, offset,
-        )
+        total = await conn.fetchval(count_sql, owner)
+        async with without_jit(conn):
+            records = await conn.fetch(
+                f"{scope_cte} SELECT * FROM ({union_sql}) u ORDER BY u.created_at DESC NULLS LAST, u.id DESC LIMIT $2 OFFSET $3",
+                owner, limit, offset,
+            )
         return {'asset_id': owner, 'kind': 'all', 'items': [dict(row) for row in records],
                 'total': int(total or 0), 'limit': limit, 'offset': offset}
     table, columns, extra = HISTORY[kind]
     where = f"r.target_id IN (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1) {extra}"
     total = await conn.fetchval(f'SELECT count(*) FROM {table} r WHERE {where}', owner)
-    records = await conn.fetch(f'SELECT {columns} FROM {table} r WHERE {where} ORDER BY r.created_at DESC,r.id DESC LIMIT $2 OFFSET $3', owner, limit, offset)
+    if kind == 'findings':
+        async with without_jit(conn):
+            records = await conn.fetch(
+                f'SELECT {columns} FROM {table} r WHERE {where} ORDER BY r.created_at DESC,r.id DESC LIMIT $2 OFFSET $3',
+                owner, limit, offset,
+            )
+    else:
+        records = await conn.fetch(
+            f'SELECT {columns} FROM {table} r WHERE {where} ORDER BY r.created_at DESC,r.id DESC LIMIT $2 OFFSET $3',
+            owner, limit, offset,
+        )
     return {'asset_id': owner, 'kind': kind, 'items': [dict(row) for row in records],
             'total': int(total), 'limit': limit, 'offset': offset}
 

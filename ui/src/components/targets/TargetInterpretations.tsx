@@ -1,5 +1,5 @@
 'use client'
-import Link from 'next/link'
+import Link from '@/components/WorkspaceLink'
 import { useEffect, useState } from 'react'
 import { Badge, Button, Card, ErrorState } from '@/components/ui'
 import { getTargetInterpretations, getTargetNegativeResults } from '@/lib/targetInterpretationsApi'

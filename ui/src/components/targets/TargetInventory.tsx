@@ -93,9 +93,13 @@ export function TargetInventory() {
   }, [filters, query.search])
 
   // Keep filter state in sync when route search params change while mounted (e.g. navbar links or Back/Forward).
+  // Next.js App Router useSearchParams() lags behind history.replaceState; ignore stale snapshots that no
+  // longer match live window.location.search so rapid filter clicks never revert.
   const paramsKey = parameters.toString()
   const lastWrittenSearch = useRef<string | null>(null)
   useEffect(() => {
+    const liveSearch = typeof window !== 'undefined' ? window.location.search.replace(/^\?/, '') : paramsKey
+    if (liveSearch !== paramsKey) return
     if (lastWrittenSearch.current !== null && lastWrittenSearch.current === paramsKey) {
       lastWrittenSearch.current = null
       return
@@ -259,12 +263,19 @@ export function TargetInventory() {
     refresh()
   }
 
+  const UNREACHABLE_LIVENESS_FILTERS = new Set(['', 'unreachable', 'no_dns', 'unreachable_any'])
   const hasNarrowingFilters = Boolean(
     query.search.trim() || query.environment || query.authorization || query.findings || query.activity
-    || query.asset_type || (query.liveness && query.liveness !== 'unreachable'),
+    || query.asset_type || !UNREACHABLE_LIVENESS_FILTERS.has(query.liveness || ''),
   )
+  const bulkArchiveLiveness: Array<'unreachable' | 'no_dns'> =
+    query.liveness === 'unreachable'
+      ? ['unreachable']
+      : query.liveness === 'no_dns'
+        ? ['no_dns']
+        : ['unreachable', 'no_dns']
   const visibleUnreachableIds = assets
-    .filter(asset => asset.is_active && (asset.liveness?.status === 'unreachable' || asset.liveness?.status === 'no_dns'))
+    .filter(asset => asset.is_active && bulkArchiveLiveness.includes(asset.liveness?.status as 'unreachable' | 'no_dns'))
     .map(asset => asset.id)
 
   function reportBulkResult(outcome: BulkTargetOutcome, message: string, changed: number) {
@@ -293,7 +304,7 @@ export function TargetInventory() {
               note: archiveModal.note.trim() || undefined,
             })
           : await bulkArchiveTargets({
-              liveness: ['unreachable', 'no_dns'],
+              liveness: bulkArchiveLiveness,
               root_domain: query.domain || undefined,
               min_consecutive_failures: archiveModal.minFailures,
               reason: archiveModal.reason,

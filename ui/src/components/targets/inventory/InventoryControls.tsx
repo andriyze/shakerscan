@@ -142,6 +142,7 @@ export function InventoryToolbar({ filters, facets, onChange, searchRef, onArchi
       </Select>
       <Select fullWidth={false} aria-label="Liveness" value={filters.liveness} onChange={event => onChange({ liveness: event.target.value })} className={filterClass}>
         <option value="">Any liveness</option>
+        <option value="unreachable_any">{withCount('Unreachable or no DNS', unreachableCount, facets)}</option>
         {LIVENESS_OPTIONS.map(([value, label]) => <option key={value} value={value}>{withCount(label, facets?.liveness?.[value], facets)}</option>)}
       </Select>
       {(filtered > 0 || filters.search) && <button type="button" onClick={() => onChange({ ...FILTER_DEFAULTS, sort: filters.sort })}
@@ -156,7 +157,11 @@ export function InventoryToolbar({ filters, facets, onChange, searchRef, onArchi
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => onChange({ liveness: (facets?.liveness?.unreachable ?? 0) > 0 ? 'unreachable' : 'no_dns' })}
+            onClick={() => {
+              const hasUnreachable = (facets?.liveness?.unreachable ?? 0) > 0
+              const hasNoDns = (facets?.liveness?.no_dns ?? 0) > 0
+              onChange({ liveness: hasUnreachable && hasNoDns ? 'unreachable_any' : hasUnreachable ? 'unreachable' : 'no_dns' })
+            }}
             className="rounded-md px-2 py-1 font-medium text-amber-200 hover:bg-amber-500/15"
           >
             Review

@@ -588,8 +588,8 @@ async def store_discovered_targets(
             is_archived = False
         if is_archived:
             archived_skipped.append(name)
-        else:
-            already_known.append(name)
+            continue
+        already_known.append(name)
         if observed_at:
             try:
                 await conn.execute(

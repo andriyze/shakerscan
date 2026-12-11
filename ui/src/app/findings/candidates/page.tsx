@@ -39,18 +39,15 @@ export default function InvestigationCandidatesPage() {
   const [plane, setPlane] = useState<'' | 'web' | 'device'>('')
   const [showTerminal, setShowTerminal] = useState(false)
   const [showUnversioned, setShowUnversioned] = useState(false)
-  const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [search, setSearch] = useState(() => (
+    typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('search')?.trim() || '') : ''
+  ))
+  const [debouncedSearch, setDebouncedSearch] = useState(() => (
+    typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('search')?.trim() || '') : ''
+  ))
+  const [reloadTick, setReloadTick] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
-
-  useEffect(() => {
-    const initial = new URLSearchParams(window.location.search).get('search')?.trim()
-    if (initial) {
-      setSearch(initial)
-      setDebouncedSearch(initial)
-    }
-  }, [])
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -97,7 +94,7 @@ export default function InvestigationCandidatesPage() {
     const controller = new AbortController()
     void load(controller.signal)
     return () => controller.abort()
-  }, [load])
+  }, [load, reloadTick])
 
   const groups = groupCandidatesByTarget(candidates)
   const pager = total > PAGE_SIZE && (
@@ -182,7 +179,7 @@ export default function InvestigationCandidatesPage() {
       </Card>
 
       {loading ? <TableSkeleton rows={8} /> : error ? (
-        <ErrorState message="Candidates could not be loaded." onRetry={() => void load()} />
+        <ErrorState message="Candidates could not be loaded." onRetry={() => setReloadTick((n) => n + 1)} />
       ) : candidates.length === 0 ? (
         <EmptyState
           message="No investigation candidates"

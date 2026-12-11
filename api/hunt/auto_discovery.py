@@ -629,7 +629,8 @@ class DiscoveryRunner:
             # The sweep follows the Hunt until the planner finishes (its finish is deferred while
             # the sweep runs): what the planner maps later gets the same checks.
             await sweep.run(run, report, load_report=reload, record=record,
-                            planner_finished=lambda: bool(self.state.get("deferred_finish")))
+                            planner_finished=lambda: bool(self.state.get("deferred_finish")),
+                            load_run=lambda: self._load_run(self.hunt_id))
         except asyncio.CancelledError:
             if self.state.get("sweep") != "stopped":
                 raise

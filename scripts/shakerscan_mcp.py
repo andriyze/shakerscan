@@ -1709,7 +1709,49 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
     omitted: dict[str, int] = {}
     sliced: dict[str, dict[str, int]] = {}
     used = 0
-    for key in sorted(result, key=lambda name: _size(result[name])):
+
+    def _fit_nested_dict(parent_key: str, mapping: dict[str, Any], limit_bytes: int) -> tuple[dict[str, Any], bool]:
+        """Shrink nested lists/strings/sub-dicts inside an oversized dict (such as untrusted_data)
+        so callers still receive a valid bounded slice instead of dropping the whole object."""
+        out: dict[str, Any] = {}
+        inner_used = 2
+        trimmed = False
+        for k in sorted(mapping, key=lambda name: _size(mapping[name])):
+            v = mapping[k]
+            c = _size({k: v})
+            if inner_used + c <= limit_bytes:
+                out[k] = v
+                inner_used += c
+                continue
+            rem = limit_bytes - inner_used - 64
+            if rem >= 512 and isinstance(v, list) and v:
+                prefix = _slice_list_to_budget(str(k), v, rem)
+                if prefix:
+                    out[k] = prefix
+                    inner_used += _size({k: prefix})
+                    sliced[f"{parent_key}.{k}"] = {"kept": len(prefix), "total": len(v), "original_bytes": c}
+                    trimmed = True
+                    continue
+            elif rem >= 512 and isinstance(v, str) and v:
+                prefix_str, kept_chars = _slice_str_to_budget(str(k), v, rem)
+                if kept_chars > 0:
+                    out[k] = prefix_str
+                    inner_used += _size({k: prefix_str})
+                    sliced[f"{parent_key}.{k}"] = {"kept_chars": kept_chars, "total_chars": len(v), "original_bytes": c}
+                    trimmed = True
+                    continue
+            elif rem >= 1_024 and isinstance(v, dict) and v:
+                nested, nested_trimmed = _fit_nested_dict(f"{parent_key}.{k}", v, rem)
+                if nested:
+                    out[k] = nested
+                    inner_used += _size({k: nested})
+                    trimmed = True if nested_trimmed else trimmed
+                    continue
+            omitted[f"{parent_key}.{k}"] = c
+            trimmed = True
+        return out, trimmed
+
+    for key in sorted((k for k in result if k != "mcp_view"), key=lambda name: _size(result[name])):
         value = result[key]
         cost = _size({key: value})
         if used + cost <= budget:
@@ -1738,6 +1780,12 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
                     "total_chars": len(value),
                     "original_bytes": cost,
                 }
+                continue
+        elif key == "untrusted_data" and remaining >= 1_024 and isinstance(value, dict) and value:
+            fitted, _ = _fit_nested_dict(str(key), value, remaining)
+            if fitted:
+                kept[key] = fitted
+                used += _size({key: fitted})
                 continue
         omitted[str(key)] = cost
     view: dict[str, Any] = {

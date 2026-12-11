@@ -270,6 +270,7 @@ REFUTER_FINDINGS = """
     WHERE status = 'active'
       AND (severity IN ('critical', 'high') OR source IN ('ai_gate', 'model_intake')
            OR ai_target_id IS NOT NULL OR tool = 'model_intake')
+      AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))
     ORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3
                            WHEN 'low' THEN 4 ELSE 5 END,
              last_seen_at DESC NULLS LAST, first_seen_at DESC NULLS LAST

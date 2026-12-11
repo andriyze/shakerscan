@@ -280,10 +280,17 @@ def record_high_water(version: int, directory: str | None = None) -> int:
     if target == current and os.path.exists(path):
         return target
     temporary = f"{path}.{os.getpid()}.tmp"
-    with open(temporary, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps({"bundle_version": target}) + "\n")
-    os.chmod(temporary, 0o644)
-    os.replace(temporary, path)
+    try:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"bundle_version": target}) + "\n")
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    finally:
+        if os.path.lexists(temporary):
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
     return target
 
 
@@ -383,18 +390,66 @@ _BUNDLE_FILES = {MANIFEST_NAME: MAX_MANIFEST_BYTES, SIGNATURE_NAME: MAX_SIGNATUR
 
 
 MAX_ARCHIVE_MEMBERS = 16
+MAX_ARCHIVE_DECOMPRESSED_BYTES = MAX_SNAPSHOT_FILE_BYTES + MAX_MANIFEST_BYTES + MAX_SIGNATURE_BYTES + (2 * 1024 * 1024)
+
+
+class _BoundedReader:
+    """File-like wrapper capping total decompressed bytes read from an archive stream before
+    signature verification (blocks PAX/GNU longname and zip/gzip/xz decompression bombs)."""
+
+    def __init__(self, stream: Any, max_bytes: int) -> None:
+        self._stream = stream
+        self._remaining = max_bytes
+
+    def read(self, size: int = -1) -> bytes:
+        if self._remaining <= 0:
+            raise BundleError("file_too_large")
+        to_read = self._remaining + 1 if size is None or size < 0 else min(size, self._remaining + 1)
+        data = self._stream.read(to_read)
+        self._remaining -= len(data)
+        if self._remaining < 0:
+            raise BundleError("file_too_large")
+        return data
+
+    def close(self) -> None:
+        close = getattr(self._stream, "close", None)
+        if close is not None:
+            close()
+
+
+def _open_bounded_tar_stream(archive: str):
+    """Open plain tar or gzip/bzip2/xz tar stream wrapped in a hard decompressed-byte limit."""
+    import bz2
+    import gzip
+    import lzma
+
+    with open(archive, "rb") as probe:
+        magic = probe.read(6)
+    if magic.startswith(b"\x1f\x8b"):
+        raw = gzip.open(archive, "rb")
+    elif magic.startswith(b"BZh"):
+        raw = bz2.open(archive, "rb")
+    elif magic.startswith(b"\xfd7zXZ\x00"):
+        raw = lzma.open(archive, "rb")
+    else:
+        raw = open(archive, "rb")
+    return _BoundedReader(raw, MAX_ARCHIVE_DECOMPRESSED_BYTES)
 
 
 def _extract_archive(archive: str, staging: str) -> None:
     """Extract exactly the three bundle files from a tar(.gz); links, devices, nested paths and
     anything else are refused rather than skipped."""
+    import lzma
     import tarfile
+    import zlib
 
+    bounded = None
     try:
-        with tarfile.open(archive, "r:*") as bundle:
+        bounded = _open_bounded_tar_stream(archive)
+        with tarfile.open(fileobj=bounded, mode="r|") as bundle:
             seen: set[str] = set()
             member_count = 0
-            while (member := bundle.next()) is not None:
+            for member in bundle:
                 member_count += 1
                 if member_count > MAX_ARCHIVE_MEMBERS:
                     raise BundleError("unexpected_archive_member")
@@ -416,8 +471,13 @@ def _extract_archive(archive: str, staging: str) -> None:
                             raise BundleError("file_too_large")
                         handle.write(chunk)
                 seen.add(name)
-    except (tarfile.TarError, OSError, EOFError) as exc:
+    except BundleError:
+        raise
+    except (tarfile.TarError, OSError, EOFError, zlib.error, lzma.LZMAError) as exc:
         raise BundleError("malformed_archive") from exc
+    finally:
+        if bounded is not None:
+            bounded.close()
 
 
 def _copy_directory(source: str, staging: str) -> None:
@@ -474,12 +534,25 @@ def install_bundle(source: str, target: str | None = None, *,
             os.chmod(os.path.join(staging, name), 0o644)
         os.chmod(staging, 0o755)
         previous = destination + ".previous"
+        moved_previous = False
         if os.path.lexists(destination):
             if os.path.lexists(previous):
-                shutil.rmtree(previous)
+                if os.path.isdir(previous) and not os.path.islink(previous):
+                    shutil.rmtree(previous)
+                else:
+                    os.unlink(previous)
             os.rename(destination, previous)
-        os.rename(staging, destination)
-        staging = ""
+            moved_previous = True
+        try:
+            os.rename(staging, destination)
+            staging = ""
+        except OSError:
+            if moved_previous and not os.path.lexists(destination) and os.path.lexists(previous):
+                try:
+                    os.rename(previous, destination)
+                except OSError:
+                    pass
+            raise
         record_high_water(verified["bundle_version"], destination)
         return {**verified, "directory": destination, "snapshot_path": os.path.join(destination, SNAPSHOT_NAME),
                 "record_count": loaded.get("record_count"), "replaced_version": current_version}
@@ -509,6 +582,26 @@ def _install_with_database(source: str, target: str | None) -> dict[str, Any]:
             # every API process, from reading the floor until the new version is recorded.
             async with conn.transaction():
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", INSTALL_LOCK)
+                # Enforce the same default-off opt-in gate in Postgres as the API upload/sync routes.
+                try:
+                    raw_opt_in = await conn.fetchval(
+                        "SELECT value FROM app_settings WHERE key = 'intel_external_bundle_updates_enabled'"
+                    )
+                except Exception:
+                    raw_opt_in = None
+                if raw_opt_in is not None and str(raw_opt_in).strip().lower() not in {"1", "true", "yes", "on"}:
+                    raise BundleError("external_intel_updates_disabled")
+                if raw_opt_in is None:
+                    # Distinguish an existing app_settings table with unset (default-off) key from a
+                    # minimal test/bootstrap DB without app_settings.
+                    try:
+                        has_settings_table = await conn.fetchval(
+                            "SELECT to_regclass('app_settings') IS NOT NULL"
+                        )
+                    except Exception:
+                        has_settings_table = False
+                    if has_settings_table is True:
+                        raise BundleError("external_intel_updates_disabled")
                 await conn.execute(HIGH_WATER_SCHEMA_SQL)
                 floor = await database_high_water(conn)
                 result = install_bundle(source, target, floor=floor)
@@ -540,7 +633,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({
             "in_force": {key: loaded.get(key) for key in (
                 "status", "source", "snapshot_sha256", "record_count", "generated_at")},
-            "bundle": bundle_status(not_older_than=device_advisories.BUNDLED_SNAPSHOT_GENERATED_AT),
+            "bundle": bundle_status(
+                not_older_than=device_advisories.BUNDLED_SNAPSHOT_GENERATED_AT,
+                minimum_version=read_high_water(),
+            ),
             "trusted_key_ids": sorted(accepted_signers()),
         }, indent=2, sort_keys=True))
         return 0

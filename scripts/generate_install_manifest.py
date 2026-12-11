@@ -108,9 +108,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"install manifest: {exc}", file=sys.stderr)
         return 2
     if args.check:
-        if INSTALLER_HTML.is_file() and INSTALLER.read_bytes() != INSTALLER_HTML.read_bytes():
+        if not INSTALLER_HTML.is_file() or INSTALLER.read_bytes() != INSTALLER_HTML.read_bytes():
             print(
-                "install/index.html drifted from install/index.sh; run `cp install/index.sh install/index.html`.",
+                "install/index.html is missing or drifted from install/index.sh; run `cp install/index.sh install/index.html`.",
                 file=sys.stderr,
             )
             return 1

@@ -357,6 +357,8 @@ class _RecordingConn:
             self.events.append(f"lock:{args[0]}")
 
     async def fetchval(self, sql, *args):
+        if "app_settings" in sql:
+            return "true"
         if sql.lstrip().upper().startswith("SELECT"):
             self.events.append("read_floor")
             return self.floor
@@ -411,5 +413,7 @@ def test_cli_install_refusal_releases_the_lock_without_recording(monkeypatch):
 
 def test_scanner_sh_runs_intel_bundle_from_app_workdir():
     script = open(os.path.join(REPO_ROOT, "scanner.sh"), encoding="utf-8").read()
-    for action in ("status", "install --from /results/intel-incoming.tar.gz"):
-        assert f"compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle {action}" in script
+    assert "compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle status" in script
+    assert 'compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle install --from "/results/$incoming_name"' in script
+    assert "$(api_probe_url)/exposure/intel/status" in script
+    assert "--proto-redir '=https'" in script

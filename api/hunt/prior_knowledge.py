@@ -30,6 +30,8 @@ WEB_QUERY_KINDS: tuple[str, ...] = (
     "traffic", "traffic_body", "coverage", "coverage_gaps", "receipts", "scans", "collections",
     "graph_nodes", "graph_edges", "service_intelligence", "activity",
 )
+#: Network Hunts share the web/API target row but do not support the web coverage map (`coverage`).
+NETWORK_QUERY_KINDS: tuple[str, ...] = tuple(k for k in WEB_QUERY_KINDS if k != "coverage")
 #: A device has no HTTP endpoint inventory, principal graph or web coverage ledger: only the kinds
 #: ``query_knowledge_page`` answers for a device (``knowledge_scope.DEVICE_KINDS`` and the
 #: asset-scoped reports) are listed, so no advertised kind answers ``supported: false``.
@@ -99,7 +101,7 @@ def unavailable(reason: str) -> dict[str, Any]:
     }
 
 
-async def web_prior_knowledge(conn: Any, target_id: Any) -> dict[str, Any]:
+async def web_prior_knowledge(conn: Any, target_id: Any, *, target_kind: str = "web") -> dict[str, Any]:
     """Census the durable knowledge held for one web/API/network target."""
     endpoints_by_state = await conn.fetch(
         "SELECT auth_state, count(*) AS count FROM target_endpoints "
@@ -143,6 +145,7 @@ async def web_prior_knowledge(conn: Any, target_id: Any) -> dict[str, Any]:
         already_verified=int(verified or 0),
         open_candidates=int(candidates_open or 0),
         last_scan=last_scan,
+        target_kind=target_kind,
     )
 
 
@@ -202,6 +205,7 @@ def _pack(
     already_verified: int,
     open_candidates: int,
     last_scan: Any,
+    target_kind: str = "web",
 ) -> dict[str, Any]:
     """Shape one census. Counts only -- never rows, URLs, payloads or secret material."""
     completed_at = None
@@ -228,15 +232,18 @@ def _pack(
         },
         "open_candidates": open_candidates,
         "last_completed_scan": {"id": scan_id, "completed_at": completed_at},
-        "query_kinds": list(WEB_QUERY_KINDS),
+        "query_kinds": list(NETWORK_QUERY_KINDS if target_kind == "network" else WEB_QUERY_KINDS),
     }
 
 
-async def safe_prior_knowledge(conn: Any, target_id: Any, *, device: bool = False) -> dict[str, Any]:
+async def safe_prior_knowledge(
+    conn: Any, target_id: Any, *, device: bool = False, target_kind: str = "web",
+) -> dict[str, Any]:
     """Build a census, degrading to an explicit ``unavailable`` block rather than failing a Hunt."""
-    builder = device_prior_knowledge if device else web_prior_knowledge
     try:
-        return await builder(conn, target_id)
+        if device:
+            return await device_prior_knowledge(conn, target_id)
+        return await web_prior_knowledge(conn, target_id, target_kind=target_kind)
     except Exception as exc:  # noqa: BLE001 - advisory context must never block a Hunt launch
         # The type, not the message: this lands in a planner-visible context pack.
         return unavailable(type(exc).__name__)

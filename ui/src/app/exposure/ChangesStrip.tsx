@@ -80,26 +80,32 @@ export function ChangesStrip({ rootDomain, storageKey = 'exposure' }: { rootDoma
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const load = useCallback(async () => {
+  const [reloadTick, setReloadTick] = useState(0)
+  const visitSince = mode === 'visit' ? lastVisit : null
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     try {
       const res = await getExposureChanges({
         root_domain: rootDomain || undefined,
-        since: mode === 'visit' && lastVisit ? lastVisit : undefined,
+        since: visitSince || undefined,
         days: mode === '30d' ? 30 : 7,
-      })
+      }, signal)
+      if (signal?.aborted) return
       setData(res)
       setError(null)
     } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) return
       setError(err instanceof Error ? err.message : 'Failed to load changes')
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
-  }, [rootDomain, mode, lastVisit])
+  }, [rootDomain, mode, visitSince])
 
   useEffect(() => {
-    load()
-  }, [load])
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load, reloadTick])
 
   const modeButton = (value: AnchorMode, label: string) => (
     <button
@@ -134,7 +140,7 @@ export function ChangesStrip({ rootDomain, storageKey = 'exposure' }: { rootDoma
             {error}
             <button
               type="button"
-              onClick={load}
+              onClick={() => setReloadTick((n) => n + 1)}
               className="rounded-sm px-2 py-0.5 text-teal-300 hover:bg-gray-800/60 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500"
             >
               Retry

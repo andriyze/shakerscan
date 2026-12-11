@@ -4145,13 +4145,23 @@ manage_intel_bundle() {
             compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle status
             ;;
         install)
+            if [ -n "${SHAKERSCAN_AGENT_NAME:-}" ]; then
+                echo -e "${RED}Error: installing a signed intelligence bundle is a person-only decision and cannot be run by an agent.${NC}" >&2
+                echo "Ask the operator to run: $(cli_hint) intel install <bundle.tar.gz | bundle directory | https URL>" >&2
+                return 2
+            fi
             if [ -z "$source" ]; then
                 echo -e "${RED}Usage: $(cli_hint) intel install <bundle.tar.gz | bundle directory | https URL>${NC}" >&2
                 return 1
             fi
             # Fail closed unless external intelligence bundle updates are explicitly enabled in Settings.
             local intel_status_json intel_updates_enabled
-            intel_status_json="$(curl -fsS --max-time 5 "$(api_base_url)/exposure/intel/status" 2>/dev/null || true)"
+            intel_status_json="$(curl -fsS --max-time 5 "$(api_probe_url)/exposure/intel/status" 2>/dev/null || true)"
+            if [ -z "$intel_status_json" ]; then
+                echo -e "${RED}Error: could not reach the local ShakerScan API at $(api_probe_url) to verify external bundle settings.${NC}" >&2
+                echo "Start the stack first with $(cli_hint) start, or check $(cli_hint) status." >&2
+                return 1
+            fi
             intel_updates_enabled="$(printf '%s' "$intel_status_json" | python3 -c 'import json,sys
 try:
     data = json.load(sys.stdin)
@@ -4164,32 +4174,43 @@ except Exception:
                 echo "  $(cli_hint) api PUT /settings/automation '{\"intel_external_bundle_updates\":true}'" >&2
                 return 1
             fi
-            local incoming="$SCRIPT_DIR/results/intel-incoming.tar.gz"
-            rm -rf "$incoming"
+            mkdir -p "$SCRIPT_DIR/results"
+            local incoming incoming_name
+            incoming="$(mktemp "$SCRIPT_DIR/results/intel-incoming.XXXXXX")" || return 1
+            incoming_name="$(basename "$incoming")"
             case "$source" in
                 https://*)
-                    if ! curl -fsSL --proto '=https' --max-filesize 67108864 -o "$incoming" "$source"; then
+                    if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-redirs 5 --max-filesize 37748736 -o "$incoming" "$source"; then
+                        rm -f "$incoming"
                         echo -e "${RED}Error: could not download the intelligence bundle.${NC}" >&2
                         return 1
                     fi
                     ;;
                 http://*)
+                    rm -f "$incoming"
                     echo -e "${RED}Error: intelligence bundles are fetched over HTTPS only.${NC}" >&2
                     return 1
                     ;;
                 *)
                     if [ -d "$source" ]; then
-                        tar -C "$source" -czf "$incoming" manifest.json manifest.sig device_advisories.json || return 1
+                        if ! tar -C "$source" -czf "$incoming" manifest.json manifest.sig device_advisories.json; then
+                            rm -f "$incoming"
+                            return 1
+                        fi
                     elif [ -f "$source" ]; then
-                        cp "$source" "$incoming" || return 1
+                        if ! cp "$source" "$incoming"; then
+                            rm -f "$incoming"
+                            return 1
+                        fi
                     else
+                        rm -f "$incoming"
                         echo -e "${RED}Error: $source is not a bundle file or directory.${NC}" >&2
                         return 1
                     fi
                     ;;
             esac
             chmod 0644 "$incoming"
-            compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle install --from /results/intel-incoming.tar.gz
+            compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle install --from "/results/$incoming_name"
             local status=$?
             rm -f "$incoming"
             if [ "$status" -eq 0 ]; then

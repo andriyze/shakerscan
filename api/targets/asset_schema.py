@@ -143,6 +143,7 @@ LANGUAGE plpgsql AS $$
 DECLARE locator text; owner_id uuid;
 BEGIN
     IF NEW.url !~* '^https?://' OR NEW.discovery_source='model-intake' THEN RETURN NEW; END IF;
+    IF NOT NEW.is_active THEN RETURN NEW; END IF;
     locator := target_asset_locator(NEW.url);
     IF locator IS NULL THEN RETURN NEW; END IF;
     INSERT INTO targets(url,name,discovery_source,root_domain,metadata_json)

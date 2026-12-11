@@ -19,6 +19,7 @@ import re
 from typing import Any, Callable, Literal, Optional
 import urllib.parse
 import uuid
+import weakref
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
@@ -1067,20 +1068,27 @@ def _cohort_counts(row: Any) -> dict[str, int]:
 
 
 
-_ASSET_OWNER_COLUMN_POOLS: set[int] = set()
+_ASSET_OWNER_COLUMN_POOLS: weakref.WeakSet[Any] = weakref.WeakSet()
 
 
 async def _has_asset_owner_column(conn: Any) -> bool:
-    pool_key = id(_pool()) if _pool is not None else 0
-    if pool_key and pool_key in _ASSET_OWNER_COLUMN_POOLS:
-        return True
+    pool_obj = _pool() if _pool is not None else None
+    if pool_obj is not None:
+        try:
+            if pool_obj in _ASSET_OWNER_COLUMN_POOLS:
+                return True
+        except TypeError:
+            pool_obj = None
     exists = bool(await conn.fetchval(
         """SELECT EXISTS (SELECT 1 FROM information_schema.columns
                           WHERE table_schema = current_schema() AND table_name = 'targets'
                             AND column_name = 'asset_owner_id')"""
     ))
-    if exists and pool_key:
-        _ASSET_OWNER_COLUMN_POOLS.add(pool_key)
+    if exists and pool_obj is not None:
+        try:
+            _ASSET_OWNER_COLUMN_POOLS.add(pool_obj)
+        except TypeError:
+            pass
     return exists
 
 

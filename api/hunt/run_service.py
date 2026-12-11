@@ -696,7 +696,7 @@ _FIRST_WEB_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
     ("web.content_discover", {"wordlist": "api"}, "unlinked API routes"),
 )
 _FIRST_NETWORK_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
-    ("ports.discover", {}, "open TCP/UDP ports and listening services on this host (then pass discovered ports to service.nse_check)"),
+    ("ports.discover", {}, "open TCP ports and listening services on this host (then pass discovered ports to service.nse_check)"),
 )
 _FIRST_DEVICE_CALLS: tuple[tuple[str, dict[str, Any], str], ...] = (
     ("device.scan", {"coverage_profile": "inventory", "reason": "Initial service and exposure discovery"},

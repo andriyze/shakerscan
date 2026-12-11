@@ -368,6 +368,7 @@ async def archive_bulk(
 _CO_ARCHIVED_MEMBER = """member.asset_owner_id=host.id AND member.is_active=false
       AND target_asset_locator(member.url)=target_asset_locator(host.url)
       AND (member.metadata_json->>$2 = host.id::text
+           OR host.metadata_json->>$2 = member.id::text
            OR (member.metadata_json->>$2 IS NULL AND host.is_active=false
                AND member.updated_at=host.updated_at))"""
 _ACTIVE_HOST_CONFLICT = """EXISTS (
@@ -404,6 +405,20 @@ async def restore_archived_members(conn, target_id: UUID) -> int:
                     host['id'], ARCHIVED_WITH_KEY, ARCHIVE_META_KEY)
         except asyncpg.UniqueViolationError:
             pass
+    # If restoring a child web origin whose owning host stayed archived (for example because a
+    # replacement active host with the same locator already exists), re-attach it to that active
+    # host so the restored origin does not vanish from the active inventory or double-count.
+    await conn.execute("""UPDATE targets app
+        SET asset_owner_id = active_host.id
+        FROM targets old_host, targets active_host
+        WHERE app.id = $1
+          AND app.asset_owner_id = old_host.id
+          AND NOT old_host.is_active
+          AND app.url ~* '^https?://'
+          AND active_host.is_active
+          AND active_host.discovery_source = 'host'
+          AND active_host.canonical_key = 'host:' || target_asset_locator(app.url)
+          AND active_host.id <> old_host.id""", target_id)
     return len(restored)
 
 

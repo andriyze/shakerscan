@@ -103,17 +103,19 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
         if token not in seen or row["at"] > horizon:
             reported.append(token)
     rows = await conn.fetch(
-        """SELECT id, kind, status, decided_at FROM hunt_permission_requests
-           WHERE hunt_run_id=$1 AND decided_at > $2 ORDER BY decided_at, id LIMIT $3""",
+        """SELECT id, kind, status, decided_at, COALESCE(updated_at, decided_at) AS settled_at
+           FROM hunt_permission_requests
+           WHERE hunt_run_id=$1 AND decided_at IS NOT NULL AND COALESCE(updated_at, decided_at) > $2
+           ORDER BY settled_at, id LIMIT $3""",
         hunt, since, MAX_ITEMS)
     if len(rows) == MAX_ITEMS:
-        held_back.append(rows[-1]["decided_at"])
+        held_back.append(rows[-1]["settled_at"])
     for row in rows:
         token = f"p:{row['id']}:{row['status']}"
         if token not in seen and not baseline:
             permissions.append({"request_id": str(row["id"]), "kind": row["kind"], "status": row["status"],
                                 "at": row["decided_at"].isoformat()})
-        if token not in seen or row["decided_at"] > horizon:
+        if token not in seen or row["settled_at"] > horizon:
             reported.append(token)
     if target is not None:
         rows = await conn.fetch(
