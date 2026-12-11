@@ -25,8 +25,9 @@ def test_concurrent_actions_survive_fresh_service_and_connections():
         try:
             await control.execute(f'CREATE SCHEMA "{schema}"')
             await control.execute(f'SET search_path TO "{schema}",public')
-            await control.execute("CREATE TABLE targets(id UUID PRIMARY KEY); "
-                                  "CREATE TABLE device_targets(id UUID PRIMARY KEY)")
+            # The target columns a Hunt read returns with the run (url, name, root domain).
+            await control.execute("CREATE TABLE targets(id UUID PRIMARY KEY, url TEXT, name TEXT, root_domain TEXT); "
+                                  "CREATE TABLE device_targets(id UUID PRIMARY KEY, name TEXT, primary_locator TEXT)")
             ddl = (Path(__file__).resolve().parents[1] / "db/init.sql").read_text()
             for name in ("hunt_runs", "hunt_actions", "hunt_skill_events"):
                 statement = re.search(rf"CREATE TABLE {name} \(.*?\n\);", ddl, re.DOTALL)
