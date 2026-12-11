@@ -624,13 +624,13 @@ function ScansContent() {
             <thead className="bg-gray-800/50">
               <tr>
                 <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Target</th>
-                <th className="hidden 2xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Type</th>
+                <th className="hidden xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Type</th>
                 <th className="hidden 2xl:table-cell px-3 py-3 text-center text-xs font-medium text-gray-400 uppercase">Auth</th>
                 <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Status</th>
                 <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Observed posture</th>
                 <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Findings</th>
                 <th className="hidden 2xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Duration</th>
-                <th className="hidden xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Started</th>
+                <th className="hidden 2xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Started</th>
                 <th className="px-3 py-3 text-left text-xs font-medium text-gray-400 uppercase">Actions</th>
               </tr>
             </thead>
@@ -645,7 +645,7 @@ function ScansContent() {
                 const asmRecon = scan.scan_role === 'asm_recon'
                 return (
                 <tr key={scan.id} className="hover:bg-gray-800/50 transition-colors">
-                  <td className="px-3 py-3 max-w-[14rem] xl:max-w-[16rem] 2xl:max-w-[20rem]">
+                  <td className="px-3 py-3 max-w-[13rem] xl:max-w-[15rem] 2xl:max-w-[20rem]">
                     <Link
                       href={buildUrl(`/scans/${scan.id}`, {
                         return_status: statusFilter,
@@ -662,7 +662,7 @@ function ScansContent() {
                       {scanTargetLabel(scan)}
                     </Link>
                   </td>
-                  <td className="hidden 2xl:table-cell px-3 py-3">
+                  <td className="hidden xl:table-cell px-3 py-3">
                     <div className="min-w-0">
                       <span className="text-sm text-gray-300">{scanTypeLabel}</span>
                       {(asmBatch || asmRecon || parallelParent || aiTargetType || authenticated) && (
@@ -718,7 +718,7 @@ function ScansContent() {
                       {getDurationLabel(scan)}
                     </span>
                   </td>
-                  <td className="hidden xl:table-cell whitespace-nowrap px-3 py-3">
+                  <td className="hidden 2xl:table-cell whitespace-nowrap px-3 py-3">
                     <span className="text-sm text-gray-500">{formatDate(scan.created_at)}</span>
                   </td>
                   <td className="whitespace-nowrap px-3 py-3">

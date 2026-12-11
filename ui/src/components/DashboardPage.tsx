@@ -626,7 +626,7 @@ function DashboardContent() {
 
       <WorkspaceFeature name="exposure"><SecurityPosture exposure={scopedExposure} state={posture} onRetry={exposurePoll.refresh} outOfScope={Boolean(outOfScope)} onShowAll={showAllCohorts} /></WorkspaceFeature>
 
-      <WorkspaceFeature name="timeline">{rowView === 'all' ? (
+      <WorkspaceFeature name="timeline">{cohortView === 'all' ? (
         <ChangesStrip storageKey="dashboard" />
       ) : (
         <Card className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm text-gray-400">
