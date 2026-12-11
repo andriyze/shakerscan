@@ -143,7 +143,10 @@ LANGUAGE plpgsql AS $$
 DECLARE locator text; owner_id uuid;
 BEGIN
     IF NEW.url !~* '^https?://' OR NEW.discovery_source='model-intake' THEN RETURN NEW; END IF;
-    IF NOT NEW.is_active THEN RETURN NEW; END IF;
+    -- An upsert that touches an archived origin (POST /targets, manual findings) keeps its
+    -- archived owner: re-homing it would spawn an active host for a retired asset. A new row,
+    -- archived or not, still gets its host, as the conversion gives every stored origin one.
+    IF TG_OP = 'UPDATE' AND NOT NEW.is_active THEN RETURN NEW; END IF;
     locator := target_asset_locator(NEW.url);
     IF locator IS NULL THEN RETURN NEW; END IF;
     INSERT INTO targets(url,name,discovery_source,root_domain,metadata_json)

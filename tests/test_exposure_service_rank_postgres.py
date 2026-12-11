@@ -546,6 +546,43 @@ def test_rank_warmer_queues_newer_snapshot_while_stale_pass_runs(monkeypatch):
     asyncio.run(asyncio.wait_for(run(), timeout=5))
 
 
+def test_rank_warmer_joins_a_warm_up_and_queues_a_pass_for_changed_sources(monkeypatch):
+    from api.exposure.service_rank import RankCache, RankWarmer
+
+    async def run():
+        warmer = RankWarmer(RankCache(4))
+        read = {"curated_briefings": False, "vendor_declared_ranges": False}
+        loaded, release = asyncio.Event(), asyncio.Event()
+
+        async def warm(pool, rows_reader, snapshot, matcher, started, **kwargs):
+            warmer._record_sources(snapshot, read)  # as _warm records what it read
+            loaded.set()
+            await release.wait()
+            return 1
+
+        monkeypatch.setattr(warmer, "_warm", warm)
+        key, snapshot = ("all", None, None), {"snapshot_sha256": "v1"}
+        enabled = {**read, "curated_briefings": True}
+        # The startup warm-up does not know the sources: requests with any sources join it until
+        # it has read them ...
+        startup = warmer.ensure(None, key, None, snapshot, None)
+        assert warmer.ensure(None, key, None, snapshot, None, intel_sources=enabled) is startup
+        await loaded.wait()
+        # ... then only a request with the sources it ranks with joins; others queue a pass.
+        assert warmer.ensure(None, key, None, snapshot, None, intel_sources=read) is startup
+        assert warmer.ensure(None, key, None, snapshot, None) is startup
+        assert warmer.ensure(None, key, None, snapshot, None, intel_sources=enabled) is None
+        assert warmer.pending(key)
+        release.set()
+        await startup
+        # The queued pass starts without another request.
+        while warmer.jobs_started < 2 or warmer._jobs:
+            await asyncio.sleep(0)
+        assert not warmer.pending(key) and warmer.jobs_started == 2
+
+    asyncio.run(asyncio.wait_for(run(), timeout=5))
+
+
 def _patched_warmer(monkeypatch, **options):
     from api.exposure import service_rank, service_store
     warmer = service_rank.RankWarmer(service_rank.RankCache(10_000), **options)
