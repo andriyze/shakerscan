@@ -151,7 +151,7 @@ export function InventoryToolbar({ filters, facets, onChange, searchRef, onArchi
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] px-3 py-2 text-xs text-amber-200">
         <span>
           <strong className="tabular-nums text-amber-100">{unreachableCount.toLocaleString()}</strong>{' '}
-          {unreachableCount === 1 ? 'target is' : 'targets are'} unreachable or have no DNS record. Archive them to stop repeat scanning while keeping scan history and preventing re-discovery.
+          {unreachableCount === 1 ? 'target is unreachable or has' : 'targets are unreachable or have'} no DNS record. Archive them to stop repeat scanning while keeping scan history and preventing re-discovery.
         </span>
         <div className="flex items-center gap-2">
           <button

@@ -407,3 +407,9 @@ def test_cli_install_refusal_releases_the_lock_without_recording(monkeypatch):
         intel_bundle._install_with_database("bundle.tar.gz", None)
     assert events[-2:] == ["rollback", "close"]
     assert not any(event.startswith("record:") for event in events)
+
+
+def test_scanner_sh_runs_intel_bundle_from_app_workdir():
+    script = open(os.path.join(REPO_ROOT, "scanner.sh"), encoding="utf-8").read()
+    for action in ("status", "install --from /results/intel-incoming.tar.gz"):
+        assert f"compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle {action}" in script

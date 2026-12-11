@@ -4142,7 +4142,7 @@ manage_intel_bundle() {
     local source="${2:-}"
     case "$action" in
         status)
-            compose exec -T api python -m scanner_tools.intel_bundle status
+            compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle status
             ;;
         install)
             if [ -z "$source" ]; then
@@ -4174,7 +4174,7 @@ manage_intel_bundle() {
                     ;;
             esac
             chmod 0644 "$incoming"
-            compose exec -T api python -m scanner_tools.intel_bundle install --from /results/intel-incoming.tar.gz
+            compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle install --from /results/intel-incoming.tar.gz
             local status=$?
             rm -f "$incoming"
             if [ "$status" -eq 0 ]; then
