@@ -264,12 +264,14 @@ async def _captured_login_identity(
     injection marker."""
     from .dispatch_authority import HuntDispatchRejected
     try:
+        from agent_tools import IDENTITY_HEADERS
         from runtime.hunt_http_exchange import (
             MIN_SCRUBBED_CAPTURE_CHARS, MIN_SCRUBBED_COOKIE_CHARS, _withheld_value,
             captured_binding, cookie_values,
         )
         from runtime.hunt_http_exchange_contract import _FORBIDDEN_HEADERS
     except ModuleNotFoundError:
+        from ..agent_tools import IDENTITY_HEADERS
         from ..runtime.hunt_http_exchange import (
             MIN_SCRUBBED_CAPTURE_CHARS, MIN_SCRUBBED_COOKIE_CHARS, _withheld_value,
             captured_binding, cookie_values,
@@ -285,8 +287,8 @@ async def _captured_login_identity(
         raise rejected("the Hunt no longer has active testing")
     header_name = str(binding.get("header") or "").strip()
     prefix = str(binding.get("prefix") or "")
-    if not header_name or header_name.lower() in _FORBIDDEN_HEADERS:
-        raise rejected("workflow bindings cannot change HTTP routing or framing headers")
+    if not header_name or header_name.lower() in _FORBIDDEN_HEADERS or header_name.lower() in IDENTITY_HEADERS:
+        raise rejected("workflow bindings cannot change HTTP routing, framing, or identity headers")
     # The scanner's evidence withholds the header's whole value and, for Authorization only, the
     # credential after its scheme; a prefix anywhere else would leave the bare token readable
     # wherever the target echoes it.

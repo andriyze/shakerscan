@@ -117,6 +117,8 @@ async def asset_investigation_states(conn: Any, *, asset: Any, include_members: 
     repo = repo or PostgresAuthorizationRepository()
     scope = ("target_id IN (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1)"
              if include_members else "target_id=$1")
+    limit = max(1, int(limit))
+    offset = max(0, int(offset))
     rows = await conn.fetch(
         f"""SELECT id, attributes->>'hunt_id' AS hunt_id FROM application_graph_nodes
             WHERE {scope} AND node_type=$2 ORDER BY last_seen_at DESC, id LIMIT $3 OFFSET $4""",

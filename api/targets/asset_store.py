@@ -152,9 +152,13 @@ async def asset_detail(conn: Any, target_id: Any) -> dict[str, Any]:
         request_count,safe_request_count,potentially_mutating_request_count,is_active,updated_at
         FROM request_collections WHERE target_collection_visible(id,$1)
           OR target_asset_access_owner(target_id)=$1 ORDER BY lower(name),id""", owner)
-    finding_counts = await conn.fetch("""SELECT severity,count(*) AS count FROM findings
-        WHERE status='active' AND target_id IN (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1)
-        GROUP BY severity""", owner)
+    finding_counts = await conn.fetch("""SELECT f.severity, count(*) AS count
+        FROM findings f
+        JOIN targets m ON m.id = f.target_id
+        WHERE f.status='active'
+          AND (m.id=$1 OR m.asset_owner_id=$1)
+          AND (m.is_active OR NOT $2::bool)
+        GROUP BY f.severity""", owner, bool(row['is_active']))
     try:
         from target_authorization import current_target_authorization
     except ModuleNotFoundError:

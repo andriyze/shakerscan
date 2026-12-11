@@ -164,7 +164,7 @@ def extract_user_specific_signals(body: str) -> list[str]:
         if _is_placeholder_value(value):
             continue
         if len(value) < 2 and not (
-            key in _NUMERIC_PRINCIPAL_ID_KEYS and value.isdigit() and int(value) >= 1
+            key in _NUMERIC_PRINCIPAL_ID_KEYS and value.isascii() and value.isdigit() and int(value) >= 1
         ):
             continue
         signals.append(f"field:{key}")

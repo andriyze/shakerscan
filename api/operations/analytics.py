@@ -136,7 +136,8 @@ async def _fetch_top_rows(conn: Any, cohort: str) -> list[Any]:
         """,
         *params.values,
     )
-    rest = [row for row in page if not row["_verified"]]
+    verified_ids = {row["id"] for row in verified}
+    rest = [row for row in page if not row["_verified"] and row["id"] not in verified_ids]
     return [*verified, *rest][:TOP_PRIORITY_LIMIT]
 
 

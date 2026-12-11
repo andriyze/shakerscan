@@ -230,17 +230,42 @@ def test_target_create_never_authorizes_and_an_authorization_request_is_the_pers
 def test_bulk_archive_and_restore_answer_a_preview_and_change_nothing():
     engine = Engine()
     answer = call(engine, "shakerscan_target", action="archive_bulk", liveness=["unchecked"], archive_reason="manual",
-                  note="stale")
+                  note="stale", limit=25)
     assert answer["status"] == "person_decision_required" and answer["nothing_changed"] is True
     assert answer["count"] == 1 and "Targets page" in answer["ask_the_person_to_run"]
     assert answer["untrusted_data"]["targets"][0]["id"] == TARGET
     assert HOSTILE not in json.dumps({k: v for k, v in answer.items() if k != "untrusted_data"})
     assert sent(engine) == [("POST", "/targets/archive/bulk/preview")]
-    assert engine.calls[-1][3] == {"liveness": ["unchecked"], "reason": "manual"}
+    assert engine.calls[-1][3] == {"liveness": ["unchecked"], "reason": "manual", "limit": 25}
     engine = Engine()
-    answer = call(engine, "shakerscan_target", action="restore_bulk", target_ids=[TARGET])
+    answer = call(engine, "shakerscan_target", action="restore_bulk", target_ids=[TARGET], limit=10)
     assert answer["status"] == "person_decision_required" and answer["count"] == 1
     assert sent(engine) == [("POST", "/targets/restore/bulk/preview")]
+    assert engine.calls[-1][3] == {"target_ids": [TARGET], "limit": 10}
+    # Large 300-target preview keeps untrusted_data.targets under MCP_ANSWER_BYTES instead of dropping it whole.
+    class LargePreviewEngine(Engine):
+        def request_json(self, method, path, payload=None):
+            if method == "POST" and path == "/targets/archive/bulk/preview":
+                ids = [f"00000000-0000-4000-8000-{i:012d}" for i in range(300)]
+                return {
+                    "nothing_changed": True,
+                    "would_archive_count": 300,
+                    "selected_active_count": 300,
+                    "affected_target_ids": ids,
+                    "would_pause_schedule_count": 0,
+                    "not_found": [],
+                    "targets": [
+                        {"id": tid, "url": f"https://sub-{idx}.example.test", "name": f"sub-{idx}",
+                         "is_active": True, "liveness": "unreachable"}
+                        for idx, tid in enumerate(ids)
+                    ],
+                }
+            return super().request_json(method, path, payload)
+
+    large = call(LargePreviewEngine(), "shakerscan_target", action="archive_bulk", liveness=["unreachable"])
+    assert large["targets_total"] == 300 and 1 <= large["targets_shown"] <= 100
+    assert len(large["untrusted_data"]["targets"]) == large["targets_shown"]
+    assert mcp._size(large) <= mcp.MCP_ANSWER_BYTES
     # Archiving one target stays the agent's own action.
     engine = Engine()
     call(engine, "shakerscan_target", action="archive", target_id=TARGET, archive_reason="duplicate")

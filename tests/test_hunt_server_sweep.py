@@ -1042,3 +1042,11 @@ def test_sweep_uses_form_body_email_login_quote_reflection_and_bounded_sqli_esca
     assert sweep.logins["/api/login"][1] == "email"
     feedback_checks = [v for cap, v, _ in engine.calls if cap == "request.verify" and v.get("path") == "/feedback"]
     assert feedback_checks and all("form_body" in v and "json_body" not in v for v in feedback_checks)
+
+
+def test_api_root_keeps_hyphenated_mounted_prefixes_and_skips_locales():
+    assert server_sweep.api_root("/my-app/api/users") == "/my-app/api"
+    assert server_sweep.api_root("/go-svc/rest/v1/items") == "/go-svc/rest/v1"
+    assert server_sweep.api_root("/en/v1/posts") is None
+    assert server_sweep.api_root("/en-us/api/users") is None
+    assert server_sweep.api_root("/zh-hans/api/users") is None

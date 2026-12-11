@@ -1154,6 +1154,8 @@ async def bulk_retest_findings(request: FindingsBulkRetestRequest):
                 query += f" AND f.target_id = ${idx}"
                 params.append(target_uuid)
                 idx += 1
+            else:
+                query += " AND (f.target_id IS NULL OR t.is_active = true)"
             if request.scan_id:
                 try:
                     scan_uuid = uuid.UUID(request.scan_id)

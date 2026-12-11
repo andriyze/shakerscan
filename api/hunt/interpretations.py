@@ -1242,6 +1242,8 @@ async def operator_list(conn: Any, target_id: Any, *, kind: str | None = None, s
     if hunt_id is not None:
         params.append(f"hunt:{_uuid(hunt_id, 'hunt id')}")
         where.append(f"written_by=${len(params)}")
+    limit = max(1, min(int(limit), 200))
+    offset = max(0, int(offset))
     params.extend((limit + 1, offset))
     rows = await conn.fetch(f"""SELECT * FROM target_interpretations WHERE {' AND '.join(where)}
         ORDER BY created_at DESC, id DESC LIMIT ${len(params) - 1} OFFSET ${len(params)}""", *params)
@@ -1260,6 +1262,7 @@ async def negative_results(conn: Any, target_id: Any, *, device: bool, audience:
     if source is not None and source not in sources:
         raise _refusal(422, "invalid_source", "Unsupported negative-result source")
     limit = max(1, min(int(limit), MAX_LISTED_NEGATIVES))
+    offset = max(0, int(offset))
     refresh = await safe_refresh(conn, target_id, device=device)
     rows: list[dict[str, Any]] = []
     truncated: dict[str, bool] = {}
@@ -1276,14 +1279,30 @@ async def negative_results(conn: Any, target_id: Any, *, device: bool, audience:
                      "server_owned": False} for item in found[:limit])
     if source in (None, "authorization_workflow") and state in (None, "experiment_completed_negative",
                                                                  "experiment_inconclusive"):
-        from .authorization_service import asset_investigation_states
-        views = await asset_investigation_states(conn, asset=target_id, include_members=device, limit=limit, offset=offset)
-        truncated["authorization_workflow"] = views["at_least"]
-        for view in views["investigations"]:
-            mapped = ("experiment_completed_negative" if view["state"] == "settled" and view["outcome"] == "refuted"
-                      else "experiment_inconclusive" if view["state"] == "inconclusive" else None)
-            if mapped is None or (state is not None and mapped != state):
-                continue
+        from .authorization_service import MAX_COUNTED_INVESTIGATIONS, asset_investigation_states
+        matched_views: list[tuple[dict[str, Any], str]] = []
+        scan_offset = 0
+        scan_batch = max(limit, 50)
+        has_more_authz = False
+        while len(matched_views) <= offset + limit and scan_offset < MAX_COUNTED_INVESTIGATIONS:
+            batch_limit = min(scan_batch, MAX_COUNTED_INVESTIGATIONS - scan_offset)
+            views = await asset_investigation_states(
+                conn, asset=target_id, include_members=device, limit=batch_limit, offset=scan_offset,
+            )
+            for view in views["investigations"]:
+                mapped = ("experiment_completed_negative" if view["state"] == "settled" and view["outcome"] == "refuted"
+                          else "experiment_inconclusive" if view["state"] == "inconclusive" else None)
+                if mapped is None or (state is not None and mapped != state):
+                    continue
+                matched_views.append((view, mapped))
+                if len(matched_views) > offset + limit:
+                    has_more_authz = True
+                    break
+            if has_more_authz or not views["at_least"]:
+                break
+            scan_offset += batch_limit
+        truncated["authorization_workflow"] = has_more_authz
+        for view, mapped in matched_views[offset : offset + limit]:
             # A settled refutation is bound by the workflow and evaluated from its own records
             # (hunt/authorization_applicability.py); an inconclusive one settles nothing.
             from .authorization_applicability import authorization_applicability

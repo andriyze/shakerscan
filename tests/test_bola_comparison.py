@@ -104,6 +104,10 @@ def test_boilerplate_identity_values_ignored():
     assert carries_user_specific_data(body) is False
 
 
+def test_unicode_superscript_digit_user_id_does_not_raise():
+    assert extract_user_specific_signals('{"user_id": "²"}') == []
+
+
 # ---- multi-user all-equivalent -------------------------------------------
 
 def test_all_responses_equivalent_with_volatile_differences():
