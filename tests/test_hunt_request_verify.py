@@ -315,6 +315,17 @@ def _product_check(path, body):
     return finding_records("h", "a", ORIGIN, "r", {"check": "unauthenticated_api"}, list(result.observations))
 
 
+@pytest.mark.parametrize("body", [
+    '{"can_execute_commands":true}',
+    '{"can_execute_commands":false,"can_edit_files":false}',
+    '{"can_execute_commands":true,"can_edit_files":true}',
+])
+def test_ignition_health_flags_do_not_prove_an_unauthenticated_management_api(body):
+    # Health/capability flags identify the framework, not access to protected data or commands.
+    # Even repeated 200s with a 404 sibling must not turn these flags into a verified CWE-306.
+    assert _product_check("/_ignition/health-check", body) == []
+
+
 # An ordinary application's own JSON at a path a product also uses: one generic key of the
 # product's answer, and nothing else of it.
 GENERIC_ANSWERS = [

@@ -20,7 +20,7 @@ async def _always_live() -> bool:
     return True
 
 
-def test_product_api_supports_mounted_prefixes_jenkins_variants_and_ignition():
+def test_product_api_supports_mounted_prefixes_and_jenkins_variants():
     ollama = product_api_for("/ollama/api/tags")
     assert ollama is not None and ollama.product == "Ollama"
 
@@ -31,10 +31,6 @@ def test_product_api_supports_mounted_prefixes_jenkins_variants_and_ignition():
     assert jenkins is not None and jenkins.product == "Jenkins"
     assert jenkins.answers('{"_class":"org.jenkinsci.plugins.workflow.job.WorkflowJob"}')
     assert jenkins.answers('{"_class":"jenkins.model.Jenkins"}')
-
-    ignition = product_api_for("/_ignition/health-check")
-    assert ignition is not None and ignition.product == "Laravel Ignition"
-    assert ignition.answers('{"can_execute_commands":true,"can_edit_files":true}')
 
     langflow = product_api_for("/api/v1/auto_login")
     assert langflow is not None and langflow.product == "Langflow"
