@@ -148,3 +148,12 @@ def test_every_private_word_the_planted_field_description_names_is_accepted():
     assert len(listed) >= 10
     for word in listed:
         assert private_field(word), word
+
+
+def test_exposure_services_keeps_oversized_targets_addressable():
+    one = {"id": "one", "services": [{"description": "x" * 100000}]}
+    two = {"id": "two", "services": [{"description": "y" * 43000}]}
+    page = agent_tools._bounded_services_page({"targets": [one, two], "offset": 5})
+    assert len(json.dumps(page)) < mcp.MCP_ANSWER_BYTES
+    assert page["targets"][0]["id"] == "one" and page["targets"][0]["details_omitted"]
+    assert page["next_offset"] == 6 and page["has_more"]

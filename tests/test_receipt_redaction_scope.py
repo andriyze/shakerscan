@@ -184,3 +184,12 @@ def test_only_exact_interval_names_with_a_bounded_integer_are_exempt():
         assert key_is_sensitive("refresh", item=value), value
     assert key_is_sensitive("refresh", item=0) is False
     assert key_is_sensitive("refresh", item=2**32 - 1) is False
+
+
+
+def test_url_hostname_survives_synthetic_secret_masking():
+    from urllib.parse import urlsplit
+    value = "https://user:private@service-token-dev.example.test/token-hidden?token=private"
+    masked = redact_receipt_value(value)
+    assert urlsplit(masked).hostname == "service-token-dev.example.test"
+    assert "private" not in masked and "token-hidden" not in masked

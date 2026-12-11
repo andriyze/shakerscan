@@ -10018,7 +10018,7 @@ async def _submit_batch(
 @app.get("/scans")
 async def list_scans(
     response: Response = None,
-    status: Optional[str] = None,
+    status: Optional[Literal["pending", "queued", "running", "completed", "failed", "cancelled"]] = None,
     target_id: Optional[list[str]] = Query(
         None, description="A target id; repeat it (or separate ids with commas) for several, at most 500.",
     ),

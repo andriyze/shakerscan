@@ -400,8 +400,9 @@ def test_hunt_run_service_get_includes_canonical_action_ledger():
 
     class Connection:
         async def fetchrow(self, query, *args):
-            assert query.startswith("SELECT * FROM hunt_runs")
-            return _row(id=uuid.UUID(hunt_id))
+            assert "LEFT JOIN targets t ON t.id=h.target_id" in query
+            return _row(id=uuid.UUID(hunt_id), target_url="https://app.example.test",
+                        target_name="App", root_domain="example.test")
 
         async def fetch(self, query, *args):
             if "SELECT private_http_result FROM hunt_actions" in query:
@@ -436,6 +437,8 @@ def test_hunt_run_service_get_includes_canonical_action_ledger():
     service = HuntRunService(lambda: _Pool(Connection()))
     result = asyncio.run(service.get(hunt_id))
 
+    assert (result["target_url"], result["target_name"], result["root_domain"]) == (
+        "https://app.example.test", "App", "example.test")
     assert len(result["actions"]) == 1
     assert result["actions"][0]["capability_name"] == "collections.inspect"
     # Read-only credential-use ledger: ids, version and source only.

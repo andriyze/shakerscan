@@ -55,6 +55,10 @@ RANK_CACHE_ENTRIES = 20_000
 INLINE_RANK_TARGETS = RANK_CHUNK
 #: The request's own ranking stops after this long; what is left goes to the background job.
 INLINE_RANK_SECONDS = 2.0
+#: A ranked request reads the cached summaries of its whole scope (one chunk at a time) for at most
+#: this long; a chunk not read by then is served as not ranked yet and left to the background job.
+#: Separate from ``INLINE_RANK_SECONDS``: computing misses must never cut the reads of cached ones.
+RANK_READ_SECONDS = 30.0
 #: Misses computed per step of a request's own ranking (the budget is checked between steps).
 INLINE_RANK_STEP = 25
 #: Oversized contexts (more targets than the shared cache holds) kept resident, least recently used
@@ -522,8 +526,9 @@ class RankWarmer:
     waiting for a slot (started as soon as one frees)."""
 
     def __init__(self, cache: RankCache, *, max_jobs: int = 4, inline_targets: int = INLINE_RANK_TARGETS,
-                 inline_seconds: float = INLINE_RANK_SECONDS):
+                 inline_seconds: float = INLINE_RANK_SECONDS, read_seconds: float = RANK_READ_SECONDS):
         self.cache = cache
+        self.read_seconds = read_seconds
         self._max_jobs = max_jobs
         self.inline_targets = inline_targets
         self.inline_seconds = inline_seconds
@@ -674,6 +679,8 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     computed now on ``conn``, the request's own connection (never a second pooled one), with the
     CPU work in the rank thread, within ``warmer.inline_seconds``. Whatever is still missing is
     left to the scope's background job, which this schedules; the request does not wait for it.
+    Cached summaries are read for at most ``warmer.read_seconds``; a chunk not read by then is
+    served as not ranked yet.
     A summary from an earlier UTC day whose inputs are unchanged is served as it is, and the
     background job recomputes it for the new day (stale-while-revalidate)."""
     warmer = WARMER if warmer is None else warmer
@@ -682,6 +689,7 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     context = _context(snapshot, intel_sources, advisory_id, scan_id)
     inline_remaining = max(0, int(warmer.inline_targets))
     deadline = time.monotonic() + warmer.inline_seconds
+    read_deadline = time.monotonic() + warmer.read_seconds
     memo: Any = None
     summaries: list[dict[str, Any] | None] = []
     any_missing = False
@@ -689,10 +697,22 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     # Stream one chunk at a time so peak request memory stays O(RANK_CHUNK) instead of
     # retaining raw scan/device/Hunt/finding metadata for the entire estate at once.
     for start in range(0, len(targets), RANK_CHUNK):
-        chunk = await _read_chunk(
-            conn, targets[start:start + RANK_CHUNK], statements, context, cache,
-            advisory_id=advisory_id, scan_id=scan_id, serve_past_day=True,
-        )
+        if time.monotonic() >= read_deadline:
+            summaries.extend([None] * (len(targets) - start))
+            any_missing = True
+            break
+        # A read still running at the read deadline is rolled back to a savepoint, so the
+        # route can still read the preview in its outer transaction.
+        try:
+            async with conn.transaction(), asyncio.timeout(max(0, read_deadline - time.monotonic())):
+                chunk = await _read_chunk(
+                    conn, targets[start:start + RANK_CHUNK], statements, context, cache,
+                    advisory_id=advisory_id, scan_id=scan_id, serve_past_day=True,
+                )
+        except TimeoutError:
+            summaries.extend([None] * (len(targets) - start))
+            any_missing = True
+            break
         if chunk.past_day:
             any_past_day = True
         if chunk.misses:

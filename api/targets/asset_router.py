@@ -16,9 +16,11 @@ from .asset_store import asset_detail, asset_history, list_assets, resolve_asset
 from .liveness import check_now as liveness_check_now
 
 try:
+    from finding_routes.list_query import without_jit
     from list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from list_contract import CURSOR_MAX_LENGTH
 except ModuleNotFoundError:
+    from ..finding_routes.list_query import without_jit
     from ..list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from ..list_contract import CURSOR_MAX_LENGTH
 
@@ -218,7 +220,7 @@ async def persist_host_target(conn, request: HostTargetCreate, *, created_via: s
 
 @router.get('/targets/{target_id}/asset')
 async def get_target_asset(target_id: str):
-    async with pool().acquire() as conn:
+    async with pool().acquire() as conn, without_jit(conn):
         return await asset_detail(conn, target_id)
 
 

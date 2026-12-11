@@ -430,6 +430,22 @@ def test_cvss_order_and_proof_filters_match_the_previous_implementation(monkeypa
     run(scenario)
 
 
+def test_priority_pages_match_the_full_proof_sort(monkeypatch):
+    async def scenario(conn, pool):
+        for proof in (None, "verified"):
+            order = list_query.order_sql(list_query.legacy_order("priority", "desc"))
+            condition = f"AND {list_query.VERIFIED_FILTER_SQL}" if proof else ""
+            reference = await conn.fetch(
+                f"SELECT f.id FROM findings f WHERE f.status='active' {condition} ORDER BY {order}")
+            for offset in (0, 25, 100):
+                page, _ = await route(pool, monkeypatch, status="active", include_archived_targets=True,
+                                      sort_by="priority", proof_state=proof, offset=offset, limit=25)
+                assert [item["id"] for item in page["findings"]] == [
+                    row["id"] for row in reference[offset:offset + 25]]
+
+    run(scenario)
+
+
 # --- the list contract -------------------------------------------------------------------------
 
 V1_SORTS = {

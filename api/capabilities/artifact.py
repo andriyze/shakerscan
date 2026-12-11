@@ -652,6 +652,8 @@ def _resource_bytes(private: WorkerPrivateHTTPResponse) -> int | None:
     """The artifact's full size, when the response establishes it."""
     headers = private.headers()
     if private.status_code == 206:
+        if headers.get("content-encoding", "identity").lower() != "identity":
+            return None
         match = _CONTENT_RANGE_TOTAL.fullmatch(headers.get("content-range") or "")
         return int(match.group(1)) if match else None
     if not private.body_truncated:
@@ -706,7 +708,7 @@ async def _fetch_artifact(
         {
             "method": "GET",
             "path": path,
-            "headers": {"Range": f"bytes={offset}-{end}"},
+            "headers": {"Range": f"bytes={offset}-{end}", "Accept-Encoding": "identity"},
             "follow_redirects": True,
         },
         target=target,
@@ -715,7 +717,7 @@ async def _fetch_artifact(
         timeout_seconds=timeout_seconds,
         allow_bound_origin_redirects=True,
         private_response_sink=captured.append,
-        private_response_headers=("etag", "last-modified"),
+        private_response_headers=("etag", "last-modified", "content-encoding"),
         response_body_limit=max(length, MAX_PUBLIC_TEXT),
         **dict(identity or {}),
     )
@@ -842,6 +844,9 @@ async def inspect_target_artifact(
                       "window, or http.request for the response's own body sample"),
             "budget_consumed": {"http_requests": 1, "tool_wall_seconds": 1},
         }
+    if offset and private.headers().get("content-encoding", "identity").lower() != "identity":
+        return {"ok": False, "status": "blocked", "error": "artifact_encoded_range",
+                "budget_consumed": {"http_requests": 1, "tool_wall_seconds": 1}}
     if context_start and _range_start(private) != context_start:
         return {
             "ok": False,

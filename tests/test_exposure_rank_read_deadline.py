@@ -1,0 +1,89 @@
+"""Unit fixture (no database): the ranked request's read deadline is separate from its inline
+compute allowance, and a read still running at the read deadline is rolled back and served as
+not ranked yet."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import sys
+from pathlib import Path
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
+
+from exposure import service_rank  # noqa: E402
+
+
+class _Conn:
+    def __init__(self) -> None:
+        self.rolled_back = 0
+
+    @contextlib.asynccontextmanager
+    async def _transaction(self):
+        try:
+            yield
+        except BaseException:
+            self.rolled_back += 1
+            raise
+
+    def transaction(self):
+        return self._transaction()
+
+
+def _targets(count: int) -> list[dict]:
+    return [{"id": str(uuid.uuid4()), "kind": "web"} for _ in range(count)]
+
+
+def _cached_reader(slow_chunks: set[int], delay: float):
+    calls: list[int] = []
+
+    async def read(conn, targets, statements, context, cache, **kwargs):
+        index = len(calls)
+        calls.append(index)
+        if index in slow_chunks:
+            await asyncio.sleep(delay)
+        chunk = service_rank._Chunk(targets=targets, ids={}, scan_meta={}, device_rows={}, hunt_meta={},
+                                    finding_rows={}, tokens={})
+        chunk.fresh = {id(t): {"id": t["id"], "severity_counts": {}} for t in targets}
+        return chunk
+
+    return read, calls
+
+
+def _warmer(monkeypatch, **kwargs):
+    warmer = service_rank.RankWarmer(service_rank.RankCache(100), **kwargs)
+    ensured: list[tuple] = []
+    monkeypatch.setattr(warmer, "ensure", lambda *args, **kw: ensured.append(args))
+    return warmer, ensured
+
+
+def _rank(warmer, conn, targets):
+    return asyncio.run(service_rank.rank_or_schedule(
+        conn, None, targets, None, ("scope",), {}, None, {}, warmer=warmer))
+
+
+def test_cached_chunks_are_read_after_the_inline_allowance_is_spent(monkeypatch):
+    # Reading 3 chunks of cached summaries takes longer than the whole inline allowance; the
+    # cached summaries are still served, none as "not ranked yet".
+    read, calls = _cached_reader({0, 1, 2}, 0.05)
+    monkeypatch.setattr(service_rank, "_read_chunk", read)
+    warmer, ensured = _warmer(monkeypatch, inline_seconds=0.01, read_seconds=10)
+    targets = _targets(service_rank.RANK_CHUNK * 2 + 10)
+    summaries = _rank(warmer, _Conn(), targets)
+    assert len(calls) == 3
+    assert [s["id"] for s in summaries] == [t["id"] for t in targets]
+    assert not ensured
+
+
+def test_a_read_running_at_the_read_deadline_is_rolled_back_and_left_unranked(monkeypatch):
+    read, calls = _cached_reader({1}, 5)
+    monkeypatch.setattr(service_rank, "_read_chunk", read)
+    warmer, ensured = _warmer(monkeypatch, read_seconds=0.2)
+    conn = _Conn()
+    targets = _targets(service_rank.RANK_CHUNK * 3)
+    summaries = _rank(warmer, conn, targets)
+    first = service_rank.RANK_CHUNK
+    assert [s["id"] for s in summaries[:first]] == [t["id"] for t in targets[:first]]
+    assert summaries[first:] == [None] * (len(targets) - first)
+    assert len(calls) == 2 and conn.rolled_back == 1
+    assert len(ensured) == 1

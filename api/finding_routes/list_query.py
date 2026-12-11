@@ -499,11 +499,32 @@ async def legacy_page(
 ) -> tuple[list[dict[str, Any]], int]:
     """``(rows, total)``: ids by ``ORDER BY ... LIMIT/OFFSET``, then those rows' columns."""
     params = SqlParams(values)
+    predicate = where_sql(where)
+    # The verified-only filter already fixes the leading priority key.
+    if VERIFIED_FILTER_SQL in where and order[0][0] == f"({VERIFIED_FILTER_SQL})":
+        order = order[1:]
+    if order[0] == (f"({VERIFIED_FILTER_SQL})", "DESC") and limit + offset <= 500:
+        # Look up proof only among indexed candidates. If they fill this page, the
+        # second branch is empty. Otherwise verified holds every verified id in scope.
+        tail_order = order_sql(order[1:])
+        window = params.add(limit + offset)
+        sql = f"""WITH verified AS MATERIALIZED (
+            SELECT f.id FROM findings f WHERE {predicate} AND {VERIFIED_FILTER_SQL}
+            ORDER BY {tail_order} LIMIT {window}
+        ), rest AS (
+            SELECT f.id FROM findings f WHERE {predicate}
+              AND f.id NOT IN (SELECT id FROM verified)
+            ORDER BY {tail_order}
+            LIMIT ({window} - (SELECT count(*) FROM verified))
+        ), page AS (
+            SELECT id, true AS verified FROM verified UNION ALL SELECT id, false FROM rest
+        )
+        SELECT f.id FROM page JOIN findings f ON f.id=page.id
+        ORDER BY page.verified DESC, {tail_order}"""
+    else:
+        sql = f"SELECT f.id FROM findings f WHERE {predicate} ORDER BY {order_sql(order)}"
     page_ids = await conn.fetch(
-        f"SELECT f.id FROM findings f WHERE {where_sql(where)} ORDER BY {order_sql(order)}"
-        f" LIMIT {params.add(limit)} OFFSET {params.add(offset)}",
-        *params.values,
-    )
+        f"{sql} LIMIT {params.add(limit)} OFFSET {params.add(offset)}", *params.values)
     ids = [row["id"] for row in page_ids]
     if len(ids) < limit and (ids or offset == 0):
         total = offset + len(ids)

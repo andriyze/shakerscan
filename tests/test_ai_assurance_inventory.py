@@ -297,3 +297,46 @@ def test_mcp_live_readiness_flags_unauthenticated_tools_and_schema_risks(monkeyp
     assert checks["mcp.unauthenticated_tools_blocked"]["status"] == "warn"
     assert checks["mcp.tool_schema_minimization"]["status"] == "warn"
     assert result["protocol_probes"]["unauthenticated_tool_count"] == 1
+
+
+def test_readiness_keeps_sessions_separate_and_warns_on_incomplete_tools(monkeypatch):
+    def fetch(url, *, headers=None, json_body=None, **kwargs):
+        if not json_body:
+            return {}
+        method = json_body["method"]
+        session = "configured" if (headers or {}).get("Authorization") else "anonymous"
+        if method == "initialize":
+            return {"ok": True, "headers": {"mcp-session-id": session}}
+        assert headers["Mcp-Session-Id"] == session
+        return {"ok": True, "status_code": 200, "json": None, "truncated": True}
+
+    monkeypatch.setattr(ai_assurance, "_fetch_url_metadata", fetch)
+    result = ai_assurance.run_mcp_live_readiness_probe({
+        "target_type": "mcp_trace", "endpoint_url": "https://example.test/mcp",
+        "credential": {"auth_kind": "bearer", "secret": "test"},
+    })
+    checks = {item["id"]: item["status"] for item in result["checks"]}
+    for check in ("unauthenticated_tools_blocked", "tool_schema_minimization", "tool_description_poisoning"):
+        assert checks["mcp." + check] == "warn"
+    assert result["protocol_probes"]["initialize"]["headers"] == {}
+
+
+def test_metadata_parses_large_complete_json_and_marks_overflow(monkeypatch):
+    import io
+    import json
+
+    class Response(io.BytesIO):
+        headers = {"Content-Type": "application/json"}
+        status = 200
+
+    class Opener:
+        def open(self, request, timeout):
+            return Response(json.dumps({"result": {"tools": [{"name": "x" * 110000}]}}).encode())
+
+    monkeypatch.setattr(ai_assurance, "same_origin_opener", Opener)
+    probe = ai_assurance._fetch_url_metadata("https://example.test/mcp")
+    assert len(probe["json"]["result"]["tools"][0]["name"]) == 110000
+    assert not probe["truncated"]
+    monkeypatch.setattr(ai_assurance, "_METADATA_BODY_LIMIT", 100000)
+    probe = ai_assurance._fetch_url_metadata("https://example.test/mcp")
+    assert probe["truncated"] and probe["json"] is None

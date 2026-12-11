@@ -324,12 +324,13 @@ async def list_targets(
         None, description="Targets created or updated at or after this ISO-8601 timestamp.",
     ),
     limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0)
+    offset: int = Query(0, ge=0),
+    include_hosts: bool = False,
 ):
     """List web targets (one row per registered web app or API), newest first.
 
     Host assets (``host://<locator>`` rows: hosts added with ``POST /targets/hosts`` and the hosts
-    web targets belong to) are not listed here; ``GET /targets/inventory`` lists them, with their
+    web targets belong to) can be included with `include_hosts=true`; ``GET /targets/inventory`` lists them, with their
     web targets as services. Each row's ``inventory_kind`` and ``asset_id`` say where it sits
     there: ``service`` of asset ``asset_id``, or an ``asset`` of its own. ``pending_proposals_count``
     is the number of instruction and saved-action proposals waiting for review on the row's target."""
@@ -350,6 +351,9 @@ async def list_targets(
         if len(parsed_ids) > 500:
             raise HTTPException(status_code=400, detail="target_id: at most 500 values")
     async with _pool().acquire() as conn:
+        inventory_filter = "COALESCE(t.discovery_source, 'manual') <> 'model-intake'"
+        if not include_hosts:
+            inventory_filter += " AND COALESCE(t.discovery_source, 'manual') <> 'host' AND t.url NOT LIKE 'host://%'"
         filter_clauses = ""
         filter_params: list[Any] = []
         if not include_inactive:
@@ -369,7 +373,7 @@ async def list_targets(
                 FROM (
                     SELECT t.id
                     FROM targets t
-                    WHERE COALESCE(t.discovery_source, 'manual') NOT IN ('model-intake','host')
+                    WHERE {inventory_filter}
                     {filter_clauses}
                     ORDER BY t.updated_at DESC
                     LIMIT ${len(filter_params) + 1} OFFSET ${len(filter_params) + 2}
@@ -408,7 +412,7 @@ async def list_targets(
 
         rows = await conn.fetch(query, *params)
         total = await conn.fetchval(
-            "SELECT COUNT(*) FROM targets t WHERE COALESCE(t.discovery_source, 'manual') NOT IN ('model-intake','host')"
+            f"SELECT COUNT(*) FROM targets t WHERE {inventory_filter}"
             + filter_clauses,
             *filter_params,
         )
@@ -424,9 +428,9 @@ async def list_targets(
         'targets': targets,
         'total': total,
         'host_assets': {
-            'listed_here': False,
+            'listed_here': include_hosts,
             'list': '/targets/inventory',
-            'note': 'Host assets (host://<locator>) are listed by GET /targets/inventory, '
+            'note': 'Use include_hosts=true for host rows, or GET /targets/inventory '
                     'with the web targets that belong to them as services.',
         },
     }

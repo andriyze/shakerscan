@@ -62,7 +62,8 @@ async def get_monitored_domains() -> list[str]:
     async with db_pool.acquire() as conn:
         rows = await conn.fetch("""
             SELECT DISTINCT root_domain FROM targets
-            WHERE root_domain IS NOT NULL AND is_active = true
+            WHERE root_domain IS NOT NULL AND is_active = true AND discovery_source IS DISTINCT FROM 'gungnir-monitor'
+              AND (url NOT LIKE 'host://%' OR metadata_json->>'declared' = 'true')
         """)
         return [r['root_domain'] for r in rows if r['root_domain']]
 

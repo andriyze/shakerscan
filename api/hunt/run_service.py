@@ -867,8 +867,14 @@ async def hunt_run_or_404(
     hunt_id: str,
     *,
     for_update: bool = False,
+    include_target: bool = False,
 ) -> Any:
     query = "SELECT * FROM hunt_runs WHERE id=$1"
+    if include_target:
+        query = """SELECT h.*, COALESCE(t.url, d.primary_locator) AS target_url,
+                          COALESCE(t.name, d.name) AS target_name, t.root_domain
+                   FROM hunt_runs h LEFT JOIN targets t ON t.id=h.target_id
+                   LEFT JOIN device_targets d ON d.id=h.device_target_id WHERE h.id=$1"""
     if for_update:
         query += " FOR UPDATE"
     row = await connection.fetchrow(query, _uuid_or_400(hunt_id, "hunt id"))
@@ -1180,7 +1186,7 @@ class HuntRunService:
         page_start = max(0, int(actions_offset))
         page_size = max(0, int(actions_limit or 0))
         async with self._pool().acquire() as connection:
-            row = await hunt_run_or_404(connection, hunt_id)
+            row = await hunt_run_or_404(connection, hunt_id, include_target=True)
             if slim or paged:
                 # The summary needs each action's status, receipt and result, never its input;
                 # the rows sent are bounded queries in ledger order.

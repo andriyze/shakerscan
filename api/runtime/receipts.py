@@ -275,6 +275,17 @@ def _normalize_budget(values: Mapping[str, int], *, allow_zero: bool) -> dict[st
     return normalized
 
 
+# After userinfo and provider-specific secrets have been masked, a synthetic label
+# such as "token-dev" in a URL hostname identifies the destination.
+_HTTP_HOST = re.compile(r"^https?://(?:\*\*\*@)?[a-z0-9.-]+(?=[:/?#]|$)", re.I)
+
+
+def _mask_synthetic_labels(pattern: re.Pattern[str], text: str) -> str:
+    host = _HTTP_HOST.match(text)
+    start = host.end() if host else 0
+    return text[:start] + pattern.sub("***", text[start:])
+
+
 def _redact_string(value: str) -> str:
     redacted = str(_shared_redact_text(value))
     for index, pattern in enumerate(_INLINE_SECRET_PATTERNS):
@@ -283,7 +294,7 @@ def _redact_string(value: str) -> str:
         elif index == 3:
             redacted = pattern.sub(r"\1***@", redacted)
         elif index == 4:
-            redacted = pattern.sub("***", redacted)
+            redacted = _mask_synthetic_labels(pattern, redacted)
         else:
             redacted = pattern.sub(r"\1***", redacted)
     return redacted

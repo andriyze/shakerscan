@@ -978,7 +978,7 @@ LEGACY_ASSETS_HINT = ("Deprecated limit/offset response, at most 500 assets. Pag
 async def exposure_assets(
     response: Response = None,
     root_domain: Optional[str] = None,
-    kind: Optional[str] = None,
+    kind: Optional[Literal["web", "model", "ai"]] = None,
     cohort: Optional[str] = Query(
         None,
         pattern="^(operational|non_operational|production|staging|lab|demo|calibration|internal|unclassified|all)$",
@@ -991,6 +991,7 @@ async def exposure_assets(
     count: Optional[Literal["none", "estimate", "exact"]] = None,
     since: Optional[datetime] = None,
     action_reason: Literal["stale_scan", "failed_scan", "needs_verification", "severe_findings"] | None = None,
+    target_kind: Optional[Literal["web", "model", "ai"]] = None,
 ):
     """Unified, risk-ranked asset inventory: web targets, AI surfaces and model artifacts with
     their active critical/high/total finding counts, proof counts, coverage and action priority.
@@ -1006,6 +1007,9 @@ async def exposure_assets(
     """
     root_domain, kind, cohort, limit, offset, cursor, sort, fields, count, since = (direct(value) for value in (
         root_domain, kind, cohort, limit, offset, cursor, sort, fields, count, since))
+    if kind and target_kind and kind != target_kind:
+        raise HTTPException(422, "kind and target_kind must agree")
+    kind = kind or target_kind
     selected_cohort = str(cohort if isinstance(cohort, str) else "all")
     now = datetime.now(timezone.utc)
     if wants_list_v1(cursor=cursor, count=count, fields=fields, since=since):

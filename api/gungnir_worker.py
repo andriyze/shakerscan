@@ -39,10 +39,10 @@ except ModuleNotFoundError:  # source checkout / package import
     from scanner.scanner_tools.discovered_names import canonical_name, subdomain_of
 try:
     from scope.psl import registrable_domain, spans_public_suffix
-    from scope.roots import monitored_root
+    from scope.roots import ROOT_SOURCE_SQL, monitored_root
 except ModuleNotFoundError:  # package import (api.gungnir_worker)
     from .scope.psl import registrable_domain, spans_public_suffix
-    from .scope.roots import monitored_root
+    from .scope.roots import ROOT_SOURCE_SQL, monitored_root
 
 # Configuration
 REDIS_URL = os.environ.get('REDIS_URL', 'redis://localhost:6379')
@@ -170,19 +170,19 @@ async def get_monitored_domains() -> list[str]:
     async with db_pool.acquire() as conn:
         # Never this monitor's own targets: under a root a later list marks as shared hosting
         # (azurecontainerapps.io), every stranger's name it took would become a root of its own.
-        rows = await conn.fetch("""
+        rows = await conn.fetch(f"""
             SELECT DISTINCT root_domain FROM targets
             WHERE root_domain IS NOT NULL AND is_active = true
-              AND discovery_source IS DISTINCT FROM 'gungnir-monitor'
+              AND {ROOT_SOURCE_SQL}
         """)
         stored = [r['root_domain'] for r in rows if r['root_domain']]
         legacy = [root for root in stored if spans_public_suffix(root)]
         roots = [root for root in stored if root not in legacy]
         if legacy:
-            for row in await conn.fetch("""
+            for row in await conn.fetch(f"""
                 SELECT root_domain, url FROM targets
                 WHERE root_domain = ANY($1::text[]) AND is_active = true
-                  AND discovery_source IS DISTINCT FROM 'gungnir-monitor'
+                  AND {ROOT_SOURCE_SQL}
             """, legacy):
                 root = monitored_root(row['root_domain'], row['url'])
                 if root:
