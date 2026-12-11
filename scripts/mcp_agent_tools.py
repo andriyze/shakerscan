@@ -1227,7 +1227,8 @@ _ASM_TARGET_VIEWS = ("coverage", "endpoints", "diff", "activity", "policy")
 ASM = Tool(
     "shakerscan_asm",
     "ASM, exposure & discovery. Reads: coverage, endpoints, diff, activity, policy; exposure_assets, "
-    "exposure_services (25/page; candidate CVEs only with advisory_id or include_candidates=true), exposure_briefings, exposure_intel_status (Engine 2.18+ only: "
+    "exposure_services (25/page; candidate CVEs need advisory_id or include_candidates), "
+    "exposure_briefings, exposure_intel_status (Engine 2.18+ only: "
     "advisory_status/intel/sort/include_candidates are silently ignored on older engines), "
     "exposure_target, advisory, exposure_changes; discovery_list, discovery_get, gungnir_status, domains. "
     "Actions: discovery_start, recon, improve (active needs auth).",
