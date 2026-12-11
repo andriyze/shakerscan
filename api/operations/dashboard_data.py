@@ -112,7 +112,8 @@ async def dashboard_metrics(conn: Any, counts: DashboardCounts) -> dict[str, Any
         "AND COALESCE(discovery_source, 'manual') <> 'model-intake'"
     )
     # latest_scans (newest completed scan per URL) as an index-only walk of
-    # idx_scans_latest_completed_url; the predicate repeats the view's so that index applies.
+    # idx_scans_latest_completed_url; the predicate repeats the view's so that index applies, and
+    # the index includes target_id so leaving out archived targets needs no heap fetch.
     avg_score = await conn.fetchval("""
         SELECT AVG(score) FROM (
             SELECT DISTINCT ON (target_url) score
