@@ -976,6 +976,7 @@ async def get_target(target_id: str):
 @router.patch("/targets/{target_id}")
 async def update_target(target_id: str, request: TargetUpdate):
     """Update a target."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     async with _pool().acquire() as conn:
         updates = []
         params = []
@@ -1022,7 +1023,7 @@ async def update_target(target_id: str, request: TargetUpdate):
             raise HTTPException(status_code=400, detail="No updates provided")
 
         updates.append("updated_at = NOW()")
-        params.append(uuid.UUID(target_id))
+        params.append(target_uuid)
 
         query = f"UPDATE targets SET {', '.join(updates)} WHERE id = ${param_idx} RETURNING id"
         restored_services = 0
@@ -1031,7 +1032,7 @@ async def update_target(target_id: str, request: TargetUpdate):
             # with it. This runs first, while the host still carries its archive timestamp.
             from .archive import restore_archived_members
             async with conn.transaction():
-                restored_services = await restore_archived_members(conn, uuid.UUID(target_id))
+                restored_services = await restore_archived_members(conn, target_uuid)
                 result = await conn.fetchval(query, *params)
                 if not result:
                     raise HTTPException(status_code=404, detail="Target not found")
@@ -2202,10 +2203,11 @@ async def scan_target(
     request: Optional[TargetScanRequest] = None,
 ):
     """Start a scan for a specific target."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     request = request or TargetScanRequest()
     async with _pool().acquire() as conn:
         target = await conn.fetchrow(
-            "SELECT url, scan_options, is_active FROM targets WHERE id = $1", uuid.UUID(target_id)
+            "SELECT url, scan_options, is_active FROM targets WHERE id = $1", target_uuid
         )
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
@@ -2312,7 +2314,7 @@ async def get_application_graph(
     list/v1 (any of ``cursor``/``count``/``fields``/``since``): one page of ``kind`` (nodes or
     edges) plus the whole graph's ``summary``. Without them, the deprecated legacy response with
     every node and edge."""
-    tgt = uuid.UUID(target_id)
+    tgt = _uuid_or_400(target_id, "target id")
     kind, limit, cursor, sort, fields, count, since = (direct(value) for value in (
         kind, limit, cursor, sort, fields, count, since))
     if wants_list_v1(cursor=cursor, count=count, fields=fields, since=since):
@@ -2385,7 +2387,7 @@ async def generate_application_graph_hypotheses(
     create findings, or mark anything verified.
     """
     try:
-        tgt = uuid.UUID(target_id)
+        tgt = _uuid_or_400(target_id, "target id")
     except ValueError:
         raise HTTPException(status_code=400, detail="target_id must be a UUID")
     async with _pool().acquire() as conn:
@@ -2469,7 +2471,7 @@ async def generate_endpoint_inventory_hypotheses(
 ) -> dict[str, Any]:
     """Record residue-backed BOLA / mass-assignment leads from the persisted endpoint inventory."""
     try:
-        tgt = uuid.UUID(target_id)
+        tgt = _uuid_or_400(target_id, "target id")
     except ValueError:
         raise HTTPException(status_code=400, detail="target_id must be a UUID")
     async with _pool().acquire() as conn:
@@ -2575,10 +2577,11 @@ async def asm_list_endpoints(
     offset: int = Query(0, ge=0),
 ):
     """List the persistent attack-surface inventory for a target + coverage."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     async with _pool().acquire() as conn:
-        if not await conn.fetchrow("SELECT 1 FROM targets WHERE id = $1", uuid.UUID(target_id)):
+        if not await conn.fetchrow("SELECT 1 FROM targets WHERE id = $1", target_uuid):
             raise HTTPException(status_code=404, detail="Target not found")
-        params: list[Any] = [uuid.UUID(target_id)]
+        params: list[Any] = [target_uuid]
         q = """SELECT id, method, path, param_shape, param_location, replay_spec, content_type,
                       source, auth_state, priority_score, test_status, last_attempt_status,
                       last_verdict, last_http_status, unreachable_streak,
@@ -2626,8 +2629,9 @@ async def asm_list_endpoints(
 @router.get("/targets/{target_id}/asm/coverage")
 async def asm_coverage(target_id: str):
     """Per-target ASM coverage counts (tested / total over time)."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     async with _pool().acquire() as conn:
-        if not await conn.fetchrow("SELECT 1 FROM targets WHERE id = $1", uuid.UUID(target_id)):
+        if not await conn.fetchrow("SELECT 1 FROM targets WHERE id = $1", target_uuid):
             raise HTTPException(status_code=404, detail="Target not found")
         return await asm_inventory.coverage_summary(conn, target_id)
 
@@ -2635,16 +2639,17 @@ async def asm_coverage(target_id: str):
 @router.post("/targets/{target_id}/asm/test")
 async def asm_test(target_id: str, request: AsmTestRequest = None):
     """Queue an async exploitation batch over untested/stale inventory endpoints."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     request = request or AsmTestRequest()
     r = get_redis()
     async with _pool().acquire() as conn:
-        target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", uuid.UUID(target_id))
+        target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", target_uuid)
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
         if target.get("is_active") is False:
             raise HTTPException(
                 status_code=409,
-                detail={"error": "target_archived", "message": "Target is archived. Restore it before running ASM work."},
+                detail={"error": "target_archived", "target_id": target_id, "message": "Target is archived. Restore it before running ASM work."},
             )
         _active_scans = await _asm_active_scans(conn, target_id)
         if _active_scans:
@@ -2714,16 +2719,17 @@ async def asm_test(target_id: str, request: AsmTestRequest = None):
 @router.post("/targets/{target_id}/asm/recon")
 async def asm_recon(target_id: str, request: AsmReconRequest = None):
     """Queue an explicit ASM recon refresh for a target."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     request = request or AsmReconRequest()
     r = get_redis()
     async with _pool().acquire() as conn:
-        target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", uuid.UUID(target_id))
+        target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", target_uuid)
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
         if target.get("is_active") is False:
             raise HTTPException(
                 status_code=409,
-                detail={"error": "target_archived", "message": "Target is archived. Restore it before running ASM work."},
+                detail={"error": "target_archived", "target_id": target_id, "message": "Target is archived. Restore it before running ASM work."},
             )
         _active_scans = await _asm_active_scans(conn, target_id)
         if _active_scans:
@@ -2781,15 +2787,16 @@ async def asm_prune(target_id: str, request: AsmPruneRequest = None):
     Retirement is reversible (re-discovery resurrects ``gone`` -> ``untested``).
     Probes least-recently-swept paths first, so repeated calls rotate the whole
     inventory; bounded by ``max_probe`` to stay responsive."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     request = request or AsmPruneRequest()
     async with _pool().acquire() as conn:
-        target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", uuid.UUID(target_id))
+        target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", target_uuid)
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
         if target.get("is_active") is False:
             raise HTTPException(
                 status_code=409,
-                detail={"error": "target_archived", "message": "Target is archived. Restore it before running ASM work."},
+                detail={"error": "target_archived", "target_id": target_id, "message": "Target is archived. Restore it before running ASM work."},
             )
         before = await asm_inventory.coverage_summary(conn, target_id)
         base_opts = _decode_target_scan_options(target["scan_options"])
@@ -2816,19 +2823,20 @@ async def asm_prune(target_id: str, request: AsmPruneRequest = None):
 async def asm_improve(target_id: str, request: AsmImproveRequest = None):
     """Choose and queue the next best ASM action: recon if inventory is empty,
     otherwise a test batch when endpoints are claimable."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     request = request or AsmImproveRequest()
     r = get_redis()
     async with _pool().acquire() as conn:
         target = await conn.fetchrow(
             "SELECT url, scan_options, asm_config, is_active FROM targets WHERE id = $1",
-            uuid.UUID(target_id),
+            target_uuid,
         )
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
         if target.get("is_active") is False:
             raise HTTPException(
                 status_code=409,
-                detail={"error": "target_archived", "message": "Target is archived. Restore it before running ASM work."},
+                detail={"error": "target_archived", "target_id": target_id, "message": "Target is archived. Restore it before running ASM work."},
             )
         active_scans = await _asm_active_scans(conn, target_id)
         active_scan_ids = [row["id"] for row in active_scans]
@@ -3002,11 +3010,12 @@ async def asm_improve(target_id: str, request: AsmImproveRequest = None):
 @router.get("/targets/{target_id}/asm/policy")
 async def asm_get_policy(target_id: str):
     """Return the effective Continuous ASM policy for a target."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     r = get_redis()
     async with _pool().acquire() as conn:
         row = await conn.fetchrow(
             "SELECT asm_enabled, asm_config, asm_last_test_at, asm_last_recon_at FROM targets WHERE id = $1",
-            uuid.UUID(target_id),
+            target_uuid,
         )
         if not row:
             raise HTTPException(status_code=404, detail="Target not found")
@@ -3023,11 +3032,12 @@ async def asm_get_policy(target_id: str):
 @router.put("/targets/{target_id}/asm/policy")
 async def asm_set_policy(target_id: str, body: AsmPolicyUpdate):
     """Enable/disable continuous ASM and update its validated target policy."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     r = get_redis()
     async with _pool().acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT url, asm_enabled, asm_config FROM targets WHERE id = $1",
-            uuid.UUID(target_id),
+            "SELECT url, asm_enabled, asm_config, is_active FROM targets WHERE id = $1",
+            target_uuid,
         )
         if not row:
             raise HTTPException(status_code=404, detail="Target not found")
@@ -3043,6 +3053,15 @@ async def asm_set_policy(target_id: str, body: AsmPolicyUpdate):
         resulting_enabled = (
             bool(body.enabled) if body.enabled is not None else bool(row["asm_enabled"])
         )
+        if resulting_enabled and row.get("is_active") is False:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "target_archived",
+                    "target_id": target_id,
+                    "message": "Target is archived. Restore it before enabling Continuous ASM.",
+                },
+            )
         receipt_id = new_config.get("approval_receipt_id")
         if resulting_enabled:
             await _validate_approval_receipt_for_action(
@@ -3060,11 +3079,11 @@ async def asm_set_policy(target_id: str, body: AsmPolicyUpdate):
             """UPDATE targets
                SET asm_enabled = COALESCE($1, asm_enabled), asm_config = $2, updated_at = NOW()
                WHERE id = $3""",
-            body.enabled, json.dumps(new_config), uuid.UUID(target_id),
+            body.enabled, json.dumps(new_config), target_uuid,
         )
         out = await conn.fetchrow(
             "SELECT asm_enabled, asm_last_test_at, asm_last_recon_at FROM targets WHERE id = $1",
-            uuid.UUID(target_id),
+            target_uuid,
         )
         scheduler_state = await _asm_scheduler_state(conn, r, target_id)
     return {
@@ -3083,8 +3102,9 @@ async def asm_diff(
     limit: int = Query(100, ge=1, le=500),
 ):
     """New attack surface for a target: endpoints first seen within N days."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     async with _pool().acquire() as conn:
-        if not await conn.fetchrow("SELECT 1 FROM targets WHERE id = $1", uuid.UUID(target_id)):
+        if not await conn.fetchrow("SELECT 1 FROM targets WHERE id = $1", target_uuid):
             raise HTTPException(status_code=404, detail="Target not found")
         return await asm_inventory.new_surface(conn, target_id, days=days, limit=limit)
 
@@ -3092,12 +3112,13 @@ async def asm_diff(
 @router.get("/targets/{target_id}/asm/gaps")
 async def asm_gaps(target_id: str):
     """Explain remaining ASM coverage gaps for UI and AI agents."""
+    target_uuid = _uuid_or_400(target_id, "target id")
     r = get_redis()
     async with _pool().acquire() as conn:
-        if not await conn.fetchrow("SELECT 1 FROM targets WHERE id = $1", uuid.UUID(target_id)):
+        if not await conn.fetchrow("SELECT 1 FROM targets WHERE id = $1", target_uuid):
             raise HTTPException(status_code=404, detail="Target not found")
         coverage = await asm_inventory.coverage_summary(conn, target_id)
-        cfg_row = await conn.fetchrow("SELECT asm_config FROM targets WHERE id = $1", uuid.UUID(target_id))
+        cfg_row = await conn.fetchrow("SELECT asm_config FROM targets WHERE id = $1", target_uuid)
         cfg = asm_inventory.merge_asm_config(_decode_asm_config(cfg_row["asm_config"] if cfg_row else {}))
         claimable = await asm_inventory.claimable_count(conn, target_id, stale_days=cfg["stale_days"])
         scheduler_state = await _asm_scheduler_state(conn, r, target_id, stale_days=cfg["stale_days"])

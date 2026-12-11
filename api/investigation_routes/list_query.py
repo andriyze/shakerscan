@@ -69,6 +69,11 @@ def candidate_filters(*, plane: str | None, target_id: Any, device_target_id: An
         where.append(f"c.target_id = {params.add(target_id)}")
     if device_target_id:
         where.append(f"c.device_target_id = {params.add(device_target_id)}")
+    if not target_id and not device_target_id:
+        where.append(
+            "(COALESCE(c.target_id, c.device_target_id) IS NULL "
+            "OR EXISTS (SELECT 1 FROM targets t WHERE t.id = COALESCE(c.target_id, c.device_target_id) AND t.is_active = true))"
+        )
     if isinstance(status, (list, tuple)):
         where.append(f"c.status = ANY({params.add(list(status))}::text[])")
     elif status:

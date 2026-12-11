@@ -226,13 +226,20 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                             EXECUTE $view$
                                 CREATE OR REPLACE VIEW dashboard_metrics AS
                                 SELECT
-                                    (SELECT COUNT(*) FROM targets WHERE is_active = true AND COALESCE(discovery_source, 'manual') <> 'model-intake') as total_targets,
+                                    (SELECT COUNT(*) FROM targets WHERE is_active = true AND asset_owner_id IS NULL AND COALESCE(discovery_source, 'manual') <> 'model-intake') as total_targets,
                                     (SELECT COUNT(*) FROM scans WHERE status = 'completed' AND (scan_role IS NULL OR scan_role <> 'shard') AND COALESCE(run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast')) as total_scans,
                                     (SELECT COUNT(*) FROM scans WHERE status = 'running' AND (scan_role IS NULL OR scan_role <> 'shard') AND COALESCE(run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast')) as running_scans,
                                     (SELECT COUNT(*) FROM findings WHERE status = 'active' AND COALESCE(source, 'scan') <> 'device' AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))) as active_findings,
                                     (SELECT COUNT(*) FROM findings WHERE status = 'active' AND severity = 'critical' AND COALESCE(source, 'scan') <> 'device' AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))) as critical_findings,
                                     (SELECT COUNT(*) FROM findings WHERE status = 'active' AND severity = 'high' AND COALESCE(source, 'scan') <> 'device' AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))) as high_findings,
-                                    (SELECT AVG(score) FROM latest_scans) as avg_score
+                                    (SELECT AVG(score) FROM (
+                                        SELECT DISTINCT ON (target_url) score
+                                        FROM scans
+                                        WHERE status = 'completed' AND (scan_role IS NULL OR scan_role <> 'shard')
+                                          AND COALESCE(run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast')
+                                          AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = scans.target_id AND t.is_active = true))
+                                        ORDER BY target_url, completed_at DESC
+                                    ) latest) as avg_score
                             $view$;
                         END IF;
                     END

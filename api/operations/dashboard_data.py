@@ -94,6 +94,7 @@ async def load_dashboard_counts(conn: Any) -> DashboardCounts:
         WHERE status = 'failed' AND created_at >= NOW() - INTERVAL '7 days'
           AND (scan_role IS NULL OR scan_role <> 'shard')
           AND COALESCE(run_kind, 'dast') NOT IN ('ai_api', 'ai_widget', 'ai_rag', 'ai_trace', 'ai_mcp', 'model_intake')
+          AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = scans.target_id AND t.is_active = true))
     """)
     return DashboardCounts(
         findings=tuple((str(r["status"]), str(r["severity"]), str(r["source"]), bool(r["model_intake_tool"]),
@@ -107,6 +108,7 @@ async def dashboard_metrics(conn: Any, counts: DashboardCounts) -> dict[str, Any
     """The ``dashboard_metrics`` view's columns, from the summary instead of seven table scans."""
     total_targets = await conn.fetchval(
         "SELECT COUNT(*) FROM targets WHERE is_active = true "
+        "AND asset_owner_id IS NULL "
         "AND COALESCE(discovery_source, 'manual') <> 'model-intake'"
     )
     # latest_scans (newest completed scan per URL) as an index-only walk of
@@ -117,6 +119,7 @@ async def dashboard_metrics(conn: Any, counts: DashboardCounts) -> dict[str, Any
             FROM scans
             WHERE status = 'completed' AND (scan_role IS NULL OR scan_role <> 'shard')
               AND COALESCE(run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast')
+              AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = scans.target_id AND t.is_active = true))
             ORDER BY target_url, completed_at DESC
         ) latest
     """)
@@ -144,7 +147,8 @@ _RECENT_SCAN_FILTER = """status = 'completed'
           AND COALESCE(scan_type, '') <> 'model_intake'
           AND device_target_id IS NULL
           AND COALESCE(scan_role, '') <> 'device_web_origin'
-          AND COALESCE(run_kind, '') NOT IN ('device_posture','device_probe','device_web_dast')"""
+          AND COALESCE(run_kind, '') NOT IN ('device_posture','device_probe','device_web_dast')
+          AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = scans.target_id AND t.is_active = true))"""
 # "Latest target results" lists application Scans; a discovery run is not a target's result.
 _RECENT_SCAN_FILTER += f"\n          AND {not_discovery_run_sql()}"
 

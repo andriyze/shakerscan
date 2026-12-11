@@ -505,9 +505,13 @@ async def inventory_facets(conn: Any, query: _Query) -> dict[str, Any]:
     states = row['liveness']
     if isinstance(states, str):
         states = json.loads(states)
+    archived_total = await conn.fetchval(
+        f"SELECT count(*) FROM targets t WHERE {ROOT_WHERE} AND t.is_active = false"
+    )
     count = lambda key: int(row[key])
     return {
         'total': count('total'),
+        'archived_total': int(archived_total or 0),
         'environment': {key: int(value) for key, value in environments.items()},
         'authorization': {'authorized': count('authorized'), 'unauthorized': count('unauthorized')},
         'findings': {'any': count('findings_any'), 'critical_high': count('findings_critical_high'),
