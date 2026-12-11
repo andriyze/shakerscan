@@ -47,6 +47,9 @@ _INTEL_SYNC_ALLOWED_HOSTS = frozenset({
 })
 _INTEL_SYNC_MAX_REDIRECTS = 5
 _INTEL_SYNC_TIMEOUT_SECONDS = 45.0
+#: The whole download, redirects included. The per-read timeout above restarts on every chunk, so
+#: without this a slow sender could hold the request (and its staging file) open indefinitely.
+_INTEL_SYNC_TOTAL_SECONDS = 180.0
 
 
 def _intel_bundle_modules():
@@ -492,5 +495,17 @@ async def exposure_intel_sync(request: Request):
 
     with tempfile.TemporaryDirectory(prefix="shakerscan-intel-sync-") as staging_dir:
         archive_path = os.path.join(staging_dir, "bundle.tar.gz")
-        await _download_official_intel_bundle(archive_path)
+        try:
+            await asyncio.wait_for(_download_official_intel_bundle(archive_path), _INTEL_SYNC_TOTAL_SECONDS)
+        except asyncio.TimeoutError:
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "error": "intel_bundle_sync_failed",
+                    "message": (
+                        f"Downloading the latest signed bundle from GitHub Releases took longer than "
+                        f"{int(_INTEL_SYNC_TOTAL_SECONDS)} seconds. Upload a .tar.gz bundle manually instead."
+                    ),
+                },
+            ) from None
         return await _activate_intel_bundle_archive(pool, archive_path)
