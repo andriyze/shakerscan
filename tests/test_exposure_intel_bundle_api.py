@@ -29,8 +29,9 @@ from scanner.scanner_tools import device_advisories, intel_bundle  # noqa: E402
 
 
 class _FakeConn:
-    def __init__(self, high_water: int = 0) -> None:
+    def __init__(self, high_water: int = 0, *, external_updates_enabled: bool = True) -> None:
         self.high_water = high_water
+        self.external_updates_enabled = external_updates_enabled
         self.recorded: list[tuple[int, str | None]] = []
 
     async def execute(self, sql: str, *args):
@@ -46,6 +47,8 @@ class _FakeConn:
             self.recorded.append((version, key_id))
             return self.high_water
         if "FROM app_settings" in sql or "settings" in sql.lower():
+            if args and args[0] == "intel_external_bundle_updates_enabled":
+                return "true" if self.external_updates_enabled else "false"
             return None
         return None
 
@@ -331,6 +334,37 @@ async def test_intel_install_holds_one_lock_from_floor_read_to_high_water_record
     else:
         assert res.status_code == 200, res.text
         assert conn.events[5:] == ["record 8", "commit"]
+
+
+@pytest.mark.asyncio
+async def test_intel_install_and_sync_fail_closed_by_default_until_explicitly_enabled(monkeypatch):
+    """Both manual uploads and GitHub Releases sync are OFF by default (403, zero outbound HTTP)."""
+    conn = _FakeConn(external_updates_enabled=False)
+    download_called = False
+
+    async def fail_if_called(_dest_path: str) -> int:
+        nonlocal download_called
+        download_called = True
+        return 0
+
+    monkeypatch.setattr(services_router, "_download_official_intel_bundle", fail_if_called)
+    async with AsyncClient(transport=ASGITransport(app=_app(conn)), base_url="http://test") as client:
+        st = await client.get("/exposure/intel/status")
+        assert st.status_code == 200
+        assert st.json()["sources"] == {
+            "curated_briefings": False,
+            "vendor_declared_ranges": False,
+            "external_bundle_updates": False,
+        }
+
+        res_install = await client.post("/exposure/intel/install", content=b"signed-bytes")
+        assert res_install.status_code == 403
+        assert res_install.json()["detail"]["error"] == "external_intel_updates_disabled"
+
+        res_sync = await client.post("/exposure/intel/sync")
+        assert res_sync.status_code == 403
+        assert res_sync.json()["detail"]["error"] == "external_intel_updates_disabled"
+    assert download_called is False
 
 
 @pytest.mark.asyncio

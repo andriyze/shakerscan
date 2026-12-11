@@ -7879,7 +7879,11 @@ async def health():
     legacy_compatibility = compatibility_snapshot(None)
     # The background index builder's outcome: an index it gave up on reads "failed" here.
     loop_indexes: dict[str, Any] = {"status": "unavailable"}
-    health_intel_sources: dict[str, bool] = {"curated_briefings": False, "vendor_declared_ranges": False}
+    health_intel_sources: dict[str, bool] = {
+        "curated_briefings": False,
+        "vendor_declared_ranges": False,
+        "external_bundle_updates": False,
+    }
     try:
         async with db_pool.acquire() as conn:
             await conn.fetchval("SELECT 1")

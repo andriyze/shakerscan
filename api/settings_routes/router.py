@@ -189,8 +189,11 @@ async def update_automation_settings(request: AutomationSettingsUpdate):
     # Optional advisory intelligence sources are an operator opt-in read from Postgres only.
     intel_updates = {
         INTEL_SOURCE_KEYS[name]: "true" if value else "false"
-        for name, value in (("curated_briefings", request.intel_curated_briefings),
-                            ("vendor_declared_ranges", request.intel_vendor_declared_ranges))
+        for name, value in (
+            ("curated_briefings", request.intel_curated_briefings),
+            ("vendor_declared_ranges", request.intel_vendor_declared_ranges),
+            ("external_bundle_updates", request.intel_external_bundle_updates),
+        )
         if value is not None
     }
     if intel_updates:
@@ -996,6 +999,7 @@ class AutomationSettingsUpdate(ScanExecutionSettingsUpdate):
     approval_receipts_required_for_state_changing_actions: Optional[bool] = None
     intel_curated_briefings: Optional[bool] = None
     intel_vendor_declared_ranges: Optional[bool] = None
+    intel_external_bundle_updates: Optional[bool] = None
 
 
 class AISettingsProbeRequest(BaseModel):

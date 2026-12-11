@@ -23,7 +23,7 @@ except ModuleNotFoundError:  # package import layout
     from ..list_contract import CURSOR_MAX_LENGTH
     from ..request_guards import reraise_statement_timeout
 from .advisory_lookup import CVE_ID_PATTERN, list_briefings, lookup_advisory
-from .intel_sources import load_intel_sources
+from .intel_sources import disabled as disabled_intel_sources, load_intel_sources
 from .service_actions import canonical_registry
 from . import service_intel
 from .service_intel import load_service_intelligence, snapshot_summary
@@ -65,7 +65,7 @@ async def health_service_intelligence(pool, *, sources: dict[str, bool] | None =
     except Exception:
         summary = {"status": "unavailable", "generated_at": None, "source": None, "record_count": 0}
     if sources is None:
-        sources = {"curated_briefings": False, "vendor_declared_ranges": False}
+        sources = disabled_intel_sources()
         if pool is not None:
             try:
                 async with pool.acquire() as conn:
@@ -277,7 +277,7 @@ async def exposure_intel_status(request: Request):
         os.environ.get("DEVICE_INTEL_DB_PATH"),
         os.environ.get("DEVICE_INTEL_DB_SHA256"),
     )
-    sources = {"curated_briefings": False, "vendor_declared_ranges": False}
+    sources = disabled_intel_sources()
     db_high_water = 0
     pool = getattr(request.app.state, "db_pool", None)
     if pool is not None:
@@ -445,16 +445,38 @@ async def _download_official_intel_bundle(dest_path: str) -> int:
     )
 
 
+async def _require_external_bundle_updates_enabled(pool) -> None:
+    """Fail closed unless a person explicitly enabled external intelligence bundle updates."""
+    enabled = False
+    async with pool.acquire() as conn:
+        sources = await load_intel_sources(conn)
+        enabled = bool(sources.get("external_bundle_updates"))
+    if not enabled:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "external_intel_updates_disabled",
+                "message": (
+                    "External vulnerability-intelligence bundle downloads and uploads are disabled by default. "
+                    "Enable 'External intelligence bundle updates' in Settings -> Threat intelligence or run: "
+                    "shakerscan api PUT /settings/automation '{\"intel_external_bundle_updates\":true}'"
+                ),
+            },
+        )
+
+
 @router.post("/exposure/intel/install")
 async def exposure_intel_install(request: Request):
     """Verify and activate an uploaded Ed25519-signed offline intelligence bundle (.tar.gz).
 
+    Disabled by default: requires explicit operator opt-in (``intel_external_bundle_updates``).
     Signature, SHA-256, freshness, and monotonic high-water rollback checks are enforced before
     atomic activation; the active snapshot reloads on the next request with no container restart.
     """
     pool = getattr(request.app.state, "db_pool", None)
     if pool is None:
         raise HTTPException(status_code=503, detail="Database is not ready")
+    await _require_external_bundle_updates_enabled(pool)
 
     total = 0
     with tempfile.TemporaryDirectory(prefix="shakerscan-intel-upload-") as staging_dir:
@@ -482,6 +504,7 @@ async def exposure_intel_install(request: Request):
 async def exposure_intel_sync(request: Request):
     """On-demand operator action: download the latest signed bundle from GitHub Releases and verify it.
 
+    Disabled by default: requires explicit operator opt-in (``intel_external_bundle_updates``).
     Only runs when explicitly invoked by a person (never automatically in the background). Downloads
     strictly from the hardcoded GitHub Releases ``intel-latest`` URL and runs the downloaded archive
     through the same Ed25519 signature, SHA-256, freshness, and rollback-floor checks as manual upload.
@@ -489,6 +512,7 @@ async def exposure_intel_sync(request: Request):
     pool = getattr(request.app.state, "db_pool", None)
     if pool is None:
         raise HTTPException(status_code=503, detail="Database is not ready")
+    await _require_external_bundle_updates_enabled(pool)
 
     with tempfile.TemporaryDirectory(prefix="shakerscan-intel-sync-") as staging_dir:
         archive_path = os.path.join(staging_dir, "bundle.tar.gz")

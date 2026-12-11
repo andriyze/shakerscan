@@ -144,9 +144,14 @@ export default function ThreatIntelligencePanel() {
 
   const curatedEnabled = Boolean(statusData?.sources?.curated_briefings)
   const vendorRangesEnabled = Boolean(statusData?.sources?.vendor_declared_ranges)
+  const externalUpdatesEnabled = Boolean(statusData?.sources?.external_bundle_updates)
 
   const toggleSource = async (
-    patch: { intel_curated_briefings?: boolean; intel_vendor_declared_ranges?: boolean },
+    patch: {
+      intel_curated_briefings?: boolean
+      intel_vendor_declared_ranges?: boolean
+      intel_external_bundle_updates?: boolean
+    },
     successText: string,
   ) => {
     setSavingToggle(true)
@@ -259,7 +264,8 @@ export default function ThreatIntelligencePanel() {
               variant="secondary"
               size="sm"
               onClick={() => fileInputRef.current?.click()}
-              disabled={uploading || syncing}
+              disabled={!externalUpdatesEnabled || uploading || syncing}
+              title={!externalUpdatesEnabled ? 'Enable "External intelligence bundle downloads & uploads" below first' : undefined}
             >
               <Upload className="h-3.5 w-3.5" />
               {uploading ? 'Verifying bundle…' : 'Upload .tar.gz'}
@@ -269,13 +275,31 @@ export default function ThreatIntelligencePanel() {
               variant="primary"
               size="sm"
               onClick={() => void handleBundleSync()}
-              disabled={uploading || syncing}
+              disabled={!externalUpdatesEnabled || uploading || syncing}
+              title={!externalUpdatesEnabled ? 'Enable "External intelligence bundle downloads & uploads" below first' : undefined}
             >
               <Download className={`h-3.5 w-3.5 ${syncing ? 'animate-bounce' : ''}`} />
               {syncing ? 'Syncing bundle…' : 'Sync latest bundle'}
             </Button>
           </div>
         </div>
+
+        {!loading && !externalUpdatesEnabled && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-gray-800 bg-gray-950/70 px-3 py-2 text-xs text-gray-300">
+            <span>
+              <strong>Offline release CVE data active:</strong> External bundle downloads and uploads are off by default. Enable them explicitly when you want to sync newer signed bundles or upload a <code className="font-mono text-gray-200">.tar.gz</code> archive.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={savingToggle}
+              onClick={() => void toggleSource({ intel_external_bundle_updates: true }, 'External bundle updates enabled')}
+            >
+              Enable bundle updates
+            </Button>
+          </div>
+        )}
 
         {error && (
           <div className="mt-4 flex items-center gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
@@ -374,6 +398,19 @@ export default function ThreatIntelligencePanel() {
           <h3 className="text-sm font-semibold text-gray-100">Advisory matching controls</h3>
         </div>
         <div className="space-y-3">
+          <ToggleField
+            label="External intelligence bundle downloads & uploads"
+            description="Off by default — built-in release CVE data is always available offline. Enable this to allow on-demand downloads of signed bundles from GitHub Releases or manual .tar.gz bundle uploads via UI, API, or CLI."
+            checked={externalUpdatesEnabled}
+            disabled={loading || savingToggle}
+            onChange={(next) =>
+              void toggleSource(
+                { intel_external_bundle_updates: next },
+                next ? 'External bundle updates enabled' : 'External bundle updates disabled',
+              )
+            }
+            className="p-3"
+          />
           <ToggleField
             label="Curated vulnerability briefings (Cloudflare Radar Zero Wire)"
             description="Rank CVE candidates named in Cloudflare Radar Zero Wire briefings early and open Hunt leads for them. A briefing is a prioritisation signal — it is not evidence about a target and changes no score."
