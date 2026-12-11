@@ -242,3 +242,67 @@ async def _exercise(pool):
         if isinstance(meta, str):
             meta = json.loads(meta)
         assert "archive" not in (meta or {})
+
+
+def test_default_candidate_reads_and_dashboard_numbers_leave_out_archived_targets():
+    """2.20.3 added these filters with tests that only looked for text in the SQL. This runs them:
+    open leads of an archived web target and of an archived host (device plane) leave the default
+    candidate list, an explicit target scope still reads them, and the dashboard's numbers equal
+    its view with archived targets, their scans and linked service rows present."""
+    import importlib
+
+    try:
+        candidates = importlib.import_module("investigation_routes.list_query")
+        dashboard = importlib.import_module("operations.dashboard_data")
+    except ModuleNotFoundError:
+        candidates = importlib.import_module("api.investigation_routes.list_query")
+        dashboard = importlib.import_module("api.operations.dashboard_data")
+
+    async def titles(conn, **scope):
+        params = SqlParams()
+        where = candidates.candidate_filters(
+            plane=None, target_id=scope.get("target_id"), device_target_id=scope.get("device_target_id"),
+            status=None, params=params)
+        sql = "SELECT c.title FROM investigation_candidates c"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        return sorted(r["title"] for r in await conn.fetch(sql, *params.values))
+
+    async def scenario():
+        async with archival_database() as pool, pool.acquire() as conn:
+            ids = {}
+            for name in ("live", "gone"):
+                ids[name] = await conn.fetchval(
+                    "INSERT INTO targets(url,name,root_domain,is_active) VALUES($1,$2,'leads.test',true) RETURNING id",
+                    f"https://{name}.leads.test", name)
+            hosts = {name: await conn.fetchval("SELECT asset_owner_id FROM targets WHERE id=$1", ids[name])
+                     for name in ids}
+            assert all(hosts.values()), "each web origin is a linked service of a host asset"
+            for name in ids:
+                await conn.execute(
+                    """INSERT INTO investigation_candidates(plane,family,title,claim,fingerprint,target_id)
+                       VALUES('web','idor',$1,'claim',$1,$2)""", f"web lead on {name}", ids[name])
+                await conn.execute(
+                    """INSERT INTO investigation_candidates(plane,family,title,claim,fingerprint,device_target_id)
+                       VALUES('device','default_credentials',$1,'claim',$1,$2)""", f"device lead on {name}", hosts[name])
+                await conn.execute(
+                    """INSERT INTO scans(target_id,target_url,status,score,completed_at)
+                       VALUES($1,$2,'completed',$3,NOW())""",
+                    ids[name], f"https://{name}.leads.test", 90 if name == "live" else 10)
+            everything = ["device lead on gone", "device lead on live", "web lead on gone", "web lead on live"]
+            assert await titles(conn) == everything
+
+            await archive(pool, ids["gone"], reason="decommissioned")
+            assert await conn.fetchval("SELECT is_active FROM targets WHERE id=$1", hosts["gone"]) is False
+            assert await titles(conn) == ["device lead on live", "web lead on live"]
+            # Asking for the archived target by id still reads its leads.
+            assert await titles(conn, target_id=ids["gone"]) == ["web lead on gone"]
+            assert await titles(conn, device_target_id=hosts["gone"]) == ["device lead on gone"]
+
+            counts = await dashboard.load_dashboard_counts(conn)
+            metrics = await dashboard.dashboard_metrics(conn, counts)
+            assert metrics["total_targets"] == 1, "one active asset: the host, not its web service too"
+            assert float(metrics["avg_score"]) == 90.0, "the archived target's scan is not averaged"
+            view = dict(await conn.fetchrow("SELECT total_targets, avg_score FROM dashboard_metrics"))
+            assert (int(view["total_targets"]), float(view["avg_score"])) == (1, 90.0)
+    asyncio.run(scenario())

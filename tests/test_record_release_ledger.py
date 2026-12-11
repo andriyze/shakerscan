@@ -9,6 +9,7 @@ window. These tests pin the recorder the workflow now runs in the same ``release
 from __future__ import annotations
 
 import importlib.util
+import re
 import pathlib
 
 import pytest
@@ -106,10 +107,79 @@ def test_the_cli_writes_the_ledger_and_fails_closed(tmp_path, capsys):
     assert "no API_IMAGE" in capsys.readouterr().err
 
 
+NOTE = "# ShakerScan 2.0.1\n\n**Status:** candidate prepared on `main`; follows 2.0.0.\nThe client is 0.0.1.\n"
+INDEX = ("# Release notes index\n\n- [`2.0.1.md`](2.0.1.md) — candidate prepared on `main`; follows 2.0.0.\n"
+         "- [`2.0.0.md`](2.0.0.md) — published 2026-01-01; first release.\n")
+
+
+def _notes(tmp_path):
+    notes = tmp_path / "releases"
+    notes.mkdir()
+    (notes / "2.0.1.md").write_text(NOTE, encoding="utf-8")
+    (notes / "2.0.0.md").write_text("# 2.0.0\n\n**Status:** published 2026-01-01; first release.\n", encoding="utf-8")
+    (notes / "README.md").write_text(INDEX, encoding="utf-8")
+    return notes
+
+
+def test_recording_a_release_marks_its_note_and_index_line_published(tmp_path, capsys):
+    recorder = _load()
+    ledger = tmp_path / "RELEASES.md"
+    ledger.write_text(LEDGER, encoding="utf-8")
+    lock = tmp_path / "release-image-lock.env"
+    lock.write_text(_lock(), encoding="utf-8")
+    notes = _notes(tmp_path)
+    args = ["--version", "2.0.1", "--commit", COMMIT, "--lock", str(lock), "--ledger", str(ledger),
+            "--notes-dir", str(notes), "--published", "2026-02-03"]
+    assert recorder.main(args) == 0
+    assert (notes / "2.0.1.md").read_text(encoding="utf-8") == NOTE.replace(
+        "candidate prepared on `main`", "published 2026-02-03")
+    assert (notes / "README.md").read_text(encoding="utf-8") == INDEX.replace(
+        "candidate prepared on `main`", "published 2026-02-03")
+    # Another version's note is untouched, and a second run changes nothing.
+    assert "published 2026-01-01" in (notes / "2.0.0.md").read_text(encoding="utf-8")
+    capsys.readouterr()
+    assert recorder.main(args) == 0
+    assert "marked" not in capsys.readouterr().out
+    assert recorder.mark_published(notes, "2.0.1", "2026-09-09") == []
+
+
+def test_a_bad_date_or_missing_note_writes_nothing(tmp_path, capsys):
+    recorder = _load()
+    ledger = tmp_path / "RELEASES.md"
+    ledger.write_text(LEDGER, encoding="utf-8")
+    lock = tmp_path / "release-image-lock.env"
+    lock.write_text(_lock(), encoding="utf-8")
+    notes = _notes(tmp_path)
+    base = ["--version", "2.0.1", "--commit", COMMIT, "--lock", str(lock), "--ledger", str(ledger)]
+    assert recorder.main([*base, "--notes-dir", str(notes), "--published", "yesterday"]) == 2
+    (notes / "2.0.1.md").unlink()
+    assert recorder.main([*base, "--notes-dir", str(notes), "--published", "2026-02-03"]) == 2
+    assert "does not exist" in capsys.readouterr().err
+    assert ledger.read_text(encoding="utf-8") == LEDGER
+    assert (notes / "README.md").read_text(encoding="utf-8") == INDEX
+
+
+def test_no_published_release_note_still_says_candidate():
+    """A ledger version was published, so its note cannot still carry the status the promotion
+    rewrites. Older notes with other hand-written wording are historical records and stay as is."""
+    published = re.findall(r"^\| (\d+\.\d+\.\d+) \| `[0-9a-f]{40}` \|",
+                           (ROOT / "RELEASES.md").read_text(encoding="utf-8"), re.M)
+    assert published
+    index = (ROOT / "docs" / "releases" / "README.md").read_text(encoding="utf-8")
+    for version in published:
+        note = ROOT / "docs" / "releases" / f"{version}.md"
+        if not note.is_file():
+            continue
+        assert "**Status:** candidate prepared on `main`" not in note.read_text(encoding="utf-8"), version
+        assert f"- [`{version}.md`]({version}.md) — candidate prepared on `main`" not in index, version
+
+
 def test_the_stable_promotion_records_the_row_in_the_channel_commit():
     workflow = (ROOT / ".github" / "workflows" / "promote-stable.yml").read_text(encoding="utf-8")
     assert "scripts/record_release_ledger.py" in workflow
     prepare = workflow.index("Prepare the stable-channel pull request branch")
     tail = workflow[prepare:]
     assert tail.index("record_release_ledger.py") < tail.index("git commit")
-    assert "git add RELEASES.md install/STABLE_VERSION" in tail
+    assert "git add RELEASES.md install/STABLE_VERSION docs/releases" in tail
+    assert "--notes-dir docs/releases --published" in tail
+    assert tail.index("--notes-dir docs/releases") < tail.index("git commit")

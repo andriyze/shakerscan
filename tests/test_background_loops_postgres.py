@@ -120,6 +120,34 @@ def test_startup_leaves_the_index_build_to_a_background_task_that_rebuilds_an_in
     run(scenario)
 
 
+def test_an_upgraded_dashboard_scan_index_is_rebuilt_to_cover_the_archived_target_read():
+    """2.20.3 made the dashboard's latest-scan read leave out archived targets, which reads
+    scans.target_id. The index 2.20.1-2.20.3 built did not hold that column, so the read stopped
+    being index-only; an upgraded database must get the wider definition under the same name."""
+    name = "idx_scans_latest_completed_url"
+
+    async def scenario(pool):
+        async with pool.acquire() as conn:
+            await conn.execute(f"DROP INDEX IF EXISTS {name}")
+            await conn.execute(f"""CREATE INDEX {name} ON scans (target_url, completed_at DESC)
+                INCLUDE (score) WHERE status = 'completed'
+                AND (scan_role IS NULL OR scan_role <> 'shard')
+                AND COALESCE(run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast')""")
+        assert name in await loop_scale_indexes.ensure_loop_scale_indexes(pool)
+        async with pool.acquire() as conn:
+            held = set(await conn.fetchval(
+                """SELECT array_agg(a.attname::text) FROM pg_index i
+                   JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+                   WHERE i.indexrelid = to_regclass($1)""", name))
+            # Every scans column the read uses outside the index predicate.
+            assert {"target_url", "completed_at", "score", "target_id"} <= held
+            assert await conn.fetchval(
+                "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)", name) is True
+        # The current definition is left alone on the next start.
+        assert name not in await loop_scale_indexes.ensure_loop_scale_indexes(pool)
+    run(scenario)
+
+
 # A distinct ordinal per inserted action: ``hash()`` of a string differs per process
 # (PYTHONHASHSEED), so ordinals taken from it collided now and then on the (scan_id, ordinal) key.
 _ORDINALS = count(1)

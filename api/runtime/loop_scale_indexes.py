@@ -89,7 +89,7 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
     (
         "idx_scans_latest_completed_url",
         "scans",
-        "scans (target_url, completed_at DESC) INCLUDE (score) WHERE status = 'completed' "
+        "scans (target_url, completed_at DESC) INCLUDE (score, target_id) WHERE status = 'completed' "
         "AND (scan_role IS NULL OR scan_role <> 'shard') "
         "AND COALESCE(run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast')",
     ),
@@ -295,6 +295,7 @@ _REQUIRED_INDEX_TOKENS: dict[str, str] = {
     "idx_approval_receipts_standing_auth": "intrusive",
     "idx_target_endpoints_auth_blocked": "partial_timeout",
     "idx_scans_model_intake_completed": "COALESCE",
+    "idx_scans_latest_completed_url": "target_id",
 }
 
 
