@@ -18,7 +18,9 @@ try:
 except ModuleNotFoundError:  # package import
     from scanner.scanner_tools.host_names import canonical_host
 
-from .asset_schema import ASSET_MIGRATION, ASSET_SCHEMA_SQL, ASSET_VIEW_SQL, TARGET_ASSET_LOCATOR_SQL
+from .asset_schema import (
+    ASSET_MIGRATION, ASSET_SCHEMA_SQL, ASSET_VIEW_SQL, ATTACH_ASSET_OWNER_SQL, TARGET_ASSET_LOCATOR_SQL,
+)
 from .asset_invariants import _install_host_key
 
 
@@ -212,6 +214,7 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                     # Keep target_asset_locator() current on upgraded databases (avoids per-row
                     # PL/pgSQL EXCEPTION subtransactions on hostnames).
                     await conn.execute(TARGET_ASSET_LOCATOR_SQL)
+                    await conn.execute(ATTACH_ASSET_OWNER_SQL)
                 import importlib
                 migrate_asset_inputs = importlib.import_module(
                     f"{__package__}.asset_inputs_migration"
