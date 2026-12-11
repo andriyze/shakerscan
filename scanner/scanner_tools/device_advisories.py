@@ -282,8 +282,13 @@ def _load_pinned_snapshot(
                     title = titles.get(str(item.get("cve") or item.get("advisory_id") or ""))
                     if isinstance(title, str):
                         item["title"] = title[:500]
+        raw_briefings = decoded.get("briefings") if isinstance(decoded, dict) else None
+        briefings = (
+            [item for item in raw_briefings if isinstance(item, dict)][:500]
+            if isinstance(raw_briefings, list) else []
+        )
         result = {
-            "status": "available", "advisories": records,
+            "status": "available", "advisories": records, "briefings": briefings,
             "snapshot_sha256": actual, "record_count": len(records),
             "generated_at": decoded.get("generated_at") if isinstance(decoded, dict) else None,
         }

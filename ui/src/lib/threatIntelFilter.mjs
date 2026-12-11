@@ -16,7 +16,8 @@ export function formatBriefingTitle(id) {
     .filter(Boolean)
     .map((word) => {
       const lower = word.toLowerCase()
-      if (['php', 'cve', 'ssl', 'tls', 'ssh', 'dns', 'api', 'http', 'rce', 'xss', 'sql'].includes(lower)) {
+      if (['php', 'cve', 'ssl', 'tls', 'ssh', 'dns', 'api', 'http', 'rce', 'xss', 'sql',
+           'iis', 'adc', 'f5', 'ip', 'apm', 'vdi', 'rsc', 'tcp', 'ipv4', 'sys', 'vpn'].includes(lower)) {
         return lower.toUpperCase()
       }
       return lower.charAt(0).toUpperCase() + lower.slice(1)
@@ -99,7 +100,8 @@ export function filterBriefings(briefings, options = {}) {
       )
     })
 
-    if (matchingCves.length > 0) {
+    const rawCves = Array.isArray(briefing?.cves) ? briefing.cves : []
+    if (matchingCves.length > 0 || (rawCves.length === 0 && severity === 'all' && !kevOnly && !withChecksOnly && briefingMatchesQuery)) {
       filtered.push({ ...briefing, cves: matchingCves })
     }
   }

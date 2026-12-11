@@ -134,6 +134,10 @@ NETWORK_SERVICE_CPE: dict[str, list[str]] = {
     "pan-os": ["cpe:2.3:o:paloaltonetworks:pan-os"],
     "ivanti-connect-secure": ["cpe:2.3:a:ivanti:connect_secure"],
     "citrix-adc": ["cpe:2.3:a:citrix:netscaler_application_delivery_controller"],
+    "f5-big-ip": ["cpe:2.3:a:f5:big-ip_access_policy_manager", "cpe:2.3:a:f5:big-ip_local_traffic_manager"],
+    "wordpress": ["cpe:2.3:a:wordpress:wordpress"],
+    "openjdk": ["cpe:2.3:a:oracle:openjdk"],
+    "dotnet": ["cpe:2.3:a:microsoft:.net_framework", "cpe:2.3:a:microsoft:asp.net"],
 }
 
 # Curated offline seed. Every bound below was verified against the NVD API 2.0
@@ -633,6 +637,27 @@ def load_kev(path: str | None) -> dict[str, dict]:
     return known
 
 
+def load_kev_details(path: str | None) -> dict[str, dict]:
+    """Trusted CISA KEV summary fields (vulnerabilityName, product) for briefing CVEs not in NVD."""
+    if not path:
+        return {}
+    with open(path, encoding="utf-8") as handle:
+        catalog = json.load(handle)
+    details: dict[str, dict] = {}
+    for item in catalog.get("vulnerabilities", []) or []:
+        cve = str(item.get("cveID") or "").upper()
+        if re.fullmatch(r"CVE-\d{4}-\d{4,}", cve):
+            title = str(item.get("vulnerabilityName") or "").strip()[:DESCRIPTION_LIMIT]
+            product = str(item.get("product") or "").strip()[:120]
+            date_added = str(item.get("dateAdded") or "").strip()[:10]
+            details[cve] = {
+                **({"title": title} if title else {}),
+                **({"product": product} if product else {}),
+                **({"published": date_added} if date_added else {}),
+            }
+    return details
+
+
 def load_epss(path: str | None) -> dict[str, dict]:
     """FIRST EPSS scores (the daily CSV, optionally gzipped) by CVE id."""
     if not path:
@@ -712,6 +737,20 @@ def load_template_safety(directory: str | None) -> dict[str, str]:
     return classes
 
 
+def load_zero_wire_briefings(path: str | None) -> list[dict]:
+    """All validated Cloudflare Radar Zero Wire briefings from a downloaded RSS feed."""
+    if not path:
+        return []
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import zero_wire_intel
+    try:
+        return zero_wire_intel.load_briefings(path)
+    except zero_wire_intel.FeedError as exc:
+        raise SystemExit(f"error reading {path}: {exc}")
+
+
 def load_zero_wire(path: str | None) -> dict[str, dict]:
     """The newest Cloudflare Radar Zero Wire briefing naming each CVE (a downloaded RSS feed)."""
     if not path:
@@ -720,10 +759,77 @@ def load_zero_wire(path: str | None) -> dict[str, dict]:
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
     import zero_wire_intel
-    try:
-        return zero_wire_intel.briefings_by_cve(zero_wire_intel.load_briefings(path))
-    except zero_wire_intel.FeedError as exc:
-        raise SystemExit(f"error reading {path}: {exc}")
+    return zero_wire_intel.briefings_by_cve(load_zero_wire_briefings(path))
+
+
+def _nvd_cve_summary(wrapper: dict) -> dict[str, Any]:
+    cve = wrapper.get("cve", {}) if isinstance(wrapper, dict) else {}
+    products: set[str] = set()
+    for criteria, _ in iter_cpe_matches(cve):
+        comps = split_cpe23(criteria)
+        if len(comps) >= 5:
+            prod = unescape_cpe_component(comps[4]).lower()
+            if prod and prod not in {"*", "-"}:
+                products.add(prod[:120])
+    published = str(cve.get("published") or "")[:10] or None
+    title = english_description(cve).strip()[:DESCRIPTION_LIMIT] or None
+    return {
+        "severity": severity_from_metrics(cve),
+        "cvss_score": cvss_score_from_metrics(cve),
+        "title": title,
+        "published": published,
+        "products": sorted(products)[:20],
+    }
+
+
+def build_briefing_catalog(
+    briefings: list[dict],
+    kev: dict[str, dict],
+    kev_details: dict[str, dict],
+    epss: dict[str, dict],
+    checks: dict[str, list[str]],
+    safety: dict[str, str] | None,
+    nvd_meta: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compact, prose-free catalog of every validated Zero Wire briefing for snapshot storage."""
+    catalog: list[dict[str, Any]] = []
+    for briefing in briefings:
+        cve_rows: list[dict[str, Any]] = []
+        for raw_cve in briefing.get("cves") or []:
+            cve_id = str(raw_cve or "").upper()
+            if not re.fullmatch(r"CVE-\d{4}-\d{4,}", cve_id):
+                continue
+            nvd = nvd_meta.get(cve_id) or {}
+            kdet = kev_details.get(cve_id) or {}
+            products = list(nvd.get("products") or ())
+            if not products and kdet.get("product"):
+                products = [kdet["product"]]
+            cve_checks = [
+                {"kind": "nuclei_template", "id": template,
+                 **({"safety": safety[template]} if safety and template in safety else {})}
+                for template in checks.get(cve_id, ())
+            ]
+            row: dict[str, Any] = {
+                "id": cve_id,
+                "severity": nvd.get("severity") or "unknown",
+                **({"cvss_score": nvd["cvss_score"]} if isinstance(nvd.get("cvss_score"), (int, float)) else {}),
+                **({"title": nvd.get("title") or kdet.get("title")} if (nvd.get("title") or kdet.get("title")) else {}),
+                **({"published": nvd.get("published") or kdet.get("published")} if (nvd.get("published") or kdet.get("published")) else {}),
+                **({"products": products[:20]} if products else {}),
+                **({"known_exploited": kev[cve_id]} if cve_id in kev else {}),
+                **({"epss": epss[cve_id]} if cve_id in epss else {}),
+                **({"checks": cve_checks} if cve_checks else {}),
+            }
+            cve_rows.append(row)
+        catalog.append({
+            "id": briefing["id"],
+            "source": "cloudflare_zero_wire",
+            "published": briefing["published"],
+            **({"action": briefing["action"]} if briefing.get("action") else {}),
+            **({"tags": list(briefing["tags"])} if briefing.get("tags") else {}),
+            "cves": cve_rows,
+        })
+    return catalog
 
 
 def enrich(advisories: list[dict], kev: dict[str, dict], epss: dict[str, dict],
@@ -961,6 +1067,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="FIRST EPSS CSV (or .csv.gz) to add exploit likelihood")
     parser.add_argument("--zero-wire", metavar="FILE", default=None,
                         help="Cloudflare Radar Zero Wire RSS feed: mark the CVEs a briefing names")
+    parser.add_argument("--fetch-zero-wire-cves", action="store_true",
+                        help="fetch NVD records (best-effort) for Zero Wire CVEs missing from --base")
     parser.add_argument("--templates", metavar="DIR", default=None,
                         help="nuclei templates directory: name the checks that exist for a CVE")
     parser.add_argument("--self-check", action="store_true",
@@ -1071,6 +1179,43 @@ def main(argv: list[str] | None = None) -> int:
     if zero_result_cpes and not args.offline:
         print(f"dropped {len(zero_result_cpes)} CPE(s) with zero NVD results: "
               f"{', '.join(zero_result_cpes)}", file=sys.stderr)
+
+    zero_wire_briefings = load_zero_wire_briefings(args.zero_wire)
+    nvd_briefing_meta: dict[str, dict[str, Any]] = {}
+    if args.fetch_zero_wire_cves and zero_wire_briefings:
+        existing_cves: set[str] = {str(item.get("cve") or "").upper() for item in entries}
+        if args.base:
+            with open(args.base, encoding="utf-8") as handle:
+                base_raw = json.load(handle)
+            for item in (base_raw.get("advisories") or []) if isinstance(base_raw, dict) else []:
+                if isinstance(item, dict) and item.get("cve"):
+                    existing_cves.add(str(item["cve"]).upper())
+        missing_zw_cves = sorted({
+            str(cid).upper()
+            for briefing in zero_wire_briefings
+            for cid in (briefing.get("cves") or [])
+            if str(cid).upper() not in existing_cves
+        })
+        if missing_zw_cves:
+            allowed_keys = resolve_allowed_keys(args)
+            vendor_prefixes = curated_cpe_prefixes(args.cpe) if args.vendor_ranges else None
+            print(f"fetching {len(missing_zw_cves)} Zero Wire CVE(s) missing from base via NVD", file=sys.stderr)
+            for index, cve_id in enumerate(missing_zw_cves, start=1):
+                if index > 1:
+                    time.sleep(args.sleep)
+                try:
+                    wrapper = fetch_cve_by_id(cve_id, args.sleep)
+                except NvdError as exc:
+                    print(f"  [{index}/{len(missing_zw_cves)}] {cve_id}: NVD lookup skipped ({exc})", file=sys.stderr)
+                    continue
+                nvd_briefing_meta[cve_id] = _nvd_cve_summary(wrapper)
+                batch, unbounded, product = collect_entries([wrapper], allowed_keys, vendor_prefixes)
+                entries.extend(batch)
+                skipped_unbounded += unbounded
+                skipped_product += product
+                per_cve_counts[cve_id] = len(batch)
+                print(f"  [{index}/{len(missing_zw_cves)}] {cve_id}: {len(batch)} advisory row(s)", file=sys.stderr)
+
     print(f"collected {len(entries)} bounded advisories; "
           f"skipped {skipped_unbounded} unbounded and {skipped_product} out-of-scope configuration matches",
           file=sys.stderr)
@@ -1080,8 +1225,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.zero_wire:  # a briefing mark is as current as the feed: none outlives it
             for item in snapshot["advisories"]:
                 item.pop("briefing", None)
-    enrich(snapshot["advisories"], load_kev(args.kev), load_epss(args.epss), load_template_checks(args.templates),
-           load_template_safety(args.templates), load_zero_wire(args.zero_wire))
+    kev = load_kev(args.kev)
+    kev_details = load_kev_details(args.kev)
+    epss = load_epss(args.epss)
+    checks = load_template_checks(args.templates)
+    safety = load_template_safety(args.templates)
+    zw_by_cve = load_zero_wire(args.zero_wire) if args.zero_wire else {}
+    enrich(snapshot["advisories"], kev, epss, checks, safety, zw_by_cve)
+    if zero_wire_briefings:
+        snapshot["briefings"] = build_briefing_catalog(
+            zero_wire_briefings, kev, kev_details, epss, checks, safety, nvd_briefing_meta,
+        )
     digest = write_snapshot(snapshot, args.output)
     for name, count in per_cve_counts.items():
         print(f"  {count:4d}  {name}", file=sys.stderr)

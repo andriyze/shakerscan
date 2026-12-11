@@ -205,9 +205,9 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "850ca079950228c808877e23d5c51e70893f3ebc16e5c8e61cd71f7734fa256a",
+  "contract_sha256": "a50ef5b1c72a822d85ae9cb1fd41f51da73484ad3b7909a16a5bdfc4cb7b5afa",
   "openapi": "3.1.0",
-  "operation_count": 439,
+  "operation_count": 440,
   "operations": {
     "DELETE /ai/scans/{scan_id}/transcript": {
       "deprecated": false,
@@ -4281,6 +4281,18 @@
     "POST /exposure/intel/install": {
       "deprecated": false,
       "operation_id": "exposure_intel_install_exposure_intel_install_post",
+      "parameters_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": null,
+      "tags": []
+    },
+    "POST /exposure/intel/sync": {
+      "deprecated": false,
+      "operation_id": "exposure_intel_sync_exposure_intel_sync_post",
       "parameters_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       "request_schema_sha256": null,
       "response_schema_sha256": {

@@ -785,6 +785,11 @@
     "operation_id": "exposure_intel_status_exposure_intel_status_get"
   },
   {
+    "path": "/exposure/intel/sync",
+    "method": "post",
+    "operation_id": "exposure_intel_sync_exposure_intel_sync_post"
+  },
+  {
     "path": "/exposure/services",
     "method": "get",
     "operation_id": "exposure_services_exposure_services_get"

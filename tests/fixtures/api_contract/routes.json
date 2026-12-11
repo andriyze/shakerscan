@@ -1115,6 +1115,13 @@
     "name": "exposure_intel_status"
   },
   {
+    "path": "/exposure/intel/sync",
+    "methods": [
+      "POST"
+    ],
+    "name": "exposure_intel_sync"
+  },
+  {
     "path": "/exposure/services",
     "methods": [
       "GET"

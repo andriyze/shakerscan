@@ -361,3 +361,11 @@ export async function installExposureIntelBundle(file: File | Blob): Promise<Exp
   if (!response.ok) throw new Error(await getApiErrorMessage(response, 'Failed to install signed intelligence bundle'))
   return response.json()
 }
+
+export async function syncExposureIntelBundle(): Promise<ExposureIntelInstallResult> {
+  const response = await fetch(`${API_URL}/exposure/intel/sync`, {
+    method: 'POST',
+  })
+  if (!response.ok) throw new Error(await getApiErrorMessage(response, 'Failed to sync latest signed intelligence bundle'))
+  return response.json()
+}

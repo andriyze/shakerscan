@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
   Radio,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
   getExposureBriefings,
   getExposureIntelStatus,
   installExposureIntelBundle,
+  syncExposureIntelBundle,
   type ExposureBriefing,
   type ExposureBriefingCve,
   type ExposureBriefingsResponse,
@@ -80,7 +82,8 @@ function formatEpss(epss: ExposureBriefingCve['epss']): string | null {
   return `${pct}%`
 }
 
-const CLI_INSTALL_COMMAND = 'shakerscan intel install <bundle.tar.gz | https-url>'
+const CLI_INSTALL_COMMAND =
+  'shakerscan intel install https://github.com/andriyze/shakerscan/releases/download/intel-latest/shakerscan-intel-latest.tar.gz'
 
 export default function ThreatIntelligencePanel() {
   const toast = useToast()
@@ -92,6 +95,7 @@ export default function ThreatIntelligencePanel() {
   const [refreshing, setRefreshing] = useState(false)
   const [savingToggle, setSavingToggle] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [syncing, setSyncing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [installMessage, setInstallMessage] = useState<string | null>(null)
   const [installError, setInstallError] = useState<string | null>(null)
@@ -182,6 +186,25 @@ export default function ThreatIntelligencePanel() {
     }
   }
 
+  const handleBundleSync = async () => {
+    setSyncing(true)
+    setInstallError(null)
+    setInstallMessage(null)
+    try {
+      const res = await syncExposureIntelBundle()
+      const msg = `Synced signed bundle v${res.bundle_version ?? '?'} (${(res.record_count ?? 0).toLocaleString()} advisories, signer ${res.key_id || 'verified'}). Reloaded live with no restart.`
+      setInstallMessage(msg)
+      toast.success(msg)
+      await loadData(true)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to sync latest signed intelligence bundle'
+      setInstallError(msg)
+      toast.error(msg)
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   const copyCliCommand = async () => {
     const ok = await copyText(CLI_INSTALL_COMMAND)
     if (ok) toast.success('Copied CLI command')
@@ -208,8 +231,8 @@ export default function ThreatIntelligencePanel() {
               <h2 className="text-base font-semibold text-gray-100">Offline intelligence snapshot &amp; sync</h2>
             </div>
             <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-400">
-              Signed offline bundles package NVD advisories alongside CISA KEV, FIRST EPSS, and curated vulnerability briefings (such as Cloudflare Radar Zero Wire).
-              To preserve the offline trust boundary, this engine never fetches remote feeds on its own — install a signed <span className="font-mono text-gray-300">.tar.gz</span> bundle below or via CLI to update live with zero restart.
+              Signed bundles package NVD advisories alongside CISA KEV, FIRST EPSS, and Cloudflare Radar Zero Wire briefings, refreshed daily at 06:00 UTC.
+              Click <span className="font-medium text-gray-200">Sync latest bundle</span> to pull and Ed25519-verify the latest signed release from GitHub on demand, or upload a <span className="font-mono text-gray-300">.tar.gz</span> bundle manually for air-gapped hosts — nothing fetches automatically in the background.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -226,20 +249,30 @@ export default function ThreatIntelligencePanel() {
               variant="secondary"
               size="sm"
               onClick={() => void loadData(true)}
-              disabled={loading || refreshing || uploading}
+              disabled={loading || refreshing || uploading || syncing}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               Refresh
             </Button>
             <Button
               type="button"
-              variant="primary"
+              variant="secondary"
               size="sm"
               onClick={() => fileInputRef.current?.click()}
-              disabled={uploading}
+              disabled={uploading || syncing}
             >
               <Upload className="h-3.5 w-3.5" />
-              {uploading ? 'Verifying bundle…' : 'Upload signed bundle (.tar.gz)'}
+              {uploading ? 'Verifying bundle…' : 'Upload .tar.gz'}
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => void handleBundleSync()}
+              disabled={uploading || syncing}
+            >
+              <Download className={`h-3.5 w-3.5 ${syncing ? 'animate-bounce' : ''}`} />
+              {syncing ? 'Syncing bundle…' : 'Sync latest bundle'}
             </Button>
           </div>
         </div>
@@ -528,6 +561,11 @@ export default function ThreatIntelligencePanel() {
                     )}
                   </div>
 
+                  {briefing.cves.length === 0 ? (
+                    <div className="px-4 py-3 text-xs text-gray-500">
+                      No CVE IDs assigned in this briefing yet. Open the Zero Wire briefing for details.
+                    </div>
+                  ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead>
@@ -623,6 +661,7 @@ export default function ThreatIntelligencePanel() {
                       </tbody>
                     </table>
                   </div>
+                  )}
                 </div>
               )
             })}

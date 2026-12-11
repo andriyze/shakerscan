@@ -8,8 +8,10 @@ import os
 import re
 import tempfile
 from typing import Literal
+import urllib.parse
 import uuid
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 try:
@@ -31,8 +33,20 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 MAX_INTEL_BUNDLE_UPLOAD_BYTES = 36 * 1024 * 1024
-#: Advisory-lock key serialising POST /exposure/intel/install across API processes.
+#: Advisory-lock key serialising POST /exposure/intel/install and /sync across API processes.
 INTEL_INSTALL_LOCK = "shakerscan:intel_bundle_install"
+#: Official GitHub Releases URL for on-demand operator sync (never user-supplied).
+OFFICIAL_INTEL_BUNDLE_URL = (
+    "https://github.com/andriyze/shakerscan/releases/download/"
+    "intel-latest/shakerscan-intel-latest.tar.gz"
+)
+_INTEL_SYNC_ALLOWED_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+_INTEL_SYNC_MAX_REDIRECTS = 5
+_INTEL_SYNC_TIMEOUT_SECONDS = 45.0
 
 
 def _intel_bundle_modules():
@@ -295,12 +309,146 @@ async def exposure_intel_status(request: Request):
     }
 
 
+async def _activate_intel_bundle_archive(pool, archive_path: str) -> dict:
+    _, intel_bundle = _intel_bundle_modules()
+    async with pool.acquire() as conn:
+        # One install at a time across API processes: the lock is held from reading the
+        # high-water floor until the new version is recorded, so two uploads cannot both pass
+        # the rollback check against the same floor.
+        transaction = getattr(conn, "transaction", None)
+        async with transaction() if transaction is not None else contextlib.nullcontext():
+            if transaction is not None:
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", INTEL_INSTALL_LOCK)
+            await conn.execute(intel_bundle.HIGH_WATER_SCHEMA_SQL)
+            floor = await intel_bundle.database_high_water(conn)
+            try:
+                result = await asyncio.to_thread(
+                    intel_bundle.install_bundle, archive_path, floor=floor,
+                )
+            except intel_bundle.BundleError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": "intel_bundle_refused",
+                        "reason": exc.reason,
+                        "message": f"Signed intelligence bundle refused: {exc.reason}",
+                    },
+                ) from None
+            await intel_bundle.record_database_high_water(
+                conn, result["bundle_version"], result.get("key_id"),
+            )
+
+    service_intel.invalidate_service_intelligence_cache()
+    try:  # re-rank against the new snapshot in the background; never fails the install
+        snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
+        warm_rank(pool, snapshot, matcher)
+    except Exception as exc:
+        logger.warning("exposure rank warm-up not started: %s", type(exc).__name__)
+    return {
+        "status": "installed",
+        "bundle_version": result.get("bundle_version"),
+        "generated_at": result.get("generated_at"),
+        "key_id": result.get("key_id"),
+        "record_count": result.get("record_count"),
+        "replaced_version": result.get("replaced_version"),
+        "snapshot_sha256": result.get("snapshot_sha256"),
+    }
+
+
+def _validate_official_sync_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in _INTEL_SYNC_ALLOWED_HOSTS:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "error": "intel_bundle_sync_refused",
+                "message": "Official bundle sync refused a redirect outside GitHub Releases.",
+            },
+        )
+    return url
+
+
+async def _download_official_intel_bundle(dest_path: str) -> int:
+    url = _validate_official_sync_url(OFFICIAL_INTEL_BUNDLE_URL)
+    try:
+        async with httpx.AsyncClient(timeout=_INTEL_SYNC_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            for _hop in range(_INTEL_SYNC_MAX_REDIRECTS + 1):
+                async with client.stream(
+                    "GET",
+                    url,
+                    headers={"User-Agent": "shakerscan-intel-sync/1.0", "Accept": "application/octet-stream"},
+                ) as response:
+                    if response.status_code in (301, 302, 303, 307, 308):
+                        location = response.headers.get("location") or ""
+                        if not location:
+                            raise HTTPException(
+                                status_code=502,
+                                detail={
+                                    "error": "intel_bundle_sync_failed",
+                                    "message": "GitHub Releases returned an empty redirect.",
+                                },
+                            )
+                        url = _validate_official_sync_url(urllib.parse.urljoin(url, location))
+                        continue
+                    if response.status_code != 200:
+                        raise HTTPException(
+                            status_code=502,
+                            detail={
+                                "error": "intel_bundle_sync_failed",
+                                "message": (
+                                    f"Could not download the latest signed bundle from GitHub Releases "
+                                    f"(HTTP {response.status_code}). Upload a .tar.gz bundle manually instead."
+                                ),
+                            },
+                        )
+                    total = 0
+                    with open(dest_path, "wb") as handle:
+                        async for chunk in response.aiter_bytes(65536):
+                            if not chunk:
+                                continue
+                            total += len(chunk)
+                            if total > MAX_INTEL_BUNDLE_UPLOAD_BYTES:
+                                raise HTTPException(
+                                    status_code=413,
+                                    detail=f"Intelligence bundle exceeds {MAX_INTEL_BUNDLE_UPLOAD_BYTES} bytes",
+                                )
+                            handle.write(chunk)
+                    if total == 0:
+                        raise HTTPException(
+                            status_code=502,
+                            detail={
+                                "error": "intel_bundle_sync_failed",
+                                "message": "Downloaded intelligence bundle was empty.",
+                            },
+                        )
+                    return total
+    except HTTPException:
+        raise
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "error": "intel_bundle_sync_failed",
+                "message": (
+                    f"Could not reach GitHub Releases to download the latest signed bundle "
+                    f"({type(exc).__name__}). For air-gapped hosts, upload a .tar.gz bundle manually."
+                ),
+            },
+        ) from None
+    raise HTTPException(
+        status_code=502,
+        detail={
+            "error": "intel_bundle_sync_failed",
+            "message": "Too many redirects while downloading the official signed bundle.",
+        },
+    )
+
+
 @router.post("/exposure/intel/install")
 async def exposure_intel_install(request: Request):
     """Verify and activate an uploaded Ed25519-signed offline intelligence bundle (.tar.gz).
 
-    Preserves the offline trust boundary: the engine never fetches remote bundle URLs itself.
-    Operators or ShakerScan Enterprise download the signed archive and upload its raw bytes here.
     Signature, SHA-256, freshness, and monotonic high-water rollback checks are enforced before
     atomic activation; the active snapshot reloads on the next request with no container restart.
     """
@@ -308,7 +456,6 @@ async def exposure_intel_install(request: Request):
     if pool is None:
         raise HTTPException(status_code=503, detail="Database is not ready")
 
-    _, intel_bundle = _intel_bundle_modules()
     total = 0
     with tempfile.TemporaryDirectory(prefix="shakerscan-intel-upload-") as staging_dir:
         archive_path = os.path.join(staging_dir, "bundle.tar.gz")
@@ -328,46 +475,22 @@ async def exposure_intel_install(request: Request):
                 status_code=422,
                 detail="Request body must contain a signed intelligence bundle (.tar.gz)",
             )
+        return await _activate_intel_bundle_archive(pool, archive_path)
 
-        async with pool.acquire() as conn:
-            # One install at a time across API processes: the lock is held from reading the
-            # high-water floor until the new version is recorded, so two uploads cannot both pass
-            # the rollback check against the same floor.
-            transaction = getattr(conn, "transaction", None)
-            async with transaction() if transaction is not None else contextlib.nullcontext():
-                if transaction is not None:
-                    await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", INTEL_INSTALL_LOCK)
-                await conn.execute(intel_bundle.HIGH_WATER_SCHEMA_SQL)
-                floor = await intel_bundle.database_high_water(conn)
-                try:
-                    result = await asyncio.to_thread(
-                        intel_bundle.install_bundle, archive_path, floor=floor,
-                    )
-                except intel_bundle.BundleError as exc:
-                    raise HTTPException(
-                        status_code=422,
-                        detail={
-                            "error": "intel_bundle_refused",
-                            "reason": exc.reason,
-                            "message": f"Signed intelligence bundle refused: {exc.reason}",
-                        },
-                    ) from None
-                await intel_bundle.record_database_high_water(
-                    conn, result["bundle_version"], result.get("key_id"),
-                )
 
-    service_intel.invalidate_service_intelligence_cache()
-    try:  # re-rank against the new snapshot in the background; never fails the install
-        snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
-        warm_rank(pool, snapshot, matcher)
-    except Exception as exc:
-        logger.warning("exposure rank warm-up not started: %s", type(exc).__name__)
-    return {
-        "status": "installed",
-        "bundle_version": result.get("bundle_version"),
-        "generated_at": result.get("generated_at"),
-        "key_id": result.get("key_id"),
-        "record_count": result.get("record_count"),
-        "replaced_version": result.get("replaced_version"),
-        "snapshot_sha256": result.get("snapshot_sha256"),
-    }
+@router.post("/exposure/intel/sync")
+async def exposure_intel_sync(request: Request):
+    """On-demand operator action: download the latest signed bundle from GitHub Releases and verify it.
+
+    Only runs when explicitly invoked by a person (never automatically in the background). Downloads
+    strictly from the hardcoded GitHub Releases ``intel-latest`` URL and runs the downloaded archive
+    through the same Ed25519 signature, SHA-256, freshness, and rollback-floor checks as manual upload.
+    """
+    pool = getattr(request.app.state, "db_pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail="Database is not ready")
+
+    with tempfile.TemporaryDirectory(prefix="shakerscan-intel-sync-") as staging_dir:
+        archive_path = os.path.join(staging_dir, "bundle.tar.gz")
+        await _download_official_intel_bundle(archive_path)
+        return await _activate_intel_bundle_archive(pool, archive_path)
