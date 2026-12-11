@@ -8,6 +8,7 @@ try:
     from api_utils import _iso_or_none
     from finding_routes.intel import annotate_finding_rows_async
     from finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL
+    from hunt.coverage_evidence import executed_action_sql
     from list_contract import SqlParams
     from scan.assessment_columns import assessment_sql
     from scan.scoring import ASSURANCE_BANDS
@@ -16,6 +17,7 @@ except ModuleNotFoundError:
     from ..api_utils import _iso_or_none
     from ..finding_routes.intel import annotate_finding_rows_async
     from ..finding_routes.list_query import PROOF_STATE_FILTER_SQL, VERIFIED_FILTER_SQL
+    from ..hunt.coverage_evidence import executed_action_sql
     from ..list_contract import SqlParams
     from ..scan.assessment_columns import assessment_sql
     from ..scan.scoring import ASSURANCE_BANDS
@@ -325,11 +327,16 @@ async def build_estate_analytics(
             ORDER BY COALESCE(st.asset_owner_id, st.id), s.completed_at DESC NULLS LAST, s.created_at DESC
         ),
         hunted AS (
-            SELECT DISTINCT COALESCE(st.asset_owner_id, st.id) AS asset_id
+            SELECT COALESCE(st.asset_owner_id, st.id) AS asset_id,
+                bool_or(EXISTS (
+                    SELECT 1 FROM hunt_actions ha
+                    WHERE ha.hunt_run_id = h.id AND {executed_action_sql('ha')}
+                )) AS examined
             FROM hunt_runs h
             JOIN scoped_targets st ON st.id = h.target_id
             WHERE h.target_id IS NOT NULL
               AND h.status IN ('completed', 'budget_exhausted', 'active', 'awaiting_planner')
+            GROUP BY COALESCE(st.asset_owner_id, st.id)
         ),
         per_asset AS (
             SELECT
@@ -347,6 +354,7 @@ async def build_estate_analytics(
                     AND ls.application_observed IS NOT FALSE
                 ) AS has_observed_scan,
                 (hu.asset_id IS NOT NULL) AS has_hunt,
+                COALESCE(hu.examined, false) AS has_examined_hunt,
                 lv.status AS liveness_status
             FROM scoped_assets sa
             LEFT JOIN latest_scan ls ON ls.asset_id = sa.asset_id
@@ -356,7 +364,7 @@ async def build_estate_analytics(
         SELECT
             count(*)::int AS total_active_targets,
             count(*)::int AS total_active_assets,
-            count(*) FILTER (WHERE has_observed_scan OR has_hunt)::int AS assessed_targets,
+            count(*) FILTER (WHERE has_observed_scan OR has_examined_hunt)::int AS assessed_targets,
             count(*) FILTER (WHERE grade = 'A' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_a,
             count(*) FILTER (WHERE grade = 'B' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_b,
             count(*) FILTER (WHERE grade = 'C' AND risk_assessment_state = 'observed' AND application_observed IS NOT FALSE)::int AS grade_c,

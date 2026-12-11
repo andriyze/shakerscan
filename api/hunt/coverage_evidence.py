@@ -132,6 +132,40 @@ def measured_target_traffic(result_summary: Any) -> int:
     return total
 
 
+def executed_action_sql(alias: str) -> str:
+    """SQL equivalent of the settled/executed predicate, for aggregate coverage reads.
+
+    Reuse this module's statuses and traffic dimensions. Queue handoffs and nonnumeric,
+    admission-only or unknown accounting cannot establish that a target was examined.
+    """
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", alias) is None:
+        raise ValueError("action alias must be a SQL identifier")
+    summary = f"{alias}.result_summary"
+    actual = f"""(CASE WHEN jsonb_typeof({summary}->'budget_accounting'->'actual') = 'object'
+        THEN {summary}->'budget_accounting'->'actual' ELSE {summary}->'budget_consumed' END)"""
+    traffic_path = "$ ? (" + " || ".join(
+        f'(@.{name}.type() == "number" && @.{name} >= 1)'
+        for name in sorted(EXECUTED_TRAFFIC_DIMENSIONS)
+    ) + ")"
+    statuses = ", ".join(f"'{status}'" for status in sorted(EXECUTED_ACTION_STATUSES))
+    return f"""(
+        {alias}.status IN ({statuses})
+        AND jsonb_typeof({summary}) = 'object'
+        AND COALESCE(lower(btrim({summary}->>'status')), '') <> 'queued'
+        AND jsonb_typeof({summary}->'queued') IS DISTINCT FROM 'object'
+        AND COALESCE({summary}->'queued_scan', 'null'::jsonb)
+            IN ('null'::jsonb, 'false'::jsonb, '0'::jsonb, '\"\"'::jsonb, '[]'::jsonb, '{{}}'::jsonb)
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(CASE
+                WHEN jsonb_typeof({summary}->'receipt_observations') = 'array'
+                THEN {summary}->'receipt_observations' ELSE '[]'::jsonb END) observation
+            WHERE lower(observation->>'status') = 'queued'
+        )
+        AND jsonb_typeof({actual}) = 'object'
+        AND jsonb_path_exists({actual}, '{traffic_path}'::jsonpath)
+    )"""
+
+
 def _path_of(value: Any) -> str | None:
     text = str(value or "").strip()
     if not text:
@@ -326,6 +360,7 @@ def validate_evidence_claim(
 
 
 __all__ = [
+    "executed_action_sql",
     "EXECUTED_ACTION_STATUSES",
     "EXECUTED_TRAFFIC_DIMENSIONS",
     "FAMILY_SPECIFIC_CAPABILITIES",
