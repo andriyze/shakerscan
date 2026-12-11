@@ -88,8 +88,11 @@ def _finite(value: Any, low: float, high: float) -> float | None:
     here (a NaN would fail the whole JSON answer, a boolean would read as a score of 1)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
+    # JSON integers can exceed float's range. Reject out-of-range scores before conversion.
+    if not low <= value <= high:
+        return None
     number = float(value)
-    return number if math.isfinite(number) and low <= number <= high else None
+    return number if math.isfinite(number) else None
 
 
 def _catalog_cve_fields(item: Mapping[str, Any]) -> dict[str, Any]:
