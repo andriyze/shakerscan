@@ -293,6 +293,18 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                 except ModuleNotFoundError:
                     from api.hunt.credential_uses import HUNT_CREDENTIAL_USES_SCHEMA_SQL
                 await conn.execute(HUNT_CREDENTIAL_USES_SCHEMA_SQL)
+                await conn.execute("""
+                    CREATE TABLE IF NOT EXISTS hunt_skill_archive (
+                        hunt_run_id UUID NOT NULL REFERENCES hunt_runs(id) ON DELETE CASCADE,
+                        skill_id TEXT NOT NULL,
+                        skill_version TEXT NOT NULL,
+                        body_sha256 TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        PRIMARY KEY (hunt_run_id, skill_id, skill_version, body_sha256),
+                        CHECK (body_sha256 = encode(sha256(convert_to(body, 'UTF8')), 'hex'))
+                    )
+                """)
                 try:
                     from hunt.default_credentials import HUNT_DEFAULT_CREDENTIALS_SCHEMA_SQL
                 except ModuleNotFoundError:

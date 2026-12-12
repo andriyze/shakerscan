@@ -14,7 +14,10 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
       posted.push(req.postDataJSON())
       return route.fulfill({
         status: 201,
-        headers: { 'x-shakerscan-hunt-contract': 'v2' },
+        headers: {
+          'x-shakerscan-hunt-contract': 'v2',
+          'access-control-expose-headers': 'x-shakerscan-hunt-contract',
+        },
         json: {
           hunt_id: HUNT_ID,
           target_id: TARGET_ID,
