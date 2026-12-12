@@ -96,6 +96,10 @@ def test_first_line_retains_a_bounded_preview(text):
 
 
 def test_extreme_briefing_is_bounded_without_mutating_input():
+    compact = briefing.bound_briefing({"at_start": {"extra": "x" * 30000},
+                                       "authority": {"approval": False}, "objective": {"text": "review"}})
+    assert compact["authority"] == {"approval": False} and compact["objective"]["text"] == "review"
+    assert "at_start" not in compact and compact["trimmed"]
     source = {"seed_advisories": {"items": [
         {"cve_id": f"CVE-2026-{1000+i}", "products": ["ї" * 80] * 6}
         for i in range(10)]}}

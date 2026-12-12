@@ -733,7 +733,7 @@ def prepare_workspace(
         # Rewritten on every launch: a launch without --target leaves no earlier starting point.
         note = template.format(url=url, who=who, kit_version=kit_version) + start_context
         guide = (note + sources["AGENTS.md"].read_text(encoding="utf-8")).encode("utf-8")
-        managed = _workspace.refresh_guides(root, sources["skills"], guide, state)
+        managed = _workspace.refresh_guides(root, sources["skills"], guide, state, notes=notes)
         kit_state = _workspace.refresh_claude_dir(sources[".claude"], root, notes, state)
         kit_state["managed_guides"] = managed
         written.extend(["skills/", ".claude/", "AGENTS.md"])

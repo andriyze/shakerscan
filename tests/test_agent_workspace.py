@@ -956,6 +956,22 @@ def test_a_record_that_cannot_be_written_after_the_move_is_a_note(tmp_path, monk
     assert new.is_dir()
 
 
+def test_legacy_guide_migration_retains_prior_bytes_and_adopts_packaged_files(tmp_path):
+    workspace = tmp_path / "ws"
+    _rerun(workspace)
+    record = _record(tmp_path, workspace)
+    state = _json(record)
+    state.pop("managed_guides")
+    record.write_text(json.dumps(state))
+    guide = workspace / "AGENTS.md"
+    legacy = guide.read_bytes() + b"old release\n"
+    guide.write_bytes(legacy)
+    _rerun(workspace)
+    assert next(workspace.glob(".shakerscan-guide-backup-*/AGENTS.md")).read_bytes() == legacy
+    assert "skills/hunt/SKILL.md" in _json(record)["managed_guides"]
+    assert guide.read_bytes() != legacy
+
+
 def test_a_record_that_would_sit_inside_the_workspace_is_not_used(tmp_path):
     """`shakerscan agent --here` from $HOME: ~/.local/state is inside the workspace, where the
     agent could edit the record. It is not used, and the launch says so."""
@@ -966,6 +982,10 @@ def test_a_record_that_would_sit_inside_the_workspace_is_not_used(tmp_path):
     assert any(note.startswith("warning:   the client's record of this workspace") and "not used" in note
                for note in notes), notes
     assert not (home / ".local" / "state").exists(), "no record was written inside the workspace"
+    cli.prepare_workspace(home, URL, "operator", "shakerscan", authenticated=False,
+                          state_directory=home / ".local" / "state" / "shakerscan" / "workspaces",
+                          start_context="A new session\n")
+    assert "A new session" in (home / "AGENTS.md").read_text()
 
 
 def test_a_workspace_holding_the_token_directory_is_warned_about(tmp_path, monkeypatch):

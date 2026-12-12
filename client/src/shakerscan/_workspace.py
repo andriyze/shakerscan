@@ -167,11 +167,13 @@ class Root:
         finally:
             os.close(directory)
 
-    def read(self, relative: str) -> bytes | None:
+    def read(self, relative: str, *, replacing_managed: bool = False) -> bytes | None:
         """The file's bytes, None when it is not there; a link is refused, never followed."""
         parts = _parts(relative)
         if not SAFE_CALLS:
             target = self.path.joinpath(*parts)
+            if replacing_managed and target.is_file() and target.lstat().st_nlink > 1:
+                return None
             return target.read_bytes() if target.is_file() and not target.is_symlink() else None
         try:
             directory = self._directory(parts[:-1], create=False)
@@ -186,6 +188,10 @@ class Root:
         finally:
             os.close(directory)
         with os.fdopen(fd, "rb") as handle:
+            # Never import a linked file's contents into the workspace or its backup.
+            # Root.write replaces just the managed name with a fresh inode.
+            if replacing_managed and os.fstat(handle.fileno()).st_nlink > 1:
+                return None
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise WorkspaceError(f"{self.path / relative} is not a plain file")
             return handle.read()
@@ -832,8 +838,9 @@ def _mode(source: Path, relative: str) -> int:
     return mode | 0o111 if relative.startswith("hooks/") and relative.endswith(".sh") else mode
 
 
-def refresh_guides(root: Root, source: Path, guide: bytes, state: Mapping) -> dict[str, str]:
-    """Only replace files the outside record proves we wrote. Preflight before writing."""
+def refresh_guides(root: Root, source: Path, guide: bytes, state: Mapping, *,
+                   notes: list[str] | None = None) -> dict[str, str]:
+    """Refresh owned paths, preserving differing legacy kit files before migration."""
     previous = state.get("managed_guides", {})
     if not isinstance(previous, dict):
         previous = {}
@@ -842,15 +849,32 @@ def refresh_guides(root: Root, source: Path, guide: bytes, state: Mapping) -> di
         if path.is_file():
             name = "skills/" + path.relative_to(source).as_posix()
             files[name] = (path.read_bytes(), _mode(path, name))
+    legacy = False
+    backups = {}
     manifest = {}
     for name, (data, _) in files.items():
-        existing = root.read(name)
+        existing = root.read(name, replacing_managed=name in previous)
+        if name == "AGENTS.md" and "managed_guides" not in state and existing:
+            legacy = existing.startswith((
+                b"# Connected ShakerScan instance\n\nThis workspace was prepared by `shakerscan agent`",
+                b"# Remote ShakerScan engine\n\nThis workspace was prepared by `shakerscan agent --url`",
+            )) and _prepared_before(root.path)
         if existing is not None and hashlib.sha256(existing).hexdigest() != previous.get(name):
-            if existing == data:
-                continue  # Equal contents alone do not prove ownership.
-            raise WorkspaceError(f"Preserved unmanaged or edited {name}. Choose an empty "
-                                 "workspace with --workspace or move the file before retrying.")
+            if legacy:
+                if existing != data:
+                    backups[name] = existing
+            elif existing == data:
+                continue
+            else:
+                raise WorkspaceError(f"Preserved unmanaged or edited {name}. Choose an empty "
+                                     "workspace with --workspace or move the file before retrying.")
         manifest[name] = hashlib.sha256(data).hexdigest()
+    if backups:
+        folder = f".shakerscan-guide-backup-{uuid.uuid4().hex}"
+        for name, data in backups.items():
+            root.write(f"{folder}/{name}", data, 0o600)
+        if notes is not None:
+            notes.append(f"preserved: previous guide files in {folder}/")
     for name, (data, mode) in files.items():
         if name in manifest:
             root.write(name, data, mode)

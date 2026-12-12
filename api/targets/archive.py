@@ -343,6 +343,7 @@ async def archive_bulk(
     limit: int = 500,
 ) -> dict[str, Any]:
     """Archive up to ``limit`` targets by explicit IDs or liveness/domain filter."""
+    min_consecutive_failures = max(1, min(int(min_consecutive_failures or 3), 100))
     chosen_ids, normalized_reason = await _bulk_archive_selection(
         pool, target_ids=target_ids, liveness=liveness, root_domain=root_domain,
         min_consecutive_failures=min_consecutive_failures, reason=reason, limit=limit,
@@ -362,7 +363,10 @@ async def archive_bulk(
                 if statuses or domain:
                     # Preserve the target-before-schedule lock order. Hold the liveness
                     # row through the write so a recovery cannot race the final check.
-                    await conn.fetchval("SELECT id FROM targets WHERE id=$1 FOR UPDATE", tid)
+                    active = await conn.fetchval("SELECT is_active FROM targets WHERE id=$1 FOR UPDATE", tid)
+                    if active is False:
+                        already_archived += 1
+                        continue
                     await conn.fetchval("SELECT target_id FROM target_liveness WHERE target_id=$1 FOR UPDATE", tid)
                     if not await _matching_archive_ids(conn, statuses, domain, 1, min_consecutive_failures, [tid]):
                         continue

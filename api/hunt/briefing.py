@@ -258,6 +258,8 @@ def bound_briefing(briefing: dict[str, Any], limit: int = MAX_BRIEFING_BYTES) ->
         return briefing
     result = json.loads(json.dumps(briefing, default=str))
     trimmed = result.setdefault("trimmed", [])
+    if result.pop("at_start", None) is not None:
+        trimmed.append("at_start removed to fit the size limit; see context_pack.start_manifest")
     # Interpretation headlines (agent-written titles) give way first; their counts stay.
     interpretations = result.get("interpretations") if isinstance(result.get("interpretations"), dict) else {}
     changed = result.get("changed_since_last_hunt") if isinstance(result.get("changed_since_last_hunt"), dict) else {}

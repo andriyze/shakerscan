@@ -145,6 +145,18 @@ test('Load more can backfill a gap beyond the first read budget while settlement
   assert.equal(continuation, null)
 })
 
+test('Load more keeps the gap cursor when a single page reaches minNew', async () => {
+  const order = Array.from({ length: 8 }, (_, index) => row(index))
+  const server = cursorLedger(order)
+  server.horizon = 0
+  const options = { fetchAfter: server.fetchAfter, minNew: 1, maxPages: 1 }
+  const first = await readActionsAfter([order[0], order[7]], options)
+  assert.equal(first.continuation, 'a1')
+  const second = await readActionsAfter(first.actions, { ...options, continuation: first.continuation })
+  assert.deepEqual(server.reads, [null, 'a1'])
+  assert.equal(second.continuation, 'a3')
+})
+
 test('an action stamped earlier that commits after a later one was served is not skipped', async () => {
   const order = Array.from({ length: 6 }, (_, index) => row(index))
   const server = cursorLedger(order)

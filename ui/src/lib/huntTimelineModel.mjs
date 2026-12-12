@@ -125,7 +125,7 @@ export async function readActionsAfter(loaded, { fetchAfter, settled = null, con
   // Load more follows visible rows even when settlement is pinned for many pages.
   // Polls always replay from the safe boundary to catch late commits.
   const loadingMore = Number.isFinite(minNew)
-  let from = continuation ?? (loadingMore ? loaded.at(-1)?.action_id ?? settled : settled)
+  let from = continuation ?? (loadingMore && maxPages > 1 ? loaded.at(-1)?.action_id ?? settled : settled)
   let next = null
   let total = loaded.length
   const seen = new Set()
@@ -145,7 +145,10 @@ export async function readActionsAfter(loaded, { fetchAfter, settled = null, con
       }
       break
     }
-    if (actions.length - loaded.length >= minNew) break
+    if (actions.length - loaded.length >= minNew) {
+      next = last
+      break
+    }
     from = last
     if (reads === maxPages - 1) next = last
   }

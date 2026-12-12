@@ -716,7 +716,11 @@ def _scope_membership(targets: list[dict[str, Any]]) -> bytes:
 async def _scope_watermark(conn: Any) -> tuple[Any, ...] | None:
     """Cheap index-backed estate change watermark (~1-2 ms). Returns None on stub connections."""
     try:
-        row = await conn.fetchrow(_SCOPE_WATERMARK_SQL)
+        if getattr(conn, "is_in_transaction", lambda: False)():
+            async with conn.transaction():
+                row = await conn.fetchrow(_SCOPE_WATERMARK_SQL)
+        else:
+            row = await conn.fetchrow(_SCOPE_WATERMARK_SQL)
         if not row or not hasattr(row, "get"):
             return None
         return (

@@ -2,6 +2,13 @@
 
 **Status** Current operator guide for Hunt admission and retention.
 
+## Workspace upgrades
+
+The client records file digests outside the workspace. On older workspaces it checks
+for both the generated guide header and prior client configuration, then saves
+different files in a private backup directory before refreshing them. A conflict
+with an edited managed file or unrelated guide stops setup and preserves the file.
+
 ## Customer restrictions
 
 An operator can add a standalone line to target instructions, for example

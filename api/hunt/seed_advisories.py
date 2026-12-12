@@ -246,7 +246,7 @@ async def build_seed_advisories_section(
 
 async def persist_seed_advisory_leads(
     conn: Any, target_id: Any, section: Mapping[str, Any] | None,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Persist lead-board entries for ``section``; advisory only, never fails Hunt start.
 
     Hunt start calls this after its ``hunt_runs`` row, skill bindings and start permissions are
@@ -258,16 +258,18 @@ async def persist_seed_advisory_leads(
     """
     empty = {"considered": 0, "created": 0, "endorsed": 0}
     if not section:
-        return empty
+        return {**empty, "status": "complete"}
     try:
         transaction = getattr(conn, "transaction", None)
         if transaction is not None:
             async with transaction():
-                return await record_seed_advisory_leads(conn, target_id, section)
-        return await record_seed_advisory_leads(conn, target_id, section)
+                counts = await record_seed_advisory_leads(conn, target_id, section)
+        else:
+            counts = await record_seed_advisory_leads(conn, target_id, section)
+        return {**counts, "status": "complete"}
     except Exception as exc:  # noqa: BLE001 - lead seeding is advisory; the Hunt already exists
         logger.warning("seed_advisory lead-board write failed for target %s: %s", target_id, type(exc).__name__)
-        return empty
+        return {**empty, "status": "unavailable"}
 
 
 def briefing_section(context: Mapping[str, Any]) -> dict[str, Any] | None:

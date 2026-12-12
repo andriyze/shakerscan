@@ -11774,8 +11774,7 @@ async def _start_hunt_v2(contract: HuntStartContract) -> dict[str, Any]:
             started_permissions = await record_start_permissions(conn, row, contract, preauthorized_credentials)
             started = _hunt_public(row)
         if seed_adv:
-            counts = await persist_seed_advisory_leads(conn, target_uuid, seed_adv)
-            started["seed_persistence"] = {**counts, "status": "complete" if counts["considered"] else "unavailable"}
+            started["seed_persistence"] = await persist_seed_advisory_leads(conn, target_uuid, seed_adv)
         started = await _hunt_with_live_briefing(conn, started, row)
     return {**started, **started_permissions}
 
