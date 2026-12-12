@@ -71,7 +71,7 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
         },
       })
     }
-    return route.fulfill({ json: { status: 'healthy', rows: [], profiles: [], requests: [], total: 0, has_more: false } })
+    return route.fulfill({ json: { status: 'healthy', rows: [], profiles: [], requests: [], transactions: [], total: 0, has_more: false } })
   })
 
   await page.goto(`/hunt?target=${TARGET_ID}&advisory=CVE-2025-55182`, { waitUntil: 'domcontentloaded' })
