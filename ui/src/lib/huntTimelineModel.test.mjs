@@ -108,6 +108,43 @@ function cursorLedger(order, { pageSize = 2 } = {}) {
 
 const ids = (rows) => rows.map((item) => item.action_id)
 
+test('Load more advances beyond a full budget of unsettled pages without skipping late commits', async () => {
+  const order = Array.from({ length: 8 }, (_, index) => row(index))
+  const server = cursorLedger(order)
+  server.horizon = 0
+  server.committed.delete('a2')
+  const loaded = order.slice(0, 6).filter((item) => item.action_id !== 'a2')
+  const view = await readActionsAfter(loaded, { fetchAfter: server.fetchAfter, minNew: 2, maxPages: 2 })
+  assert.deepEqual(ids(view.actions), ['a0', 'a1', 'a3', 'a4', 'a5', 'a6', 'a7'])
+  assert.equal(view.settled, null)
+  assert.ok(server.reads.length <= 2)
+  server.committed.add('a2')
+  server.horizon = order.length
+  const backfilled = await readActionsAfter(view.actions, {
+    fetchAfter: server.fetchAfter, settled: view.settled, minNew: 2,
+  })
+  assert.deepEqual(ids(backfilled.actions), ids(order))
+  assert.equal(backfilled.hasMore, false)
+})
+
+test('Load more can backfill a gap beyond the first read budget while settlement stays pinned', async () => {
+  const order = Array.from({ length: 12 }, (_, index) => row(index))
+  const server = cursorLedger(order)
+  server.horizon = 0
+  let actions = order.filter((item) => item.action_id !== 'a8')
+  let continuation = null
+  for (let click = 0; click < 3; click += 1) {
+    server.reads = []
+    const view = await readActionsAfter(actions, { fetchAfter: server.fetchAfter, continuation, minNew: 2, maxPages: 2 })
+    assert.ok(server.reads.length <= 2)
+    assert.equal(view.settled, null)
+    actions = view.actions
+    continuation = view.continuation
+  }
+  assert.deepEqual(ids(actions), ids(order))
+  assert.equal(continuation, null)
+})
+
 test('an action stamped earlier that commits after a later one was served is not skipped', async () => {
   const order = Array.from({ length: 6 }, (_, index) => row(index))
   const server = cursorLedger(order)
