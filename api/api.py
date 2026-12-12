@@ -7871,9 +7871,9 @@ _HEALTH_SLOW_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "value": None}
 
 def _health_cache_ttl() -> float:
     try:
-        return max(0.0, float(os.getenv("HEALTH_CACHE_SECONDS", "5")))
+        return max(0.0, float(os.getenv("HEALTH_CACHE_SECONDS", "15")))
     except (TypeError, ValueError):
-        return 5.0
+        return 15.0
 
 
 @app.get("/health")
@@ -8008,13 +8008,14 @@ async def health(fresh: bool = False):
         )
 
     artifacts_ok = artifact_storage.get("status") != "error"
+    policy_health = deployment_policy.health_report()
 
     return {
         "status": (
             "healthy"
             if db_ok and redis_ok and artifacts_ok
             and action_budget_reconciliation.get("status") != "degraded"
-            and deployment_policy.health_report()["nat64_prefixes"]["status"] == "ok"
+            and policy_health["nat64_prefixes"]["status"] == "ok"
             else "degraded"
         ),
         "database": "ok" if db_ok else "error",
@@ -8038,7 +8039,7 @@ async def health(fresh: bool = False):
         # Offload Docker /info lookup off the event loop and compute max_workers once.
         "capacity": capacity,
         "service_intelligence": await health_service_intelligence(None, sources=health_intel_sources),
-        "deployment_policy": deployment_policy.health_report(),
+        "deployment_policy": policy_health,
     }
 
 

@@ -167,3 +167,39 @@ def test_grouped_asm_summary_uses_single_query():
     assert res["untested"] == 60
     assert res["targets_with_inventory"] == 2
     assert res["most_untested"][0]["untested"] == 50
+
+
+def test_load_service_intelligence_reuses_index_across_labelled_shallow_copies(monkeypatch):
+    from exposure import service_intel
+    from scanner_tools import device_advisories
+
+    service_intel.invalidate_service_intelligence_cache()
+    advisories = [{"advisory_id": "CVE-2026-0001", "product": "nginx", "cpe": "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*"}]
+    briefings = [{"slug": "b1"}]
+    base = {
+        "status": "available",
+        "snapshot_sha256": "a" * 64,
+        "advisories": advisories,
+        "briefings": briefings,
+    }
+    calls = {"ver": 1}
+
+    def fake_load(_path, _sha):
+        # Mimics device_advisories._labelled returning a fresh shallow copy sharing the same lists.
+        copy = dict(base)
+        copy["source"] = "external_bundle"
+        copy["bundle"] = {"status": "verified", "bundle_version": calls["ver"]}
+        return copy
+
+    monkeypatch.setattr(device_advisories, "load_verified_snapshot", fake_load)
+    s1, m1 = service_intel.load_service_intelligence()
+    s2, m2 = service_intel.load_service_intelligence()
+    assert s1 is s2
+    assert m1 is m2
+
+    # Bundle version change invalidates and rebuilds cleanly.
+    calls["ver"] = 2
+    s3, m3 = service_intel.load_service_intelligence()
+    assert s3 is not s1
+    assert m3 is not m1
+    service_intel.invalidate_service_intelligence_cache()
