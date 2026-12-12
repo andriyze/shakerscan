@@ -145,6 +145,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   const supportsActionCursor = useRef(false)
   // The server's settled resume point: every action up to it is loaded and final.
   const settledAfterRef = useRef<string | null>(null)
+  const loadMoreAfterRef = useRef<string | null>(null)
 
   // One paged read after an action (null: the first page); notes whether the server answers cursors.
   async function fetchActionsAfter(huntId: string, after: string | null) {
@@ -180,6 +181,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
       actionsTotalRef.current = 0
       supportsActionCursor.current = false
       settledAfterRef.current = null
+      loadMoreAfterRef.current = null
       setLoadedActions([])
       setActionsTotal(expectedTotalRef.current)
       setLoadingActions(expectedTotalRef.current > 0)
@@ -252,13 +254,15 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
         const loaded = loadedActionsRef.current
         if (loaded.length >= actionsTotalRef.current) return
         if (supportsActionCursor.current) {
-          // From the settled resume point, chaining past unsettled rows until a page of new ones.
+          // A manual page can continue through unsettled rows independently of polling.
           const result = await readActionsAfter(loaded, {
             fetchAfter: (after) => fetchActionsAfter(requestHuntId, after),
             settled: settledAfterRef.current,
+            continuation: loadMoreAfterRef.current,
             minNew: ACTIONS_PAGE_SIZE,
           })
           if (loadedHuntIdRef.current !== requestHuntId) return
+          loadMoreAfterRef.current = result.continuation
           const same = loadedActionsRef.current === loaded
           const next = same ? result.actions : mergeActionRows(loadedActionsRef.current, result.actions, null)
           settledAfterRef.current = same

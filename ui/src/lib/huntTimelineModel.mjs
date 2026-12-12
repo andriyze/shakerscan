@@ -119,10 +119,14 @@ export async function refreshLoadedActions(loaded, { fetchPage, pageSize, hasMor
  * read chained past unsettled rows (to make progress) never advances it over a gap.
  * Reads stop at the end of the history, after `minNew` new rows, or after `maxPages` reads.
  */
-export async function readActionsAfter(loaded, { fetchAfter, settled = null, minNew = Infinity, maxPages = 20 }) {
+export async function readActionsAfter(loaded, { fetchAfter, settled = null, continuation = null, minNew = Infinity, maxPages = 20 }) {
   let actions = loaded
   let resume = settled
-  let from = settled
+  // Load more follows visible rows even when settlement is pinned for many pages.
+  // Polls always replay from the safe boundary to catch late commits.
+  const loadingMore = Number.isFinite(minNew)
+  let from = loadingMore ? continuation ?? loaded.at(-1)?.action_id ?? settled : settled
+  let next = null
   let total = loaded.length
   const seen = new Set()
   for (let reads = 0; reads < maxPages; reads += 1) {
@@ -133,11 +137,20 @@ export async function readActionsAfter(loaded, { fetchAfter, settled = null, min
     if (typeof page.actions_total === 'number') total = page.actions_total
     if (from === resume && typeof page.actions_next_after === 'string') resume = page.actions_next_after
     const last = rows.at(-1)?.action_id
-    if (!page.actions_has_more || !last || actions.length - loaded.length >= minNew) break
+    if (!page.actions_has_more || !last) {
+      // At the tail with rows still missing: replay the gap in bounded chunks.
+      if (loadingMore && reads === 0 && !continuation && from !== resume && actions.length < total) {
+        from = resume
+        continue
+      }
+      break
+    }
+    if (actions.length - loaded.length >= minNew) break
     from = last
+    if (loadingMore && reads === maxPages - 1) next = last
   }
   total = Math.max(total, actions.length)
-  return { actions, settled: resume, total, hasMore: actions.length < total, seen }
+  return { actions, settled: resume, continuation: actions.length < total ? next : null, total, hasMore: actions.length < total, seen }
 }
 
 /**

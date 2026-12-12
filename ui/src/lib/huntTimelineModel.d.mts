@@ -19,9 +19,10 @@ export interface TimelineCursorPage<T> {
 export function readActionsAfter<T extends TimelineActionRow>(loaded: T[], options: {
   fetchAfter: (after: string | null) => Promise<TimelineCursorPage<T>>
   settled?: string | null
+  continuation?: string | null
   minNew?: number
   maxPages?: number
-}): Promise<{ actions: T[]; settled: string | null; total: number; hasMore: boolean; seen: Set<string> }>
+}): Promise<{ actions: T[]; settled: string | null; continuation: string | null; total: number; hasMore: boolean; seen: Set<string> }>
 export function refreshActionsByCursor<T extends TimelineActionRow>(loaded: T[], options: {
   fetchAfter: (after: string | null) => Promise<TimelineCursorPage<T>>
   settled?: string | null
