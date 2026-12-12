@@ -5,6 +5,10 @@ product vocabulary and support boundary of that release; do not rewrite old note
 current product. For current behavior use `../functionality-reference.md`, and for publication state
 use `../release-process.md` plus `RELEASES.md` at the repository root.
 
+## 2.21 line
+
+- [`2.21.0.md`](2.21.0.md) — candidate prepared on `main`; first release of the 2.21 line (follows 2.20.5).
+
 ## 2.20 line
 
 - [`2.20.5.md`](2.20.5.md) — published 2026-12-12; follows 2.20.4.
