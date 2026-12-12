@@ -158,7 +158,7 @@ export async function readActionsAfter(loaded, { fetchAfter, settled = null, con
  * after the settled resume point (new and late-committed actions, and unsettled rows), then each
  * loaded unsettled row not covered by that read, read from the row before it.
  */
-export async function refreshActionsByCursor(loaded, { fetchAfter, settled = null, continuation = null, hasMore, total, maxPages = 20 }) {
+export async function refreshActionsByCursor(loaded, { fetchAfter, settled = null, continuation = null, replayPending = false, hasMore, total, maxPages = 20 }) {
   let actions = loaded
   let resume = settled
   let nextTotal = Math.max(total, loaded.length)
@@ -166,7 +166,8 @@ export async function refreshActionsByCursor(loaded, { fetchAfter, settled = nul
   // A capped poll can leave a backlog even when the operator had reached
   // the end. Continue that read on the next tick, then replay from resume.
   let next = null
-  if (!hasMore || continuation) {
+  const following = !hasMore || Boolean(continuation) || replayPending
+  if (following) {
     const tail = await readActionsAfter(actions, { fetchAfter, settled: resume, continuation, maxPages })
     next = tail.continuation
     covered = tail.seen
@@ -184,7 +185,13 @@ export async function refreshActionsByCursor(loaded, { fetchAfter, settled = nul
     if (typeof page.actions_total === 'number') nextTotal = page.actions_total
   }
   nextTotal = Math.max(nextTotal, actions.length)
-  return { actions, settled: resume, continuation: actions.length < nextTotal ? next : null, total: nextTotal, hasMore: actions.length < nextTotal }
+  // A row may have committed behind our continuation while we read the tail.
+  // Keep polling from the safe boundary until the missing rows are accounted for.
+  const missing = actions.length < nextTotal
+  return {
+    actions, settled: resume, continuation: missing ? next : null,
+    replayPending: following && missing && !next, total: nextTotal, hasMore: missing,
+  }
 }
 
 /**

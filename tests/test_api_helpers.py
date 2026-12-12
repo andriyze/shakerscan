@@ -240,6 +240,65 @@ def test_worker_scale_up_validates_reference_before_changing_containers(monkeypa
     assert writes == []
 
 
+@pytest.mark.parametrize("revived", [False, True])
+def test_scale_up_preserves_worker_volumes_cpu_and_live_containers(monkeypatch, revived):
+    monkeypatch.setattr(api_module, "_compute_max_allowed_workers", lambda: 5)
+    monkeypatch.setattr(api_module, "_local_compose_project_best_effort", lambda: "local")
+    labels = {"com.docker.compose.project": "local", "com.docker.compose.service": "worker"}
+    workers = [
+        {"Id": state, "State": state, "Labels": labels, "Names": [f"/local-worker-{n}"],
+         "Image": "worker", "NetworkSettings": {"Networks": {"local_default": {}}}}
+        for n, state in enumerate(("running", "paused", "restarting", "exited"), 1)
+    ]
+    changes = []
+    created = []
+
+    def docker_request(method, path, body=None):
+        if path.startswith("/containers/json"):
+            return 200, workers
+        if path == "/containers/running/json":
+            return 200, {
+                "Config": {"Env": ["RESULTS_DIR=/results"]},
+                "Mounts": [
+                    {"Type": "bind", "Source": "/opt/api", "Destination": "/app/api", "RW": False},
+                    {"Type": "volume", "Name": "local_results", "Destination": "/results", "RW": True},
+                ],
+                "HostConfig": {"CpuQuota": 50000, "CpuPeriod": 100000, "Mounts": [
+                    {"Type": "volume", "Target": "/results", "VolumeOptions": {"Subpath": "reports"}},
+                ]},
+            }
+        changes.append((method, path))
+        if method == "DELETE":
+            return (409 if revived else 204), {}
+        if path.startswith("/containers/create"):
+            created.append(body["HostConfig"])
+            return 201, {"Id": "new"}
+        return 204, {}
+
+    monkeypatch.setattr(api_module, "docker_socket_request", docker_request)
+    if revived:
+        with pytest.raises(api_module.HTTPException) as exc:
+            asyncio.run(api_module.scale_workers(api_module.WorkerScaleRequest(count=2)))
+        assert exc.value.status_code == 409
+        assert changes == [("DELETE", "/containers/exited")]
+        return
+    result = asyncio.run(api_module.scale_workers(api_module.WorkerScaleRequest(count=2)))
+    assert result["target_count"] == 2
+    assert changes == [
+        ("DELETE", "/containers/exited"),
+        ("POST", "/containers/create?name=local-worker-5"),
+        ("POST", "/containers/new/start"),
+    ]
+    config, = created
+    assert config["Binds"] == ["/opt/api:/app/api:ro"]
+    assert config["Mounts"] == [{
+        "Type": "volume", "Source": "local_results", "Target": "/results",
+        "ReadOnly": False, "VolumeOptions": {"Subpath": "reports"},
+    }]
+    assert (config["CpuQuota"], config["CpuPeriod"]) == (50000, 100000)
+    assert "NanoCpus" not in config
+
+
 def test_scaled_workers_keep_compose_limits():
     config = api_module._worker_hostconfig("local", [])
     assert config["SecurityOpt"] == ["no-new-privileges:true"]

@@ -17264,6 +17264,8 @@ def _worker_hostconfig(
     extra_hosts: list | None = None,
     dns: list | None = None,
     nano_cpus: int = 0,
+    cpu_quota: int = 0,
+    cpu_period: int = 0,
 ) -> dict:
     """HostConfig for a scaler-created worker, incl. the hard memory cap."""
     hc = {
@@ -17271,8 +17273,14 @@ def _worker_hostconfig(
         "RestartPolicy": {"Name": "unless-stopped"},
         "Binds": binds,
         "SecurityOpt": ["no-new-privileges:true"],
-        "NanoCpus": nano_cpus if nano_cpus > 0 else 2_000_000_000,
     }
+    # Docker rejects NanoCpus combined with CFS quota/period settings.
+    if cpu_quota > 0:
+        hc["CpuQuota"] = cpu_quota
+        if cpu_period > 0:
+            hc["CpuPeriod"] = cpu_period
+    else:
+        hc["NanoCpus"] = nano_cpus if nano_cpus > 0 else 2_000_000_000
     if extra_hosts:
         hc["ExtraHosts"] = list(extra_hosts)
     if dns:
@@ -18014,7 +18022,7 @@ async def _scale_workers(request: WorkerScaleRequest):
                 workers.append(c)
 
         running = [c for c in workers if c.get('State') == 'running']
-        stopped = [c for c in workers if c.get('State') != 'running']
+        stopped = [c for c in workers if c.get('State') in ('exited', 'dead')]
         current_count = len(running)
 
         if count == current_count:
@@ -18056,9 +18064,9 @@ async def _scale_workers(request: WorkerScaleRequest):
                     )
                 project, network, image = get_compose_context(ref_pool)
                 if project and network and image:
-                    # Find the highest worker number (among the surviving running fleet)
+                    # Reserve names for paused, restarting and concurrently revived workers too.
                     existing_numbers = []
-                    for w in ref_pool:
+                    for w in workers:
                         names = w.get('Names', [])
                         name = names[0].lstrip('/') if names else ''
                         # Extract number from name like "shakerscan-oss-worker-3"
@@ -18092,8 +18100,25 @@ async def _scale_workers(request: WorkerScaleRequest):
 
                     existing_env = config["Env"]
                     existing_binds = []
+                    volume_mounts = []
+                    volume_specs = {
+                        spec["Target"]: spec for spec in ref_hc.get("Mounts") or []
+                        if spec.get("Type") == "volume" and spec.get("Target")
+                    }
                     for mount in mounts:
-                        if mount.get("Type") == "bind":
+                        if mount.get("Type") == "volume":
+                            name = mount.get("Name")
+                            destination = mount.get("Destination")
+                            if not name or not destination:
+                                raise HTTPException(409, "Cannot resolve running worker volume.")
+                            # Use the Docker volume name, never its host-side data directory.
+                            # Preserve options such as Subpath on structured Compose mounts.
+                            volume_mounts.append({
+                                **volume_specs.get(destination, {}),
+                                "Type": "volume", "Source": name, "Target": destination,
+                                "ReadOnly": not mount.get("RW", True),
+                            })
+                        elif mount.get("Type") == "bind":
                             src = mount.get("Source", "")
                             dst = mount.get("Destination", "")
                             mode = "ro" if not mount.get("RW", True) else "rw"
@@ -18115,7 +18140,10 @@ async def _scale_workers(request: WorkerScaleRequest):
                     for container in stopped:
                         cid = container.get("Id")
                         if cid:
-                            await asyncio.to_thread(docker_socket_request, "DELETE", f"/containers/{cid}?force=true")
+                            # Docker refuses removal if the worker has started since the listing.
+                            removed, _ = await asyncio.to_thread(docker_socket_request, "DELETE", f"/containers/{cid}")
+                            if removed not in (200, 204, 404):
+                                raise HTTPException(409, "Worker cleanup failed. Refresh the fleet and retry scaling.")
 
                     for i in range(needed):
                         worker_num = next_num + i
@@ -18139,8 +18167,12 @@ async def _scale_workers(request: WorkerScaleRequest):
                                 extra_hosts=existing_extra_hosts,
                                 dns=existing_dns,
                                 nano_cpus=ref_hc.get("NanoCpus") or 0,
+                                cpu_quota=ref_hc.get("CpuQuota") or 0,
+                                cpu_period=ref_hc.get("CpuPeriod") or 0,
                             ),
                         }
+                        if volume_mounts:
+                            create_body["HostConfig"]["Mounts"] = volume_mounts
 
                         create_path = f"/containers/create?name={urllib.parse.quote(name)}"
                         create_status, create_data = await asyncio.to_thread(

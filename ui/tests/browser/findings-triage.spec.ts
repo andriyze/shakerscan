@@ -75,6 +75,12 @@ test('candidate pages stop at the server window even for a deep link', async ({ 
   await expect(page.getByRole('button', { name: 'Next', exact: true }).first()).toBeDisabled()
   expect(offsets).toContain(9950)
   expect(Math.max(...offsets)).toBeLessThan(10000)
+
+  offsets.length = 0
+  await page.goto(`/findings?hunt_id=${alphaId}&include_candidates=true&proof_state=verified,%20SuSpEcTeD%20&page=201`)
+  await expect(page.getByText('Page 200 of 200').first()).toBeVisible()
+  expect(offsets).toContain(9950)
+  expect(Math.max(...offsets)).toBeLessThan(10000)
 })
 
 test('initial load shows no selection or deletion controls', async ({ page }) => {
