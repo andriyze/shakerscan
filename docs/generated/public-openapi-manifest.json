@@ -205,7 +205,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "c5c21becf560abe7502e4c7e282f0b71c692585a08ca9eee891d2ecaa66ac64e",
+  "contract_sha256": "853582ea37c12822d67c51bdf9be582bd37492cdee9e17c3c2c2b370f344fc42",
   "openapi": "3.1.0",
   "operation_count": 440,
   "operations": {
@@ -1633,7 +1633,7 @@
     "GET /exposure/services": {
       "deprecated": false,
       "operation_id": "exposure_services_exposure_services_get",
-      "parameters_sha256": "22785f0e6267da76d40eeface51379258dacd46cd33aebd3cad467e3a8f7ba46",
+      "parameters_sha256": "dbf63ad769abd9b667683d0f875bca279aa9c700634013da8e52b91b032c9640",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -1774,10 +1774,11 @@
     "GET /health": {
       "deprecated": false,
       "operation_id": "health_health_get",
-      "parameters_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "parameters_sha256": "9014707fd6ad410681c856ebc70569e9741d06a5fae38562367569aac19c7ab1",
       "request_schema_sha256": null,
       "response_schema_sha256": {
-        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
       },
       "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       "surface": null,

@@ -2089,7 +2089,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 373 | Python sources + Compose manifests |
+| Runtime environment keys | 374 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -2837,6 +2837,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `FULL_COVERAGE_ALLOCATION_DEFAULT` | `api/parallel_scan.py` |
 | `GITHUB_REPOSITORY` | `scripts/apply_main_ruleset.py` |
 | `GIT_COMMIT` | `api/api.py`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/release_identity.py` |
+| `HEALTH_CACHE_SECONDS` | `api/api.py` |
 | `HEARTBEAT_INTERVAL_SECONDS` | `api/worker.py` |
 | `HOSTNAME` | `api/api.py`, `api/broker_worker.py`, `api/hunt/interaction_router.py`, `api/worker.py` |
 | `HOST_RESULTS_PATH` | `api/api.py` |
