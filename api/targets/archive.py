@@ -202,9 +202,13 @@ async def _bulk_archive_selection(
     normalized_reason = normalize_archive_reason(reason)
     bounded_limit = max(1, min(int(limit or 500), 500))
     min_failures = max(1, min(int(min_consecutive_failures or 3), 100))
-    explicit = list(dict.fromkeys(target_ids or ()))[:bounded_limit] or None
+    # Only omission permits an inventory-wide filter. An empty selection must
+    # never expand to every matching target when a filtered view changes.
+    if target_ids is not None and not target_ids:
+        raise HTTPException(422, 'target_ids must not be empty')
+    explicit = list(dict.fromkeys(target_ids)) if target_ids is not None else None
     if explicit and not liveness:
-        return explicit, normalized_reason
+        return explicit[:bounded_limit], normalized_reason
     # target_ids with a liveness filter (the inventory's filtered "archive unreachable") narrow the
     # filter to those targets: a listed target that fails the filter, such as one failure below
     # min_consecutive_failures, is not archived.

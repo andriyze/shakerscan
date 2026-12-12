@@ -2177,7 +2177,7 @@ async def delete_target_principal_expectation(
 async def archive_targets_bulk(request: BulkTargetArchiveRequest):
     """Archive up to 500 targets by explicit target_ids or liveness/root_domain filter."""
     from .archive import archive_bulk
-    parsed_ids = [_uuid_or_400(tid, "target_id") for tid in (request.target_ids or [])] or None
+    parsed_ids = None if request.target_ids is None else [_uuid_or_400(tid, "target_id") for tid in request.target_ids]
     return await archive_bulk(
         _pool(),
         target_ids=parsed_ids,
@@ -2195,7 +2195,7 @@ async def archive_targets_bulk(request: BulkTargetArchiveRequest):
 async def preview_archive_targets_bulk(request: BulkTargetArchiveRequest):
     """The targets ``POST /targets/archive/bulk`` with this body would archive now. Changes nothing."""
     from .archive import preview_archive_bulk
-    parsed_ids = [_uuid_or_400(tid, "target_id") for tid in (request.target_ids or [])] or None
+    parsed_ids = None if request.target_ids is None else [_uuid_or_400(tid, "target_id") for tid in request.target_ids]
     return await preview_archive_bulk(
         _pool(),
         target_ids=parsed_ids,
