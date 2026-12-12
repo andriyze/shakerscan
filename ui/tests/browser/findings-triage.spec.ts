@@ -52,6 +52,14 @@ async function mockApi(page: Page, options: { policy?: Policy } = {}) {
   return writes
 }
 
+test('priority links show flat findings with the default grouping preference', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/findings?sort_by=priority')
+  await expect(page.getByText('Alpha finding')).toBeVisible()
+  await expect(page.getByText('Beta finding')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Group similar' })).toBeDisabled()
+})
+
 test('initial load shows no selection or deletion controls', async ({ page }) => {
   await mockApi(page)
   await page.goto('/findings')

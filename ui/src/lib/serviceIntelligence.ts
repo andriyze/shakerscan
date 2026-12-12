@@ -171,6 +171,7 @@ export interface ServiceRecord {
   cve_candidates: ServiceCandidate[]
   candidates_truncated: boolean
   candidates_omitted?: boolean
+  candidate_count?: number
   intelligence_status: string
   activities: ServiceActivity[]
   hunt_href: string | null

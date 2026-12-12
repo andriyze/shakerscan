@@ -389,7 +389,7 @@ def _merge_findings_and_candidates(
         # Mirror list_query.legacy_order for priority: verified first, then severity
         # (critical first), then resurfaced, then newest last_seen_at.
         merged.sort(key=lambda item: str(item.get("last_seen_at") or ""), reverse=True)
-        merged.sort(key=lambda item: int(item.get("resurfaced_count") or 0) > 0, reverse=True)
+        merged.sort(key=lambda item: int(item.get("resurfaced_count") or 0) > 0, reverse=reverse)
         merged.sort(
             key=lambda item: _FINDING_SEVERITY_ORDER.get(str(item.get("severity") or "").lower(), 6),
             reverse=not reverse,
@@ -721,7 +721,7 @@ async def _open_candidates(
                 WHEN 'medium' THEN 3
                 WHEN 'low' THEN 4
                 ELSE 5
-            END {cand_severity_dir}, c.last_seen_at DESC NULLS LAST"""
+            END {cand_severity_dir}, c.last_seen_at DESC NULLS LAST, c.id DESC"""
     candidate_query += f"""
         ORDER BY {cand_order}
         LIMIT {cparams.add(window)}
