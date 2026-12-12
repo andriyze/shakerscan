@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
+import os
 import socket
 import ssl
 from typing import Any, Awaitable, Callable
@@ -14,11 +16,28 @@ import aiohttp
 from .models import TargetBinding
 from .target_bound_socket import FrozenTargetSocketFactory
 from . import origin_pace
+from .target_backoff import BACKOFF as TARGET_BACKOFF
 from .request_replay_executor import (
     MAX_REPLAY_RESPONSE_BODY_BYTES,
     ReplayExecutionError,
     ReplayTransportResult,
 )
+
+_REPLAY_TAG_KEY = os.urandom(16)
+_MAX_REPLAY_BACKOFF_HOLD_SECONDS = 45.0
+
+
+def _replay_tag(data: bytes) -> str:
+    return hashlib.blake2b(data, key=_REPLAY_TAG_KEY, digest_size=12).hexdigest()
+
+
+def _replay_principal_tag(headers: Any) -> str:
+    parts = [
+        f"{str(name).lower()}:{value}".encode("utf-8", "replace")
+        for name, value in (headers or ())
+        if str(name).lower() in {"authorization", "cookie", "x-api-key", "x-auth-token"}
+    ]
+    return _replay_tag(b"\n".join(sorted(parts))) if parts else ""
 
 try:
     from scanner_tools.request_replay import ReplayRequest
@@ -127,6 +146,29 @@ class PinnedAiohttpReplayTransport:
             raise ReplayExecutionError("exact replay transport cannot follow redirects")
         # The Hunt's aggregate rate at this origin (origin_pace; a no-op outside Hunt work).
         await origin_pace.take(request.url)
+        backoff_origin = origin_pace.origin_of(request.url)
+        if backoff_origin:
+            held = await TARGET_BACKOFF.wait_or_refuse(
+                backoff_origin,
+                min(_MAX_REPLAY_BACKOFF_HOLD_SECONDS, max(1.0, float(timeout_seconds))),
+            )
+            if held > 0:
+                return ReplayTransportResult(
+                    status_code=None,
+                    connected_address=None,
+                    attempted_addresses=(),
+                    final_url=request.url,
+                    response_headers={},
+                    response_body=b"",
+                    elapsed_ms=0,
+                    error_code="origin_held",
+                )
+        parsed_req = urllib.parse.urlsplit(request.url)
+        sent_target = parsed_req.path or "/"
+        if parsed_req.query:
+            sent_target = f"{sent_target}?{parsed_req.query}"
+        sent_principal = _replay_principal_tag(request.headers)
+        sent_body_fp = _replay_tag(request.body) if request.body else ""
         factory = _pinned_factory(request, target)
         attempted_addresses: list[str] = []
         connected_addresses: list[str] = []
@@ -252,6 +294,19 @@ class PinnedAiohttpReplayTransport:
                         0,
                         int((asyncio.get_running_loop().time() - started) * 1_000),
                     )
+                    if backoff_origin:
+                        retry_after = response.headers.get("retry-after")
+                        TARGET_BACKOFF.observe(
+                            backoff_origin,
+                            int(response.status),
+                            {b"retry-after": retry_after.encode("latin-1", "replace")} if retry_after else {},
+                            {
+                                "method": str(request.method).upper(),
+                                "target": sent_target,
+                                "principal": sent_principal,
+                                "fingerprint": sent_body_fp,
+                            },
+                        )
                     return ReplayTransportResult(
                         status_code=response.status,
                         connected_address=connected_address,
@@ -276,6 +331,8 @@ class PinnedAiohttpReplayTransport:
                 (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError),
             )
             timed_out = isinstance(exc, (asyncio.TimeoutError, aiohttp.ServerTimeoutError))
+            if backoff_origin and (timed_out or pre_connect):
+                TARGET_BACKOFF.observe_silence(backoff_origin)
             return ReplayTransportResult(
                 status_code=None,
                 connected_address=None,

@@ -100,6 +100,11 @@ MAX_PROBE_FAILURES = 3
 # what it blocks, and its ban answers every request alike. A target that only refuses some
 # requests answers others in between; one never banned is never judged by this.
 RECENT_BAN_STREAK = 4
+# Before any ban has been observed on an origin, a streak of 403s across distinct scanner
+# requests triggers a single confirmation GET of a previously-served anonymous path when a
+# prober is available. If that probe gets 200 there is zero pause; if it gets 403 the ban is
+# confirmed immediately instead of leaking 100+ blocked requests.
+FIRST_BAN_PROBE_STREAK = 6
 # Methods whose request is the request line alone; any other is a replay only when the caller
 # says its body is the same (``fingerprint``).
 _BODILESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -416,6 +421,14 @@ class TargetBackoff:
                     if self._start_probe(origin, state):
                         return None
                 return self._ban(origin, state, f"{RECENT_BAN_STREAK} 403s in a row after a ban")
+            if (not held and not state.bans
+                    and state.refusal_streak >= FIRST_BAN_PROBE_STREAK
+                    and self._prober(origin, state) is not None):
+                state.refusal_streak = 0
+                state.probation = True
+                if not self._start_probe(origin, state):
+                    state.probation = False
+                return None
             return None
         state.refusal_streak = 0
         if status < 500:

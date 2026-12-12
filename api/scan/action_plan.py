@@ -1749,6 +1749,17 @@ class ScanActionPlanCompiler:
                     for name, amount in graphql_first_slice_hold(slice_count).items():
                         budget[name] = max(int(budget.get(name, 0)), amount)
                 if (
+                    blueprint.capability_name == "authz_surface.verify_batch"
+                    and isinstance(raw_slice, Mapping)
+                    and int(raw_slice.get("start") or 0) == 0
+                ):
+                    # The first slice also runs the bounded JWT forgery checks (up to 13 requests)
+                    # on top of per-endpoint route comparisons; ensure 1-endpoint manifests fund it.
+                    budget["http_requests"] = max(
+                        int(budget.get("http_requests", 0)),
+                        int(slice_count) * 8 + 13,
+                    )
+                if (
                     policy.allow_state_changing_http
                     and blueprint.capability_name == "xss.browser_prove_batch"
                 ):
