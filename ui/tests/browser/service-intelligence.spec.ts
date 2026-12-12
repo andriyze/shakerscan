@@ -21,6 +21,36 @@ async function mockServices(page: Page, fail = false) {
   return writes
 }
 
+test('missing and failed details retain the summary until a manual retry succeeds', async ({ page }) => {
+  await mockServices(page)
+  let attempts = 0
+  const summary = structuredClone(fixture)
+  Object.assign(summary.targets[0].services[0], {
+    cve_candidates: [], candidates_omitted: true, candidate_count: 1,
+  })
+  await page.route(`${MOCK_API_ORIGIN}/exposure/services**`, route => {
+    const url = new URL(route.request().url())
+    if (!url.searchParams.has('target_id')) return route.fulfill({ json: summary })
+    attempts++
+    if (attempts === 1) return route.fulfill({ json: { ...fixture, targets: [] } })
+    if (attempts === 2) return route.fulfill({ status: 500, json: { detail: 'Unavailable' } })
+    return route.fulfill({ json: fixture })
+  })
+  await page.goto('/exposure')
+  await page.getByRole('button', { name: 'Inspect tcp/443 on Fixture app' }).click()
+  const details = page.getByTestId('service-details')
+  for (const expected of [1, 2]) {
+    await expect(details.getByRole('alert')).toContainText('CVE details unavailable')
+    await expect(details.getByRole('tab', { name: /Weaknesses/ })).toContainText('1')
+    expect(attempts).toBe(expected)
+    await details.getByRole('button', { name: 'Retry details' }).click()
+    await expect.poll(() => attempts).toBe(expected + 1)
+  }
+  await details.getByRole('tab', { name: /Weaknesses/ }).click()
+  await expect(details.getByRole('link', { name: 'CVE-2017-17562', exact: true })).toBeVisible()
+  expect(attempts).toBe(3)
+})
+
 test('service evidence, candidates and activities are separate and never execute on navigation', async ({ page }) => {
   const writes = await mockServices(page)
   await page.goto('/exposure')
