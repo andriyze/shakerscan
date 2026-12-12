@@ -80,6 +80,7 @@ export function TargetInventory() {
   const mayEdit = useCan('targets.edit')
   const [adding, setAdding] = useState(parameters.get('add') === '1')
   const [authorizing, setAuthorizing] = useState<TargetAsset[]>([])
+  const [authorizingDomain, setAuthorizingDomain] = useState<string | null>(null)
   const [revoking, setRevoking] = useState<TargetAsset | null>(null)
   const [revokeReason, setRevokeReason] = useState('')
   const [archiveModal, setArchiveModal] = useState<{ mode: 'selected' | 'unreachable'; targetIds?: string[]; reason: ArchiveReason; note: string; minFailures: number } | null>(null)
@@ -429,6 +430,7 @@ export function TargetInventory() {
             : <div className={`space-y-4 ${loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}`}>
                 {sections.domains.map(group => <DomainGroup key={group.root_domain} group={group} open={isOpen(group)} onDomainDeleted={refresh}
                   onShowAll={query.domain ? undefined : () => showDomain(group.root_domain)}
+                  onAuthorizeDomain={mayEdit ? domainName => setAuthorizingDomain(domainName) : undefined}
                   onToggle={() => setExpanded(current => ({ ...current, [group.root_domain]: !isOpen(group) }))}
                   onDiscovered={() => { setExpanded(current => ({ ...current, [group.root_domain]: true })); refresh() }}
                   selection={selection} actions={actions} busy={busy} />)}
@@ -500,13 +502,25 @@ export function TargetInventory() {
     />
 
     <AddTargetsDialog open={adding && mayAdd} onClose={() => setAdding(false)} onAdded={() => { firstPage(); refresh() }} />
-    {authorizing.length > 0 && <AuthorizeDialog assets={authorizing} onClose={() => setAuthorizing([])} onDone={(count, failures) => {
-      setAuthorizing([])
-      if (count) toast.success(`Authorized ${count} target${count === 1 ? '' : 's'} for testing`)
-      if (failures.length) toast.error(failures[0])
-      setSelected(new Set())
-      refresh()
-    }} />}
+    {(authorizing.length > 0 || authorizingDomain !== null) && <AuthorizeDialog
+      assets={authorizing}
+      rootDomain={authorizingDomain}
+      onClose={() => { setAuthorizing([]); setAuthorizingDomain(null) }}
+      onDone={(count, failures, remaining) => {
+        const domainName = authorizingDomain
+        setAuthorizing([])
+        setAuthorizingDomain(null)
+        if (count) {
+          const suffix = remaining ? ` (${remaining} more unauthorized remaining — run again to continue)` : ''
+          toast.success(`Authorized ${count} target${count === 1 ? '' : 's'}${domainName ? ` in ${domainName}` : ''} for testing${suffix}`)
+        } else if (!failures.length) {
+          toast.success(domainName ? `All active targets in ${domainName} are already authorized` : 'Selected targets are already authorized')
+        }
+        if (failures.length) toast.error(failures[0])
+        setSelected(new Set())
+        refresh()
+      }}
+    />}
     <ConfirmDialog open={revoking !== null} title="Revoke authorization?"
       message={<div className="space-y-3 text-sm text-gray-300">
         <p>Scans and Hunts of <strong className="break-all text-white">{revoking?.locator}</strong> stop active testing until it is authorized again. This applies to its linked web apps and services.</p>

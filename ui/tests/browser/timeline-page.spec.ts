@@ -79,7 +79,7 @@ test('populated timeline lists recent activity and upcoming work with links', as
   await expect.poll(() => api.requests.some((entry) => entry.includes('include_scans=false'))).toBe(true)
   expect(api.unhandled).toEqual([])
   expect(queryNames(api, '/timeline')).toEqual(['include_scans', 'limit'])
-  expect(queryNames(api, '/targets/inventory')).toEqual(['count', 'include_services', 'limit'])
+  expect(queryNames(api, '/targets/inventory')).toEqual(['count', 'exclude_alt_ports', 'include_services', 'limit'])
 })
 
 test('empty timeline explains what will appear', async ({ page }) => {

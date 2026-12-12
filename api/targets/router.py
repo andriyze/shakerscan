@@ -908,6 +908,118 @@ async def get_target_traffic(target_id: str, since: Optional[datetime] = None):
     return {"target_id": str(target_uuid), "header": "X-ShakerScan-Run", "runs": runs}
 
 
+async def _resolve_asm_approval_receipt_id(
+    conn: Any,
+    target_uuid: uuid.UUID,
+    explicit_receipt_id: Optional[str],
+) -> Optional[str]:
+    """Use an explicit receipt if supplied, else resolve the target's standing authorization."""
+    cleaned = str(explicit_receipt_id or "").strip()
+    if cleaned:
+        return cleaned
+    standing = await target_authorization.current_target_authorization(conn, target_uuid)
+    if standing and standing.get("approval_receipt_id"):
+        return str(standing["approval_receipt_id"])
+    return None
+
+
+@router.post("/targets/authorization/bulk")
+async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
+    """Authorize up to 500 targets (by explicit target_ids or root_domain) with standing receipts.
+
+    Already-authorized targets are skipped cleanly without duplicating receipts. Blocked scopes or
+    missing targets are reported per-target in ``failed`` without aborting the rest of the batch.
+    """
+    from .asset_inventory import authorized_sql
+    if request.target_ids is not None and not request.target_ids:
+        raise HTTPException(status_code=422, detail="target_ids must not be empty")
+    if not request.target_ids and not request.root_domain:
+        raise HTTPException(status_code=422, detail="Provide target_ids or root_domain")
+    parsed_ids = (
+        list(dict.fromkeys(_uuid_or_400(tid, "target_id") for tid in request.target_ids))
+        if request.target_ids is not None
+        else None
+    )
+    clean_domain = (request.root_domain or "").strip().lower().rstrip(".") or None
+    if clean_domain and any(ch.isspace() for ch in clean_domain):
+        raise HTTPException(status_code=422, detail="root_domain must contain a domain name")
+    bounded_limit = max(1, min(int(request.limit or 500), 500))
+    remaining_unauthorized = 0
+    async with _pool().acquire() as conn:
+        if parsed_ids is not None and not clean_domain:
+            candidate_ids = parsed_ids[:bounded_limit]
+        else:
+            # Select active unauthorized root assets in this domain (authorizing a root host
+            # covers all linked web origins automatically). Fetch limit+1 to report whether more
+            # unauthorized targets remain beyond the batch cap.
+            rows = await conn.fetch(
+                f"""
+                SELECT t.id
+                FROM targets t
+                WHERE t.is_active = true
+                  AND t.asset_owner_id IS NULL
+                  AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
+                  AND ($1::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $1
+                       OR target_asset_locator(t.url) = $1
+                       OR right(COALESCE(target_asset_locator(t.url), ''), char_length($1) + 1) = '.' || $1)
+                  AND ($2::uuid[] IS NULL OR t.id = ANY($2::uuid[]))
+                  AND NOT {authorized_sql('t')}
+                ORDER BY t.id
+                LIMIT $3
+                """,
+                clean_domain,
+                parsed_ids,
+                bounded_limit + 1,
+            )
+            if len(rows) > bounded_limit:
+                remaining_unauthorized = await conn.fetchval(
+                    f"""
+                    SELECT count(*)::int
+                    FROM targets t
+                    WHERE t.is_active = true
+                      AND t.asset_owner_id IS NULL
+                      AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
+                      AND ($1::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $1
+                           OR target_asset_locator(t.url) = $1
+                           OR right(COALESCE(target_asset_locator(t.url), ''), char_length($1) + 1) = '.' || $1)
+                      AND ($2::uuid[] IS NULL OR t.id = ANY($2::uuid[]))
+                      AND NOT {authorized_sql('t')}
+                    """,
+                    clean_domain,
+                    parsed_ids,
+                ) - bounded_limit
+            candidate_ids = [row["id"] for row in rows[:bounded_limit]]
+
+        authorized_ids: list[str] = []
+        already_authorized_count = 0
+        failed: list[dict[str, str]] = []
+        for tid in candidate_ids:
+            try:
+                existing = await target_authorization.current_target_authorization(conn, tid)
+                if existing:
+                    already_authorized_count += 1
+                    continue
+                await target_authorization.authorize_target(
+                    conn,
+                    tid,
+                    approved_by=request.approved_by,
+                    environment=request.environment,
+                    risk_tier=request.risk_tier,
+                )
+                authorized_ids.append(str(tid))
+            except target_authorization.TargetAuthorizationError as exc:
+                failed.append({"target_id": str(tid), "error": str(exc)})
+    return {
+        "status": "partial" if failed and authorized_ids else ("failed" if failed and not authorized_ids and not already_authorized_count else "ok"),
+        "authorized_count": len(authorized_ids),
+        "already_authorized_count": already_authorized_count,
+        "failed_count": len(failed),
+        "remaining_unauthorized": max(0, int(remaining_unauthorized)),
+        "target_ids": authorized_ids,
+        "failed": failed,
+    }
+
+
 @router.post("/targets/{target_id}/authorization")
 async def authorize_target(target_id: str, request: TargetAuthorizationRequest):
     """Authorize a target once: a standing receipt every active scan and Hunt reuses.
@@ -2721,9 +2833,12 @@ async def asm_test(target_id: str, request: AsmTestRequest = None):
             if _normalize_asm_check_family(request.check_family) in {"auth", "bola"}
             else "active"
         )
+        approval_receipt_id = await _resolve_asm_approval_receipt_id(
+            conn, target_uuid, request.approval_receipt_id,
+        )
         approval_context = await _validate_approval_receipt_for_action(
             conn,
-            request.approval_receipt_id,
+            approval_receipt_id,
             target_url=target["url"],
             target_id=target_id,
             action_name="asm.test",
@@ -2999,9 +3114,12 @@ async def asm_improve(target_id: str, request: AsmImproveRequest = None):
             if _normalize_asm_check_family(request.check_family) in {"auth", "bola"}
             else "active"
         )
+        approval_receipt_id = await _resolve_asm_approval_receipt_id(
+            conn, target_uuid, request.approval_receipt_id,
+        )
         approval_context = await _validate_approval_receipt_for_action(
             conn,
-            request.approval_receipt_id,
+            approval_receipt_id,
             target_url=target["url"],
             target_id=target_id,
             action_name="asm.improve",
@@ -3120,9 +3238,12 @@ async def asm_set_policy(target_id: str, body: AsmPolicyUpdate):
             )
         receipt_id = new_config.get("approval_receipt_id")
         if resulting_enabled:
+            effective_receipt_id = await _resolve_asm_approval_receipt_id(
+                conn, target_uuid, receipt_id,
+            )
             await _validate_approval_receipt_for_action(
                 conn,
-                receipt_id,
+                effective_receipt_id,
                 target_url=row["url"],
                 target_id=target_id,
                 action_name="asm.continuous",
@@ -3603,6 +3724,17 @@ class TargetAuthorizationRequest(BaseModel):
     approved_by: str = Field(min_length=1, max_length=200)
     environment: Optional[str] = Field(default=None, max_length=40)
     risk_tier: Literal["active", "intrusive"] = "active"
+
+
+class BulkTargetAuthorizationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_ids: Optional[list[str]] = Field(default=None, max_length=500)
+    root_domain: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    approved_by: str = Field(min_length=1, max_length=200)
+    environment: Optional[str] = Field(default=None, max_length=40)
+    risk_tier: Literal["active", "intrusive"] = "active"
+    limit: int = Field(default=500, ge=1, le=500)
 
 
 class TargetAuthorizationRevocation(BaseModel):

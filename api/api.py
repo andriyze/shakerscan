@@ -3550,9 +3550,14 @@ async def run_asm_dispatch(pool: asyncpg.Pool):
                     print(f"[asm] recon queued for {target_url} -> scan {enq['scan_id'][:8]}", flush=True)
                 elif action == 'test':
                     try:
+                        asm_receipt_id = cfg.get("approval_receipt_id")
+                        if not asm_receipt_id:
+                            standing = await target_authorization.current_target_authorization(conn, t['id'])
+                            if standing and standing.get("approval_receipt_id"):
+                                asm_receipt_id = str(standing["approval_receipt_id"])
                         approval_context = await _validate_approval_receipt_for_action(
                             conn,
-                            cfg.get("approval_receipt_id"),
+                            asm_receipt_id,
                             target_url=target_url,
                             target_id=target_id,
                             action_name="asm.continuous",

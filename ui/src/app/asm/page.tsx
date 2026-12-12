@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Repeat,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -70,10 +71,14 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  Field,
+  Input,
+  Modal,
   Skeleton,
   TableSkeleton,
   useToast,
 } from '@/components/ui'
+import { authorizeTargetAsset, bulkAuthorizeTargets } from '@/lib/targetAssetApi'
 import { ApprovalReceiptField } from '@/components/ApprovalReceiptField'
 import { featureEnabled, featureUnavailableReason } from '@/lib/workspaceCapabilities'
 import { TerminalHuntStart, useWorkspaceIsManaged } from '@/components/hunt/TerminalHuntStart'
@@ -207,7 +212,11 @@ function RollupView({
   const [error, setError] = useState(false)
   // A failed "Load more" keeps every row already loaded; only the next page is retried.
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
+  const toast = useToast()
   const [reloadKey, setReloadKey] = useState(0)
+  const [bulkAuthOpen, setBulkAuthOpen] = useState(false)
+  const [bulkAuthApprover, setBulkAuthApprover] = useState('operator')
+  const [bulkAuthBusy, setBulkAuthBusy] = useState(false)
   const controllerRef = useRef<AbortController | null>(null)
   const domainFilter = filters.domain ?? ''
 
@@ -290,6 +299,51 @@ function RollupView({
   const visibleUninventoried = domainFilter
     ? uninventoried.filter((r) => r.root_domain === domainFilter)
     : uninventoried
+  const unauthorizedVisible = useMemo(() => {
+    const seen = new Set<string>()
+    const list: RollupRow[] = []
+    for (const item of [...visible, ...visibleUninventoried]) {
+      if (item.target.authorized_for_active_testing !== false || seen.has(item.target.id)) continue
+      seen.add(item.target.id)
+      list.push(item)
+    }
+    return list
+  }, [visible, visibleUninventoried])
+  const canBulkAuthorize = Boolean(domainFilter && (unauthorizedVisible.length > 0 || truncatedGroups > 0)) || unauthorizedVisible.length > 0
+
+  const confirmBulkAuthorize = async () => {
+    const approver = bulkAuthApprover.trim()
+    if (!approver) return
+    setBulkAuthBusy(true)
+    try {
+      const res = domainFilter
+        ? await bulkAuthorizeTargets({ root_domain: domainFilter, approved_by: approver, risk_tier: 'active' })
+        : await bulkAuthorizeTargets({
+            target_ids: unauthorizedVisible.map((item) => item.target.id),
+            approved_by: approver,
+            risk_tier: 'active',
+          })
+      setBulkAuthOpen(false)
+      if (res.authorized_count > 0) {
+        const more = res.remaining_unauthorized > 0
+          ? ` (${res.remaining_unauthorized} more unauthorized remaining — click again to continue)`
+          : ''
+        toast.success(
+          `Authorized ${res.authorized_count} target${res.authorized_count === 1 ? '' : 's'}${domainFilter ? ` in ${domainFilter}` : ''} for active ASM testing${more}`,
+        )
+      } else if (!res.failed_count) {
+        toast.success(domainFilter ? `All active targets in ${domainFilter} are already authorized` : 'All shown targets are already authorized')
+      }
+      if (res.failed_count > 0 && res.failed[0]) {
+        toast.error(`${res.failed_count} target${res.failed_count === 1 ? '' : 's'} could not be authorized: ${res.failed[0].error}`)
+      }
+      load()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Bulk authorization failed')
+    } finally {
+      setBulkAuthBusy(false)
+    }
+  }
 
   if (loading) return <TableSkeleton />
   if (error) return <ErrorState message="Failed to load attack-surface inventory." onRetry={load} />
@@ -316,9 +370,19 @@ function RollupView({
           {hasMore ? ' (most findings first)' : ''}
           {truncatedGroups ? ` · ${truncatedGroups} with more than ${ROLLUP_MEMBERS} targets shown in part; open the target for all` : ''}
         </span>
-        <Button variant="ghost" size="sm" className="ml-auto" onClick={load}>
-          <RefreshCw className="h-4 w-4" /> Refresh
-        </Button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {canBulkAuthorize && (
+            <Button variant="secondary" size="sm" onClick={() => setBulkAuthOpen(true)}>
+              <ShieldCheck className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              {domainFilter
+                ? `Authorize all in ${domainFilter}`
+                : `Authorize ${unauthorizedVisible.length} target${unauthorizedVisible.length === 1 ? '' : 's'}`}
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" onClick={load}>
+            <RefreshCw className="h-4 w-4" /> Refresh
+          </Button>
+        </div>
       </div>
 
       {visible.length === 0 ? (
@@ -362,7 +426,15 @@ function RollupView({
                       >
                         {boundedTargetDisplay(target)}
                       </button>
-                      <div className="text-xs text-gray-500">{target.root_domain}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-gray-500">
+                        <span>{target.root_domain}</span>
+                        {target.authorized_for_active_testing === true && (
+                          <span className="rounded-sm bg-emerald-500/10 px-1.5 py-0.5 text-[11px] text-emerald-300">Authorized</span>
+                        )}
+                        {target.authorized_for_active_testing === false && (
+                          <span className="rounded-sm bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-300">Not authorized</span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3 py-2">
                       <div className="flex items-center gap-2">
@@ -429,6 +501,40 @@ function RollupView({
           </Button>
         </div>
       )}
+      <Modal
+        open={bulkAuthOpen}
+        title={domainFilter ? `Authorize all targets in ${domainFilter}` : `Authorize ${unauthorizedVisible.length} targets`}
+        onClose={() => { if (!bulkAuthBusy) setBulkAuthOpen(false) }}
+        footer={
+          <div className="flex w-full justify-end gap-2">
+            <Button variant="secondary" disabled={bulkAuthBusy} onClick={() => setBulkAuthOpen(false)}>Cancel</Button>
+            <Button loading={bulkAuthBusy} disabled={!bulkAuthApprover.trim()} onClick={() => void confirmBulkAuthorize()}>
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              {domainFilter ? `Authorize ${domainFilter}` : `Authorize ${unauthorizedVisible.length} target${unauthorizedVisible.length === 1 ? '' : 's'}`}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-sm leading-6 text-gray-300">
+            Confirm that you own or are explicitly authorized to run active ASM testing against{' '}
+            <strong className="font-medium text-white break-all">
+              {domainFilter ? `all active targets in ${domainFilter}` : `${unauthorizedVisible.length} loaded unauthorized target${unauthorizedVisible.length === 1 ? '' : 's'}`}
+            </strong>
+            . Standing authorization is recorded once per target (up to 500 per batch) and reused automatically by ASM batches, Continuous ASM, Scans, and Hunts until revoked.
+          </p>
+          {!domainFilter && unauthorizedVisible.length > 0 && (
+            <ul className="max-h-44 overflow-y-auto rounded-lg border border-gray-800 bg-gray-950/40 p-2 font-mono text-xs text-gray-300">
+              {unauthorizedVisible.map(({ target }) => (
+                <li key={target.id} className="truncate px-1 py-0.5">{boundedTargetDisplay(target)}</li>
+              ))}
+            </ul>
+          )}
+          <Field label="Approved by" hint="Recorded on each standing authorization receipt.">
+            <Input value={bulkAuthApprover} maxLength={120} onChange={(e) => setBulkAuthApprover(e.target.value)} />
+          </Field>
+        </div>
+      </Modal>
     </Card>
   )
 }
@@ -589,7 +695,19 @@ function toAsmCheckFamilyOptions(
   return options.length ? options : FALLBACK_ASM_CHECK_FAMILY_OPTIONS
 }
 
-function ContinuousCard({ targetId, targetUrl }: { targetId: string; targetUrl: string }) {
+function ContinuousCard({
+  targetId,
+  targetUrl,
+  standingAuthorized,
+  standingAuthorizer,
+  onTargetAuthorized,
+}: {
+  targetId: string
+  targetUrl: string
+  standingAuthorized: boolean
+  standingAuthorizer?: string | null
+  onTargetAuthorized: () => void
+}) {
   // A managed deployment that does not offer background testing says so up front, before an
   // approval receipt can be minted for a policy the server would refuse to save. The policy is
   // client-only, so it is read after mount to keep the server markup identical.
@@ -612,15 +730,36 @@ function ContinuousCard({ targetId, targetUrl }: { targetId: string; targetUrl: 
       </Card>
     )
   }
-  return <ContinuousPolicyCard targetId={targetId} targetUrl={targetUrl} />
+  return (
+    <ContinuousPolicyCard
+      targetId={targetId}
+      targetUrl={targetUrl}
+      standingAuthorized={standingAuthorized}
+      standingAuthorizer={standingAuthorizer}
+      onTargetAuthorized={onTargetAuthorized}
+    />
+  )
 }
 
-function ContinuousPolicyCard({ targetId, targetUrl }: { targetId: string; targetUrl: string }) {
+function ContinuousPolicyCard({
+  targetId,
+  targetUrl,
+  standingAuthorized,
+  standingAuthorizer,
+  onTargetAuthorized,
+}: {
+  targetId: string
+  targetUrl: string
+  standingAuthorized: boolean
+  standingAuthorizer?: string | null
+  onTargetAuthorized: () => void
+}) {
   const toast = useToast()
   const [policy, setPolicy] = useState<AsmPolicy | null>(null)
   const [cfg, setCfg] = useState<AsmConfig | null>(null)
   const [enabled, setEnabled] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [authorizingTarget, setAuthorizingTarget] = useState(false)
   const [error, setError] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [authorizationConfirmed, setAuthorizationConfirmed] = useState(false)
@@ -638,10 +777,23 @@ function ContinuousPolicyCard({ targetId, targetUrl }: { targetId: string; targe
 
   useEffect(() => { load() }, [load])
 
+  const authorizeStanding = async () => {
+    setAuthorizingTarget(true)
+    try {
+      await authorizeTargetAsset(targetId, 'operator')
+      toast.success('Standing authorization recorded — reused automatically for Continuous ASM, Scans, and Hunts.')
+      onTargetAuthorized()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not authorize target')
+    } finally {
+      setAuthorizingTarget(false)
+    }
+  }
+
   const save = async () => {
     if (!cfg) return
-    if (enabled && !cfg.approval_receipt_id?.trim()) {
-      toast.error('A current target-bound approval receipt is required to enable active background batches.')
+    if (enabled && !standingAuthorized && !cfg.approval_receipt_id?.trim()) {
+      toast.error('Authorize this target (or provide an approval receipt) to enable active background batches.')
       return
     }
     setSaving(true)
@@ -697,27 +849,74 @@ function ContinuousPolicyCard({ targetId, targetUrl }: { targetId: string; targe
       </p>
 
       {(enabled || Boolean(cfg.approval_receipt_id)) && (
-        <div className="space-y-3">
-          <label className="flex items-start gap-3 rounded-lg border border-amber-800/70 bg-amber-950/20 p-3 text-sm text-amber-100">
-            <input
-              className="mt-1"
-              type="checkbox"
-              checked={authorizationConfirmed}
-              onChange={(event) => setAuthorizationConfirmed(event.target.checked)}
-            />
-            <span>I own or have explicit authorization to run recurring active checks against this target.</span>
-          </label>
-          <ApprovalReceiptField
-            targetId={targetId}
-            targetUrl={targetUrl}
-            authorizationConfirmed={authorizationConfirmed}
-            receiptId={cfg.approval_receipt_id || ''}
-            onReceiptIdChange={(approval_receipt_id) => set({ approval_receipt_id: approval_receipt_id || null })}
-            ttlMinutes={7 * 24 * 60}
-            riskTier="active"
-            required
-          />
-        </div>
+        standingAuthorized && !cfg.approval_receipt_id ? (
+          <div className="space-y-2 rounded-lg border border-emerald-800/60 bg-emerald-950/20 p-3 text-sm text-emerald-100">
+            <div className="flex items-center gap-2 font-medium text-emerald-200">
+              <ShieldCheck className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              Standing authorization active{standingAuthorizer ? ` (approved by ${standingAuthorizer})` : ''}
+            </div>
+            <p className="text-xs text-emerald-200/80">
+              Reused automatically for Continuous ASM batches until revoked. No expiring receipt is needed.
+            </p>
+            <details className="text-xs text-gray-400">
+              <summary className="cursor-pointer hover:text-gray-200">Override with a bounded approval receipt</summary>
+              <div className="mt-2 space-y-2">
+                <ApprovalReceiptField
+                  targetId={targetId}
+                  targetUrl={targetUrl}
+                  authorizationConfirmed={true}
+                  receiptId={cfg.approval_receipt_id || ''}
+                  onReceiptIdChange={(approval_receipt_id) => set({ approval_receipt_id: approval_receipt_id || null })}
+                  ttlMinutes={7 * 24 * 60}
+                  riskTier="active"
+                />
+              </div>
+            </details>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="space-y-2 rounded-lg border border-amber-800/70 bg-amber-950/20 p-3 text-sm text-amber-100">
+              <label className="flex items-start gap-3">
+                <input
+                  className="mt-1"
+                  type="checkbox"
+                  checked={authorizationConfirmed}
+                  onChange={(event) => setAuthorizationConfirmed(event.target.checked)}
+                />
+                <span>I own or have explicit authorization to run recurring active checks against this target.</span>
+              </label>
+              {!standingAuthorized && (
+                <div className="flex flex-wrap items-center gap-2 pl-7">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!authorizationConfirmed || authorizingTarget}
+                    loading={authorizingTarget}
+                    onClick={() => void authorizeStanding()}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                    Authorize target once (standing)
+                  </Button>
+                  <span className="text-xs text-amber-200/70">Reused automatically across ASM, Scans, and Hunts.</span>
+                </div>
+              )}
+            </div>
+            <details open={Boolean(cfg.approval_receipt_id)} className="rounded-lg border border-gray-800 bg-gray-950/40 p-2.5 text-xs text-gray-400">
+              <summary className="cursor-pointer hover:text-gray-200">Or use a bounded approval receipt</summary>
+              <div className="mt-2">
+                <ApprovalReceiptField
+                  targetId={targetId}
+                  targetUrl={targetUrl}
+                  authorizationConfirmed={authorizationConfirmed}
+                  receiptId={cfg.approval_receipt_id || ''}
+                  onReceiptIdChange={(approval_receipt_id) => set({ approval_receipt_id: approval_receipt_id || null })}
+                  ttlMinutes={7 * 24 * 60}
+                  riskTier="active"
+                />
+              </div>
+            </details>
+          </div>
+        )
       )}
 
       <div className="grid gap-2 sm:grid-cols-3">
@@ -886,6 +1085,9 @@ function CoverageAdvisorCard({
   coverage,
   gaps,
   onRefresh,
+  standingAuthorized,
+  standingAuthorizer,
+  onTargetAuthorized,
   authorizationConfirmed,
   approvalReceiptId,
   onAuthorizationConfirmedChange,
@@ -896,13 +1098,16 @@ function CoverageAdvisorCard({
   coverage: AsmCoverage | null
   gaps: AsmGaps | null
   onRefresh: () => void
+  standingAuthorized: boolean
+  standingAuthorizer?: string | null
+  onTargetAuthorized: () => void
   authorizationConfirmed: boolean
   approvalReceiptId: string
   onAuthorizationConfirmedChange: (confirmed: boolean) => void
   onApprovalReceiptIdChange: (receiptId: string) => void
 }) {
   const toast = useToast()
-  const [busy, setBusy] = useState<'improve' | 'recon' | 'prune' | null>(null)
+  const [busy, setBusy] = useState<'improve' | 'recon' | 'prune' | 'authorize' | null>(null)
   const [checkFamily, setCheckFamily] = useState('all')
   const [endpointFilter, setEndpointFilter] = useState('')
   const [checkFamilyOptions, setCheckFamilyOptions] = useState<AsmCheckFamilyOption[]>(FALLBACK_ASM_CHECK_FAMILY_OPTIONS)
@@ -979,6 +1184,19 @@ function CoverageAdvisorCard({
     }
   }
 
+  const authorizeStanding = async () => {
+    setBusy('authorize')
+    try {
+      await authorizeTargetAsset(targetId, 'operator')
+      toast.success('Target authorized once — active ASM batches, Scans, and Hunts reuse this automatically.')
+      onTargetAuthorized()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed to authorize target')
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const denominator = asmCoverageDenominator(coverage)
   const rec = gaps?.recommendation
     ?? (coverage
@@ -1011,32 +1229,79 @@ function CoverageAdvisorCard({
   const lastDecision = scheduler?.last_decision
   const activeScanId = decision?.active_scan_id || scheduler?.active_scan_ids?.[0] || lastDecision?.active_scan_id
   const activeScanKind = decision?.active_scan_kind || scheduler?.active_scan_kind
-  const activeApprovalMissing = next === 'test' && !approvalReceiptId.trim()
+  const activeApprovalMissing = next === 'test' && !standingAuthorized && !approvalReceiptId.trim()
 
   return (
     <Card className="p-4 space-y-4">
       {next === 'test' && (
-        <div className="space-y-3">
-          <label className="flex items-start gap-3 rounded-lg border border-amber-800/70 bg-amber-950/20 p-3 text-sm text-amber-100">
-            <input
-              className="mt-1"
-              type="checkbox"
-              checked={authorizationConfirmed}
-              onChange={(event) => onAuthorizationConfirmedChange(event.target.checked)}
-            />
-            <span>I own or have explicit authorization to run active endpoint checks against this target.</span>
-          </label>
-          <ApprovalReceiptField
-            targetId={targetId}
-            targetUrl={targetUrl}
-            authorizationConfirmed={authorizationConfirmed}
-            receiptId={approvalReceiptId}
-            onReceiptIdChange={onApprovalReceiptIdChange}
-            ttlMinutes={120}
-            riskTier={checkFamily === 'auth' || checkFamily === 'bola' ? 'credential' : 'active'}
-            required
-          />
-        </div>
+        standingAuthorized && !approvalReceiptId.trim() ? (
+          <div data-testid="asm-standing-auth-banner" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-800/60 bg-emerald-950/20 px-3 py-2.5 text-xs text-emerald-100">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+              <span>
+                <strong className="font-medium text-emerald-200">Standing authorization active</strong>
+                {standingAuthorizer ? ` (approved by ${standingAuthorizer})` : ''} — reused automatically for active ASM batches.
+              </span>
+            </div>
+            <details className="text-gray-400">
+              <summary className="cursor-pointer hover:text-gray-200">Use bounded receipt instead</summary>
+              <div className="mt-2">
+                <ApprovalReceiptField
+                  targetId={targetId}
+                  targetUrl={targetUrl}
+                  authorizationConfirmed={true}
+                  receiptId={approvalReceiptId}
+                  onReceiptIdChange={onApprovalReceiptIdChange}
+                  ttlMinutes={120}
+                  riskTier={checkFamily === 'auth' || checkFamily === 'bola' ? 'credential' : 'active'}
+                />
+              </div>
+            </details>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="space-y-2 rounded-lg border border-amber-800/70 bg-amber-950/20 p-3 text-sm text-amber-100">
+              <label className="flex items-start gap-3">
+                <input
+                  className="mt-1"
+                  type="checkbox"
+                  checked={authorizationConfirmed}
+                  onChange={(event) => onAuthorizationConfirmedChange(event.target.checked)}
+                />
+                <span>I own or have explicit authorization to run active endpoint checks against this target.</span>
+              </label>
+              {!standingAuthorized && (
+                <div className="flex flex-wrap items-center gap-2 pl-7">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!authorizationConfirmed || !!busy}
+                    loading={busy === 'authorize'}
+                    onClick={() => void authorizeStanding()}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                    Authorize target once (standing)
+                  </Button>
+                  <span className="text-xs text-amber-200/70">Or authorize an entire domain from the Coverage rollup.</span>
+                </div>
+              )}
+            </div>
+            <details open={Boolean(approvalReceiptId.trim())} className="rounded-lg border border-gray-800 bg-gray-950/40 p-2.5 text-xs text-gray-400">
+              <summary className="cursor-pointer hover:text-gray-200">Or create / paste a 2-hour approval receipt</summary>
+              <div className="mt-2">
+                <ApprovalReceiptField
+                  targetId={targetId}
+                  targetUrl={targetUrl}
+                  authorizationConfirmed={authorizationConfirmed}
+                  receiptId={approvalReceiptId}
+                  onReceiptIdChange={onApprovalReceiptIdChange}
+                  ttlMinutes={120}
+                  riskTier={checkFamily === 'auth' || checkFamily === 'bola' ? 'credential' : 'active'}
+                />
+              </div>
+            </details>
+          </div>
+        )
       )}
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="space-y-3">
@@ -1084,8 +1349,8 @@ function CoverageAdvisorCard({
             <div className="space-y-3 border-t border-gray-800 p-3">
             {gaps && (
               <div className="flex flex-wrap gap-2 text-xs">
-              <Badge className="bg-gray-800 text-gray-300">{gaps.claimable} claimable</Badge>
-              {Object.entries(gaps.last_attempt_status).slice(0, 4).map(([status, count]) => (
+              <Badge className="bg-gray-800 text-gray-300">{gaps.claimable ?? 0} claimable</Badge>
+              {Object.entries(gaps.last_attempt_status || {}).slice(0, 4).map(([status, count]) => (
                 <Badge key={status} className="bg-gray-800 text-gray-400">
                   {status.replace(/_/g, ' ')}: {count}
                 </Badge>
@@ -1283,8 +1548,8 @@ function GapsCard({ gaps, loading }: { gaps: AsmGaps | null; loading: boolean })
       )
   }
 
-  const authRows = Object.entries(gaps.by_auth_state)
-  const sample = gaps.sample_gaps.slice(0, 8)
+  const authRows = Object.entries(gaps.by_auth_state || {})
+  const sample = (gaps.sample_gaps || []).slice(0, 8)
 
   return (
     <Card className="p-4 space-y-3">
@@ -1314,7 +1579,7 @@ function GapsCard({ gaps, loading }: { gaps: AsmGaps | null; loading: boolean })
         <div className="rounded-lg border border-gray-800 bg-gray-950/50 p-3">
           <div className="mb-2 text-xs uppercase text-gray-500">Parameter shapes</div>
           <div className="flex flex-wrap gap-2">
-            {Object.entries(gaps.by_param_location).length ? Object.entries(gaps.by_param_location).map(([loc, count]) => (
+            {Object.entries(gaps.by_param_location || {}).length ? Object.entries(gaps.by_param_location || {}).map(([loc, count]) => (
               <Badge key={loc} className="bg-gray-800 text-gray-300">{loc}: {count}</Badge>
             )) : <span className="text-sm text-gray-500">No parameters discovered yet.</span>}
           </div>
@@ -1663,6 +1928,12 @@ function TargetView({ targetId }: { targetId: string }) {
     getWorkers().then((w) => setWorkerCount(w.count)).catch(() => setWorkerCount(null))
   }, [])
 
+  const reloadTarget = useCallback(() => {
+    getTarget(targetId)
+      .then((data) => setTarget(data))
+      .catch(() => {})
+  }, [targetId])
+
   useEffect(() => {
     let cancelled = false
     setTarget(null)
@@ -1675,9 +1946,12 @@ function TargetView({ targetId }: { targetId: string }) {
     return () => { cancelled = true }
   }, [targetId])
 
+  const standingAuthorized = Boolean(target?.authorized_for_active_testing || target?.authorization)
+  const standingAuthorizer = target?.authorization?.approved_by || null
+
   const runTest = async () => {
-    if (!approvalReceiptId.trim()) {
-      toast.error('A current target-bound approval receipt is required for active ASM testing.')
+    if (!standingAuthorized && !approvalReceiptId.trim()) {
+      toast.error('Authorize this target or provide a target-bound approval receipt for active ASM testing.')
       return
     }
     setTesting(true)
@@ -1685,7 +1959,7 @@ function TargetView({ targetId }: { targetId: string }) {
       const res = await testAsmTarget(targetId, {
         batch_size: 100,
         stale_days: 30,
-        approval_receipt_id: approvalReceiptId,
+        ...(approvalReceiptId.trim() ? { approval_receipt_id: approvalReceiptId.trim() } : {}),
       })
       toast.success(`Queued ASM test batch over ${res.batch_size} endpoints`, {
         link: { href: `/scans/${res.scan_id}`, label: 'View batch scan' },
@@ -1752,6 +2026,9 @@ function TargetView({ targetId }: { targetId: string }) {
         coverage={coverage}
         gaps={gaps}
         onRefresh={load}
+        standingAuthorized={standingAuthorized}
+        standingAuthorizer={standingAuthorizer}
+        onTargetAuthorized={reloadTarget}
         authorizationConfirmed={authorizationConfirmed}
         approvalReceiptId={approvalReceiptId}
         onAuthorizationConfirmedChange={setAuthorizationConfirmed}
@@ -1814,7 +2091,13 @@ function TargetView({ targetId }: { targetId: string }) {
         <div className="space-y-4 border-t border-gray-800 p-4">
           <HypothesisLeadsCard report={hypothesisSituation} targetId={targetId} />
           <div className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]">
-            <ContinuousCard targetId={targetId} targetUrl={target?.url || ''} />
+            <ContinuousCard
+              targetId={targetId}
+              targetUrl={target?.url || ''}
+              standingAuthorized={standingAuthorized}
+              standingAuthorizer={standingAuthorizer}
+              onTargetAuthorized={reloadTarget}
+            />
             <NewSurfaceCard targetId={targetId} />
           </div>
         </div>
@@ -1931,25 +2214,34 @@ function TargetView({ targetId }: { targetId: string }) {
                 No workers are running — the batch will stay pending until you scale workers up.
               </p>
             )}
-            <label className="flex items-start gap-3 rounded-lg border border-amber-800/70 bg-amber-950/20 p-3 text-sm text-amber-100">
-              <input
-                className="mt-1"
-                type="checkbox"
-                checked={authorizationConfirmed}
-                onChange={(event) => setAuthorizationConfirmed(event.target.checked)}
-              />
-              <span>I own or have explicit authorization to run these active checks.</span>
-            </label>
-            <ApprovalReceiptField
-              targetId={targetId}
-              targetUrl={target?.url || ''}
-              authorizationConfirmed={authorizationConfirmed}
-              receiptId={approvalReceiptId}
-              onReceiptIdChange={setApprovalReceiptId}
-              ttlMinutes={120}
-              riskTier="active"
-              required
-            />
+            {standingAuthorized ? (
+              <p className="flex items-center gap-2 rounded-lg border border-emerald-800/60 bg-emerald-950/20 p-3 text-xs text-emerald-200">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                Standing authorization active{standingAuthorizer ? ` (approved by ${standingAuthorizer})` : ''} — reused automatically for this batch.
+              </p>
+            ) : (
+              <>
+                <label className="flex items-start gap-3 rounded-lg border border-amber-800/70 bg-amber-950/20 p-3 text-sm text-amber-100">
+                  <input
+                    className="mt-1"
+                    type="checkbox"
+                    checked={authorizationConfirmed}
+                    onChange={(event) => setAuthorizationConfirmed(event.target.checked)}
+                  />
+                  <span>I own or have explicit authorization to run these active checks.</span>
+                </label>
+                <ApprovalReceiptField
+                  targetId={targetId}
+                  targetUrl={target?.url || ''}
+                  authorizationConfirmed={authorizationConfirmed}
+                  receiptId={approvalReceiptId}
+                  onReceiptIdChange={setApprovalReceiptId}
+                  ttlMinutes={120}
+                  riskTier="active"
+                  required
+                />
+              </>
+            )}
           </div>
         }
         onConfirm={runTest}

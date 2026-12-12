@@ -1840,6 +1840,13 @@ export interface Target {
   is_active: boolean
   // Standing authorization for active testing (once per target; see authorizeTarget).
   authorized_for_active_testing?: boolean
+  authorization?: {
+    approval_receipt_id?: string
+    scope_receipt_id?: string
+    approved_by?: string | null
+    risk_tier?: string
+    standing?: boolean
+  } | null
   last_score?: number
   last_grade?: string
   last_scanned_at?: string

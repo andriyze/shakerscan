@@ -193,7 +193,7 @@ export interface TargetAssetGroup {
 
 export interface InventoryQuery {
   search?: string; offset?: number; limit?: number; connected_only?: boolean; include_inactive?: boolean; archived_only?: boolean
-  include_services?: boolean; group_by?: 'domain'; asset_type?: 'web' | 'network'; environment?: string
+  include_services?: boolean; exclude_alt_ports?: boolean; group_by?: 'domain'; asset_type?: 'web' | 'network'; environment?: string
   authorization?: 'authorized' | 'unauthorized'; findings?: 'any' | 'critical_high' | 'none'
   activity?: 'never' | 'scanned' | 'scanning'; include_facets?: boolean
   liveness?: LivenessStatus; domain?: string
@@ -219,6 +219,22 @@ export const checkTargetLiveness = (id: string) =>
   request<{target_id: string; checked: boolean; liveness: TargetLiveness}>(`/targets/${pathSegment(id)}/liveness`, {method: 'POST'})
 export const renameTargetAsset = (id: string, name: string) => request(`/targets/${pathSegment(id)}`, json('PATCH', {name}))
 export const authorizeTargetAsset = (id: string, approvedBy: string, environment?: string) => request(`/targets/${pathSegment(id)}/authorization`, json('POST', {approved_by: approvedBy, environment, risk_tier:'active'}))
+export const bulkAuthorizeTargets = (input: {
+  target_ids?: string[]
+  root_domain?: string
+  approved_by: string
+  environment?: string
+  risk_tier?: 'active' | 'intrusive'
+  limit?: number
+}) => request<{
+  status: string
+  authorized_count: number
+  already_authorized_count: number
+  failed_count: number
+  remaining_unauthorized: number
+  target_ids: string[]
+  failed: { target_id: string; error: string }[]
+}>('/targets/authorization/bulk', json('POST', input))
 export const revokeTargetAsset = (id: string, revokedBy: string, reason: string) => request<{revoked: number}>(`/targets/${pathSegment(id)}/authorization`, json('DELETE', {revoked_by: revokedBy, reason}))
 
 export const archiveTargetAsset = (id: string, input?: { reason?: ArchiveReason; note?: string; archived_by?: string }) =>
@@ -306,12 +322,15 @@ export interface TargetSearchPage {
  * `position` is the previous page's `next` (a cursor on list/v1, an offset on the legacy shape).
  */
 export async function searchTargetAssets(
-  { search = '', limit = 25, includeServices = false, includeInactive = false, webOnly = false, position = null }:
+  { search = '', limit = 25, includeServices = false, includeInactive = false, webOnly = false, excludeAltPorts = false, position = null }:
   {
     search?: string; limit?: number; includeServices?: boolean; includeInactive?: boolean
     /** Only active http(s) web targets (the server applies the picker's web rule; a 2.10 engine
      *  ignores it and the caller's own filter still applies). */
     webOnly?: boolean
+    /** Suppress auto-discovered non-default port origins (e.g. Cloudflare :2052/:2082/:8080) from
+     *  general picker searches; automatically turned off when the user types a ":port" fragment. */
+    excludeAltPorts?: boolean
     position?: string | number | null
   } = {},
   signal?: AbortSignal,
@@ -324,6 +343,7 @@ export async function searchTargetAssets(
   if (includeServices) params.set('include_services', 'true')
   if (includeInactive) params.set('include_inactive', 'true')
   if (webOnly) params.set('web_only', 'true')
+  if (excludeAltPorts) params.set('exclude_alt_ports', 'true')
   const body = await getJson(`${API_URL}/targets/inventory?${params}`, { signal, heavy: true, maxAgeMs: 15_000, label: 'Target search failed' })
   if (isListV1<TargetAsset>(body)) {
     return { targets: body.items, hasMore: Boolean(body.has_more), next: body.has_more ? body.next_cursor : null }
