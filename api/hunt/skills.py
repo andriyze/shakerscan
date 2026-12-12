@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -349,6 +350,9 @@ class HuntSkillLibrary:
                         f"{spec.skill_id}: requires {required}, which is not bindable"
                     )
         self._by_id = MappingProxyType(by_id)
+        self.revision = hashlib.sha256(json.dumps(
+            [spec.public() for spec in self.list()], sort_keys=True, separators=(",", ":")
+        ).encode()).hexdigest()
         self.catalog_status = str(catalog_status)
         self.catalog_root = catalog_root
         self.catalog_issues = tuple(MappingProxyType(dict(item)) for item in catalog_issues)
@@ -817,7 +821,11 @@ async def record_initial_skill_bindings(
     requested = {str(item) for item in requested_skill_ids}
     for spec in specs:
         await conn.execute(
-            """INSERT INTO hunt_skill_events (
+            """WITH archived AS (
+                   INSERT INTO hunt_skill_archive(hunt_run_id, skill_id, skill_version, body_sha256, body)
+                   VALUES ($1,$2,$3,$4,$6) ON CONFLICT DO NOTHING
+               )
+               INSERT INTO hunt_skill_events (
                    hunt_run_id, skill_id, event_type, skill_version,
                    body_sha256, reason, evidence_refs
                ) VALUES ($1,$2,'bound',$3,$4,$5,'[]'::jsonb)""",
@@ -830,6 +838,7 @@ async def record_initial_skill_bindings(
                 if spec.skill_id in requested
                 else "Required by selected methodology"
             ),
+            read_skill_body(spec),
         )
 
 
@@ -865,6 +874,7 @@ def skill_context_section(
     return {
         "schema_version": SKILL_LIBRARY_SCHEMA,
         "catalog": {
+            "revision": resolved_library.revision,
             "url": "/hunt/skills",
             "suggestions_url": "/hunts/{hunt_id}/skills/suggestions",
             "status": resolved_library.catalog_status,
@@ -875,6 +885,7 @@ def skill_context_section(
             "requested_skill_ids": sorted(chosen),
             "selection_optional": True,
             "binding_is_explicit": True,
+            "usage_evidence": "Suggestions and bindings do not establish usage. Read and usage events are separate records.",
             "auto_bound": False,
             "maximum": MAX_SKILLS_PER_HUNT,
             "instruction": (

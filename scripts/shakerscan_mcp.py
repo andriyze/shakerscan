@@ -58,6 +58,7 @@ def _server_version() -> str:
 
 
 SERVER_VERSION = _server_version()
+KIT_HEADERS = None
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_API_URL = "http://127.0.0.1:8080"
 DEFAULT_TIMEOUT_SECONDS = 20.0
@@ -2947,6 +2948,7 @@ class ArsenalClient:
                 **({"Authorization": "Bearer " + self.api_token} if self.api_token else {}),
                 **({"Idempotency-Key": _IDEMPOTENCY_KEY.get()} if _IDEMPOTENCY_KEY.get() else {}),
                 **(_EXTRA_HEADERS.get() or {}),
+                **(KIT_HEADERS(self.base_url, body) if KIT_HEADERS and method == "POST" and path == "/hunts" and body else {}),
             },
         )
         try:

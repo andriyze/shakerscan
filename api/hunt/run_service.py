@@ -57,6 +57,7 @@ from .skills import (
     MAX_SKILLS_PER_HUNT,
     HuntSkillError,
     HuntSkillSpec,
+    read_skill_body,
     skill_library,
     skill_context_section,
 )
@@ -824,6 +825,14 @@ def public_hunt_run(
     # needs to see which methodology a hunt was run under without parsing the whole pack.
     bound_skills = (context.get("skills") or {}).get("bound")
     result["skills"] = list(bound_skills) if isinstance(bound_skills, list) else []
+    if include_context and context.get("start_manifest"):
+        initial = context["start_manifest"].get("catalog_revision")
+        current = skill_library().revision
+        result["methodology_status"] = {
+            "bound_count": len(result["skills"]),
+            "catalog_changed_since_start": (initial != current if initial and current else None),
+            "binding_proves_usage": False,
+        }
     if isinstance(context.get("target_skill"), Mapping):
         # Hunts started before the current trust rule are read under it: agent-written text that no
         # operator confirmed is never returned in the operator-instruction slot.
@@ -1466,7 +1475,11 @@ class HuntRunService:
                     )
                 if row["status"] in ACTIVE_HUNT_STATUSES:
                     await connection.execute(
-                        """INSERT INTO hunt_skill_events (
+                        """WITH archived AS (
+                               INSERT INTO hunt_skill_archive(hunt_run_id, skill_id, skill_version, body_sha256, body)
+                               VALUES ($1,$2,$3,$4,$6) ON CONFLICT DO NOTHING
+                           )
+                           INSERT INTO hunt_skill_events (
                                hunt_run_id, skill_id, event_type, skill_version,
                                body_sha256, reason, evidence_refs
                            )
@@ -1477,7 +1490,7 @@ class HuntRunService:
                                  AND event_type='read' AND body_sha256=$4
                            )""",
                         hunt_uuid, spec.skill_id, spec.version, spec.body_sha256,
-                        "Methodology fetched on demand",
+                        "Methodology fetched on demand", payload["methodology"],
                     )
         payload["hunt_id"] = hunt_id
         payload["context_policy"] = "on_demand_single_methodology"
@@ -1549,7 +1562,11 @@ class HuntRunService:
                         if previous_revisions.get(spec.skill_id) == spec.body_sha256:
                             continue
                         await connection.execute(
-                            """INSERT INTO hunt_skill_events (
+                            """WITH archived AS (
+                                   INSERT INTO hunt_skill_archive(hunt_run_id, skill_id, skill_version, body_sha256, body)
+                                   VALUES ($1,$2,$3,$4,$7) ON CONFLICT DO NOTHING
+                               )
+                               INSERT INTO hunt_skill_events (
                                    hunt_run_id, skill_id, event_type, skill_version,
                                    body_sha256, reason, evidence_refs
                                ) VALUES ($1,$2,'bound',$3,$4,$5,$6)""",
@@ -1565,6 +1582,7 @@ class HuntRunService:
                                 list(dict.fromkeys(evidence_refs or []))[:20]
                                 if spec.skill_id == explicit.skill_id else []
                             ),
+                            read_skill_body(spec),
                         )
                 # Rebinding the same revision also refreshes older context packs that lack
                 # capability-gap metadata, without inventing a second binding event.

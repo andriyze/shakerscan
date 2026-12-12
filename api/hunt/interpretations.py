@@ -1447,7 +1447,7 @@ def knowledge_document(metadata: Any) -> dict[str, Any] | None:
             "written_by": document.get("written_by") if isinstance(document.get("written_by"), str) else None}
 
 
-async def mirror_knowledge_note(conn: Any, target_id: Any) -> str | None:
+async def mirror_knowledge_note(conn: Any, target_id: Any, *, restored: bool = False) -> str | None:
     """Keep exactly one active note holding the target's advisory knowledge text.
 
     The knowledge slot itself is unchanged (earlier engines still read it); this note is how the
@@ -1466,9 +1466,13 @@ async def mirror_knowledge_note(conn: Any, target_id: Any) -> str | None:
         current_target, KNOWLEDGE_IMPORT_WRITER)
     previous = latest if latest is not None and latest["status"] == "active" else None
     sha = knowledge.get("body_sha256") if knowledge else None
-    if latest is not None and latest["status"] in {"active", "retracted"} \
-            and (_loads(latest["subject"], {}) or {}).get("body_sha256") == sha:
-        return None  # already mirrored, or an operator retracted exactly this text: it stays retracted
+    prior = (_loads(latest["subject"], {}) or {}) if latest else {}
+    if latest and knowledge and prior.get("body_sha256") == sha:
+        if latest["status"] == "retracted" and not restored:
+            return None
+        if previous and prior.get("revision") == str(knowledge["version"]) \
+                and prior.get("written_by") == str(knowledge.get("written_by") or "")[:200]:
+            return None
     if previous is None and not knowledge:
         return None
     if previous is not None:

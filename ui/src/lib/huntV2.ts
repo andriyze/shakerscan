@@ -187,6 +187,7 @@ export interface HuntSkillActivity {
 }
 
 export interface HuntStartV2Request {
+  handoffId?: string
   targetId: string
   targetKind: HuntTargetKind
   goal: string
@@ -213,6 +214,7 @@ export interface HuntStartV2Request {
 export async function startHuntV2Native(request: HuntStartV2Request): Promise<HuntV2> {
   const payload: StartHuntHuntsPostRequest = {
     schema_version: HUNT_START_CONTRACT.schema_version,
+    ...(request.handoffId ? { handoff_id: request.handoffId } : {}),
     target_id: request.targetId,
     target_kind: request.targetKind,
     goal: request.goal,
@@ -238,6 +240,16 @@ export async function startHuntV2Native(request: HuntStartV2Request): Promise<Hu
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
+  if (response.status === 409 && request.handoffId) {
+    const conflict = await response.clone().json().catch(() => null)
+    if (conflict?.detail?.error === 'handoff_already_started' &&
+        conflict.detail.handoff_id === request.handoffId) {
+      const { hunts } = await listHuntsV2({ handoffId: request.handoffId, targetId: request.targetId })
+      if (hunts.length === 1 && hunts[0].target_id === request.targetId) {
+        return getHuntV2(hunts[0].hunt_id)
+      }
+    }
+  }
   if (!response.ok) throw new Error(await getApiErrorMessage(response, `Hunt start failed (${response.status})`))
   const contract = response.headers.get('x-shakerscan-hunt-contract')
   if (contract !== 'v2') {
@@ -341,6 +353,7 @@ export type HuntSortField =
   | 'created_at' | 'updated_at' | 'completed_at' | 'status' | 'objective' | 'target_url'
 
 export interface HuntListParams {
+  handoffId?: string
   targetId?: string
   status?: HuntV2['status']
   targetKind?: HuntTargetKind
@@ -364,6 +377,7 @@ export interface HuntListResult {
 
 export async function listHuntsV2(params: HuntListParams = {}, signal?: AbortSignal): Promise<HuntListResult> {
   const search = new URLSearchParams()
+  if (params.handoffId) search.set('handoff_id', params.handoffId)
   if (params.targetId) search.set('target_id', params.targetId)
   if (params.status) search.set('status', params.status)
   if (params.targetKind) search.set('target_kind', params.targetKind)

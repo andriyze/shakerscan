@@ -88,8 +88,21 @@ def seed_advisories_section(
         from ..exposure.advisory_lookup import lookup_advisory
 
     items: list[dict[str, Any]] = []
+    provenance = {}
     for cve_id in advisory_ids:
         looked = lookup_advisory(snapshot, cve_id, sources)
+        provenance = looked.get("snapshot") or {}
+        withheld = looked.get("withheld") or {}
+        if provenance.get("status") != "available":
+            resolution = "snapshot_unavailable"
+        elif looked.get("records"):
+            resolution = "record"
+        elif withheld.get("vendor_declared_ranges"):
+            resolution = "withheld"
+        elif looked.get("briefing"):
+            resolution = "briefing_only"
+        else:
+            resolution = "absent_from_enabled_sources"
         products: list[str] = []
         for rec in looked.get("records") or ():
             prod = _short(rec.get("product"), 80)
@@ -116,6 +129,8 @@ def seed_advisories_section(
                     break
         items.append({
             "cve_id": cve_id,
+            "resolution": resolution,
+            "withheld": withheld,
             "in_snapshot": bool(looked.get("in_snapshot")),
             "severity": looked.get("severity") or "unknown",
             "title": _short(looked.get("title"), TITLE_CHARACTERS),
@@ -132,6 +147,7 @@ def seed_advisories_section(
         "count": len(items),
         "role": ROLE,
         "snapshot": "hunt_start",
+        "intelligence": {"snapshot": provenance, "sources": dict(sources or {})},
         "items": items,
         "authority_granted": False,
         "is_proof": False,
@@ -154,7 +170,7 @@ def advisory_seed_proposals(section: Mapping[str, Any] | None) -> list[dict[str,
         briefing = item.get("briefing") if isinstance(item.get("briefing"), Mapping) else None
         briefing_id = str(briefing.get("id")) if briefing and briefing.get("id") else None
         checks = [str(c) for c in (item.get("checks") or ()) if isinstance(c, str)]
-        severity = item.get("severity") if item.get("severity") in ("critical", "high", "medium", "low", "info") else "high"
+        severity = item.get("severity") if item.get("severity") in ("critical", "high", "medium", "low", "info") else None
         how = (
             f"Bundled check(s): {', '.join(checks)}."
             if checks
@@ -218,16 +234,19 @@ async def build_seed_advisories_section(
     if not advisory_ids:
         return None
     try:
-        from exposure.intel_sources import load_intel_sources
+        from exposure.intel_sources import read_source_status
     except ModuleNotFoundError:  # pragma: no cover - package import layout
-        from ..exposure.intel_sources import load_intel_sources
-    sources = await load_intel_sources(conn)
-    return await asyncio.to_thread(seed_advisories_section, advisory_ids, sources=sources)
+        from ..exposure.intel_sources import read_source_status
+    sources, status = await read_source_status(conn)
+    section = await asyncio.to_thread(seed_advisories_section, advisory_ids, sources=sources)
+    if section:
+        section["intelligence"]["settings_status"] = status
+    return section
 
 
 async def persist_seed_advisory_leads(
     conn: Any, target_id: Any, section: Mapping[str, Any] | None,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Persist lead-board entries for ``section``; advisory only, never fails Hunt start.
 
     Hunt start calls this after its ``hunt_runs`` row, skill bindings and start permissions are
@@ -239,16 +258,18 @@ async def persist_seed_advisory_leads(
     """
     empty = {"considered": 0, "created": 0, "endorsed": 0}
     if not section:
-        return empty
+        return {**empty, "status": "complete"}
     try:
         transaction = getattr(conn, "transaction", None)
         if transaction is not None:
             async with transaction():
-                return await record_seed_advisory_leads(conn, target_id, section)
-        return await record_seed_advisory_leads(conn, target_id, section)
+                counts = await record_seed_advisory_leads(conn, target_id, section)
+        else:
+            counts = await record_seed_advisory_leads(conn, target_id, section)
+        return {**counts, "status": "complete"}
     except Exception as exc:  # noqa: BLE001 - lead seeding is advisory; the Hunt already exists
         logger.warning("seed_advisory lead-board write failed for target %s: %s", target_id, type(exc).__name__)
-        return empty
+        return {**empty, "status": "unavailable"}
 
 
 def briefing_section(context: Mapping[str, Any]) -> dict[str, Any] | None:

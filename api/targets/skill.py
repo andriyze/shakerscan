@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, f
 from .skill_trust import (AGENT_UNCONFIRMED, EFFECTIVE_TRUST, action_trust, instruction_trust, known_authority,
                           known_origin, planner_snapshot)
 from .metadata_row import target_metadata_row as _target
+from .hunt_restrictions import check_start, restrictions
 try:
     from hunt.knowledge_withheld import withheld_digests
 except ModuleNotFoundError:  # package import
@@ -216,11 +217,18 @@ async def write_target_skill(conn: Any, target_id: Any, operation: str,
     async with conn.transaction():
         row = await _target(conn, target_id, lock=True)
         current = _public(row)
-        if current['revision'] != expected_revision:
-            raise HTTPException(409, 'Target instructions changed. Reload before saving your edits.')
         purpose = request.purpose if request else purpose
         if purpose not in {'instructions', 'knowledge'}:
             raise HTTPException(422, 'Unsupported target context purpose')
+        # Clients use the aggregate revision. A change to the other slot alone
+        # cannot invalidate this edit. Legacy rows start with a conservative floor.
+        previous_versions = _saved(row).get('slot_versions')
+        versions = {}
+        for key in ('instructions', 'knowledge'):
+            last = previous_versions.get(key) if isinstance(previous_versions, dict) else None
+            versions[key] = last if type(last) is int and 0 <= last <= current['revision'] else current['revision']
+        if not versions[purpose] <= expected_revision <= current['revision']:
+            raise HTTPException(409, f'Target {purpose} changed. Reload before saving your edits.')
         operator = instruction_trust({'written_by': source}) == 'operator'
         # Only the explicit instruction opt-in lets a non-operator writer change instructions;
         # metadata delegation never does (it still covers advisory knowledge upstream).
@@ -229,6 +237,10 @@ async def write_target_skill(conn: Any, target_id: Any, operation: str,
             from .hunt_authority import instruction_changes_refusal
             raise instruction_changes_refusal()
         previous = current['operator_skill'] if purpose == 'instructions' else current['knowledge']
+        if purpose == 'instructions':
+            requested_rules = restrictions(request.methodology) if request else []
+            if not operator and (requested_rules or restrictions((previous or {}).get('methodology', ''))):
+                raise HTTPException(403, 'Only the operator may edit instructions containing Hunt restrictions.')
         if purpose == 'instructions' and operation in {'update', 'delete'} and previous is None:
             # Unconfirmed agent-written text can be replaced (confirming it) or removed in place.
             previous = current['unconfirmed_instructions']
@@ -240,6 +252,8 @@ async def write_target_skill(conn: Any, target_id: Any, operation: str,
             raise HTTPException(422, 'Unsupported target skill operation')
         saved = {'revision': current['revision'] + 1,
                  'updated_at': datetime.now(timezone.utc).isoformat(), 'written_by': source, 'purpose': purpose}
+        versions[purpose] = saved['revision']
+        saved['slot_versions'] = versions
         # Withheld knowledge texts stay withheld through any write; an operator saving a knowledge
         # text lifts the withholding of exactly that text.
         withheld = withheld_digests(_saved(row).get('knowledge_withheld'))
@@ -277,8 +291,25 @@ async def write_target_skill(conn: Any, target_id: Any, operation: str,
                 from hunt.interpretations import mirror_knowledge_note
             except ModuleNotFoundError:
                 from ..hunt.interpretations import mirror_knowledge_note
-            await mirror_knowledge_note(conn, row['id'])
+            await mirror_knowledge_note(conn, row['id'], restored=operator and request is not None)
         return _public(row)
+
+
+async def enforce_start_restrictions(conn, target_id, context, contract, policy, preauthorized):
+    """Serialize admission with operator edits. Stale guidance must be reviewed again."""
+    row = await conn.fetchrow("SELECT id,metadata_json FROM targets WHERE id=$1 FOR SHARE", target_id)
+    if row is None:
+        raise HTTPException(404, 'Target no longer available')
+    saved = _public(row)
+    document = saved['operator_skill'] or {}
+    snapshot = (context.get('target_skill') or {}).get('skill') or {}
+    if (document.get('version'), document.get('body_sha256')) != (snapshot.get('version'), snapshot.get('body_sha256')):
+        raise HTTPException(409, 'Target instructions changed during admission. Retry with the new instructions.')
+    rules = restrictions(document.get('methodology', ''))
+    check_start(rules, contract, policy, preauthorized)
+    if rules:
+        context['customer_restrictions'] = rules
+        context['start_manifest']['customer_restrictions'] = rules
 
 
 async def attach_target_skill_snapshot(conn: Any, target_id: Any, context: dict,
@@ -293,7 +324,7 @@ async def attach_target_skill_snapshot(conn: Any, target_id: Any, context: dict,
     actions = await read_target_actions(conn, target_id)
     context['target_actions'] = {**actions, 'actions':[{
         key:item[key] for key in ('id','name','revision','body_sha256','written_by')
-        } | {'instructions':item['instructions'][:1000],
+    } | {'instructions':item['instructions'][:1000], 'instructions_truncated':len(item['instructions']) > 1000,
              # Only an operator or the explicit instruction opt-in makes a recipe operator guidance.
              'trust':action_trust(item),
              'capabilities':[step['capability'] for step in item['steps']]}

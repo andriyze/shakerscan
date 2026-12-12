@@ -723,6 +723,7 @@ try:
         bind_validated_receipts,
     )
     from hunt.seed_advisories import build_seed_advisories_section, persist_seed_advisory_leads
+    from hunt.admission import guard_handoff, start_manifest as hunt_start_manifest
     from hunt.seed_findings import SeedFindingsRefused, seed_findings_section
     from hunt.credential_uses import HuntCredentialRefusal
     from hunt.start_permissions import (
@@ -799,6 +800,7 @@ except ModuleNotFoundError:
         bind_validated_receipts,
     )
     from api.hunt.seed_advisories import build_seed_advisories_section, persist_seed_advisory_leads
+    from api.hunt.admission import guard_handoff, start_manifest as hunt_start_manifest
     from api.hunt.seed_findings import SeedFindingsRefused, seed_findings_section
     from api.hunt.credential_uses import HuntCredentialRefusal
     from api.hunt.start_permissions import (
@@ -11505,10 +11507,6 @@ _AGENT_RUN_TOOL_MAX_OUTPUT = 20000
 # traffic and must never be starved by approval, budget, cancellation, or execution skip noise.
 
 
-
-
-
-
 async def _start_hunt_v2(contract: HuntStartContract) -> dict[str, Any]:
     """Persist one native Hunt contract without translating authority."""
     target_uuid = _uuid_or_400(contract.target_id, "target id")
@@ -11746,34 +11744,38 @@ async def _start_hunt_v2(contract: HuntStartContract) -> dict[str, Any]:
 
         # Saved logins attached at start are checked (and their login URLs read) before the Hunt exists.
         await validate_start_saved_logins(conn, contract, {"id": uuid.uuid4(), "target_kind": contract.target_kind, "target_id": db_target_id, "device_target_id": device_target_id, "context_pack": context_pack, "policy_json": policy})
-        row = await conn.fetchrow(
-            """INSERT INTO hunt_runs (
-                   target_kind, target_id, device_target_id, objective, status, budget_profile,
-                   policy_json, budget_json, budget_used_json, context_pack,
-                   approval_receipt_id, created_by
-               ) VALUES ($1,$2,$3,$4,'active',$5,$6,$7,$8,$9,$10,'hunt_v2_native')
-               RETURNING *""",
-            contract.target_kind,
-            db_target_id,
-            device_target_id,
-            contract.goal,
-            contract.budget_profile,
-            json.dumps(policy),
-            json.dumps(asdict(budget)),
-            json.dumps({
-                **{key: 0 for key in budget.ledger_limits()},
-                "candidates": 0,
-                "verifications": 0,
-            }),
-            json.dumps(context_pack, default=str),
-            _optional_uuid(validated_approval_id) if validated_approval_id else None,
-        )
-        await _hunt_skills.record_initial_skill_bindings(conn, hunt_run_id=row["id"], specs=bound.specs, requested_skill_ids=contract.skill_ids)
-        started_permissions = await record_start_permissions(conn, row, contract, preauthorized_credentials)
-        # Last of the writes and best-effort: the Hunt is complete before its lead-board entries.
+        context_pack["start_manifest"] = await hunt_start_manifest(conn, context_pack, policy, current_scanner_version())
+        async with conn.transaction():
+            await guard_handoff(conn, contract.handoff_id)
+            await target_skill.enforce_start_restrictions(conn, target_uuid, context_pack, contract, policy, preauthorized_credentials)
+            row = await conn.fetchrow(
+                """INSERT INTO hunt_runs (
+                       target_kind, target_id, device_target_id, objective, status, budget_profile,
+                       policy_json, budget_json, budget_used_json, context_pack,
+                       approval_receipt_id, created_by
+                   ) VALUES ($1,$2,$3,$4,'active',$5,$6,$7,$8,$9,$10,'hunt_v2_native')
+                   RETURNING *""",
+                contract.target_kind,
+                db_target_id,
+                device_target_id,
+                contract.goal,
+                contract.budget_profile,
+                json.dumps(policy),
+                json.dumps(asdict(budget)),
+                json.dumps({
+                    **{key: 0 for key in budget.ledger_limits()},
+                    "candidates": 0,
+                    "verifications": 0,
+                }),
+                json.dumps(context_pack, default=str),
+                _optional_uuid(validated_approval_id) if validated_approval_id else None,
+            )
+            await _hunt_skills.record_initial_skill_bindings(conn, hunt_run_id=row["id"], specs=bound.specs, requested_skill_ids=contract.skill_ids)
+            started_permissions = await record_start_permissions(conn, row, contract, preauthorized_credentials)
+            started = _hunt_public(row)
         if seed_adv:
-            await persist_seed_advisory_leads(conn, target_uuid, seed_adv)
-        started = await _hunt_with_live_briefing(conn, _hunt_public(row), row)
+            started["seed_persistence"] = await persist_seed_advisory_leads(conn, target_uuid, seed_adv)
+        started = await _hunt_with_live_briefing(conn, started, row)
     return {**started, **started_permissions}
 
 

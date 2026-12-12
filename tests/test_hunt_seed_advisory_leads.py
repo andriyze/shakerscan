@@ -112,7 +112,7 @@ def test_a_failed_lead_write_never_fails_the_started_hunt(monkeypatch, caplog, e
     conn = _Conn()
     with caplog.at_level("WARNING", logger=seed_advisories.logger.name):
         counts = asyncio.run(seed_advisories.persist_seed_advisory_leads(conn, TARGET, SECTION))
-    assert counts == {"considered": 0, "created": 0, "endorsed": 0}
+    assert counts == {"considered": 0, "created": 0, "endorsed": 0, "status": "unavailable"}
     assert conn.transactions == ["begin", "rollback"]
     assert "seed_advisory lead-board write failed" in caplog.text
 
@@ -126,6 +126,11 @@ def test_lead_writes_share_one_transaction(monkeypatch):
     monkeypatch.setattr(seed_advisories, "advisory_seed_proposals", lambda section: [{"cve": "CVE-2025-11111"}])
     conn = _Conn()
     counts = asyncio.run(seed_advisories.persist_seed_advisory_leads(conn, TARGET, SECTION))
-    assert counts == {"considered": 1, "created": 1, "endorsed": 0}
+    assert counts == {"considered": 1, "created": 1, "endorsed": 0, "status": "complete"}
     assert conn.transactions == ["begin", "commit"]
     assert asyncio.run(seed_advisories.persist_seed_advisory_leads(conn, TARGET, None))["considered"] == 0
+
+
+def test_zero_proposals_is_a_successful_noop():
+    empty = asyncio.run(seed_advisories.persist_seed_advisory_leads(_Conn(), TARGET, {"items": []}))
+    assert empty["status"] == "complete" and empty["considered"] == 0

@@ -36,6 +36,7 @@ short agent-written titles, labelled as advisory and cut first when the briefing
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from collections.abc import Mapping
 from typing import Any
 
@@ -97,12 +98,21 @@ def _decode(value: Any, default: Any) -> Any:
 
 
 def _leading(text: str, budget: int) -> str:
-    """Whole lines from the start of ``text`` within ``budget`` serialized bytes."""
+    """Prefer complete lines. Split an oversized first line at a character boundary."""
     kept: list[str] = []
     used = 2
     for line in text.splitlines(keepends=True):
         cost = _size(line) - 2
         if used + cost > budget:
+            if not kept:
+                low, high = 0, len(line)
+                while low < high:
+                    mid = (low + high + 1) // 2
+                    if _size(line[:mid]) <= budget:
+                        low = mid
+                    else:
+                        high = mid - 1
+                return line[:low]
             break
         kept.append(line)
         used += cost
@@ -226,6 +236,7 @@ def static_briefing(item: Mapping[str, Any], policy: Mapping[str, Any], context:
     objective = str(item.get("objective") or "")
     briefing = {
         "schema_version": BRIEFING_SCHEMA,
+        **({"at_start": context["start_manifest"]} if context.get("start_manifest") else {}),
         "instructions": instruction_section(context),
         "unconfirmed_instructions": unconfirmed_section(context),
         "objective": {"text": objective[:OBJECTIVE_CHARACTERS],
@@ -247,6 +258,8 @@ def bound_briefing(briefing: dict[str, Any], limit: int = MAX_BRIEFING_BYTES) ->
         return briefing
     result = json.loads(json.dumps(briefing, default=str))
     trimmed = result.setdefault("trimmed", [])
+    if result.pop("at_start", None) is not None:
+        trimmed.append("at_start removed to fit the size limit; see context_pack.start_manifest")
     # Interpretation headlines (agent-written titles) give way first; their counts stay.
     interpretations = result.get("interpretations") if isinstance(result.get("interpretations"), dict) else {}
     changed = result.get("changed_since_last_hunt") if isinstance(result.get("changed_since_last_hunt"), dict) else {}
@@ -306,10 +319,11 @@ def bound_briefing(briefing: dict[str, Any], limit: int = MAX_BRIEFING_BYTES) ->
         instructions["read_rest"] = ("The full text is context_pack.target_skill.skill.methodology "
                                      "(shakerscan_hunt_get view=full); targets.skill.read returns the saved version.")
         trimmed.append("instructions.text replaced by headings and a leading part to fit the size limit")
-    if _size(result) > limit and instructions.get("leading_text"):
-        instructions["leading_text"] = ""
-        instructions["included_characters"] = 0
-        trimmed.append("instructions.leading_text removed to fit the size limit")
+    if _size(result) > limit and result.get("seed_advisories"):
+        advisories = result["seed_advisories"]
+        advisories["items"] = [{"cve_id": item.get("cve_id")} for item in advisories.get("items", [])]
+        advisories["read_rest"] = "context_pack.seed_advisories"
+        trimmed.append("seed_advisories detail removed to fit the size limit")
     if _size(result) > limit and instructions.get("headings"):
         instructions["headings"] = instructions["headings"][:10]
         instructions["headings_truncated"] = True
@@ -319,6 +333,22 @@ def bound_briefing(briefing: dict[str, Any], limit: int = MAX_BRIEFING_BYTES) ->
         objective["text"] = str(objective.get("text") or "")[:500]
         objective["truncated"] = True
         trimmed.append("objective.text cut to 500 characters to fit the size limit")
+    if _size(result) > limit and instructions.get("leading_text"):
+        prefix = _leading(instructions["leading_text"], 512)
+        instructions.update(leading_text=prefix, included_characters=len(prefix))
+        trimmed.append("instructions.leading_text shortened to fit the size limit")
+    if _size(result) > limit:
+        # Unknown future fields may also be arbitrarily large. Never imply completeness.
+        result = {"schema_version": BRIEFING_SCHEMA, "incomplete": True,
+                  "trimmed": ["briefing omitted to fit the size limit"],
+                  "read_rest": "Read full Hunt context and policy before proceeding.",
+                  "instructions": instructions}
+        if _size(result) > limit:
+            result.pop("instructions")
+        if _size(result) > limit:
+            if limit < 2:
+                raise ValueError("No JSON object fits this limit")
+            return {}
     return result
 
 
@@ -483,7 +513,8 @@ async def with_live_briefing(conn: Any, result: dict[str, Any], row: Mapping[str
         authority = dict(briefing.get("authority") or {})
         authority["target_delegation"] = delegation
         briefing["authority"] = authority
-    briefing["live"] = {"included": True}
+    briefing["live"] = {"included": True, "retrieved_at": datetime.now(timezone.utc).isoformat(),
+                        "scope": "Current counts, changes, delegation and visibility checks"}
     result["briefing"] = bound_briefing(briefing)
     return result
 

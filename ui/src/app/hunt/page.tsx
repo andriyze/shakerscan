@@ -1,7 +1,7 @@
 'use client'
 
-import { Suspense, useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'next/navigation'
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import Link from '@/components/WorkspaceLink'
 import { Compass, Plus } from 'lucide-react'
 import {
@@ -78,6 +78,7 @@ const DEFAULT_HUNT_OBJECTIVE = 'Find exploitable vulnerabilities and record evid
 
 function HuntContent() {
   const searchParams = useSearchParams()
+  const router = useRouter()
   const toast = useToast()
   const [authorizedTargetId, setAuthorizedTargetId] = useState<string | null>(null)
   const [authorizationLoading, setAuthorizationLoading] = useState(false)
@@ -114,6 +115,7 @@ function HuntContent() {
   const [credentialError, setCredentialError] = useState<string | null>(null)
   const runId = searchParams.get('run')
   const [loadedHunt, setHunt] = useState<HuntV2 | null>(null)
+  const createdRun = useRef<string | null>(null)
   const hunt = runId && loadedHunt?.hunt_id.toLowerCase() === runId.toLowerCase() ? loadedHunt : null
   const [runError, setRunError] = useState<{ id: string; message: string } | null>(null)
   // The launcher opens from New Hunt, or straight away when a target was preselected by a link.
@@ -121,6 +123,7 @@ function HuntContent() {
   // A managed (Enterprise) workspace starts Hunts from the terminal: no browser launcher.
   const managed = useWorkspaceIsManaged()
   const [starting, setStarting] = useState(false)
+  const pendingStart = useRef<{ request: string, id: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   // Link parameters preselect the launcher's target, objective, and seeded CVEs/findings. Only a
@@ -170,6 +173,11 @@ function HuntContent() {
   useEffect(() => {
     setRunError(null)
     if (!runId) { setHunt(null); return }
+    if (createdRun.current === runId) {
+      createdRun.current = null
+      return
+    }
+    createdRun.current = null
     let cancelled = false
     getHuntV2(runId)
       .then((run) => {
@@ -372,7 +380,7 @@ function HuntContent() {
       if (parsedSeeds.valid.length > MAX_SEED_ADVISORIES) {
         throw new Error(`At most ${MAX_SEED_ADVISORIES} seeded advisories may be provided per Hunt.`)
       }
-      const created = await startHuntV2Native({
+      const request = {
         targetId,
         targetKind,
         goal: objective.trim(),
@@ -392,13 +400,18 @@ function HuntContent() {
         requestCollectionIds,
         seedAdvisoryIds: parsedSeeds.valid,
         seedFindingIds,
+      }
+      const key = JSON.stringify(request)
+      if (pendingStart.current?.request !== key && typeof globalThis.crypto?.randomUUID === 'function') {
+        pendingStart.current = { request: key, id: crypto.randomUUID() }
+      }
+      const created = await startHuntV2Native({
+        ...request, handoffId: pendingStart.current?.request === key ? pendingStart.current.id : undefined,
       })
+      pendingStart.current = null
+      createdRun.current = created.hunt_id
       setHunt(created)
-      window.history.pushState(
-        window.history.state,
-        '',
-        `/hunt?target=${encodeURIComponent(created.target_id)}&run=${encodeURIComponent(created.hunt_id)}`,
-      )
+      router.push(`/hunt?target=${encodeURIComponent(created.target_id)}&run=${encodeURIComponent(created.hunt_id)}`)
       toast.success('Hunt session opened')
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Failed to start Hunt'
@@ -508,6 +521,10 @@ function HuntContent() {
               )}
 
               {selectedChoice && <TargetSkillEditor key={selectedChoice.id} targetId={selectedChoice.id} targetName={selectedChoice.label} />}
+              {selectedChoice && <p className="text-xs leading-5 text-gray-400">
+                Starting here saves the target instructions in the Hunt. Review scope and permissions separately.
+                Suggested methodologies are optional. A suggestion or selection alone does not establish use.
+              </p>}
 
               <Field label="Budget profile">
                 <Select value={budget} onChange={(event) => setBudget(event.target.value as HuntBudgetProfile)}>

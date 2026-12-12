@@ -81,10 +81,14 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
 
   await page.getByRole('button', { name: 'Open agent session' }).click()
   await expect.poll(() => posted.length).toBe(1)
+  await expect(page).toHaveURL(url => url.searchParams.get('run') === HUNT_ID && url.searchParams.get('target') === TARGET_ID)
   await expect(page.getByText('Terminal handoff')).toBeVisible()
   await expect(page.getByText(/background traffic before an agent connects/)).toBeVisible()
   expect(posted[0].seed_advisory_ids).toEqual(['CVE-2025-55182'])
   await expect(page.getByText(/CVE-2025-55182/).first()).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('Terminal handoff')).toBeVisible()
+  expect(posted).toHaveLength(1)
 })
 
 test('an unavailable Hunt link shows its error outside the launcher', async ({ page }) => {

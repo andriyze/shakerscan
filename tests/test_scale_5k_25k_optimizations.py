@@ -87,6 +87,33 @@ def test_exposure_omit_candidate_bodies_preserves_listener_groups():
     assert "candidates_omitted" not in items[0]["services"][1]
 
 
+def test_watermark_error_rolls_back_savepoint_and_keeps_outer_read_usable():
+    from contextlib import asynccontextmanager
+    from exposure.service_rank import _scope_watermark
+
+    class Connection:
+        aborted = False
+
+        def is_in_transaction(self):
+            return True
+
+        @asynccontextmanager
+        async def transaction(self):
+            try:
+                yield
+            except TimeoutError:
+                self.aborted = False
+                raise
+
+        async def fetchrow(self, sql):
+            self.aborted = True
+            raise TimeoutError()
+
+    conn = Connection()
+    assert asyncio.run(_scope_watermark(conn)) is None
+    assert not conn.aborted
+
+
 def test_service_rank_watermark_fast_path_caches_and_invalidates():
     from exposure import service_rank
 
@@ -97,7 +124,8 @@ def test_service_rank_watermark_fast_path_caches_and_invalidates():
 
         async def fetchrow(self, sql, *args):
             self.watermark_calls += 1
-            return self.watermark
+            # asyncpg.Record supports get without registering as a Mapping.
+            return SimpleNamespace(get=self.watermark.get)
 
     warmer = service_rank.RankWarmer(service_rank.RankCache(1000))
     targets = [{"kind": "web", "id": f"00000000-0000-0000-0000-{i:012d}"} for i in range(service_rank.RANK_CHUNK + 5)]
