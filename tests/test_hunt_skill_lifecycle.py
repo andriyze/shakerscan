@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -69,7 +70,6 @@ def test_initial_skill_bindings_preserve_requested_and_prerequisite_reasons():
     ))
 
     assert len(recorder.calls) == len(specs)
-    import hashlib
     for sql, args in recorder.calls:
         assert "hunt_skill_archive" in sql
         assert hashlib.sha256(args[5].encode("utf-8")).hexdigest() == args[3]
@@ -155,6 +155,8 @@ class _Connection:
             self.row["context_pack"] = json.loads(args[1])
             return "UPDATE 1"
         if "INSERT INTO hunt_skill_events" in query:
+            if "INSERT INTO hunt_skill_archive" in query:
+                assert hashlib.sha256(args[-1].encode("utf-8")).hexdigest() == args[3]
             if "'read'" in query:
                 event_type = "read"
                 skill_id, version, digest, reason = args[1], args[2], args[3], args[4]
@@ -167,7 +169,9 @@ class _Connection:
                     return "INSERT 0 0"
                 evidence_refs, action_id = [], None
             else:
-                event_type = str(args[2]) if "$3" in query else "bound"
+                # A literal bound event uses $3 for the version. The archive
+                # body follows the evidence JSON and is never an event field.
+                event_type = "bound" if "'bound'" in query else str(args[2])
                 if event_type == "bound":
                     skill_id, version, digest, reason = args[1], args[2], args[3], args[4]
                     evidence_refs = json.loads(args[5])
