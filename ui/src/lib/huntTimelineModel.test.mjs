@@ -195,6 +195,27 @@ test('automatic polls continue past an unsettled prefix without skipping a delay
   assert.equal(view.hasMore, false)
 })
 
+test('a late commit behind the continuation is recovered after reaching the tail', async () => {
+  const order = Array.from({ length: 9 }, (_, index) => row(index))
+  const server = cursorLedger(order)
+  server.horizon = 0
+  server.committed.delete('a1')
+  const loaded = order.slice(0, 8).filter(item => item.action_id !== 'a1')
+  const options = { fetchAfter: server.fetchAfter, maxPages: 2 }
+  let view = await refreshActionsByCursor(loaded, { ...options, total: 8, hasMore: false })
+  assert.equal(view.continuation, 'a4')
+  server.committed.add('a1')
+  server.horizon = order.length
+  view = await refreshActionsByCursor(view.actions, { ...options, ...view })
+  assert.equal(view.continuation, null)
+  assert.equal(view.replayPending, true)
+  assert.equal(view.settled, null)
+  view = await refreshActionsByCursor(view.actions, { ...options, ...view })
+  assert.deepEqual(ids(view.actions), ids(order))
+  assert.equal(view.replayPending, false)
+  assert.equal(view.hasMore, false)
+})
+
 test('the resume point only moves on a read that started at it', async () => {
   const order = Array.from({ length: 5 }, (_, index) => row(index))
   const server = cursorLedger(order)

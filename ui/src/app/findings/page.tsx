@@ -261,7 +261,8 @@ function FindingsContent() {
   const verifiedOnlyFilter = filters.verified_only === 'true'
   const includeArchivedTargets = filters.include_archived_targets === 'true'
   const cohortFilter = filters.cohort || ''
-  const proofFilter = filters.proof_state || ''
+  const proofFilter = (filters.proof_state || '').split(',')
+    .map(value => value.trim().toLowerCase()).filter(Boolean).join(',')
   // Page is 1-based in URL (page=1 is first page)
   // Only the merged candidate query has a bounded offset window. Filters that
   // exclude candidates still use ordinary findings pagination.
