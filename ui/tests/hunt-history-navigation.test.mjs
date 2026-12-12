@@ -43,7 +43,8 @@ test('canonical Hunt history has durable exact-run links and audit details', () 
 })
 
 test('a newly started Hunt immediately becomes a reload-safe exact-run URL', () => {
-  assert.match(hunt, /window\.history\.pushState\(/)
+  assert.match(hunt, /router\.push\(`\/hunt\?target=/)
+  assert.doesNotMatch(hunt, /window\.history\.pushState\(/)
   assert.match(
     hunt,
     /`\/hunt\?target=\$\{encodeURIComponent\(created\.target_id\)\}&run=\$\{encodeURIComponent\(created\.hunt_id\)\}`/,
