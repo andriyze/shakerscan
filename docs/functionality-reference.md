@@ -2089,14 +2089,14 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 373 | Python sources + Compose manifests |
+| Runtime environment keys | 374 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
 | Canonical slash commands | 14 | `.claude/commands/` |
 | Deprecated Scan-name slash shims | 0 | `.claude/commands/` |
 | Specialized subagents | 3 | `.claude/agents/` |
-| Durable tables | 121 | `db/init.sql` + migrations |
+| Durable tables | 122 | `db/init.sql` + migrations |
 
 ### Public REST Operations
 
@@ -2998,6 +2998,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_INTEL_BUNDLE_DIR` | `scanner/scanner_tools/intel_bundle.py` |
 | `SHAKERSCAN_INTEL_TRUSTED_KEYS` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/intel_bundle.py` |
 | `SHAKERSCAN_KATANA_MAX_RATE` | `api/agent_tools.py` |
+| `SHAKERSCAN_KIT_KEY_FILE` | `api/hunt/kit_identity.py` |
 | `SHAKERSCAN_MAX_ACTIVE_SCANS` | `api/api.py`, `api/worker.py` |
 | `SHAKERSCAN_MAX_SHARDS` | `api/parallel_scan.py` |
 | `SHAKERSCAN_MAX_WORKERS` | `api/api.py`, `docker-compose.yml` |
@@ -3220,6 +3221,7 @@ Scan feature or a second orchestration engine.
 | `hunt_permission_requests` | `db/init.sql` |
 | `hunt_preauthorizations` | `db/init.sql` |
 | `hunt_runs` | `db/init.sql` |
+| `hunt_skill_archive` | `db/init.sql` |
 | `hunt_skill_events` | `db/init.sql` |
 | `hypotheses` | `api/retest_contract.py` |
 | `intel_bundle_high_water` | `db/init.sql` |

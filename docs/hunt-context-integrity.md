@@ -1,5 +1,7 @@
 # Hunt context integrity
 
+**Status** Current operator guide for Hunt admission and retention.
+
 ## Customer restrictions
 
 An operator can add a standalone line to target instructions, for example
