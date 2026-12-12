@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -12,6 +13,77 @@ from fastapi import HTTPException
 from exposure.intel_sources import read_source_status
 from hunt import admission, briefing, seed_advisories
 from targets import skill
+from targets.hunt_restrictions import check_start, restrictions
+from hunt.kit_identity import verify_kit, reject_replay
+
+
+def test_signed_kit_claim_is_bound_to_server_and_exact_body(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "client/src/shakerscan/_kit_identity.py"
+    spec = importlib.util.spec_from_file_location("kit_fixture", path)
+    client = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(client)
+    key = tmp_path / "key"
+    key.write_text("ab" * 32)
+    release = tmp_path / "VERSION"
+    release.write_text("2.0.0")
+    monkeypatch.setenv("SHAKERSCAN_KIT_KEY_FILE", str(key))
+    monkeypatch.setenv("SHAKERSCAN_KIT_SERVER", "https://unit.invalid")
+    args = (b"{}", {"VERSION": release}, "1.0.0")
+    assert client.start_headers("https://elsewhere.invalid", *args) == {}
+    claim = client.start_headers("https://unit.invalid", *args)["X-ShakerScan-Kit"]
+    identity = verify_kit(claim, b"{}")
+    assert identity["version"] == "2.0.0" and identity["client_version"] == "1.0.0"
+    assert verify_kit(None, b"{}") is None
+    for header, data in ((claim, b"{ }"), (claim.replace("2.0.0", "2.1.0"), b"{}")):
+        with pytest.raises(HTTPException):
+            verify_kit(header, data)
+
+    class Replay:
+        async def execute(self, query, key):
+            assert key.endswith(identity["nonce"])
+
+        async def fetchval(self, query, nonce):
+            return nonce == identity["nonce"]
+
+    with pytest.raises(HTTPException) as replay:
+        asyncio.run(reject_replay(Replay(), identity))
+    assert replay.value.status_code == 409
+
+
+def test_restrictions_only_narrow_authority():
+    rules = restrictions("Guidance\nHunt-Restrictions: no-mutations, no-credentials")
+    contract = SimpleNamespace(allow=[], proposed_allow=[], credential_refs={}, saved_logins=[],
+                               policy=SimpleNamespace(is_privileged=lambda **kw: True))
+    check_start(rules, contract, {}, [])
+    with pytest.raises(HTTPException):
+        restrictions("Hunt-Restrictions: misspelled")
+    for active, policy in [(["hold"], {}), (rules, {"mutation_allowed": True}),
+                           (rules, {"credential_access": True}), (["passive-only"], {})]:
+        with pytest.raises(HTTPException) as denied:
+            check_start(active, contract, policy, [])
+        assert denied.value.status_code == 403
+
+
+def test_delegation_cannot_erase_operator_hold():
+    class Conn:
+        target = uuid.uuid4()
+        metadata = {}
+
+        def transaction(self):
+            return nullcontext()
+
+        async def fetchrow(self, sql, *args):
+            if "UPDATE targets" in sql:
+                self.metadata["target_skill"] = json.loads(args[1])
+            return {"id": self.target, "metadata_json": self.metadata}
+
+    conn = Conn()
+    body = skill.TargetSkillWrite(expected_revision=0, methodology="Hunt-Restrictions: hold")
+    asyncio.run(skill.write_target_skill(conn, conn.target, "create", expected_revision=0, request=body))
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(skill.write_target_skill(conn, conn.target, "delete", expected_revision=1,
+                                            source="hunt:fixture", delegation={"instruction_changes": True}))
+    assert denied.value.status_code == 403
 
 
 @pytest.mark.parametrize("text", ["x" * 11999, "ї" * 2000, "🌍" * 2000])

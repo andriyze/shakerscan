@@ -11747,6 +11747,7 @@ async def _start_hunt_v2(contract: HuntStartContract) -> dict[str, Any]:
         context_pack["start_manifest"] = await hunt_start_manifest(conn, context_pack, policy, current_scanner_version())
         async with conn.transaction():
             await guard_handoff(conn, contract.handoff_id)
+            await target_skill.enforce_start_restrictions(conn, target_uuid, context_pack, contract, policy, preauthorized_credentials)
             row = await conn.fetchrow(
                 """INSERT INTO hunt_runs (
                        target_kind, target_id, device_target_id, objective, status, budget_profile,

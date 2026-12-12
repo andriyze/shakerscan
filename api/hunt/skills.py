@@ -821,7 +821,11 @@ async def record_initial_skill_bindings(
     requested = {str(item) for item in requested_skill_ids}
     for spec in specs:
         await conn.execute(
-            """INSERT INTO hunt_skill_events (
+            """WITH archived AS (
+                   INSERT INTO hunt_skill_archive(hunt_run_id, skill_id, skill_version, body_sha256, body)
+                   VALUES ($1,$2,$3,$4,$6) ON CONFLICT DO NOTHING
+               )
+               INSERT INTO hunt_skill_events (
                    hunt_run_id, skill_id, event_type, skill_version,
                    body_sha256, reason, evidence_refs
                ) VALUES ($1,$2,'bound',$3,$4,$5,'[]'::jsonb)""",
@@ -834,6 +838,7 @@ async def record_initial_skill_bindings(
                 if spec.skill_id in requested
                 else "Required by selected methodology"
             ),
+            read_skill_body(spec),
         )
 
 

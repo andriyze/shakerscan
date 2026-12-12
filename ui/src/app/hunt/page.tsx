@@ -395,7 +395,7 @@ function HuntContent() {
         seedFindingIds,
       }
       const key = JSON.stringify(request)
-      if (pendingStart.current?.request !== key && globalThis.crypto?.randomUUID) {
+      if (pendingStart.current?.request !== key && typeof globalThis.crypto?.randomUUID === 'function') {
         pendingStart.current = { request: key, id: crypto.randomUUID() }
       }
       const created = await startHuntV2Native({

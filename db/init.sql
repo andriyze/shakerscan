@@ -1056,6 +1056,17 @@ CREATE TABLE hunt_budget_amendments (
 
 -- Methodology lifecycle is separate from the planner context so the complete catalog and
 -- historical event stream never consume the model's working context.
+CREATE TABLE hunt_skill_archive (
+    hunt_run_id UUID NOT NULL REFERENCES hunt_runs(id) ON DELETE CASCADE,
+    skill_id TEXT NOT NULL,
+    skill_version TEXT NOT NULL,
+    body_sha256 TEXT NOT NULL,
+    body TEXT NOT NULL,
+    archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (hunt_run_id, skill_id, skill_version, body_sha256),
+    CHECK (body_sha256 = encode(sha256(convert_to(body, 'UTF8')), 'hex'))
+);
+
 CREATE TABLE hunt_skill_events (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     hunt_run_id UUID NOT NULL REFERENCES hunt_runs(id) ON DELETE CASCADE,

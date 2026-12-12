@@ -21,6 +21,7 @@ import uuid
 
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_REQUEST_BYTES = 52 * 1024 * 1024
+KIT_HEADERS = None
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 
 
@@ -250,6 +251,8 @@ class ApiClient:
             headers["Content-Type"] = "application/json"
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
+        if KIT_HEADERS and method == "POST" and path == "/hunts" and body:
+            headers.update(KIT_HEADERS(self.base_url, body))
         request = urllib.request.Request(
             f"{self.base_url}{path}", data=body, headers=headers, method=method,
         )

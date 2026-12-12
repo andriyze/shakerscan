@@ -327,6 +327,9 @@ async def apply_grant(
     choice: Mapping[str, Any], actor: str, via: str, preauthorization_id: Any = None,
 ) -> dict[str, Any]:
     """Apply one grant inside the caller's transaction (Hunt row locked); return its row."""
+    if _json(run.get("context_pack"), {}).get("customer_restrictions"):
+        raise GrantRefused(403, "customer_restriction",
+                           "Target restrictions freeze this Hunt's permissions. Additional grants are disabled.")
     kind = request["kind"]
     persisted_ref = None
     if scope == "target":

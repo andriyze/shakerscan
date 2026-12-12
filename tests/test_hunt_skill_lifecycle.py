@@ -69,6 +69,10 @@ def test_initial_skill_bindings_preserve_requested_and_prerequisite_reasons():
     ))
 
     assert len(recorder.calls) == len(specs)
+    import hashlib
+    for sql, args in recorder.calls:
+        assert "hunt_skill_archive" in sql
+        assert hashlib.sha256(args[5].encode("utf-8")).hexdigest() == args[3]
     reasons = {args[1]: args[4] for _, args in recorder.calls}
     assert reasons[SKILL_ID] == "Explicitly selected at Hunt start"
     assert set(reasons.values()) <= {

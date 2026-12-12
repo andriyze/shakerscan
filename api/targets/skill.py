@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, f
 from .skill_trust import (AGENT_UNCONFIRMED, EFFECTIVE_TRUST, action_trust, instruction_trust, known_authority,
                           known_origin, planner_snapshot)
 from .metadata_row import target_metadata_row as _target
+from .hunt_restrictions import check_start, restrictions
 try:
     from hunt.knowledge_withheld import withheld_digests
 except ModuleNotFoundError:  # package import
@@ -236,6 +237,10 @@ async def write_target_skill(conn: Any, target_id: Any, operation: str,
             from .hunt_authority import instruction_changes_refusal
             raise instruction_changes_refusal()
         previous = current['operator_skill'] if purpose == 'instructions' else current['knowledge']
+        if purpose == 'instructions':
+            requested_rules = restrictions(request.methodology) if request else []
+            if not operator and (requested_rules or restrictions((previous or {}).get('methodology', ''))):
+                raise HTTPException(403, 'Only the operator may edit instructions containing Hunt restrictions.')
         if purpose == 'instructions' and operation in {'update', 'delete'} and previous is None:
             # Unconfirmed agent-written text can be replaced (confirming it) or removed in place.
             previous = current['unconfirmed_instructions']
@@ -288,6 +293,23 @@ async def write_target_skill(conn: Any, target_id: Any, operation: str,
                 from ..hunt.interpretations import mirror_knowledge_note
             await mirror_knowledge_note(conn, row['id'], restored=operator and request is not None)
         return _public(row)
+
+
+async def enforce_start_restrictions(conn, target_id, context, contract, policy, preauthorized):
+    """Serialize admission with operator edits. Stale guidance must be reviewed again."""
+    row = await conn.fetchrow("SELECT id,metadata_json FROM targets WHERE id=$1 FOR SHARE", target_id)
+    if row is None:
+        raise HTTPException(404, 'Target no longer available')
+    saved = _public(row)
+    document = saved['operator_skill'] or {}
+    snapshot = (context.get('target_skill') or {}).get('skill') or {}
+    if (document.get('version'), document.get('body_sha256')) != (snapshot.get('version'), snapshot.get('body_sha256')):
+        raise HTTPException(409, 'Target instructions changed during admission. Retry with the new instructions.')
+    rules = restrictions(document.get('methodology', ''))
+    check_start(rules, contract, policy, preauthorized)
+    if rules:
+        context['customer_restrictions'] = rules
+        context['start_manifest']['customer_restrictions'] = rules
 
 
 async def attach_target_skill_snapshot(conn: Any, target_id: Any, context: dict,

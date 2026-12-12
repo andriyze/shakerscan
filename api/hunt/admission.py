@@ -9,10 +9,12 @@ import logging
 from typing import Any, Mapping
 
 from fastapi import HTTPException
+from .kit_identity import current_kit, reject_replay
 
 
 async def guard_handoff(conn: Any, handoff_id: str | None) -> None:
     """Serialize retries of the same sender-supplied start id inside the insert transaction."""
+    await reject_replay(conn, current_kit.get())
     if not handoff_id:
         return
     await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
@@ -62,7 +64,8 @@ async def start_manifest(conn: Any, context: Mapping, policy: Mapping, version: 
         "schema_version": "hunt-start-manifest/v1",
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "engine_version": version,
-        "client_kit_version": None,  # No authenticated client kit identity in the start contract.
+        "client_kit_version": (current_kit.get() or {}).get("version"),
+        "client_kit": current_kit.get(),
         "policy_sha256": _digest(policy),
         "catalog_revision": (skills.get("catalog") or {}).get("revision"),
         "initial_bindings": [{key: spec.get(key) for key in ("skill_id", "version", "body_sha256")}

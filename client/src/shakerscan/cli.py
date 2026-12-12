@@ -1396,6 +1396,13 @@ def apply_default_connection(args: argparse.Namespace) -> str:
     return PUBLIC_API_URL
 
 
+def _kit_headers(base_url, body):
+    if not os.getenv("SHAKERSCAN_KIT_KEY_FILE"):
+        return {}
+    from ._kit_identity import start_headers
+    return start_headers(base_url, body, kit_sources(), __version__)
+
+
 def cmd_mcp(args: argparse.Namespace) -> int:
     if getattr(args, "remote", None):
         return mcp_remote(args)
@@ -1404,6 +1411,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         os.environ.pop(ENV_TOKEN, None)
         os.environ.pop(ENV_TOKEN_FILE, None)
     mcp = load("_mcp")
+    mcp.KIT_HEADERS = _kit_headers
     source = build_source()
     mcp.SERVER_VERSION = f"client-{__version__}" + (f"+{source}" if source else "")
     return int(mcp.main())
@@ -1447,7 +1455,9 @@ def cmd_hunt(args: argparse.Namespace) -> int:
 
         return hunt_budget_raise(rest[2:], url, args.timeout)
     timeout = ["--timeout", str(args.timeout)] if args.timeout is not None else []
-    return int(load("_v2_cli").main(["--api-url", url, *timeout, "hunt", *rest]))
+    cli = load("_v2_cli")
+    cli.KIT_HEADERS = _kit_headers
+    return int(cli.main(["--api-url", url, *timeout, "hunt", *rest]))
 
 
 def cmd_approval(args: argparse.Namespace) -> int:

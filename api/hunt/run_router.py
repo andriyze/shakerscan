@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .run_service import HuntRunService
+from .kit_identity import current_kit, verify_kit
 
 try:
     from list_compat import direct
@@ -401,7 +402,12 @@ async def start_hunt(request: Request, response: Response):
         )
         await refuse_blocked_target_scope(payload, _target_scope_refusal_resolver)
         contract = normalize_hunt_start_payload(payload)
-        result = await _start_handler(contract)
+        header = getattr(request, "headers", {}).get("x-shakerscan-kit")
+        token = current_kit.set(verify_kit(header, await request.body() if header is not None else b""))
+        try:
+            result = await _start_handler(contract)
+        finally:
+            current_kit.reset(token)
     except HuntStartContractError as exc:
         raise HTTPException(
             status_code=422,
