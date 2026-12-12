@@ -214,6 +214,32 @@ def test_worker_scaler_allows_oversized_fleet_to_move_down(monkeypatch):
     assert len(removed) == 1
 
 
+@pytest.mark.parametrize("reference", ["missing", "unreadable", "incomplete"])
+def test_worker_scale_up_validates_reference_before_changing_containers(monkeypatch, reference):
+    monkeypatch.setenv("SHAKERSCAN_MAX_WORKERS", "5")
+    monkeypatch.setattr(api_module, "_local_compose_project_best_effort", lambda: "local")
+    labels = {"com.docker.compose.project": "local", "com.docker.compose.service": "worker"}
+    containers = [{"Id": "old", "State": "exited", "Labels": labels}]
+    if reference != "missing":
+        containers.append({"Id": "live", "State": "running", "Labels": labels, "Image": "local-worker",
+                           "NetworkSettings": {"Networks": {"local_default": {}}}})
+    writes = []
+
+    def docker_request(method, path, body=None):
+        if method != "GET":
+            writes.append((method, path))
+            return 500, {}
+        if path.startswith("/containers/json"):
+            return 200, containers
+        return (404, {}) if reference == "unreadable" else (200, {})
+
+    monkeypatch.setattr(api_module, "docker_socket_request", docker_request)
+    with pytest.raises(api_module.HTTPException) as exc:
+        asyncio.run(api_module.scale_workers(api_module.WorkerScaleRequest(count=2)))
+    assert exc.value.status_code == 409
+    assert writes == []
+
+
 def test_worker_scaler_rejects_growth_beyond_safety_limit(monkeypatch):
     monkeypatch.setenv("SHAKERSCAN_MAX_WORKERS", "5")
     containers = [
