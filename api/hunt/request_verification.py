@@ -567,10 +567,17 @@ def finding_records(
         method = str(raw.get("method") or capability_input.get("method") or "GET").upper()
         field = str(raw.get("field_path") or raw.get("header_name") or "")[:200]
         url = origin + path
+        identity_path = (
+            path.rstrip("/") or "/"
+            if (proof_class in {"directory_listing", "unauthenticated_api"} or raw.get("check") == "exposure")
+            and "?" not in path
+            else path
+        )
+        identity_url = origin + identity_path
         identity = templated_finding_identity({
-            "cwe": cwe, "tool": f"shakerscan_request_verify:{proof_class}", "url": url,
+            "cwe": cwe, "tool": f"shakerscan_request_verify:{proof_class}", "url": identity_url,
             "evidence": {"method": method, "param": field},
-        }) or f"request_verify|{proof_class}|{method}|{url}|{field}"
+        }) or f"request_verify|{proof_class}|{method}|{identity_url}|{field}"
         evidence = {
             "schema_version": "hunt-deterministic-finding/v1", "authoritative": True,
             "proof_state": "verified", "finding_verdict": "verified",

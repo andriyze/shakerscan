@@ -459,3 +459,38 @@ def test_a_directory_index_with_a_short_body_is_still_proved():
                                    policy=ACTIVE, seed="sweep-short"))
     records = finding_records("h", "a", ORIGIN, "r", {"check": "directory_listing"}, list(result.observations))
     assert records and records[0]["cwe"] == "CWE-548" and result.status == "success"
+
+
+def test_trailing_slash_twins_share_fingerprint_for_path_based_request_proofs():
+    def _obs(check: str, path: str, **extra):
+        return {
+            "kind": "request_proof",
+            "check": check,
+            "proof_state": "verified",
+            "finding_verdict": "verified",
+            "proof_contract": f"request_{check}_differential/v1",
+            "repetitions": 2,
+            "origin": ORIGIN,
+            "canonical_path": path,
+            "method": "GET",
+            **extra,
+        }
+
+    # Directory listing /ftp vs /ftp/ fold to one fingerprint; /ftp/quarantine stays distinct.
+    dl_a = finding_records("h", "a", ORIGIN, "r", {"check": "directory_listing"}, [_obs("directory_listing", "/ftp")])
+    dl_b = finding_records("h", "a", ORIGIN, "r", {"check": "directory_listing"}, [_obs("directory_listing", "/ftp/")])
+    dl_sub = finding_records("h", "a", ORIGIN, "r", {"check": "directory_listing"}, [_obs("directory_listing", "/ftp/quarantine")])
+    assert dl_a[0]["fingerprint"] == dl_b[0]["fingerprint"]
+    assert dl_a[0]["fingerprint"] != dl_sub[0]["fingerprint"]
+
+    # Unauthenticated management API /wp-json/wp/v2/users vs /wp-json/wp/v2/users/ fold.
+    api_a = finding_records("h", "a", ORIGIN, "r", {"check": "unauthenticated_api"}, [_obs("unauthenticated_api", "/wp-json/wp/v2/users")])
+    api_b = finding_records("h", "a", ORIGIN, "r", {"check": "unauthenticated_api"}, [_obs("unauthenticated_api", "/wp-json/wp/v2/users/")])
+    assert api_a[0]["fingerprint"] == api_b[0]["fingerprint"]
+
+    # Exposure /metrics vs /metrics/ fold while root "/" remains intact.
+    exp_a = finding_records("h", "a", ORIGIN, "r", {"check": "exposure"}, [_obs("exposure", "/metrics", exposure_class="metrics_endpoint")])
+    exp_b = finding_records("h", "a", ORIGIN, "r", {"check": "exposure"}, [_obs("exposure", "/metrics/", exposure_class="metrics_endpoint")])
+    exp_root = finding_records("h", "a", ORIGIN, "r", {"check": "exposure"}, [_obs("exposure", "/", exposure_class="metrics_endpoint")])
+    assert exp_a[0]["fingerprint"] == exp_b[0]["fingerprint"]
+    assert exp_root[0]["url"] == ORIGIN + "/"
