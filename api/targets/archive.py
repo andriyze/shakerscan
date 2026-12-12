@@ -188,6 +188,36 @@ async def archive(
         )
 
 
+def _archive_domain(value: str | None) -> str | None:
+    if value is None:
+        return None
+    domain = value.strip().lower().rstrip('.')
+    if not domain or any(char.isspace() for char in domain):
+        raise HTTPException(422, 'root_domain must contain a domain name')
+    return domain
+
+
+async def _matching_archive_ids(conn, statuses, domain, limit, min_failures, explicit):
+    rows = await conn.fetch("""
+        SELECT t.id
+        FROM targets t
+        LEFT JOIN target_liveness lv ON lv.target_id = t.id
+        WHERE t.is_active = true
+          AND t.asset_owner_id IS NULL
+          AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
+          AND ($1::text[] IS NULL OR COALESCE(lv.status, 'unchecked') = ANY($1::text[]))
+          AND ($1::text[] IS NULL OR COALESCE(lv.status, 'unchecked') NOT IN ('unreachable', 'no_dns')
+               OR COALESCE(lv.consecutive_failures, 0) >= $4)
+          AND ($2::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $2
+               OR target_asset_locator(t.url) = $2
+               OR right(COALESCE(target_asset_locator(t.url), ''), char_length($2) + 1) = '.' || $2)
+          AND ($5::uuid[] IS NULL OR t.id = ANY($5::uuid[]))
+        ORDER BY t.id
+        LIMIT $3
+    """, statuses, domain, limit, min_failures, explicit)
+    return [row['id'] for row in rows]
+
+
 async def _bulk_archive_selection(
     pool,
     *,
@@ -207,8 +237,13 @@ async def _bulk_archive_selection(
     if target_ids is not None and not target_ids:
         raise HTTPException(422, 'target_ids must not be empty')
     explicit = list(dict.fromkeys(target_ids)) if target_ids is not None else None
-    if explicit and not liveness:
-        return explicit[:bounded_limit], normalized_reason
+    clean_domain = _archive_domain(root_domain)
+    if explicit and liveness is None:
+        if not clean_domain:
+            return explicit[:bounded_limit], normalized_reason
+        async with pool.acquire() as conn:
+            ids = await _matching_archive_ids(conn, None, clean_domain, bounded_limit, min_failures, explicit)
+        return ids, normalized_reason
     # target_ids with a liveness filter (the inventory's filtered "archive unreachable") narrow the
     # filter to those targets: a listed target that fails the filter, such as one failure below
     # min_consecutive_failures, is not archived.
@@ -218,31 +253,14 @@ async def _bulk_archive_selection(
     clean_liveness = sorted({str(s).strip().lower() for s in liveness if str(s).strip()})
     if not clean_liveness or any(s not in LIVENESS_STATUSES for s in clean_liveness):
         raise HTTPException(422, f"liveness must be a subset of: {', '.join(LIVENESS_STATUSES)}")
-    clean_domain = str(root_domain or '').strip().lower().rstrip('.') or None
     if normalized_reason is None:
         if clean_liveness == ['no_dns']:
             normalized_reason = 'no_dns'
         elif set(clean_liveness) <= {'unreachable', 'no_dns', 'dns_error'}:
             normalized_reason = 'unreachable'
     async with pool.acquire() as conn:
-        rows = await conn.fetch("""
-            SELECT t.id
-            FROM targets t
-            LEFT JOIN target_liveness lv ON lv.target_id = t.id
-            WHERE t.is_active = true
-              AND t.asset_owner_id IS NULL
-              AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
-              AND COALESCE(lv.status, 'unchecked') = ANY($1::text[])
-              AND (COALESCE(lv.status, 'unchecked') NOT IN ('unreachable', 'no_dns')
-                   OR COALESCE(lv.consecutive_failures, 0) >= $4)
-              AND ($2::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $2
-                   OR target_asset_locator(t.url) = $2
-                   OR right(COALESCE(target_asset_locator(t.url), ''), char_length($2) + 1) = '.' || $2)
-              AND ($5::uuid[] IS NULL OR t.id = ANY($5::uuid[]))
-            ORDER BY t.id
-            LIMIT $3
-        """, clean_liveness, clean_domain, bounded_limit, min_failures, explicit)
-    return [row['id'] for row in rows], normalized_reason
+        ids = await _matching_archive_ids(conn, clean_liveness, clean_domain, bounded_limit, min_failures, explicit)
+    return ids, normalized_reason
 
 
 async def _preview_rows(conn, ids: Sequence[UUID]) -> list[dict[str, Any]]:
@@ -330,6 +348,8 @@ async def archive_bulk(
         min_consecutive_failures=min_consecutive_failures, reason=reason, limit=limit,
     )
 
+    statuses = sorted({s.strip().lower() for s in liveness if s.strip()}) if liveness else None
+    domain = _archive_domain(root_domain)
     archived_ids: list[str] = []
     already_archived = 0
     not_found: list[str] = []
@@ -339,6 +359,13 @@ async def archive_bulk(
     for tid in chosen_ids:
         try:
             async with pool.acquire() as conn, conn.transaction():
+                if statuses or domain:
+                    # Preserve the target-before-schedule lock order. Hold the liveness
+                    # row through the write so a recovery cannot race the final check.
+                    await conn.fetchval("SELECT id FROM targets WHERE id=$1 FOR UPDATE", tid)
+                    await conn.fetchval("SELECT target_id FROM target_liveness WHERE target_id=$1 FOR UPDATE", tid)
+                    if not await _matching_archive_ids(conn, statuses, domain, 1, min_consecutive_failures, [tid]):
+                        continue
                 outcome = await _archive_one_in_conn(
                     conn, tid, reason=normalized_reason, note=note, archived_by=archived_by,
                 )

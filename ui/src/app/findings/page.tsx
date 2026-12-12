@@ -52,6 +52,7 @@ import { useCan } from '@/lib/useSessionCapabilities'
 import { triageOutcomeMessage } from './triage'
 
 const PAGE_SIZE = 50
+const CANDIDATE_WINDOW = 10_000
 // An engine that groups findings itself (GET /findings?group_by=issue) groups every match and
 // pages whole groups. On an older engine the browser groups one loaded page: it needs the whole
 // result set on that page, or a group would be cut between pages. 500 is the legacy list's
@@ -262,7 +263,20 @@ function FindingsContent() {
   const cohortFilter = filters.cohort || ''
   const proofFilter = filters.proof_state || ''
   // Page is 1-based in URL (page=1 is first page)
-  const rawPage = Math.max(1, filters.page || 1)
+  // Only the merged candidate query has a bounded offset window. Filters that
+  // exclude candidates still use ordinary findings pagination.
+  const candidateWindow = includeCandidates
+    && (!sourceTypeFilter || sourceTypeFilter === 'deep_hunt')
+    && (!statusFilter || statusFilter === 'active')
+    && !(scanIdFilter || aiTargetIdFilter || deviceTargetIdFilter || verificationVerdictFilter
+      || verificationModeFilter || verifiedOnlyFilter || drivenByFilter === 'autonomous_research'
+      || researchCampaignFilter || resolvedWithinFilter)
+    && (!proofFilter || proofFilter.split(',').includes('suspected'))
+  const requestedPage = Math.max(1, filters.page || 1)
+  const rawPage = candidateWindow ? Math.min(requestedPage, CANDIDATE_WINDOW / PAGE_SIZE) : requestedPage
+  useEffect(() => {
+    if (requestedPage !== rawPage) setFilter('page', rawPage)
+  }, [requestedPage, rawPage, setFilter])
 
   const hasActiveFilters = Boolean(
     severityFilter || proofFilter || (statusView !== 'all' && statusView !== 'active') || sourceTypeFilter || domainFilter ||
@@ -566,7 +580,7 @@ function FindingsContent() {
   // Server groups page by group; every other view pages by finding.
   const serverGrouped = effectiveGrouped && serverGroups !== null
   const pageUnit = serverGrouped ? GROUP_PAGE_SIZE : pageSize
-  const pagedCount = serverGrouped ? groupTotal : total
+  const pagedCount = serverGrouped ? groupTotal : candidateWindow ? Math.min(total, CANDIDATE_WINDOW) : total
   const totalPages = Math.ceil(pagedCount / pageUnit)
 
   // Clamp page to valid range for display
@@ -1023,6 +1037,11 @@ function FindingsContent() {
       )}
 
       {/* Bottom Pagination */}
+      {candidateWindow && total > CANDIDATE_WINDOW && (
+        <p role="status" className="text-sm text-gray-400">
+          Showing the first 10,000 of {total.toLocaleString()} matches. Narrow the filters to see more.
+        </p>
+      )}
       {pagedCount > pageUnit && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-sm text-gray-500 tabular-nums">

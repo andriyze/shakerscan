@@ -17263,12 +17263,15 @@ def _worker_hostconfig(
     binds: list,
     extra_hosts: list | None = None,
     dns: list | None = None,
+    nano_cpus: int = 0,
 ) -> dict:
     """HostConfig for a scaler-created worker, incl. the hard memory cap."""
     hc = {
         "NetworkMode": network,
         "RestartPolicy": {"Name": "unless-stopped"},
         "Binds": binds,
+        "SecurityOpt": ["no-new-privileges:true"],
+        "NanoCpus": nano_cpus if nano_cpus > 0 else 2_000_000_000,
     }
     if extra_hosts:
         hc["ExtraHosts"] = list(extra_hosts)
@@ -18135,6 +18138,7 @@ async def _scale_workers(request: WorkerScaleRequest):
                                 existing_binds,
                                 extra_hosts=existing_extra_hosts,
                                 dns=existing_dns,
+                                nano_cpus=ref_hc.get("NanoCpus") or 0,
                             ),
                         }
 

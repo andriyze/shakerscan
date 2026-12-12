@@ -82,7 +82,7 @@ export function TargetInventory() {
   const [authorizing, setAuthorizing] = useState<TargetAsset[]>([])
   const [revoking, setRevoking] = useState<TargetAsset | null>(null)
   const [revokeReason, setRevokeReason] = useState('')
-  const [archiveModal, setArchiveModal] = useState<{ mode: 'selected' | 'unreachable'; reason: ArchiveReason; note: string; minFailures: number } | null>(null)
+  const [archiveModal, setArchiveModal] = useState<{ mode: 'selected' | 'unreachable'; targetIds?: string[]; reason: ArchiveReason; note: string; minFailures: number } | null>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const refresh = useCallback(() => setRefreshVersion(value => value + 1), [])
 
@@ -310,11 +310,11 @@ export function TargetInventory() {
     setBusy('archive')
     try {
       const outcome = archiveModal.mode === 'unreachable'
-        ? (hasNarrowingFilters
+        ? (archiveModal.targetIds
           ? await bulkArchiveTargets({
               // The server keeps only the listed targets that still pass the liveness and
               // consecutive-failure filter, so a target that failed once is not archived.
-              target_ids: visibleUnreachableIds,
+              target_ids: archiveModal.targetIds,
               liveness: bulkArchiveLiveness,
               min_consecutive_failures: archiveModal.minFailures,
               reason: archiveModal.reason,
@@ -328,7 +328,7 @@ export function TargetInventory() {
               note: archiveModal.note.trim() || undefined,
             }))
         : await bulkArchiveTargets({
-            target_ids: chosenAssets.filter(asset => asset.is_active).map(asset => asset.id),
+            target_ids: archiveModal.targetIds,
             reason: archiveModal.reason,
             note: archiveModal.note.trim() || undefined,
           })
@@ -405,7 +405,10 @@ export function TargetInventory() {
         onChange={change}
         searchRef={searchInput}
         onArchiveUnreachable={mayEdit && inventoryReady && (!hasNarrowingFilters || visibleUnreachableIds.length > 0)
-          ? () => setArchiveModal(archiveModalDefaults('unreachable'))
+          ? () => setArchiveModal({
+              ...archiveModalDefaults('unreachable'),
+              targetIds: hasNarrowingFilters ? visibleUnreachableIds : undefined,
+            })
           : undefined}
       />
       {query.domain && <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-blue-500/30 bg-blue-500/[0.06] px-3 py-2 text-sm" data-testid="target-domain-view">
@@ -447,7 +450,10 @@ export function TargetInventory() {
         <span className="px-2 text-sm font-medium text-white">{selected.size} selected</span>
         {mayScan && chosenAssets.some(asset => asset.is_active) && <Button size="sm" loading={busy === 'bulk'} onClick={() => void bulkScan()}><Play className="h-3.5 w-3.5" aria-hidden="true" />Scan</Button>}
         {mayEdit && chosenAssets.some(asset => !asset.authorized && asset.is_active) && <Button size="sm" variant="secondary" onClick={() => setAuthorizing(chosenAssets)}><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />Authorize</Button>}
-        {mayEdit && chosenAssets.some(asset => asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'archive'} onClick={() => setArchiveModal(archiveModalDefaults('selected'))}><Archive className="h-3.5 w-3.5" aria-hidden="true" />Archive</Button>}
+        {mayEdit && chosenAssets.some(asset => asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'archive'} onClick={() => setArchiveModal({
+          ...archiveModalDefaults('selected'),
+          targetIds: chosenAssets.filter(asset => asset.is_active).map(asset => asset.id),
+        })}><Archive className="h-3.5 w-3.5" aria-hidden="true" />Archive</Button>}
         {mayEdit && chosenAssets.some(asset => !asset.is_active) && <Button size="sm" variant="secondary" loading={busy === 'restore'} onClick={() => void bulkRestoreSelected()}><RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />Restore</Button>}
         <Button size="sm" variant="ghost" aria-label="Clear selection" onClick={() => setSelected(new Set())}><X className="h-4 w-4" aria-hidden="true" /></Button>
       </div>
@@ -455,12 +461,12 @@ export function TargetInventory() {
 
     <ConfirmDialog
       open={archiveModal !== null}
-      title={archiveModal?.mode === 'unreachable' ? 'Archive unreachable targets?' : `Archive ${chosenAssets.filter(asset => asset.is_active).length} selected targets?`}
+      title={archiveModal?.mode === 'unreachable' ? 'Archive unreachable targets?' : `Archive ${archiveModal?.targetIds?.length ?? 0} selected targets?`}
       message={archiveModal && <div className="space-y-3 text-sm text-gray-300">
         <p>
           {archiveModal.mode === 'unreachable'
-            ? (hasNarrowingFilters
-              ? `Of ${plural(visibleUnreachableIds.length, 'unreachable target')} matching the current view, those at or above the failed-check threshold will be archived.`
+            ? (archiveModal.targetIds
+              ? `Of ${plural(archiveModal.targetIds.length, 'unreachable target')} matching the current view, those at or above the failed-check threshold will be archived.`
               : `Targets currently marked unreachable or no DNS${query.domain ? ` under ${query.domain}` : ' across the inventory'} will be archived (up to 500 per batch).`)
             : 'Selected active targets and their linked services will be archived.'}{' '}
           Historical scans, Hunts, and findings are preserved, schedules are paused, and subdomain discovery will not re-add them automatically.

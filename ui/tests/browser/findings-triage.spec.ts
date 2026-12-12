@@ -60,6 +60,23 @@ test('priority links show flat findings with the default grouping preference', a
   await expect(page.getByRole('button', { name: 'Group similar' })).toBeDisabled()
 })
 
+test('candidate pages stop at the server window even for a deep link', async ({ page }) => {
+  await mockApi(page)
+  const offsets: number[] = []
+  await page.route(`${MOCK_API_ORIGIN}/findings?*`, async route => {
+    const query = new URL(route.request().url()).searchParams
+    offsets.push(Number(query.get('offset')))
+    await route.fulfill({ json: { total: 10001, findings: [
+      { id: alphaId, title: 'Window boundary', severity: 'high', status: 'active' },
+    ] } })
+  })
+  await page.goto(`/findings?hunt_id=${alphaId}&include_candidates=true&page=201`)
+  await expect(page.getByText('Page 200 of 200').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Next', exact: true }).first()).toBeDisabled()
+  expect(offsets).toContain(9950)
+  expect(Math.max(...offsets)).toBeLessThan(10000)
+})
+
 test('initial load shows no selection or deletion controls', async ({ page }) => {
   await mockApi(page)
   await page.goto('/findings')

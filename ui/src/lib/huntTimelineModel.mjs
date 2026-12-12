@@ -125,7 +125,7 @@ export async function readActionsAfter(loaded, { fetchAfter, settled = null, con
   // Load more follows visible rows even when settlement is pinned for many pages.
   // Polls always replay from the safe boundary to catch late commits.
   const loadingMore = Number.isFinite(minNew)
-  let from = loadingMore ? continuation ?? loaded.at(-1)?.action_id ?? settled : settled
+  let from = continuation ?? (loadingMore ? loaded.at(-1)?.action_id ?? settled : settled)
   let next = null
   let total = loaded.length
   const seen = new Set()
@@ -147,7 +147,7 @@ export async function readActionsAfter(loaded, { fetchAfter, settled = null, con
     }
     if (actions.length - loaded.length >= minNew) break
     from = last
-    if (loadingMore && reads === maxPages - 1) next = last
+    if (reads === maxPages - 1) next = last
   }
   total = Math.max(total, actions.length)
   return { actions, settled: resume, continuation: actions.length < total ? next : null, total, hasMore: actions.length < total, seen }
@@ -158,13 +158,17 @@ export async function readActionsAfter(loaded, { fetchAfter, settled = null, con
  * after the settled resume point (new and late-committed actions, and unsettled rows), then each
  * loaded unsettled row not covered by that read, read from the row before it.
  */
-export async function refreshActionsByCursor(loaded, { fetchAfter, settled = null, hasMore, total, maxPages = 20 }) {
+export async function refreshActionsByCursor(loaded, { fetchAfter, settled = null, continuation = null, hasMore, total, maxPages = 20 }) {
   let actions = loaded
   let resume = settled
   let nextTotal = Math.max(total, loaded.length)
   let covered = new Set()
-  if (!hasMore) {
-    const tail = await readActionsAfter(actions, { fetchAfter, settled: resume, maxPages })
+  // A capped poll can leave a backlog even when the operator had reached
+  // the end. Continue that read on the next tick, then replay from resume.
+  let next = null
+  if (!hasMore || continuation) {
+    const tail = await readActionsAfter(actions, { fetchAfter, settled: resume, continuation, maxPages })
+    next = tail.continuation
     covered = tail.seen
     actions = tail.actions
     resume = tail.settled
@@ -180,7 +184,7 @@ export async function refreshActionsByCursor(loaded, { fetchAfter, settled = nul
     if (typeof page.actions_total === 'number') nextTotal = page.actions_total
   }
   nextTotal = Math.max(nextTotal, actions.length)
-  return { actions, settled: resume, total: nextTotal, hasMore: actions.length < nextTotal }
+  return { actions, settled: resume, continuation: actions.length < nextTotal ? next : null, total: nextTotal, hasMore: actions.length < nextTotal }
 }
 
 /**
