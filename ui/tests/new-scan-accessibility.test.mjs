@@ -33,7 +33,7 @@ test('New Scan clears stale validation when the operator edits the form', () => 
 test('ordinary active scans need one runnable worker, not release-fleet uniformity', () => {
   assert.match(page, /execution_capacity\?\.total_available \?\? currentWorkerCount/)
   assert.match(page, /require_current_workers: false/)
-  assert.match(page, /placementPreviewLabel\(topology, currentWorkerCount\)/)
+  assert.match(page, /placementPreviewLabel\(topology, runnableWorkerCount\)/)
   assert.match(page, /Expected build:/)
   // Build hashes and plan schema ids stay out of the main text, in a collapsed disclosure.
   assert.match(page, /<summary[^>]*>Technical details<\/summary>/)

@@ -30,7 +30,7 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
           },
           actions: [],
           actions_omitted: true,
-          actions_total: 0,
+          actions_total: 1,
         },
       })
     }
@@ -51,7 +51,7 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
           },
           actions: [],
           actions_omitted: true,
-          actions_total: 0,
+          actions_total: 1,
         },
       })
     }
@@ -81,6 +81,22 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
 
   await page.getByRole('button', { name: 'Open agent session' }).click()
   await expect.poll(() => posted.length).toBe(1)
+  await expect(page.getByText('Terminal handoff')).toBeVisible()
+  await expect(page.getByText(/background traffic before an agent connects/)).toBeVisible()
   expect(posted[0].seed_advisory_ids).toEqual(['CVE-2025-55182'])
   await expect(page.getByText(/CVE-2025-55182/).first()).toBeVisible()
+})
+
+test('an unavailable Hunt link shows its error outside the launcher', async ({ page }) => {
+  await pinMockApiOrigin(page)
+  await page.route(`${MOCK_API_ORIGIN}/**`, async route => {
+    if (new URL(route.request().url()).pathname === '/hunts/missing') {
+      return route.fulfill({ status: 404, json: { detail: 'Hunt unavailable' } })
+    }
+    return route.fulfill({ json: { status: 'healthy', targets: [], hunts: [], total: 0 } })
+  })
+  await page.goto('/hunt?run=missing')
+  await expect(page.getByText(/Could not open this Hunt/)).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Back to Hunts' })).toHaveAttribute('href', '/hunt')
+  await expect(page.getByText('Terminal handoff')).toHaveCount(0)
 })

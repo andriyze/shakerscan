@@ -6213,12 +6213,13 @@ async def cancel_scan(scan_id: str):
     child_rows = []
     parent_to_reconcile = None
 
-    async with db_pool.acquire() as conn:
-        # Check scan exists and is cancellable
+    # Lock before checking status so a concurrent completion wins if it committed first.
+    # Parent, children and campaign must commit together before signalling workers.
+    async with db_pool.acquire() as conn, conn.transaction():
         scan = await conn.fetchrow(
             """
             SELECT id, status, target_url, job_id, scan_role, parent_scan_id, run_kind
-            FROM scans WHERE id = $1
+            FROM scans WHERE id = $1 FOR UPDATE
             """,
             uuid.UUID(scan_id)
         )
@@ -6264,14 +6265,16 @@ async def cancel_scan(scan_id: str):
                   AND status IN ('pending', 'queued', 'running')
                 RETURNING id, job_id
             """, uuid.UUID(scan_id))
-            try:
-                r.set(parallel_scan.merge_guard_key(scan_id), "cancelled", nx=True, ex=86400)
-            except Exception:
-                pass
         elif scan['scan_role'] == 'shard' and scan['parent_scan_id']:
             parent_to_reconcile = str(scan['parent_scan_id'])
         # A cancelled scan must not leave its campaign 'active' forever.
         await asm_inventory.settle_campaign_after_scan(conn, scan['id'])
+
+    if scan['scan_role'] == 'parent' or str(scan['run_kind'] or '') == 'device_posture':
+        try:
+            r.set(parallel_scan.merge_guard_key(scan_id), "cancelled", nx=True, ex=86400)
+        except Exception:
+            pass
 
     # Signal worker to stop via Redis (set cancel flag)
     # Workers should check this flag periodically
