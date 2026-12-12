@@ -145,6 +145,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   const supportsActionCursor = useRef(false)
   // The server's settled resume point: every action up to it is loaded and final.
   const settledAfterRef = useRef<string | null>(null)
+  const pollAfterRef = useRef<string | null>(null)
   const loadMoreAfterRef = useRef<string | null>(null)
 
   // One paged read after an action (null: the first page); notes whether the server answers cursors.
@@ -182,6 +183,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
       supportsActionCursor.current = false
       settledAfterRef.current = null
       loadMoreAfterRef.current = null
+      pollAfterRef.current = null
       setLoadedActions([])
       setActionsTotal(expectedTotalRef.current)
       setLoadingActions(expectedTotalRef.current > 0)
@@ -207,7 +209,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
           ? await readActionsAfter(loaded, { fetchAfter, settled: null, maxPages: 1 })
           : supportsActionCursor.current
             ? await refreshActionsByCursor(loaded, {
-              fetchAfter, settled: settledAfterRef.current, hasMore: hasMoreLoaded, total,
+              fetchAfter, settled: settledAfterRef.current, continuation: pollAfterRef.current, hasMore: hasMoreLoaded, total,
             })
             : await refreshLoadedActions(loaded, {
               fetchPage: (offset) => getHuntV2(readHuntId, { actionsLimit: ACTIONS_PAGE_SIZE, actionsOffset: offset }),
@@ -222,6 +224,9 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
           ? result.actions
           : mergeActionRows(loadedActionsRef.current, result.actions, cursorMode ? null : undefined)
         if (cursorMode) {
+          // First-page pagination belongs to Load more until the operator reaches the end.
+          pollAfterRef.current = loaded.length > 0 && 'continuation' in result && typeof result.continuation === 'string'
+            ? result.continuation : null
           const candidate = (result as { settled: string | null }).settled
           settledAfterRef.current = same
             ? candidate

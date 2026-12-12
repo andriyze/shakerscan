@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import uuid
+from unittest.mock import patch
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -141,6 +142,18 @@ async def _exercise(pool):
             with pytest.raises(HTTPException) as empty:
                 await operation(pool, target_ids=[], liveness=["unreachable"], min_consecutive_failures=2)
             assert empty.value.status_code == 422
+            for invalid_domain in ("", "  ", ".", "..."):
+                with pytest.raises(HTTPException) as invalid:
+                    await operation(pool, root_domain=invalid_domain, liveness=["unreachable"])
+                assert invalid.value.status_code == 422
+            outside = await operation(pool, target_ids=[a1], root_domain="other.invalid")
+            assert not outside.get("targets", outside.get("target_ids"))
+        # Simulate a batch selected before the second target recovered.
+        module = importlib.import_module(archive_bulk.__module__)
+        with patch.object(module, "_bulk_archive_selection", return_value=([a2], "unreachable")):
+            stale = await archive_bulk(pool, liveness=["unreachable"])
+        assert stale["archived_count"] == 0
+        assert await conn.fetchval("SELECT is_active FROM targets WHERE id=$1", a2)
         # Explicit ids alone stay an explicit selection.
         explicit_only = await preview_archive_bulk(pool, target_ids=[a1])
         assert [row["id"] for row in explicit_only["targets"]] == [str(a1)]

@@ -26,10 +26,11 @@ export function readActionsAfter<T extends TimelineActionRow>(loaded: T[], optio
 export function refreshActionsByCursor<T extends TimelineActionRow>(loaded: T[], options: {
   fetchAfter: (after: string | null) => Promise<TimelineCursorPage<T>>
   settled?: string | null
+  continuation?: string | null
   hasMore: boolean
   total: number
   maxPages?: number
-}): Promise<{ actions: T[]; settled: string | null; total: number; hasMore: boolean }>
+}): Promise<{ actions: T[]; settled: string | null; continuation: string | null; total: number; hasMore: boolean }>
 export function timelineRecordKey(hunt: {
   actions_total?: number | null
   actions?: Array<{ status: string }> | null

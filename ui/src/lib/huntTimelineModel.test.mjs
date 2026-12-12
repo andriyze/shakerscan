@@ -174,6 +174,27 @@ test('an action stamped earlier that commits after a later one was served is not
   assert.equal(polled.settled, 'a5')
 })
 
+test('automatic polls continue past an unsettled prefix without skipping a delayed row', async () => {
+  const order = Array.from({ length: 9 }, (_, index) => row(index))
+  const server = cursorLedger(order)
+  server.horizon = 0
+  server.committed.delete('a5')
+  const loaded = order.slice(0, 8).filter(item => item.action_id !== 'a5')
+  const options = { fetchAfter: server.fetchAfter, maxPages: 2 }
+  let view = await refreshActionsByCursor(loaded, { ...options, total: 8, hasMore: false })
+  assert.equal(view.continuation, 'a3')
+  view = await refreshActionsByCursor(view.actions, { ...options, ...view })
+  assert.equal(view.actions.at(-1).action_id, 'a8')
+  assert.equal(view.settled, null)
+  server.committed.add('a5')
+  server.horizon = order.length
+  for (let tick = 0; tick < 3; tick += 1) {
+    view = await refreshActionsByCursor(view.actions, { ...options, ...view })
+  }
+  assert.deepEqual(ids(view.actions), ids(order))
+  assert.equal(view.hasMore, false)
+})
+
 test('the resume point only moves on a read that started at it', async () => {
   const order = Array.from({ length: 5 }, (_, index) => row(index))
   const server = cursorLedger(order)

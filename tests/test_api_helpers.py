@@ -240,6 +240,13 @@ def test_worker_scale_up_validates_reference_before_changing_containers(monkeypa
     assert writes == []
 
 
+def test_scaled_workers_keep_compose_limits():
+    config = api_module._worker_hostconfig("local", [])
+    assert config["SecurityOpt"] == ["no-new-privileges:true"]
+    assert config["NanoCpus"] == 2_000_000_000
+    assert api_module._worker_hostconfig("local", [], nano_cpus=500_000_000)["NanoCpus"] == 500_000_000
+
+
 def test_worker_scaler_rejects_growth_beyond_safety_limit(monkeypatch):
     monkeypatch.setenv("SHAKERSCAN_MAX_WORKERS", "5")
     containers = [
