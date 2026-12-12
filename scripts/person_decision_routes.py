@@ -129,6 +129,8 @@ ROUTES: tuple[PersonRoute, ...] = (
                 "approving an authorization investigation",
                 "read GET /hunts/{hunt_id}/authorization-investigations/{proposal_id}"),
     # A target's authorization and Hunt authority.
+    PersonRoute("POST", "/targets/authorization/bulk", "bulk authorizing targets for active testing",
+                "read GET /targets/inventory?authorization=authorized"),
     PersonRoute("POST", "/targets/{target_id}/authorization", "authorizing a target for active testing",
                 _READ_TARGET_AUTHORIZATION),
     PersonRoute("DELETE", "/targets/{target_id}/authorization",

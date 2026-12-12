@@ -39,7 +39,7 @@ export interface TargetSearch {
  */
 export function useTargetSearch({
   selectedIds = [], includeServices = false, includeInactive = false, enabled = true,
-  limit = TARGET_SEARCH_LIMIT, accept, webOnly = false,
+  limit = TARGET_SEARCH_LIMIT, accept, webOnly = false, includeAltPorts = false,
 }: {
   selectedIds?: ReadonlyArray<string | null | undefined>
   includeServices?: boolean
@@ -50,6 +50,8 @@ export function useTargetSearch({
   accept?: (asset: TargetAsset) => boolean
   /** Ask the server for active http(s) web targets only, so `accept` rarely rejects a row. */
   webOnly?: boolean
+  /** Keep auto-discovered non-default port web origins even when the query does not contain ":". */
+  includeAltPorts?: boolean
 } = {}): TargetSearch {
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
@@ -89,11 +91,14 @@ export function useTargetSearch({
     }
     const controller = new AbortController()
     setLoading(true)
+    // Auto-discovered alternate ports (:2052, :2082, :8080, ...) drown out standard https:// sites
+    // in typeahead pickers. Suppress them by default until the operator types ":<port>" (or opts in).
+    const excludeAltPorts = includeServices && !includeAltPorts && !/:[0-9]*$/.test(debounced) && !debounced.includes(':')
     // A filter the inventory cannot express runs here, reading on (bounded) while it rejects
     // rows, so a page of rejected rows never reads as "no targets".
     collectAcceptedTargets({
       fetchPage: (position: string | number | null) => searchTargetAssets(
-        { search: debounced, limit, includeServices, includeInactive, webOnly, position }, controller.signal),
+        { search: debounced, limit, includeServices, includeInactive, webOnly, excludeAltPorts, position }, controller.signal),
       accept: acceptRef.current,
       limit,
     })
@@ -128,7 +133,7 @@ export function useTargetSearch({
       // next run, if any, sets it again.
       setLoading(false)
     }
-  }, [debounced, enabled, includeInactive, includeServices, limit, webOnly])
+  }, [debounced, enabled, includeAltPorts, includeInactive, includeServices, limit, webOnly])
 
   // A selection the current matches do not hold (a link, a saved choice): read just that asset.
   // A link value that cannot be a target id is never requested (the API would answer 400).

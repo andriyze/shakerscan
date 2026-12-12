@@ -3,7 +3,7 @@
     "title": "ShakerScan API",
     "version": "1.0.0"
   },
-  "component_schema_count": 199,
+  "component_schema_count": 200,
   "component_schema_sha256": {
     "AIBoundaryHypothesisCompileRequest": "9fc66853c38cd5c7986bffcadb1d610d7d24551ee7560ed819e6ea24c29b2e62",
     "AIBoundaryMaterializeRequest": "53e02c19ac64c4a42b004a4030ae13c198b427419a1e30842e692522a726d39b",
@@ -57,6 +57,7 @@
     "BrokerScanContinuationRequest": "d9081079a2fe3f56050105738703f74e8ed677c5317b9ef7200fe2b7eaf70001",
     "BulkFindingUpdateRequest": "ab9b1e432ad383a93762b41a99a3c797962628406130be954a356b0b95edfa1d",
     "BulkTargetArchiveRequest": "8185bd62926fc8204c8f71d3c26128131ca5025738e0636fe49d03f7d157ab9e",
+    "BulkTargetAuthorizationRequest": "6dd70d2a139b6c40ed7b24167d22322f6c0dc6dbd63ecfe4d90588117ab373d4",
     "BulkTargetRestoreRequest": "88c2415ff51db9b9bcd227c7ac32d6a36daea68e2fbcde76abea8d38285588cc",
     "CampaignActionLinkRequest": "38c2784e4d2458c9257889d4316b5bab7dec9dbdabf05bd1e22bf85cee2304ed",
     "CampaignRequest": "d93684ab216e4304f708123ee41f543627384361a55b28a9b5e3c5f33a876591",
@@ -205,9 +206,9 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "853582ea37c12822d67c51bdf9be582bd37492cdee9e17c3c2c2b370f344fc42",
+  "contract_sha256": "45156c2dc355fd802006df58082822dedfe9b08d9b4cf3d2d5332edf2a75af24",
   "openapi": "3.1.0",
-  "operation_count": 440,
+  "operation_count": 441,
   "operations": {
     "DELETE /ai/scans/{scan_id}/transcript": {
       "deprecated": false,
@@ -2726,7 +2727,7 @@
     "GET /targets/inventory": {
       "deprecated": false,
       "operation_id": "target_inventory_targets_inventory_get",
-      "parameters_sha256": "ac687ac84d6643ff2add04d487dbf6180105f8a2549659a55f8dd8bbe6c8e0e1",
+      "parameters_sha256": "124706601b6ec6f45063f489c963a0daff204f07a6bded892393ea99d5857e1e",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -5361,6 +5362,19 @@
       "operation_id": "preview_archive_targets_bulk_targets_archive_bulk_preview_post",
       "parameters_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       "request_schema_sha256": "c4587b107c29437640d368ba7ddc0215e535bc0cc76be940da4884da548d6f14",
+      "response_schema_sha256": {
+        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": null,
+      "tags": []
+    },
+    "POST /targets/authorization/bulk": {
+      "deprecated": false,
+      "operation_id": "authorize_targets_bulk_targets_authorization_bulk_post",
+      "parameters_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "request_schema_sha256": "40ca56db7e4095c71be1544132376a0bcb9566cb583c0a02ed0d80e49c442b24",
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
         "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"

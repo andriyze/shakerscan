@@ -72,6 +72,7 @@ def as_agent(monkeypatch, name="pi"):
 # the list fails here.
 PERSON_ONLY = {
     ("POST", "/arsenal/approvals"), ("POST", "/arsenal/approvals/{approval_receipt_id}/revoke"),
+    ("POST", "/targets/authorization/bulk"),
     ("DELETE", "/targets/{target_id}/authorization"), ("POST", "/targets/{target_id}/authorization"),
     ("PUT", "/targets/{target_id}/hunt-authority"), ("POST", "/data-deletion/execute"),
     ("POST", "/targets/{target_id}/discovered-secrets/{secret_id}/grants"),
@@ -133,7 +134,7 @@ def _served() -> set[tuple[str, str]]:
 
 def test_every_person_only_decision_is_listed():
     listed = {(entry.method, entry.template) for entry in routes.ROUTES}
-    assert len(PERSON_ONLY) == 36
+    assert len(PERSON_ONLY) == 37
     assert PERSON_ONLY <= listed
     assert BODY_DEPENDENT <= listed
     assert listed == PERSON_ONLY | BODY_DEPENDENT, "a new entry is named here as well"

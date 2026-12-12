@@ -344,6 +344,7 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/targets", "Create Target"),
     ("POST", "/targets/archive/bulk", "Archive Targets Bulk"),
     ("POST", "/targets/archive/bulk/preview", "Preview Archive Targets Bulk"),
+    ("POST", "/targets/authorization/bulk", "Authorize Targets Bulk"),
     ("POST", "/targets/dedupe", "Dedupe Targets"),
     ("GET", "/targets/grouped", "List Targets Grouped"),
     ("POST", "/targets/hosts", "Create Host Target"),

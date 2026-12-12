@@ -93,9 +93,9 @@ export function Combobox({
     const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin))
     const below = window.innerHeight - rect.bottom - margin - 4
     const above = rect.top - margin - 4
-    const height = Math.min(panel.current?.scrollHeight || 360, 400)
+    const height = Math.min(panel.current?.scrollHeight || 420, 480)
     const downward = height <= below || below >= above
-    const maxHeight = Math.max(160, Math.min(400, downward ? below : above))
+    const maxHeight = Math.max(160, Math.min(480, downward ? below : above))
     setPosition({ top: downward ? rect.bottom + 4 : Math.max(margin, rect.top - 4 - Math.min(height, maxHeight)), left, width, maxHeight, above: !downward })
     return true
   }, [])
@@ -132,11 +132,18 @@ export function Combobox({
       if (panel.current?.contains(event.target as Node)) return
       if (!place()) close()
     }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      close(true)
+    }
     document.addEventListener('pointerdown', onPointer)
+    document.addEventListener('keydown', onEscape)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onScroll)
     return () => {
       document.removeEventListener('pointerdown', onPointer)
+      document.removeEventListener('keydown', onEscape)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onScroll)
     }

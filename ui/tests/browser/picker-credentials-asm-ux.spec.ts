@@ -1,0 +1,225 @@
+import { expect, test } from '@playwright/test'
+
+import { mockPageApi, type MockHandler } from './mock-page-api'
+import { visitAndAuditPage } from './page-quality'
+
+const now = '2026-12-12T10:00:00Z'
+const hostId = '11111111-1111-4111-8111-111111111000'
+const httpsId = '11111111-1111-4111-8111-111111111001'
+const httpId = '11111111-1111-4111-8111-111111111002'
+const altPortId = '11111111-1111-4111-8111-111111111003'
+const otherDomainId = '22222222-2222-4222-8222-222222222001'
+
+function makeAsset(id: string, url: string, assetId = hostId) {
+  return {
+    id,
+    asset_id: assetId,
+    name: url,
+    url,
+    locator: url.replace(/^https?:\/\//, ''),
+    root_domain: 'mriyaamrclub.com',
+    is_active: true,
+    environment: 'production',
+    connected_device: false,
+    origin_count: 0,
+    service_count: 0,
+    active_findings_count: 0,
+    created_at: now,
+    updated_at: now,
+  }
+}
+
+const httpsAsset = makeAsset(httpsId, 'https://mriyaamrclub.com')
+const httpAsset = makeAsset(httpId, 'http://mriyaamrclub.com')
+const altPortAsset = makeAsset(altPortId, 'https://mriyaamrclub.com:8443')
+
+test('credentials target picker hides alternate port clutter by default, puts https first, and modal supports Select all + endpoint validation', async ({ page }) => {
+  const inventoryQueries: URLSearchParams[] = []
+  let createCalls = 0
+
+  const routes: Record<string, MockHandler> = {
+    '/health': () => ({ status: 'healthy' }),
+    '/targets/inventory': (url) => {
+      inventoryQueries.push(new URLSearchParams(url.searchParams))
+      const excludeAlt = url.searchParams.get('exclude_alt_ports') === 'true'
+      const search = (url.searchParams.get('search') || '').toLowerCase()
+      // Server returns http before https alphabetically; picker must still surface https first.
+      const pool = excludeAlt ? [httpAsset, httpsAsset] : [httpAsset, altPortAsset, httpsAsset]
+      const items = search ? pool.filter((item) => item.url.toLowerCase().includes(search)) : pool
+      return { items, next_cursor: null, has_more: false, total_kind: 'none', generated_at: now }
+    },
+    '/credential-profiles/library': () => ({ profiles: [], total: 0 }),
+    '/credential-profiles': (_url, req) => {
+      if (req.method() === 'POST') {
+        createCalls += 1
+        return { profile: { id: '33333333-3333-4333-8333-333333333333' } }
+      }
+      return { profiles: [], total: 0 }
+    },
+    '/credential-profiles/capabilities': () => ({
+      capabilities: [
+        { name: 'web.probe', risk_tier: 'read_only', requires_active_approval: false, default: true, description: 'Passive HTTP fingerprint.' },
+        { name: 'templates.scan', risk_tier: 'active', requires_active_approval: true, default: false, description: 'Active Nuclei templates.' },
+        { name: 'http.replay', risk_tier: 'active', requires_active_approval: true, default: false, description: 'Replay HTTP requests.' },
+      ],
+      safe_defaults: ['web.probe'],
+    }),
+  }
+
+  await mockPageApi(page, routes)
+  await visitAndAuditPage(page, '/credentials', 600)
+
+  // 1. Search "mriya" in Target picker: sends exclude_alt_ports=true and orders https:// BEFORE http://
+  await page.getByLabel('Target', { exact: true }).click()
+  const searchInput = page.getByRole('combobox', { name: /Search targets/ })
+  await searchInput.fill('mriya')
+  const listbox = page.getByRole('listbox')
+  const options = listbox.getByRole('option')
+  await expect(options.filter({ hasText: 'https://mriyaamrclub.com' })).toBeVisible()
+  // The first non-"All targets" option must be the standard https:// origin, not http:// or :8443.
+  await expect.poll(() => inventoryQueries.some((q) => q.get('search') === 'mriya' && q.get('exclude_alt_ports') === 'true')).toBe(true)
+  const optionTexts = await options.allInnerTexts()
+  const nonEmpty = optionTexts.filter((text) => !text.includes('All targets'))
+  expect(nonEmpty[0]).toContain('https://mriyaamrclub.com')
+  expect(nonEmpty.join('\n')).not.toContain(':8443')
+
+  // Typing ":8443" turns off exclude_alt_ports and surfaces the discovered alternate port cleanly.
+  await searchInput.fill(':8443')
+  await expect.poll(() => inventoryQueries.some((q) => q.get('search') === ':8443' && q.get('exclude_alt_ports') === null)).toBe(true)
+  await expect(options.filter({ hasText: 'https://mriyaamrclub.com:8443' })).toBeVisible()
+  await expect(listbox.getByText('Discovered alternate ports')).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // 2. "+ New profile" is clickable even when "All targets" is selected, and modal has Home target + endpoint validation + Select all.
+  await page.getByRole('button', { name: 'New profile' }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByLabel('Home target')).toBeVisible()
+
+  await page.getByLabel('Authentication type').selectOption('form_login')
+  // Password label is shown instead of generic "Secret" for form_login.
+  await expect(page.getByLabel('Password')).toBeVisible()
+  await page.getByLabel('Profile name').fill('Member login')
+  await page.getByLabel('Username').fill('alice')
+  await page.getByLabel('Login / token endpoint').fill('b')
+
+  // Clicking "Select all" checks every capability and reveals the active elevation confirmation.
+  await expect(page.getByText('1 of 3 selected')).toBeVisible()
+  await page.getByRole('button', { name: 'Select all' }).click()
+  await expect(page.getByText('3 of 3 selected')).toBeVisible()
+  await expect(page.getByText('I explicitly elevate this profile for the selected active capabilities')).toBeVisible()
+
+  // Client-side validation catches missing Home target AND malformed endpoint "b" without hitting the server.
+  await page.getByRole('dialog').getByRole('button', { name: 'Create profile' }).click()
+  await expect(page.getByText('Choose the target this credential belongs to.')).toBeVisible()
+  await expect(page.getByText(/Use a same-origin path starting with \//)).toBeVisible()
+  expect(createCalls).toBe(0)
+})
+
+test('ASM supports bulk domain authorization in rollup and reuses standing authorization with one-click improve', async ({ page }) => {
+  const bulkRequests: unknown[] = []
+  const improveRequests: unknown[] = []
+  let domainAuthorized = false
+
+  const targetA = {
+    id: httpsId,
+    url: 'https://app.mriyaamrclub.com',
+    name: 'app.mriyaamrclub.com',
+    root_domain: 'mriyaamrclub.com',
+    is_root: false,
+    discovery_source: 'manual',
+    is_active: true,
+    total_scans: 2,
+    active_findings_count: 1,
+    created_at: now,
+    asm_coverage: { total: 10, tested: 2, untested: 8, denominator: 10, coverage: 0.2, coverage_basis: 'endpoint_status' },
+  }
+  const targetB = {
+    ...targetA,
+    id: otherDomainId,
+    url: 'https://api.mriyaamrclub.com',
+    name: 'api.mriyaamrclub.com',
+    asm_coverage: { total: 6, tested: 0, untested: 6, denominator: 6, coverage: 0, coverage_basis: 'endpoint_status' },
+  }
+
+  const routes: Record<string, MockHandler> = {
+    '/health': () => ({ status: 'healthy' }),
+    '/workers': () => ({ count: 2, workers: [] }),
+    '/domains': () => ({ domains: ['mriyaamrclub.com'] }),
+    '/targets/grouped': () => ({
+      items: [{
+        root_domain: 'mriyaamrclub.com',
+        root_target: null,
+        subdomains: [
+          { ...targetA, authorized_for_active_testing: domainAuthorized },
+          { ...targetB, authorized_for_active_testing: domainAuthorized },
+        ],
+        subdomain_count: 2,
+        total_count: 2,
+      }],
+      next_cursor: null,
+      has_more: false,
+      total: 1,
+      total_kind: 'exact',
+      generated_at: now,
+    }),
+    '/targets/authorization/bulk': (_url, req) => {
+      bulkRequests.push(req.postDataJSON())
+      domainAuthorized = true
+      return {
+        status: 'ok',
+        authorized_count: 2,
+        already_authorized_count: 0,
+        failed_count: 0,
+        remaining_unauthorized: 0,
+        target_ids: [httpsId, otherDomainId],
+        failed: [],
+      }
+    },
+    [`/targets/${httpsId}`]: () => ({
+      ...targetA,
+      authorized_for_active_testing: true,
+      authorization: { approval_receipt_id: '44444444-4444-4444-8444-444444444444', approved_by: 'operator', standing: true },
+    }),
+    [`/targets/${httpsId}/asm/endpoints`]: () => ({
+      endpoints: [],
+      coverage: { total: 10, tested: 2, untested: 8, in_progress: 0, stale: 0, gone: 0, denominator: 10, coverage: 0.2 },
+    }),
+    [`/targets/${httpsId}/asm/gaps`]: () => ({
+      claimable: 8,
+      last_attempt_status: {},
+      recommendation: { next_action: 'test', label: 'Test next endpoint batch', reason: '8 endpoints are untested.', blockers: [] },
+      by_auth_state: {},
+      by_param_location: {},
+      sample_gaps: [],
+    }),
+    [`/targets/${httpsId}/asm/activity`]: () => ({ activity: [], timeline: [] }),
+    [`/targets/${httpsId}/asm/policy`]: () => ({ enabled: false, config: { batch_size: 25, stale_days: 30, min_interval_minutes: 60, daily_endpoint_cap: 100, recon_interval_hours: 24, max_requests_per_hour_per_domain: 100, exploit_depth: false } }),
+    [`/targets/${httpsId}/asm/diff`]: () => ({ total_new: 0, endpoints: [] }),
+    '/asm/check-families': () => ({ families: [], default: 'all', asm_focus_allowed: [] }),
+    [`/targets/${httpsId}/asm/improve`]: (_url, req) => {
+      improveRequests.push(req.postDataJSON() || {})
+      return { action: 'test', scan_id: '55555555-5555-4555-8555-555555555555', status: 'queued', batch_size: 8 }
+    },
+  }
+
+  await mockPageApi(page, routes)
+  await visitAndAuditPage(page, '/asm', 600)
+
+  // Rollup shows unauthorized badges and a 1-click bulk Authorize button.
+  await expect(page.getByText('Not authorized').first()).toBeVisible()
+  await page.getByRole('button', { name: 'Authorize 2 targets' }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'Authorize 2 targets' }).click()
+  await expect(page.getByText('Authorized', { exact: true }).first()).toBeVisible()
+  expect(bulkRequests).toHaveLength(1)
+
+  // Opening an authorized target (app.mriyaamrclub.com) shows the green standing-authorization banner and allows 1-click Improve coverage with NO manual receipt!
+  await page.getByRole('row', { name: /app\.mriyaamrclub\.com/ }).getByRole('button', { name: 'View' }).click()
+  await expect(page.getByTestId('asm-standing-auth-banner')).toBeVisible()
+  await expect(page.getByTestId('asm-standing-auth-banner')).toContainText('Standing authorization active')
+  const improveBtn = page.getByRole('button', { name: /Test next endpoint batch|Improve coverage/ }).first()
+  await expect(improveBtn).toBeEnabled()
+  await improveBtn.click()
+  await expect.poll(() => improveRequests.length).toBe(1)
+  expect((improveRequests[0] as Record<string, unknown>).approval_receipt_id).toBeUndefined()
+})

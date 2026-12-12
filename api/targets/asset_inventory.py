@@ -84,6 +84,17 @@ WEB_ONLY = f"""(t.is_active AND t.url IS NOT NULL
     AND {_JS_TRIMMED_URL} ~* '^https?:[/\\\\]*[^/\\\\?#]'
     AND {_JS_TRIMMED_URL} !~ '[{_JS_WHITESPACE}]'
     AND char_length({_JS_TRIMMED_URL}) BETWEEN 1 AND 2048)"""
+# Auto-discovered non-default-port web origins (e.g. Cloudflare alternate ports :2052, :2082,
+# :2086, :2095, :8080 linked under a host asset via device_services). Root assets, manually added
+# custom-port targets, and default-port https/http origins are kept; typeahead pickers enable this
+# unless the operator explicitly types a ":port" fragment.
+EXCLUDE_ALT_PORTS = (
+    r"""NOT (t.asset_owner_id IS NOT NULL"""
+    r""" AND COALESCE(t.discovery_source, 'manual') = 'device-service'"""
+    r""" AND btrim(t.url) ~* '^https?://(\[[^]]+\]|[^/:?#]+):[0-9]+'"""
+    r""" AND NOT (btrim(t.url) ~* '^https://(\[[^]]+\]|[^/:?#]+):443(/|$|\?|#)'"""
+    r""" OR btrim(t.url) ~* '^http://(\[[^]]+\]|[^/:?#]+):80(/|$|\?|#)'))"""
+)
 HOST_NETWORK = _host_network('target_asset_locator(t.url)')
 NETWORK_VIEW = _network_view('target_asset_locator(t.url)')
 WEB_VIEW = _web_view('target_asset_locator(t.url)')
@@ -358,12 +369,14 @@ async def fill_domain_cache(conn: Any, domain: str | None) -> None:
 
 
 def _apply_filters(query: _Query, chosen: dict[str, Any], environment: str | None,
-                   web_only: bool = False) -> None:
+                   web_only: bool = False, exclude_alt_ports: bool = False) -> None:
     for name, value in chosen.items():
         if value is not None:
             query.where += ' AND ' + FILTERS[name][value]
     if web_only:
         query.where += ' AND ' + WEB_ONLY
+    if exclude_alt_ports:
+        query.where += ' AND ' + EXCLUDE_ALT_PORTS
     if environment:
         query.where += f' AND {ENVIRONMENT}={query.bind(environment.strip().lower())}'
 
@@ -374,7 +387,7 @@ def _needs_summary(sort: str, chosen: dict[str, Any]) -> bool:
 
 async def list_assets(conn: Any, *, search: str = '', connected_only: bool = False,
                       include_inactive: bool = False, archived_only: bool = False,
-                      include_services: bool = False,
+                      include_services: bool = False, exclude_alt_ports: bool = False,
                       limit: int = 100, offset: int = 0, group_by: str | None = None,
                       asset_type: str | None = None, environment: str | None = None,
                       authorization: str | None = None, findings: str | None = None,
@@ -392,7 +405,7 @@ async def list_assets(conn: Any, *, search: str = '', connected_only: bool = Fal
     query = _scope_query(search=search, connected_only=connected_only, include_inactive=include_inactive,
                          archived_only=archived_only, include_services=include_services, domain=domain)
     facet_query = _Query(query.where, query.parameters)
-    _apply_filters(query, chosen, environment, web_only)
+    _apply_filters(query, chosen, environment, web_only, exclude_alt_ports=exclude_alt_ports)
     from_sql = SUMMARY_FROM if _needs_summary(sort, chosen) else ROOT_FROM
     facets = await inventory_facets(conn, facet_query) if include_facets else None
     if group_by == 'domain':
@@ -607,7 +620,7 @@ async def fill_group_cache(conn: Any, from_sql: str, query: _Query) -> int:
 
 async def list_assets_v1(conn: Any, page: Page, *, search: str = '', connected_only: bool = False,
                          include_inactive: bool = False, archived_only: bool = False,
-                         include_services: bool = False,
+                         include_services: bool = False, exclude_alt_ports: bool = False,
                          group_by: str | None = None, asset_type: str | None = None,
                          environment: str | None = None, authorization: str | None = None,
                          findings: str | None = None, activity: str | None = None,
@@ -630,13 +643,15 @@ async def list_assets_v1(conn: Any, page: Page, *, search: str = '', connected_o
                'member_limit': member_limit, 'web_only': web_only}
     if archived_only:
         filters['archived_only'] = True
+    if exclude_alt_ports:
+        filters['exclude_alt_ports'] = True
     if domain:
         filters['domain'] = domain
     await fill_domain_cache(conn, domain)
     query = _scope_query(search=search, connected_only=connected_only, include_inactive=include_inactive,
                          archived_only=archived_only, include_services=include_services, domain=domain)
     facet_query = _Query(query.where, query.parameters)
-    _apply_filters(query, chosen, environment, web_only)
+    _apply_filters(query, chosen, environment, web_only, exclude_alt_ports=exclude_alt_ports)
     from_sql = SUMMARY_FROM if _needs_summary(sort_name, chosen) else ROOT_FROM
     if group_by == 'domain':
         if include_services:

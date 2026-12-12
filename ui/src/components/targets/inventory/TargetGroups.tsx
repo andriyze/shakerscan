@@ -1,6 +1,6 @@
 'use client'
 
-import { ChevronDown, ChevronRight, Globe, Server, SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, ChevronRight, Globe, Server, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import Link from '@/components/WorkspaceLink'
 import type { TargetAsset, TargetAssetGroup } from '@/lib/targetAssetApi'
 import { featureEnabled } from '@/lib/workspaceCapabilities'
@@ -44,13 +44,15 @@ export function ColumnHeader() {
   </div>
 }
 
-export function DomainGroup({ group, open, onToggle, onDiscovered, onDomainDeleted, onShowAll, selection, actions, busy }: {
+export function DomainGroup({ group, open, onToggle, onDiscovered, onDomainDeleted, onShowAll, onAuthorizeDomain, selection, actions, busy }: {
   group: TargetAssetGroup; open: boolean; onToggle: () => void; onDiscovered: () => void
   selection: Selection; actions: RowActions; busy: string | null
   /** The whole domain group was deleted; reload the inventory. */
   onDomainDeleted?: () => void
   /** Open this domain as its own paged list (offered when the group holds more than it shows). */
   onShowAll?: () => void
+  /** Authorize every active unauthorized target in this domain group in one step. */
+  onAuthorizeDomain?: (domain: string) => void
 }) {
   const root = group.targets.find(asset => asset.locator === group.root_domain)
   const children = group.targets.filter(asset => asset !== root)
@@ -88,6 +90,15 @@ export function DomainGroup({ group, open, onToggle, onDiscovered, onDomainDelet
       </span>
       {!open && children.length > 0 && <SeverityPills compact counts={group.severity_counts ?? combinedSeverity(group.targets)} />}
       <span className="ml-auto flex items-center gap-2">
+        {onAuthorizeDomain && (group.targets.some(asset => asset.is_active && !asset.authorized) || group.members_truncated) && (
+          <button
+            type="button"
+            onClick={() => onAuthorizeDomain(group.root_domain)}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/10 hover:text-emerald-200"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />Authorize domain
+          </button>
+        )}
         {batch.length > 1 && featureEnabled('batch_scan') && <Link href={domainBatchHref(group.root_domain, batch, group.members_truncated)}
           title={batch.length > SCAN_BATCH_MAX || group.members_truncated
             ? `Open New Scan with this domain's first ${SCAN_BATCH_MAX} web apps (a batch scans at most ${SCAN_BATCH_MAX})`
