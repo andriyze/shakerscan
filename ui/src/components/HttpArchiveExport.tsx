@@ -192,7 +192,14 @@ export default function HttpArchiveExport({
         const detail = await response.json().catch(() => null)
         throw new Error(refusalMessage(detail, `Archive request failed (${response.status})`))
       }
-      setArchive(await response.json() as ArchiveDocument)
+      const payload = await response.json() as Partial<ArchiveDocument>
+      setArchive({
+        ...payload,
+        fidelity: typeof payload?.fidelity === 'string' ? payload.fidelity : 'unavailable',
+        fidelity_detail: typeof payload?.fidelity_detail === 'string' ? payload.fidelity_detail : '',
+        total: typeof payload?.total === 'number' ? payload.total : 0,
+        transactions: Array.isArray(payload?.transactions) ? payload.transactions : [],
+      } as ArchiveDocument)
       setOffset(nextOffset)
       setLoaded(true)
       setError(null)
