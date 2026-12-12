@@ -702,11 +702,22 @@ _SCOPE_CACHE_MAX = 16
 _SCOPE_CACHE_TTL = 30.0
 
 
+def _scope_membership(targets: list[dict[str, Any]]) -> bytes:
+    """Cached ranks are positional. Bind every position to its target and locator revision."""
+    digest = hashlib.sha256()
+    for row in targets:
+        digest.update(json.dumps(
+            (row["kind"], str(row["id"]), row.get("locator_generation"), row.get("locator_changed_at")),
+            default=str, separators=(",", ":"),
+        ).encode())
+    return digest.digest()
+
+
 async def _scope_watermark(conn: Any) -> tuple[Any, ...] | None:
     """Cheap index-backed estate change watermark (~1-2 ms). Returns None on stub connections."""
     try:
         row = await conn.fetchrow(_SCOPE_WATERMARK_SQL)
-        if not row or not isinstance(row, Mapping):
+        if not row or not hasattr(row, "get"):
             return None
         return (
             row.get("t_max"),
@@ -752,8 +763,7 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
             json.dumps(scope_key, sort_keys=True, default=str),
             json.dumps(context, sort_keys=True, default=str),
             len(targets),
-            (targets[0].get("kind"), str(targets[0].get("id"))),
-            (targets[-1].get("kind"), str(targets[-1].get("id"))),
+            _scope_membership(targets),
             watermark,
         )
         cached_entry = scope_cache.get(scope_sig)

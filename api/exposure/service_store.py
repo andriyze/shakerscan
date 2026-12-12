@@ -234,6 +234,7 @@ def _omit_candidate_bodies(items: list[dict[str, Any]]) -> None:
     for item in items:
         for service in item.get("services") or ():
             if isinstance(service, dict) and service.get("cve_candidates"):
+                service["candidate_count"] = len(service["cve_candidates"])
                 service["cve_candidates"] = []
                 service["candidates_omitted"] = True
 

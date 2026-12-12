@@ -564,7 +564,7 @@ function FindingsContent() {
   }
 
   // Server groups page by group; every other view pages by finding.
-  const serverGrouped = grouped && serverGroups !== null
+  const serverGrouped = effectiveGrouped && serverGroups !== null
   const pageUnit = serverGrouped ? GROUP_PAGE_SIZE : pageSize
   const pagedCount = serverGrouped ? groupTotal : total
   const totalPages = Math.ceil(pagedCount / pageUnit)
@@ -861,12 +861,12 @@ function FindingsContent() {
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              variant={grouped ? 'secondary' : 'ghost'}
+              variant={effectiveGrouped ? 'secondary' : 'ghost'}
               size="sm"
-              aria-pressed={grouped}
-              disabled={includeCandidates}
+              aria-pressed={effectiveGrouped}
+              disabled={includeCandidates || sortBy === 'priority'}
               onClick={() => setFilters({ group: grouped ? 'off' : undefined, page: undefined })}
-              title="One row per issue and subject, with its locations inside"
+              title={sortBy === 'priority' ? 'Change sort order to group similar findings' : 'One row per issue and subject, with its locations inside'}
             >
               Group similar
             </Button>
@@ -992,7 +992,7 @@ function FindingsContent() {
             </div>
           </div>
           <div>
-            {grouped
+            {effectiveGrouped
               ? groups.map((group) => (
                 <FindingGroupRow
                   key={group.key}

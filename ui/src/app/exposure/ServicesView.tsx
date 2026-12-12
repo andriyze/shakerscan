@@ -189,7 +189,7 @@ function ServiceDetails({
   onPrev,
   onNext,
   positionLabel,
-  loadingCandidates,
+  retryCandidates,
 }: {
   service: ServiceRecord
   target: ServiceTarget
@@ -197,7 +197,7 @@ function ServiceDetails({
   onPrev?: () => void
   onNext?: () => void
   positionLabel?: string
-  loadingCandidates?: boolean
+  retryCandidates?: () => void
 }) {
   const [tab, setTab] = useState('overview')
   const managed = useWorkspaceIsManaged()
@@ -212,13 +212,13 @@ function ServiceDetails({
 
   const tabs = ['overview', 'components', 'weaknesses', 'activities', 'evidence'] as const
   const componentsCount = (service.components || []).length
-  const weaknessesCount = service.cve_candidates.length
+  const weaknessesCount = service.candidates_omitted ? service.candidate_count : service.cve_candidates.length
   const activitiesCount = service.activities.length
   const evidenceCount = service.evidence.length + service.history.length
   const tabCounts: Record<(typeof tabs)[number], number | undefined> = {
     overview: undefined,
     components: componentsCount > 0 ? componentsCount : undefined,
-    weaknesses: weaknessesCount > 0 ? weaknessesCount : undefined,
+    weaknesses: weaknessesCount || undefined,
     activities: activitiesCount > 0 ? activitiesCount : undefined,
     evidence: evidenceCount > 0 ? evidenceCount : undefined,
   }
@@ -322,6 +322,12 @@ function ServiceDetails({
       </div>
 
       <div ref={scrollBody} role="tabpanel" id={`service-panel-${tab}`} aria-labelledby={`service-tab-${tab}`} className="flex-1 overflow-y-auto p-5 space-y-4 text-sm">
+        {service.candidates_omitted && (retryCandidates ? (
+          <div role="alert" className="text-amber-300">
+            CVE details unavailable. The service may have changed.{' '}
+            <button type="button" className="underline" onClick={retryCandidates}>Retry details</button>
+          </div>
+        ) : <p role="status">Loading CVE candidate details…</p>)}
         {tab === 'overview' && <>
           {/* Signal-first summary tiles */}
           <div className="grid grid-cols-3 gap-2.5">
@@ -344,11 +350,11 @@ function ServiceDetails({
               className="rounded-lg border border-gray-800 bg-gray-900/60 p-3 text-left transition-colors hover:border-gray-700 hover:bg-gray-900"
             >
               <div className="text-[11px] font-medium uppercase tracking-wide text-gray-500">CVE candidates</div>
-              <div className={`mt-1 text-xl font-semibold tabular-nums ${kevCount > 0 ? 'text-red-300' : weaknessesCount > 0 ? 'text-amber-200' : 'text-gray-300'}`}>
-                {weaknessesCount}
+              <div className={`mt-1 text-xl font-semibold tabular-nums ${kevCount > 0 ? 'text-red-300' : weaknessesCount ? 'text-amber-200' : 'text-gray-300'}`}>
+                {weaknessesCount ?? '—'}
               </div>
               <div className="mt-0.5 text-[11px] text-gray-500">
-                {kevCount > 0
+                {service.candidates_omitted ? 'Summary only' : kevCount > 0
                   ? `${kevCount} known exploited`
                   : verifiableCount > 0
                     ? `${verifiableCount} verifiable check${verifiableCount === 1 ? '' : 's'}`
@@ -543,7 +549,6 @@ function ServiceDetails({
         {tab === 'components' && <ServiceComponents service={service} />}
         {tab === 'weaknesses' && <>
           <p className="text-gray-400">{STATUS[service.intelligence_status] || readable(service.intelligence_status)}. Matching a banner or version never verifies a vulnerability.</p>
-          {loadingCandidates && <p role="status" className="text-xs text-gray-400">Loading CVE candidate details…</p>}
           {service.candidates_truncated && <p className="text-amber-300">Candidate list truncated; inspect the pinned snapshot for further matches.</p>}
           {service.cve_candidates.map((candidate) => <div key={candidate.id} className="rounded-sm border border-gray-800 p-3">
             {safeHttpUrl(candidate.advisory_url) ? <a href={safeHttpUrl(candidate.advisory_url)!} target="_blank" rel="noopener noreferrer" className="font-medium text-blue-300 hover:underline">{candidate.id}</a> : <span className="font-medium text-gray-200">{candidate.id}</span>}
@@ -635,7 +640,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
   const [showQuiet, setShowQuiet] = useState<Set<string>>(new Set())
   const [showEmptyTargets, setShowEmptyTargets] = useState(false)
   const [hydratedServices, setHydratedServices] = useState<Record<string, ServiceRecord>>({})
-  const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null)
+  const [failedDetailId, setFailedDetailId] = useState<string | null>(null)
   useEffect(() => { setSearch(query) }, [query])
   useEffect(() => {
     const controller = new AbortController()
@@ -643,6 +648,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
     setData(null)
     setError(null)
     setHydratedServices({})
+    setFailedDetailId(null)
     onBusyChange(true)
     setRankPolls(0)
     getServiceIntelligence({ rootDomain, targetKind: kind, search: query, sort, intel: intelTags, candidateDetail: 'summary', limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, signal: controller.signal })
@@ -669,26 +675,27 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
   const selectedSummary = selectedTarget?.services.find((service) => service.id === selectedId)
   const selected = selectedSummary ? (hydratedServices[selectedSummary.id] || selectedSummary) : undefined
   useEffect(() => {
-    if (!selectedSummary || !selectedTarget || !selectedSummary.candidates_omitted || hydratedServices[selectedSummary.id]) {
+    if (!selectedSummary || !selectedTarget || !selectedSummary.candidates_omitted ||
+        hydratedServices[selectedSummary.id] || failedDetailId === selectedSummary.id) {
       return
     }
     const controller = new AbortController()
-    setLoadingDetailId(selectedSummary.id)
     getServiceIntelligence({ targetId: selectedTarget.id, targetKind: selectedTarget.kind, candidateDetail: 'full', limit: 1, offset: 0, signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted) return
-        const next: Record<string, ServiceRecord> = {}
-        for (const t of result.targets) {
-          for (const svc of t.services) next[svc.id] = svc
+        const target = result.targets.find((item) => item.id === selectedTarget.id && item.kind === selectedTarget.kind)
+        const detail = target?.services.find((item) => item.id === selectedSummary.id)
+        if (!detail || detail.candidates_omitted) {
+          setFailedDetailId(selectedSummary.id)
+          return
         }
-        setHydratedServices((prev) => ({ ...prev, ...next }))
+        setHydratedServices((prev) => ({ ...prev, [detail.id]: detail }))
       })
-      .catch(() => {})
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingDetailId((cur) => (cur === selectedSummary.id ? null : cur))
+      .catch(() => {
+        if (!controller.signal.aborted) setFailedDetailId(selectedSummary.id)
       })
     return () => controller.abort()
-  }, [selectedSummary, selectedTarget, hydratedServices])
+  }, [selectedSummary, selectedTarget, hydratedServices, failedDetailId])
   const updateFilters = (updates: Record<string, string | undefined>) => setFilters({ service_page: undefined, service_id: undefined, ...updates })
   const listed = useMemo(() => (data ? data.targets.filter((target) => !repeatsListedTarget(target, data.targets)) : []), [data])
   const repeated = data ? data.targets.length - listed.length : 0
@@ -786,7 +793,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
             onPrev={prevServiceId ? () => setFilters({ service_id: prevServiceId }) : undefined}
             onNext={nextServiceId ? () => setFilters({ service_id: nextServiceId }) : undefined}
             positionLabel={selectedIdx >= 0 ? `${selectedIdx + 1} / ${orderedServiceIds.length}` : undefined}
-            loadingCandidates={Boolean(selected.candidates_omitted && loadingDetailId === selected.id)}
+            retryCandidates={failedDetailId === selected.id ? () => setFailedDetailId(null) : undefined}
           />
         )}
         {selectedId && !selected && <p role="status" className="text-sm text-amber-200">The selected service is not in this evidence window. Refresh or inspect its owning target; no stale details are displayed.</p>}

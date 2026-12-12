@@ -4,6 +4,21 @@ import { mockPageApi } from './mock-page-api'
 const huntId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const targetId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 
+test('priority links render flat findings with the default grouping preference', async ({ page }) => {
+  await mockPageApi(page, {
+    '/findings': () => ({
+      findings: [{ id: huntId, title: 'Priority fixture', severity: 'high', status: 'active',
+        url: 'https://example.test/', target_id: targetId, source: 'scan', tool: 'fixture',
+        first_seen_at: new Date().toISOString(), last_seen_at: new Date().toISOString() }],
+      total: 1,
+    }),
+    '/domains': () => ({ domains: [] }),
+  })
+  await page.goto('/findings?sort_by=priority')
+  await expect(page.getByText('Priority fixture', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Group similar' })).toBeDisabled()
+})
+
 test('a Hunt Findings deep link keeps the Hunt scope and includes candidates', async ({ page }) => {
   const api = await mockPageApi(page, {
     '/findings': () => ({ findings: [], total: 0 }),

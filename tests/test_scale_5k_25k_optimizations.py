@@ -83,6 +83,7 @@ def test_exposure_omit_candidate_bodies_preserves_listener_groups():
     assert items[0]["severity_counts"]["critical"] == 1
     assert items[0]["services"][0]["cve_candidates"] == []
     assert items[0]["services"][0]["candidates_omitted"] is True
+    assert items[0]["services"][0]["candidate_count"] == 2
     assert "candidates_omitted" not in items[0]["services"][1]
 
 
@@ -112,8 +113,7 @@ def test_service_rank_watermark_fast_path_caches_and_invalidates():
         json.dumps(("all", (), None, ""), sort_keys=True, default=str),
         json.dumps(context, sort_keys=True, default=str),
         len(targets),
-        ("web", targets[0]["id"]),
-        ("web", targets[-1]["id"]),
+        service_rank._scope_membership(targets),
         (1, 1, 1, 1, 1, 5),
     )
     cached_rows = [{"kind": "web", "kev": 1, "briefed": 0, "services": 1, "severity_counts": {}}] * len(targets)
@@ -135,6 +135,22 @@ def test_service_rank_watermark_fast_path_caches_and_invalidates():
     assert len(res) == len(targets)
     assert res[0]["kev"] == 1
     assert conn.watermark_calls == 1
+    for change in ({"id": "replacement"}, {"locator_generation": 2}, {"kind": "device"}):
+        changed = targets.copy()
+        changed[100] = {**targets[100], **change}
+        assert service_rank._scope_membership(changed) != service_rank._scope_membership(targets)
+
+
+def test_ascending_priority_pages_preserve_sql_resurfacing_order():
+    from finding_routes.router import _merge_findings_and_candidates
+
+    rows = [dict(id=i, severity="high", is_verified=False, resurfaced_count=i) for i in (0, 1)]
+    pages = [
+        _merge_findings_and_candidates(rows[:offset + 1], [], sort_by="priority",
+                                       sort_order="asc", limit=1, offset=offset)
+        for offset in (0, 1)
+    ]
+    assert [page[0]["id"] for page in pages] == [0, 1]
 
 
 def test_grouped_asm_summary_uses_single_query():
