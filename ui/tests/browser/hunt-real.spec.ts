@@ -68,7 +68,7 @@ test('production Hunt UI submits canonical passive V2 authority', async ({ page,
 
   const hunt = await response.json()
   expect(hunt.hunt_id).toBeTruthy()
-  await expect(page.getByText('Production UI real-stack Hunt acceptance.')).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Production UI real-stack Hunt acceptance.' })).toBeVisible()
   const finished = await request.post(`${API_URL}/hunts/${hunt.hunt_id}/finish`, {
     data: {
       summary: 'Production UI acceptance completed.',
