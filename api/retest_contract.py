@@ -4060,18 +4060,6 @@ async def _run_schema_migrations_once(pool) -> None:
             from hunt.budget_amendments import BUDGET_AMENDMENT_SCHEMA_SQL
             await conn.execute(BUDGET_AMENDMENT_SCHEMA_SQL)
             await conn.execute("""
-                CREATE TABLE IF NOT EXISTS hunt_skill_archive (
-                    hunt_run_id UUID NOT NULL REFERENCES hunt_runs(id) ON DELETE CASCADE,
-                    skill_id TEXT NOT NULL,
-                    skill_version TEXT NOT NULL,
-                    body_sha256 TEXT NOT NULL,
-                    body TEXT NOT NULL,
-                    archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    PRIMARY KEY (hunt_run_id, skill_id, skill_version, body_sha256),
-                    CHECK (body_sha256 = encode(sha256(convert_to(body, 'UTF8')), 'hex'))
-                )
-            """)
-            await conn.execute("""
                 CREATE TABLE IF NOT EXISTS hunt_skill_events (
                     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                     hunt_run_id UUID NOT NULL REFERENCES hunt_runs(id) ON DELETE CASCADE,

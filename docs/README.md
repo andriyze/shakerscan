@@ -37,6 +37,7 @@ belong in Git history or immutable release notes rather than the active document
 - [Browser login QA](browser-login-qa.md)
 - [Browser session integrity](browser-session-integrity.md)
 - [Hunt instruction trust and scoped planner access](hunt-aisvs-boundaries.md) — learning, delegated changes, and boundary tests.
+- [Hunt context integrity](hunt-context-integrity.md) — workspace upgrades, customer restrictions, signed kit identity, and archived skill records.
 - [Direct SSH in Hunt](hunt-ssh.md) — delegated commands, reusable connections, live output and verification.
 
 ## Devices and AI security
