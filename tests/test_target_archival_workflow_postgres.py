@@ -132,6 +132,15 @@ async def _exercise(pool):
             pool, target_ids=[a1, a2], liveness=["unreachable", "no_dns"], min_consecutive_failures=2,
         )
         assert [row["id"] for row in filtered_ids_low["targets"]] == [str(a1)]
+        # Limit the matching rows, not the input list. The first ID is unchecked.
+        limited = await preview_archive_bulk(
+            pool, target_ids=[a2, a1], liveness=["unreachable"], min_consecutive_failures=2, limit=1,
+        )
+        assert [row["id"] for row in limited["targets"]] == [str(a1)]
+        for operation in (preview_archive_bulk, archive_bulk):
+            with pytest.raises(HTTPException) as empty:
+                await operation(pool, target_ids=[], liveness=["unreachable"], min_consecutive_failures=2)
+            assert empty.value.status_code == 422
         # Explicit ids alone stay an explicit selection.
         explicit_only = await preview_archive_bulk(pool, target_ids=[a1])
         assert [row["id"] for row in explicit_only["targets"]] == [str(a1)]

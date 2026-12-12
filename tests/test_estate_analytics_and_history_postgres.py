@@ -361,6 +361,21 @@ def test_estate_analytics_and_unified_asset_history_on_real_postgres():
                 )
                 assert done_bulk["archived_count"] == 1
 
+                # Just before the first displayed UTC day still falls inside a rolling
+                # 30 x 24 hour window. It must not inflate the chart's Hunt total.
+                before_chart = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=29, seconds=1)
+                await conn.execute(
+                    """INSERT INTO hunt_runs (target_id, target_kind, objective, status, budget_profile,
+                                             policy_json, budget_json, budget_used_json, context_pack, created_at, completed_at)
+                       VALUES ($1, 'web', 'Previous day', 'completed', 'balanced',
+                               '{}', '{}', '{}', '{}', $2, $2)""",
+                    t_prod, before_chart,
+                )
+                chart = await analytics_mod.build_estate_analytics(conn, cohort="operational", window_days=30)
+                assert chart["hunts_summary"]["completed_window_count"] == sum(
+                    point["hunts_completed"] for point in chart["trend"]
+                )
+
     asyncio.run(run())
 
 

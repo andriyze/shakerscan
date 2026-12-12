@@ -49,6 +49,7 @@ export function TargetInventory() {
   // Typed search not yet applied: paging waits for it.
   const settling = filters !== query
   const [groups, setGroups] = useState<TargetAssetGroup[]>([])
+  const [loadedQuery, setLoadedQuery] = useState<InventoryFilters | null>(null)
   const [facets, setFacets] = useState<InventoryFacets | null>(null)
   const [totals, setTotals] = useState<{ targets: InventoryTargetTotal; groups: number | null }>({ targets: { count: 0, kind: 'exact' }, groups: 0 })
   const [loading, setLoading] = useState(true)
@@ -143,6 +144,7 @@ export function TargetInventory() {
         // domain's list is a flat page of its targets, shown as that domain's group.
         const view = query.domain ? domainPageFromBody(result, query.domain) : inventoryPageFromBody(result)
         setGroups(view.groups as TargetAssetGroup[])
+        setLoadedQuery(query)
         if (view.facets) {
           setFacets(view.facets)
           facetsScopeRef.current = { scope: facetScope, refresh: refreshVersion }
@@ -292,8 +294,19 @@ export function TargetInventory() {
     refresh()
   }
 
+  const inventoryReady = !settling && !loading && !error && loadedQuery === query
+  useEffect(() => {
+    // Navigation or a debounced search must not change the scope of an open confirmation.
+    setArchiveModal(null)
+  }, [query, cursor])
+
   async function confirmArchiveModal() {
     if (!archiveModal) return
+    if (!inventoryReady) {
+      toast.error('Wait for the filtered inventory to load, then review the selection again.')
+      setArchiveModal(null)
+      return
+    }
     setBusy('archive')
     try {
       const outcome = archiveModal.mode === 'unreachable'
@@ -391,7 +404,7 @@ export function TargetInventory() {
         facets={facets}
         onChange={change}
         searchRef={searchInput}
-        onArchiveUnreachable={mayEdit && (!hasNarrowingFilters || visibleUnreachableIds.length > 0)
+        onArchiveUnreachable={mayEdit && inventoryReady && (!hasNarrowingFilters || visibleUnreachableIds.length > 0)
           ? () => setArchiveModal(archiveModalDefaults('unreachable'))
           : undefined}
       />

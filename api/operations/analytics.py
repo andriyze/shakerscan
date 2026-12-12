@@ -201,7 +201,9 @@ async def build_estate_analytics(
     """
     bounded_days = max(7, min(int(window_days or 30), 90))
     now = datetime.now(timezone.utc)
-    since = now - timedelta(days=bounded_days)
+    # Use the same UTC calendar days for the Hunt total and the daily series.
+    today_utc = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    trend_since = today_utc - timedelta(days=bounded_days - 1)
 
     await fill_url_classes(conn)
 
@@ -443,7 +445,7 @@ async def build_estate_analytics(
     # 4. Hunts summary (cohort-scoped where target_id matches scoped_targets, sharing one CTE).
     p_h = SqlParams()
     cte_h = _scoped_targets_cte(cohort, p_h)
-    since_h = p_h.add(since)
+    since_h = p_h.add(trend_since)
     async with without_jit(conn):
         hunt_counts = await conn.fetchrow(
         f"""
@@ -522,8 +524,6 @@ async def build_estate_analytics(
     # complete and session TimeZone never shifts date labels).
     p_tr = SqlParams()
     cte_tr = _scoped_targets_cte(cohort, p_tr)
-    today_utc = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    trend_since = today_utc - timedelta(days=bounded_days - 1)
     since_tr = p_tr.add(trend_since)
     today_tr = p_tr.add(today_utc)
     trend_rows = await conn.fetch(
