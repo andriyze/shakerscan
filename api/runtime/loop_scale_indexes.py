@@ -223,6 +223,146 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
         "scans ((COALESCE(target_id::text, target_url)), completed_at DESC NULLS LAST, created_at DESC) "
         "WHERE run_kind = 'model_intake' AND status = 'completed'",
     ),
+    # --- 5k-target / 25k-finding load-test indexes (2.20.5): Analytics, Exposure, Targets, Scans, Hunts.
+    # Trigger-maintained finding_summary_counts: eliminates full-table seq scans on WHERE status = 'active'.
+    (
+        "idx_finding_summary_counts_active",
+        "finding_summary_counts",
+        "finding_summary_counts (target_id, severity) INCLUDE (n) WHERE status = 'active'",
+    ),
+    (
+        "idx_finding_summary_counts_status_sev",
+        "finding_summary_counts",
+        "finding_summary_counts (status, target_id, severity) INCLUDE (n)",
+    ),
+    # Targets inventory locator joins, member rollups, archival anti-joins, ASM enabled, and URL hashing.
+    (
+        "idx_targets_asset_locator",
+        "targets",
+        "targets ((COALESCE(target_asset_locator(url), ''))) "
+        "WHERE asset_owner_id IS NULL AND COALESCE(discovery_source, 'manual') <> 'model-intake'",
+    ),
+    (
+        "idx_targets_asset_owner_active_scanned",
+        "targets",
+        "targets (asset_owner_id, is_active, last_scanned_at DESC) WHERE asset_owner_id IS NOT NULL",
+    ),
+    (
+        "idx_targets_archived_id",
+        "targets",
+        "targets (id) WHERE is_active = false",
+    ),
+    (
+        "idx_targets_active_created",
+        "targets",
+        "targets (created_at DESC) WHERE is_active = true",
+    ),
+    (
+        "idx_targets_web_services_created",
+        "targets",
+        "targets (created_at DESC) WHERE is_active = true AND asset_owner_id IS NOT NULL",
+    ),
+    (
+        "idx_targets_active_asm",
+        "targets",
+        "targets (id) WHERE is_active = true AND asm_enabled = true",
+    ),
+    # Analytics latest completed web scan per target & completed trend window, plus /scans list/v1 keysets.
+    (
+        "idx_scans_completed_target_latest",
+        "scans",
+        "scans (target_id, completed_at DESC NULLS LAST, created_at DESC) "
+        "WHERE status = 'completed' "
+        "AND COALESCE(scan_role, 'standalone') NOT IN ('shard', 'asm_recon', 'parallel_discovery') "
+        "AND COALESCE(run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast', 'model_intake')",
+    ),
+    (
+        "idx_scans_completed_at",
+        "scans",
+        "scans (completed_at DESC) "
+        "WHERE status = 'completed' "
+        "AND COALESCE(scan_role, 'standalone') NOT IN ('shard', 'asm_recon', 'parallel_discovery')",
+    ),
+    (
+        "idx_scans_status_list_created_id",
+        "scans",
+        "scans (status, (COALESCE(created_at, '-infinity'::timestamptz)) DESC, id DESC)",
+    ),
+    (
+        "idx_scans_target_list_created_id",
+        "scans",
+        "scans (target_id, (COALESCE(created_at, '-infinity'::timestamptz)) DESC, id DESC) "
+        "WHERE target_id IS NOT NULL",
+    ),
+    (
+        "idx_scans_internal_role_created",
+        "scans",
+        "scans (scan_role, created_at DESC) "
+        "WHERE scan_role IN ('asm_recon', 'asm_batch', 'parallel_discovery', 'shard')",
+    ),
+    # ASM endpoints default sort and covering rollup, open device services per asset, and HTTP archives.
+    (
+        "idx_target_endpoints_target_priority",
+        "target_endpoints",
+        "target_endpoints (target_id, priority_score DESC, last_seen_at DESC)",
+    ),
+    (
+        "idx_target_endpoints_target_cov",
+        "target_endpoints",
+        "target_endpoints (target_id, test_status, last_attempt_status)",
+    ),
+    (
+        "idx_device_services_target_open",
+        "device_services",
+        "device_services (target_id) WHERE state = 'open'",
+    ),
+    (
+        "idx_http_transactions_target_at",
+        "http_transactions",
+        "http_transactions (target_id, (COALESCE(started_at, created_at)) DESC, id DESC) "
+        "WHERE target_id IS NOT NULL",
+    ),
+    (
+        "idx_http_transactions_hunt_action",
+        "http_transactions",
+        "http_transactions (hunt_run_id, hunt_action_id) WHERE hunt_action_id IS NOT NULL",
+    ),
+    # Hunt trends/recent activity, candidate verifications, evidence list, timeline cohort lookups, and exposure facts.
+    (
+        "idx_hunt_runs_completed_at",
+        "hunt_runs",
+        "hunt_runs (completed_at DESC) WHERE status = 'completed'",
+    ),
+    (
+        "idx_hunt_runs_recent_activity",
+        "hunt_runs",
+        "hunt_runs ((COALESCE(completed_at, updated_at, created_at)) DESC NULLS LAST, id DESC)",
+    ),
+    (
+        "idx_finding_verifications_candidate",
+        "finding_verifications",
+        "finding_verifications (candidate_id, created_at DESC) WHERE candidate_id IS NOT NULL",
+    ),
+    (
+        "idx_evidence_objects_created",
+        "evidence_objects",
+        "evidence_objects (created_at DESC)",
+    ),
+    (
+        "idx_evidence_instances_target_created",
+        "evidence_instances",
+        "evidence_instances (target_id, created_at DESC) WHERE target_id IS NOT NULL",
+    ),
+    (
+        "idx_refuter_reviews_target_created",
+        "refuter_reviews",
+        "refuter_reviews (target_id, created_at DESC) WHERE target_id IS NOT NULL",
+    ),
+    (
+        "idx_exposure_target_facts_cohort",
+        "exposure_target_facts",
+        "exposure_target_facts (cohort, target_id)",
+    ),
     # Substring search (ILIKE '%term%'); built only when pg_trgm is available.
     ("idx_targets_url_trgm", "targets", "targets USING gin (url gin_trgm_ops)"),
     ("idx_targets_name_trgm", "targets", "targets USING gin (name gin_trgm_ops)"),

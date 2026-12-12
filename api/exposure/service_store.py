@@ -227,6 +227,17 @@ def _strip_service_candidates(items: list[dict[str, Any]]) -> None:
             item["severity_counts"] = severity_counts(groups)
 
 
+def _omit_candidate_bodies(items: list[dict[str, Any]]) -> None:
+    """``candidate_detail=summary``: keep ``listener_groups`` and ``severity_counts`` computed
+    from full advisory matching, while omitting the multi-megabyte per-service ``cve_candidates``
+    list until the operator opens one target's detail drawer."""
+    for item in items:
+        for service in item.get("services") or ():
+            if isinstance(service, dict) and service.get("cve_candidates"):
+                service["cve_candidates"] = []
+                service["candidates_omitted"] = True
+
+
 def _advisory_counts(summaries: list[dict[str, Any]]) -> dict[str, int]:
     counts = {"affected": 0, "unresolved": 0, "not_affected": 0, "not_observed": 0}
     for summary in summaries:
@@ -379,7 +390,8 @@ async def _page_inventories(conn: Any, rows: list[dict[str, Any]], snapshot: dic
 async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id: list[uuid.UUID] | None,
                           root_domain: str | None, search: str, snapshot: dict[str, Any], matcher: Any,
                           registry: Any, advisory_id: str | None = None, scan_id: str | None = None,
-                          include_candidates: bool = True, advisory_status: list[str] | None = None,
+                          include_candidates: bool = True, candidate_detail: str = "full",
+                          advisory_status: list[str] | None = None,
                           intel: list[str] | None = None, sort: str = "default",
                           pool: Any = None) -> dict[str, Any]:
     """One list/v1 page of targets (keyset by kind, then id), each with its service inventory."""
@@ -431,6 +443,8 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
             conn, page_rows, snapshot, matcher, registry, sources,
             advisory_id=advisory_id, scan_id=scan_id, include_candidates=include_candidates,
         )
+        if include_candidates and candidate_detail == "summary":
+            _omit_candidate_bodies(body["items"])
         body.update(_intelligence_fields(snapshot), ranking=ranking)
         if advisory_id:
             body["advisory"] = advisory_header(snapshot, advisory_id, sources)
@@ -459,6 +473,8 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
     items = [await target_inventory(conn, dict(row), snapshot, matcher, registry,
                                     intel_sources=intel_sources, **scoped)
              for row in rows[: page.limit]]
+    if include_candidates and candidate_detail == "summary":
+        _omit_candidate_bodies(items)
     body["items"] = items
     body.update(_intelligence_fields(snapshot))
     if advisory_id:
@@ -470,7 +486,8 @@ async def service_page_v1(conn: Any, page: Page, *, target_kind: str, target_id:
 async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID] | None, root_domain: str | None,
                        search: str, limit: int, offset: int, snapshot: dict[str, Any], matcher: Any, registry: Any,
                        advisory_id: str | None = None, scan_id: str | None = None,
-                       include_candidates: bool = True, advisory_status: list[str] | None = None,
+                       include_candidates: bool = True, candidate_detail: str = "full",
+                       advisory_status: list[str] | None = None,
                        intel: list[str] | None = None, sort: str = "default",
                        pool: Any = None) -> dict[str, Any]:
     target_id = _target_ids(target_id)
@@ -491,6 +508,8 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
             snapshot, matcher, registry, sources,
             advisory_id=advisory_id, scan_id=scan_id, include_candidates=include_candidates,
         )
+        if include_candidates and candidate_detail == "summary":
+            _omit_candidate_bodies(targets)
         fields = _intelligence_fields(snapshot)
         body = {
             "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,
@@ -514,6 +533,8 @@ async def service_page(conn: Any, *, target_kind: str, target_id: list[uuid.UUID
     intel_sources = await load_intel_sources(conn)
     targets = [await target_inventory(conn, dict(row), snapshot, matcher, registry,
                                       intel_sources=intel_sources, **scoped) for row in rows]
+    if include_candidates and candidate_detail == "summary":
+        _omit_candidate_bodies(targets)
     fields = _intelligence_fields(snapshot)
     body = {
         "schema_version": fields["schema_version"], "targets": targets, "total_targets": total,

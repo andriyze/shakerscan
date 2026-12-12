@@ -18,6 +18,7 @@ sort; list/v1 breaks ties by domain in the sort's direction, as every keyset lis
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, Mapping, Sequence
 
 try:
@@ -300,38 +301,51 @@ async def asm_summary(conn: Any, where: Sequence[str], values: Sequence[Any]) ->
     an inventory, and the targets with the most untested endpoints. The same per-target values as
     each row's ``asm_coverage`` (``tested`` is the ledger's completed count once attempts exist)."""
     per_target = f"""
-        WITH filtered AS (SELECT t.id, LEFT(t.url, 2049) AS url, LEFT(t.root_domain, 253) AS root_domain
-                          FROM targets t WHERE {' AND '.join(where)}),
-        p AS (
+        WITH filtered AS MATERIALIZED (
+            SELECT t.id, LEFT(t.url, 2049) AS url, LEFT(t.root_domain, 253) AS root_domain
+            FROM targets t WHERE {' AND '.join(where)}
+        ),
+        p AS MATERIALIZED (
             SELECT c.target_id, c.total,
                    (CASE WHEN c.attempted > 0 THEN c.attempt_completed ELSE c.status_tested END) AS tested
             FROM ({asm_coverage_sql("SELECT id FROM filtered")}) c
+        ),
+        totals AS (
+            SELECT COALESCE(SUM(total), 0)::bigint AS total, COALESCE(SUM(tested), 0)::bigint AS tested,
+                   COUNT(*) FILTER (WHERE total > 0)::bigint AS targets
+            FROM p
+        ),
+        top AS (
+            SELECT p.target_id, f.url, f.root_domain, p.total, p.tested
+            FROM p JOIN filtered f ON f.id = p.target_id
+            WHERE p.total > 0
+            ORDER BY (p.total - p.tested) DESC, p.target_id
+            LIMIT {SUMMARY_TOP_TARGETS}
         )"""
-    totals = await conn.fetchrow(f"""{per_target}
-        SELECT COALESCE(SUM(total), 0)::bigint AS total, COALESCE(SUM(tested), 0)::bigint AS tested,
-               COUNT(*) FILTER (WHERE total > 0)::bigint AS targets
-        FROM p""", *values)
-    top = await conn.fetch(f"""{per_target}
-        SELECT p.target_id, f.url, f.root_domain, p.total, p.tested
-        FROM p JOIN filtered f ON f.id = p.target_id
-        WHERE p.total > 0
-        ORDER BY (p.total - p.tested) DESC, p.target_id
-        LIMIT {SUMMARY_TOP_TARGETS}""", *values)
-    total = int(totals["total"] or 0) if totals else 0
-    tested = min(total, int(totals["tested"] or 0)) if totals else 0
+    row = await conn.fetchrow(f"""{per_target}
+        SELECT totals.total, totals.tested, totals.targets,
+               COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'id', top.target_id::text, 'url', top.url, 'root_domain', top.root_domain,
+                   'total', top.total, 'tested', top.tested
+               )) FROM top), '[]'::jsonb) AS top_items
+        FROM totals""", *values)
+    total = int(row["total"] or 0) if row else 0
+    tested = min(total, int(row["tested"] or 0)) if row else 0
+    raw_top = row["top_items"] if row else []
+    top_list = json.loads(raw_top) if isinstance(raw_top, str) else list(raw_top or [])
     return {
         "total": total,
         "tested": tested,
         "untested": max(0, total - tested),
         "coverage": round(tested / total, 4) if total else 0.0,
-        "targets_with_inventory": int(totals["targets"] or 0) if totals else 0,
+        "targets_with_inventory": int(row["targets"] or 0) if row else 0,
         "most_untested": [
             {
-                "id": str(row["target_id"]), "url": row["url"], "root_domain": row["root_domain"],
-                "total": int(row["total"] or 0), "tested": min(int(row["total"] or 0), int(row["tested"] or 0)),
-                "untested": max(0, int(row["total"] or 0) - int(row["tested"] or 0)),
+                "id": str(item["id"]), "url": item["url"], "root_domain": item["root_domain"],
+                "total": int(item["total"] or 0), "tested": min(int(item["total"] or 0), int(item["tested"] or 0)),
+                "untested": max(0, int(item["total"] or 0) - int(item["tested"] or 0)),
             }
-            for row in top
+            for item in top_list
         ],
     }
 

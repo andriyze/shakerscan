@@ -145,6 +145,11 @@ async def fill_url_classes(conn: Any, *, urls: Iterable[str] | None = None) -> i
                SET exposure_class = EXCLUDED.exposure_class, classifier_version = EXCLUDED.classifier_version""",
         [url for url, _ in classes], [cls for _, cls in classes], CLASSIFIER_VERSION,
     )
+    if len(classes) >= 50:
+        try:
+            await conn.execute("ANALYZE target_url_classes")
+        except Exception:
+            pass
     return len(classes)
 
 

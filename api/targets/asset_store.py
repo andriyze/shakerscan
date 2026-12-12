@@ -89,23 +89,48 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
                 + (SELECT count(*) FROM findings r WHERE r.target_id IN (SELECT id FROM scope))
             )::bigint
         """
+        # Pick the top (limit + offset) keys from each table first, merge and slice to the
+        # requested page, then evaluate heavy proof/count projections only on the <=limit rows.
         union_sql = f"""
+            WITH scope AS MATERIALIZED (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1),
+            picked AS (
+                SELECT record_kind, id, sort_ts
+                FROM (
+                    (SELECT 'scans'::text AS record_kind, r.id, r.created_at AS sort_ts
+                     FROM scans r
+                     WHERE r.target_id IN (SELECT id FROM scope)
+                       AND (r.scan_role IS NULL OR r.scan_role <> 'shard')
+                     ORDER BY r.created_at DESC NULLS LAST, r.id DESC
+                     LIMIT ($2::bigint + $3::bigint))
+                    UNION ALL
+                    (SELECT 'hunts'::text AS record_kind, r.id, r.created_at AS sort_ts
+                     FROM hunt_runs r
+                     WHERE r.target_id IN (SELECT id FROM scope)
+                     ORDER BY r.created_at DESC NULLS LAST, r.id DESC
+                     LIMIT ($2::bigint + $3::bigint))
+                    UNION ALL
+                    (SELECT 'findings'::text AS record_kind, r.id,
+                            COALESCE(r.last_seen_at, r.first_seen_at, r.created_at) AS sort_ts
+                     FROM findings r
+                     WHERE r.target_id IN (SELECT id FROM scope)
+                     ORDER BY COALESCE(r.last_seen_at, r.first_seen_at, r.created_at) DESC NULLS LAST, r.id DESC
+                     LIMIT ($2::bigint + $3::bigint))
+                ) u
+                ORDER BY sort_ts DESC NULLS LAST, id DESC
+                LIMIT $2 OFFSET $3
+            )
             SELECT
-                'scans'::text AS record_kind,
-                r.id, r.target_id, r.target_url, NULL::text AS title, r.status,
+                p.record_kind, r.id, r.target_id, r.target_url, NULL::text AS title, r.status,
                 NULL::text AS severity, r.run_kind, r.scan_type, r.score, r.grade,
                 r.assurance_score, {_SCAN_RISK_STATE_SQL} AS risk_assessment_state,
                 {_SCAN_APP_OBS_SQL} AS application_observed,
                 NULL::text AS stop_reason, NULL::text AS last_verification_verdict,
                 r.findings_count, NULL::text AS proof_state, NULL::int AS resurfaced_count,
                 r.created_at, r.completed_at
-            FROM scans r
-            WHERE r.target_id IN (SELECT id FROM scope)
-              AND (r.scan_role IS NULL OR r.scan_role <> 'shard')
+            FROM picked p JOIN scans r ON p.record_kind = 'scans' AND r.id = p.id
             UNION ALL
             SELECT
-                'hunts'::text AS record_kind,
-                r.id, r.target_id, NULL::text AS target_url, r.objective AS title, r.status,
+                p.record_kind, r.id, r.target_id, NULL::text AS target_url, r.objective AS title, r.status,
                 NULL::text AS severity, r.target_kind AS run_kind, r.budget_profile AS scan_type,
                 NULL::int AS score, NULL::text AS grade,
                 NULL::int AS assurance_score, NULL::text AS risk_assessment_state,
@@ -114,12 +139,10 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
                 (SELECT count(*)::int FROM findings f WHERE f.hunt_run_id = r.id) AS findings_count,
                 NULL::text AS proof_state, NULL::int AS resurfaced_count,
                 r.created_at, r.completed_at
-            FROM hunt_runs r
-            WHERE r.target_id IN (SELECT id FROM scope)
+            FROM picked p JOIN hunt_runs r ON p.record_kind = 'hunts' AND r.id = p.id
             UNION ALL
             SELECT
-                'findings'::text AS record_kind,
-                r.id, r.target_id, r.url AS target_url, r.title, r.status,
+                p.record_kind, r.id, r.target_id, r.url AS target_url, r.title, r.status,
                 r.severity, r.source AS run_kind, r.tool AS scan_type,
                 NULL::int AS score, NULL::text AS grade,
                 NULL::int AS assurance_score, NULL::text AS risk_assessment_state,
@@ -129,15 +152,12 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
                 COALESCE(r.resurfaced_count, 0)::int AS resurfaced_count,
                 COALESCE(r.last_seen_at, r.first_seen_at, r.created_at) AS created_at,
                 r.resolved_at AS completed_at
-            FROM findings r
-            WHERE r.target_id IN (SELECT id FROM scope)
+            FROM picked p JOIN findings r ON p.record_kind = 'findings' AND r.id = p.id
+            ORDER BY created_at DESC NULLS LAST, id DESC
         """
         total = await conn.fetchval(count_sql, owner)
         async with without_jit(conn):
-            records = await conn.fetch(
-                f"{scope_cte} SELECT * FROM ({union_sql}) u ORDER BY u.created_at DESC NULLS LAST, u.id DESC LIMIT $2 OFFSET $3",
-                owner, limit, offset,
-            )
+            records = await conn.fetch(union_sql, owner, limit, offset)
         return {'asset_id': owner, 'kind': 'all', 'items': [dict(row) for row in records],
                 'total': int(total or 0), 'limit': limit, 'offset': offset}
     table, columns, extra = HISTORY[kind]

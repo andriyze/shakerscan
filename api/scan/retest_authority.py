@@ -32,9 +32,18 @@ from .capability_result import CapabilityResultReason
 RETEST_AUTHORITY_SCHEMA = "retest-authority/v1"
 # Additive: installed on every start by ``targets.asset_migration.run_unified_startup`` and,
 # with the same definition, by db/init.sql. Earlier engines never read it.
-FINDING_VERIFICATION_AUTHORITY_SQL = (
-    "ALTER TABLE finding_verifications ADD COLUMN IF NOT EXISTS admitted_authority JSONB"
-)
+FINDING_VERIFICATION_AUTHORITY_SQL = """
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = 'finding_verifications'::regclass
+          AND attname = 'admitted_authority'
+          AND NOT attisdropped
+    ) THEN
+        ALTER TABLE finding_verifications ADD COLUMN admitted_authority JSONB;
+    END IF;
+END $$"""
 
 
 def _uuid(value: Any) -> uuid.UUID | None:

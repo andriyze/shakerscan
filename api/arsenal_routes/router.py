@@ -3284,7 +3284,7 @@ async def _refuter_window_findings(conn, finding_window: int) -> list[Any]:
               AND (severity IS NULL OR severity NOT IN ('critical', 'high'))
               AND {_REFUTER_WEAK_CLAIM}
               AND (target_id IS NULL OR EXISTS (SELECT 1 FROM targets t WHERE t.id = findings.target_id AND t.is_active = true))
-            ORDER BY CASE severity WHEN 'medium' THEN 3 WHEN 'low' THEN 4 ELSE 5 END,
+            ORDER BY severity_rank DESC,
                      last_seen_at DESC NULLS LAST, first_seen_at DESC NULLS LAST
             LIMIT $1
             """,

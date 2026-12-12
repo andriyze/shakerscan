@@ -712,10 +712,12 @@ async def _group_members(conn: Any, query: _Query, *, from_sql: str, sort: str, 
     rows = await conn.fetch(f"""WITH ranked AS MATERIALIZED (
             SELECT t.id, cache.group_domain AS __group,
                    row_number() OVER (PARTITION BY cache.group_domain
-                       ORDER BY (loc.locator IS DISTINCT FROM cache.group_domain), {member_order} {direction},
-                                loc.locator COLLATE "C", t.id) AS __rank
-            FROM {from_sql} {_LOCATOR_FROM}
-            JOIN target_inventory_groups cache ON cache.locator=loc.locator AND cache.psl_version={version}
+                       ORDER BY (cache.locator IS DISTINCT FROM cache.group_domain), {member_order} {direction},
+                                cache.locator COLLATE "C", t.id) AS __rank
+            FROM {from_sql}
+            JOIN target_inventory_groups cache
+              ON cache.locator = COALESCE(target_asset_locator(t.url), '')
+             AND cache.psl_version={version}
             WHERE {query.where} AND cache.group_domain = ANY({domains_ref}::text[])
         ), chosen AS (
             SELECT ranked.id, ranked.__group, ranked.__rank,
@@ -744,8 +746,10 @@ async def _group_severity_counts(conn: Any, query: _Query, *, from_sql: str,
     domains_ref = params.add(domains)
     rows = await conn.fetch(f"""WITH group_assets AS (
             SELECT t.id AS asset_id, t.is_active AS asset_active, cache.group_domain
-            FROM {from_sql} {_LOCATOR_FROM}
-            JOIN target_inventory_groups cache ON cache.locator=loc.locator AND cache.psl_version={version}
+            FROM {from_sql}
+            JOIN target_inventory_groups cache
+              ON cache.locator = COALESCE(target_asset_locator(t.url), '')
+             AND cache.psl_version={version}
             WHERE {query.where} AND cache.group_domain = ANY({domains_ref}::text[])
         ),
         group_members AS (

@@ -1294,14 +1294,21 @@ def test_redundant_scans_indexes_are_dropped_once_their_covering_index_is_valid(
                 names.add(node.get("Index Name"))
                 stack.extend(node.get("Plans", []))
             used.append(names)
-            assert names & {"idx_scans_target_created", "idx_scans_status_created", "idx_scans_active_target"}, (query, names)
+            assert names & {
+                "idx_scans_target_created",
+                "idx_scans_target_list_created_id",
+                "idx_scans_status_created",
+                "idx_scans_status_list_created_id",
+                "idx_scans_active_target",
+            }, (query, names)
         # The delete cascade from targets finds a target's scans through the covering index too.
         async with conn.transaction():
             await conn.execute("SET LOCAL enable_seqscan = off")
             plan = json.loads(await conn.fetchval(
                 "EXPLAIN (FORMAT JSON) SELECT 1 FROM ONLY scans x WHERE $1 OPERATOR(pg_catalog.=) target_id FOR KEY SHARE OF x",
                 target))[0]["Plan"]
-        assert "idx_scans_target_created" in json.dumps(plan)
+        plan_text = json.dumps(plan)
+        assert "idx_scans_target_created" in plan_text or "idx_scans_target_list_created_id" in plan_text
     _run(check)
 
 

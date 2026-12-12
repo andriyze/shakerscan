@@ -4505,34 +4505,66 @@ async def _run_schema_migrations_once(pool) -> None:
                 )
             """)
 
-            # Additional columns added after initial schema
+            # Additional columns added after initial schema (catalog-checked so restarts never take
+            # AccessExclusiveLock on finding_verifications while a CONCURRENTLY index build waits).
             await conn.execute("""
-                ALTER TABLE finding_verifications
-                ADD COLUMN IF NOT EXISTS verdict TEXT,
-                ADD COLUMN IF NOT EXISTS verdict_reason TEXT,
-                ADD COLUMN IF NOT EXISTS replay_commands JSONB,
-                ADD COLUMN IF NOT EXISTS artifacts JSONB,
-                ADD COLUMN IF NOT EXISTS attempt_count INTEGER DEFAULT 0,
-                ADD COLUMN IF NOT EXISTS attempts_exhausted BOOLEAN DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS retry_class TEXT,
-                ADD COLUMN IF NOT EXISTS retryable BOOLEAN DEFAULT FALSE,
-                ADD COLUMN IF NOT EXISTS auth_context JSONB,
-                ADD COLUMN IF NOT EXISTS verification_mode TEXT DEFAULT 'deterministic',
-                ADD COLUMN IF NOT EXISTS ai_plan JSONB,
-                ADD COLUMN IF NOT EXISTS ai_reasoning TEXT,
-                ADD COLUMN IF NOT EXISTS campaign_id UUID REFERENCES scan_campaigns(id) ON DELETE SET NULL
+                DO $$
+                BEGIN
+                    IF (
+                        SELECT count(*) FROM pg_attribute
+                        WHERE attrelid = 'finding_verifications'::regclass
+                          AND NOT attisdropped
+                          AND attname IN (
+                              'verdict','verdict_reason','replay_commands','artifacts',
+                              'attempt_count','attempts_exhausted','retry_class','retryable',
+                              'auth_context','verification_mode','ai_plan','ai_reasoning','campaign_id'
+                          )
+                    ) < 13 THEN
+                        ALTER TABLE finding_verifications
+                        ADD COLUMN IF NOT EXISTS verdict TEXT,
+                        ADD COLUMN IF NOT EXISTS verdict_reason TEXT,
+                        ADD COLUMN IF NOT EXISTS replay_commands JSONB,
+                        ADD COLUMN IF NOT EXISTS artifacts JSONB,
+                        ADD COLUMN IF NOT EXISTS attempt_count INTEGER DEFAULT 0,
+                        ADD COLUMN IF NOT EXISTS attempts_exhausted BOOLEAN DEFAULT FALSE,
+                        ADD COLUMN IF NOT EXISTS retry_class TEXT,
+                        ADD COLUMN IF NOT EXISTS retryable BOOLEAN DEFAULT FALSE,
+                        ADD COLUMN IF NOT EXISTS auth_context JSONB,
+                        ADD COLUMN IF NOT EXISTS verification_mode TEXT DEFAULT 'deterministic',
+                        ADD COLUMN IF NOT EXISTS ai_plan JSONB,
+                        ADD COLUMN IF NOT EXISTS ai_reasoning TEXT,
+                        ADD COLUMN IF NOT EXISTS campaign_id UUID REFERENCES scan_campaigns(id) ON DELETE SET NULL;
+                    END IF;
+                END $$
             """)
             await conn.execute("""
-                ALTER TABLE finding_verifications
-                ALTER COLUMN finding_id DROP NOT NULL,
-                ADD COLUMN IF NOT EXISTS candidate_id UUID REFERENCES investigation_candidates(id) ON DELETE CASCADE,
-                ADD COLUMN IF NOT EXISTS device_target_id UUID REFERENCES device_targets(id) ON DELETE SET NULL,
-                ADD COLUMN IF NOT EXISTS research_episode_id UUID REFERENCES research_episodes(id) ON DELETE SET NULL,
-                ADD COLUMN IF NOT EXISTS device_agent_run_id UUID REFERENCES device_agent_runs(id) ON DELETE SET NULL,
-                ADD COLUMN IF NOT EXISTS contract_id TEXT,
-                ADD COLUMN IF NOT EXISTS contract_version TEXT,
-                ADD COLUMN IF NOT EXISTS proof_basis TEXT,
-                ADD COLUMN IF NOT EXISTS traffic_receipt_id UUID
+                DO $$
+                BEGIN
+                    IF (
+                        SELECT count(*) FROM pg_attribute
+                        WHERE attrelid = 'finding_verifications'::regclass
+                          AND NOT attisdropped
+                          AND attname IN (
+                              'candidate_id','device_target_id','research_episode_id','device_agent_run_id',
+                              'contract_id','contract_version','proof_basis','traffic_receipt_id'
+                          )
+                    ) < 8 OR EXISTS (
+                        SELECT 1 FROM pg_attribute
+                        WHERE attrelid = 'finding_verifications'::regclass
+                          AND attname = 'finding_id' AND attnotnull AND NOT attisdropped
+                    ) THEN
+                        ALTER TABLE finding_verifications
+                        ALTER COLUMN finding_id DROP NOT NULL,
+                        ADD COLUMN IF NOT EXISTS candidate_id UUID REFERENCES investigation_candidates(id) ON DELETE CASCADE,
+                        ADD COLUMN IF NOT EXISTS device_target_id UUID REFERENCES device_targets(id) ON DELETE SET NULL,
+                        ADD COLUMN IF NOT EXISTS research_episode_id UUID REFERENCES research_episodes(id) ON DELETE SET NULL,
+                        ADD COLUMN IF NOT EXISTS device_agent_run_id UUID REFERENCES device_agent_runs(id) ON DELETE SET NULL,
+                        ADD COLUMN IF NOT EXISTS contract_id TEXT,
+                        ADD COLUMN IF NOT EXISTS contract_version TEXT,
+                        ADD COLUMN IF NOT EXISTS proof_basis TEXT,
+                        ADD COLUMN IF NOT EXISTS traffic_receipt_id UUID;
+                    END IF;
+                END $$
             """)
             await conn.execute("""
                 DO $$
@@ -4614,18 +4646,37 @@ async def _run_schema_migrations_once(pool) -> None:
                 )
             """)
             await conn.execute("""
-                ALTER TABLE evidence_objects
-                ADD COLUMN IF NOT EXISTS retention_delete_preview_id UUID,
-                ADD COLUMN IF NOT EXISTS retention_delete_pending_at TIMESTAMPTZ
+                DO $$
+                BEGIN
+                    IF (
+                        SELECT count(*) FROM pg_attribute
+                        WHERE attrelid = 'evidence_objects'::regclass
+                          AND NOT attisdropped
+                          AND attname IN ('retention_delete_preview_id', 'retention_delete_pending_at')
+                    ) < 2 THEN
+                        ALTER TABLE evidence_objects
+                        ADD COLUMN IF NOT EXISTS retention_delete_preview_id UUID,
+                        ADD COLUMN IF NOT EXISTS retention_delete_pending_at TIMESTAMPTZ;
+                    END IF;
+                END $$
             """)
             await _migrate_evidence_scan_identity(conn)
             await conn.execute("""
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_evidence_objects_finding_type_unscoped_unique
-                ON evidence_objects(finding_id, object_type)
-                WHERE finding_id IS NOT NULL AND scan_id IS NULL
+                DO $$
+                BEGIN
+                    IF to_regclass('idx_evidence_objects_finding_type_unscoped_unique') IS NULL THEN
+                        CREATE UNIQUE INDEX idx_evidence_objects_finding_type_unscoped_unique
+                        ON evidence_objects(finding_id, object_type)
+                        WHERE finding_id IS NOT NULL AND scan_id IS NULL;
+                    END IF;
+                    IF to_regclass('idx_evidence_objects_finding') IS NULL THEN
+                        CREATE INDEX idx_evidence_objects_finding ON evidence_objects(finding_id);
+                    END IF;
+                    IF to_regclass('idx_evidence_objects_scan') IS NULL THEN
+                        CREATE INDEX idx_evidence_objects_scan ON evidence_objects(scan_id);
+                    END IF;
+                END $$
             """)
-            await conn.execute("CREATE INDEX IF NOT EXISTS idx_evidence_objects_finding ON evidence_objects(finding_id)")
-            await conn.execute("CREATE INDEX IF NOT EXISTS idx_evidence_objects_scan ON evidence_objects(scan_id)")
             await conn.execute("""
                 ALTER TABLE findings
                 ADD COLUMN IF NOT EXISTS first_seen_scan_id UUID REFERENCES scans(id) ON DELETE SET NULL,

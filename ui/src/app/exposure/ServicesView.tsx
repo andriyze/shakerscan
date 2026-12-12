@@ -189,6 +189,7 @@ function ServiceDetails({
   onPrev,
   onNext,
   positionLabel,
+  loadingCandidates,
 }: {
   service: ServiceRecord
   target: ServiceTarget
@@ -196,6 +197,7 @@ function ServiceDetails({
   onPrev?: () => void
   onNext?: () => void
   positionLabel?: string
+  loadingCandidates?: boolean
 }) {
   const [tab, setTab] = useState('overview')
   const managed = useWorkspaceIsManaged()
@@ -541,6 +543,7 @@ function ServiceDetails({
         {tab === 'components' && <ServiceComponents service={service} />}
         {tab === 'weaknesses' && <>
           <p className="text-gray-400">{STATUS[service.intelligence_status] || readable(service.intelligence_status)}. Matching a banner or version never verifies a vulnerability.</p>
+          {loadingCandidates && <p role="status" className="text-xs text-gray-400">Loading CVE candidate details…</p>}
           {service.candidates_truncated && <p className="text-amber-300">Candidate list truncated; inspect the pinned snapshot for further matches.</p>}
           {service.cve_candidates.map((candidate) => <div key={candidate.id} className="rounded-sm border border-gray-800 p-3">
             {safeHttpUrl(candidate.advisory_url) ? <a href={safeHttpUrl(candidate.advisory_url)!} target="_blank" rel="noopener noreferrer" className="font-medium text-blue-300 hover:underline">{candidate.id}</a> : <span className="font-medium text-gray-200">{candidate.id}</span>}
@@ -631,15 +634,18 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
   // unless a finding is linked, since a long list of them buries what was actually observed.
   const [showQuiet, setShowQuiet] = useState<Set<string>>(new Set())
   const [showEmptyTargets, setShowEmptyTargets] = useState(false)
+  const [hydratedServices, setHydratedServices] = useState<Record<string, ServiceRecord>>({})
+  const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null)
   useEffect(() => { setSearch(query) }, [query])
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
     setData(null)
     setError(null)
+    setHydratedServices({})
     onBusyChange(true)
     setRankPolls(0)
-    getServiceIntelligence({ rootDomain, targetKind: kind, search: query, sort, intel: intelTags, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, signal: controller.signal })
+    getServiceIntelligence({ rootDomain, targetKind: kind, search: query, sort, intel: intelTags, candidateDetail: 'summary', limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) setData(result) })
       .catch((cause) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Failed to load services') })
       .finally(() => { if (!controller.signal.aborted) { setLoading(false); onBusyChange(false) } })
@@ -652,7 +658,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
     if (!warming) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      getServiceIntelligence({ rootDomain, targetKind: kind, search: query, sort, intel: intelTags, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, signal: controller.signal })
+      getServiceIntelligence({ rootDomain, targetKind: kind, search: query, sort, intel: intelTags, candidateDetail: 'summary', limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, signal: controller.signal })
         .then((result) => { if (!controller.signal.aborted) { setData(result); setRankPolls((count) => count + 1) } })
         .catch(() => { if (!controller.signal.aborted) setRankPolls((count) => count + 1) })
     }, Math.min(2000 * 2 ** rankPolls, 30000))
@@ -660,7 +666,29 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intelTags derives from intelFilter
   }, [warming, rankPolls, rootDomain, kind, sort, intelFilter, query, page])
   const selectedTarget = data?.targets.find((target) => target.services.some((service) => service.id === selectedId))
-  const selected = selectedTarget?.services.find((service) => service.id === selectedId)
+  const selectedSummary = selectedTarget?.services.find((service) => service.id === selectedId)
+  const selected = selectedSummary ? (hydratedServices[selectedSummary.id] || selectedSummary) : undefined
+  useEffect(() => {
+    if (!selectedSummary || !selectedTarget || !selectedSummary.candidates_omitted || hydratedServices[selectedSummary.id]) {
+      return
+    }
+    const controller = new AbortController()
+    setLoadingDetailId(selectedSummary.id)
+    getServiceIntelligence({ targetId: selectedTarget.id, targetKind: selectedTarget.kind, candidateDetail: 'full', limit: 1, offset: 0, signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return
+        const next: Record<string, ServiceRecord> = {}
+        for (const t of result.targets) {
+          for (const svc of t.services) next[svc.id] = svc
+        }
+        setHydratedServices((prev) => ({ ...prev, ...next }))
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingDetailId((cur) => (cur === selectedSummary.id ? null : cur))
+      })
+    return () => controller.abort()
+  }, [selectedSummary, selectedTarget, hydratedServices])
   const updateFilters = (updates: Record<string, string | undefined>) => setFilters({ service_page: undefined, service_id: undefined, ...updates })
   const listed = useMemo(() => (data ? data.targets.filter((target) => !repeatsListedTarget(target, data.targets)) : []), [data])
   const repeated = data ? data.targets.length - listed.length : 0
@@ -758,6 +786,7 @@ export function ServicesView({ rootDomain, revision, onBusyChange }: { rootDomai
             onPrev={prevServiceId ? () => setFilters({ service_id: prevServiceId }) : undefined}
             onNext={nextServiceId ? () => setFilters({ service_id: nextServiceId }) : undefined}
             positionLabel={selectedIdx >= 0 ? `${selectedIdx + 1} / ${orderedServiceIds.length}` : undefined}
+            loadingCandidates={Boolean(selected.candidates_omitted && loadingDetailId === selected.id)}
           />
         )}
         {selectedId && !selected && <p role="status" className="text-sm text-amber-200">The selected service is not in this evidence window. Refresh or inspect its owning target; no stale details are displayed.</p>}

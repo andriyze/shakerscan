@@ -689,6 +689,37 @@ class RankWarmer:
 WARMER = RankWarmer(CACHE)
 
 
+_SCOPE_WATERMARK_SQL = """
+SELECT
+    (SELECT max(COALESCE(updated_at, created_at)) FROM targets) AS t_max,
+    (SELECT max(COALESCE(updated_at, created_at)) FROM scans) AS s_max,
+    (SELECT max(COALESCE(updated_at, last_seen_at, created_at)) FROM findings) AS f_max,
+    (SELECT max(COALESCE(updated_at, created_at)) FROM hunt_runs) AS h_max,
+    (SELECT max(last_seen_at) FROM device_services) AS ds_max,
+    (SELECT count(*) FROM device_services) AS ds_cnt
+"""
+_SCOPE_CACHE_MAX = 16
+_SCOPE_CACHE_TTL = 30.0
+
+
+async def _scope_watermark(conn: Any) -> tuple[Any, ...] | None:
+    """Cheap index-backed estate change watermark (~1-2 ms). Returns None on stub connections."""
+    try:
+        row = await conn.fetchrow(_SCOPE_WATERMARK_SQL)
+        if not row or not isinstance(row, Mapping):
+            return None
+        return (
+            row.get("t_max"),
+            row.get("s_max"),
+            row.get("f_max"),
+            row.get("h_max"),
+            row.get("ds_max"),
+            row.get("ds_cnt"),
+        )
+    except Exception:
+        return None
+
+
 async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], rows_reader: Any, scope_key: tuple,
                            snapshot: Mapping[str, Any], matcher: Any, intel_sources: Mapping[str, bool], *,
                            advisory_id: str | None = None, scan_id: str | None = None,
@@ -707,6 +738,32 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     cache = warmer.cache_for(advisory_id, scan_id)
     statements = _statements()
     context = _context(snapshot, intel_sources, advisory_id, scan_id)
+
+    # Fast path for large estates: when all targets in this scope were already ranked under the
+    # same estate watermark and context, skip re-running ~180 chunk-validation queries.
+    scope_cache = getattr(warmer, "_scope_rank_cache", None)
+    if scope_cache is None:
+        scope_cache = OrderedDict()
+        warmer._scope_rank_cache = scope_cache
+    watermark = await _scope_watermark(conn) if len(targets) > RANK_CHUNK else None
+    scope_sig = None
+    if watermark is not None and targets:
+        scope_sig = (
+            json.dumps(scope_key, sort_keys=True, default=str),
+            json.dumps(context, sort_keys=True, default=str),
+            len(targets),
+            (targets[0].get("kind"), str(targets[0].get("id"))),
+            (targets[-1].get("kind"), str(targets[-1].get("id"))),
+            watermark,
+        )
+        cached_entry = scope_cache.get(scope_sig)
+        if cached_entry is not None:
+            cached_at, cached_summaries = cached_entry
+            if (time.monotonic() - cached_at) < _SCOPE_CACHE_TTL:
+                scope_cache.move_to_end(scope_sig)
+                return [_copy(item) for item in cached_summaries]
+            scope_cache.pop(scope_sig, None)
+
     inline_remaining = max(0, int(warmer.inline_targets))
     deadline = time.monotonic() + warmer.inline_seconds
     read_deadline = time.monotonic() + warmer.read_seconds
@@ -759,6 +816,11 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     if any_missing or any_past_day:
         warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
                       advisory_id=advisory_id, scan_id=scan_id, intel_sources=intel_sources)
+    elif scope_sig is not None:
+        scope_cache[scope_sig] = (time.monotonic(), [_copy(item) for item in summaries])
+        scope_cache.move_to_end(scope_sig)
+        while len(scope_cache) > _SCOPE_CACHE_MAX:
+            scope_cache.popitem(last=False)
     return summaries
 
 

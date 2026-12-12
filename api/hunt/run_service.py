@@ -1977,9 +1977,11 @@ class HuntRunService:
             " LEFT JOIN targets t ON t.id = h.target_id"
             " LEFT JOIN device_targets d ON d.id = h.device_target_id"
         )
+        needs_target_join = bool(root_domain or search)
+        count_from = joins if needs_target_join else " FROM hunt_runs h"
         async with self._pool().acquire() as connection:
             total = await connection.fetchval(
-                f"SELECT COUNT(*){joins}{where}", *params,
+                f"SELECT COUNT(*){count_from}{where}", *params,
             )
             params.extend([int(limit), max(0, int(offset))])
             rows = await connection.fetch(

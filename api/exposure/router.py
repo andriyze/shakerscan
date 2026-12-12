@@ -1136,11 +1136,13 @@ async def exposure_changes(
 
     # $1 anchor, $2 root domain, $3 target ids (NULL: every target), $4 the examples limit.
     async def counted(conn: Any, from_where: str, columns: str, order: str) -> tuple[int, list[Any]]:
-        total = await conn.fetchval(f"SELECT count(*) {from_where}", anchor, root_domain, target_ids)
+        total = int(await conn.fetchval(f"SELECT count(*) {from_where}", anchor, root_domain, target_ids) or 0)
+        if not examples or total == 0:
+            return total, []
         rows = await conn.fetch(
             f"SELECT {columns} {from_where} ORDER BY {order} LIMIT $4", anchor, root_domain, target_ids, examples,
-        ) if examples else []
-        return int(total or 0), list(rows)
+        )
+        return total, list(rows)
 
     ai_domain_sql = host_in_domain_sql("endpoint_url", "$2::text")
     findings_scope = f"""
