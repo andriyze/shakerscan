@@ -962,11 +962,64 @@ def test_stale_check_finds_a_legacy_hash_by_its_scan_id_through_the_bounded_walk
     assert conn.updates == []  # its heartbeat was found under the other key
 
 
+@pytest.mark.parametrize("status", ["completed", "running"])
+def test_cancel_parent_checks_locked_status_and_rolls_back_on_child_error(monkeypatch, status):
+    from contextlib import asynccontextmanager
+    from unittest.mock import Mock
+
+    scan_id = uuid.uuid4()
+
+    class Conn:
+        locked = False
+        state = status
+
+        @asynccontextmanager
+        async def transaction(self):
+            before = self.state
+            try:
+                yield
+            except Exception:
+                self.state = before
+                raise
+
+        async def fetchrow(self, query, *args):
+            assert "FOR UPDATE" in query
+            self.locked = True
+            return {"id": scan_id, "status": self.state, "run_kind": None, "scan_role": "parent"}
+
+        async def execute(self, query, *args):
+            assert self.locked
+            self.state = args[1]
+
+        async def fetch(self, query, *args):
+            assert self.state == "cancelled"
+            raise RuntimeError("child update failed")
+
+    conn = Conn()
+    redis = Mock()
+    monkeypatch.setattr(api_module, "db_pool", _FakePool(conn))
+    monkeypatch.setattr(api_module, "get_redis", lambda: redis)
+    if status == "completed":
+        with pytest.raises(api_module.HTTPException) as refused:
+            asyncio.run(api_module.cancel_scan(str(scan_id)))
+        assert refused.value.status_code == 400
+    else:
+        with pytest.raises(RuntimeError, match="child update failed"):
+            asyncio.run(api_module.cancel_scan(str(scan_id)))
+    assert conn.state == status
+    assert not redis.mock_calls
+
+
 def test_cancel_marks_the_hash_naming_the_scan_without_keys(monkeypatch):
     scan_id = uuid.UUID("51515151-5151-4151-8151-515151515151")
 
     class Conn:
+        def transaction(self):
+            from contextlib import nullcontext
+            return nullcontext()
+
         async def fetchrow(self, query, *args):
+            assert "FOR UPDATE" in query
             return {"id": scan_id, "status": "running", "target_url": "https://example.test",
                     "job_id": "job-1", "scan_role": "standalone", "parent_scan_id": None, "run_kind": None}
 

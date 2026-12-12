@@ -13,7 +13,7 @@ import { Button, Card, ConfirmDialog, Tabs, useToast } from '@/components/ui'
 import type { DeviceAgentShellPlan } from '@/lib/api'
 import { cancelHuntV2, confirmHuntShellPlan, getHuntV2, listHuntPermissionRequests, type HuntV2 } from '@/lib/huntV2'
 import { agentHandoff, decidedPermissionRequests, defaultRunTab, exhaustedDimension, huntIsLive, pendingDecisions, type DecidedPermissionRequest, type RunTab } from '@/lib/huntRunModel.mjs'
-import { HUNT_SESSION_NON_AUTONOMOUS_NOTICE, huntStatusLabel } from '@/lib/labels'
+import { HUNT_SESSION_ACTIVITY_NOTICE, huntStatusLabel } from '@/lib/labels'
 import HuntBudgetEditor from './HuntBudgetEditor'
 import { HuntDetails, ShellPlanCard } from './HuntDetails'
 import { HuntRequestsPanel, useHuntTransactions } from './HuntRequestsPanel'
@@ -23,7 +23,7 @@ import { HuntTimeline } from './HuntTimeline'
 import { HuntSshConsole } from './HuntSshConsole'
 import { formatHuntDuration } from './huntFormat'
 
-function AgentHandoff({ hunt, started }: { hunt: HuntV2; started: boolean }) {
+function AgentHandoff({ hunt }: { hunt: HuntV2 }) {
   const handoff = agentHandoff(hunt)
   const body = <div className="mt-3 space-y-2">
     <div className="flex items-center gap-2">
@@ -39,11 +39,10 @@ function AgentHandoff({ hunt, started }: { hunt: HuntV2; started: boolean }) {
     <div className="flex items-start gap-3">
       <Terminal className="mt-0.5 h-4 w-4 shrink-0 text-blue-300" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-blue-100">{started ? 'Your coding agent is driving this Hunt' : 'Waiting for your coding agent'}</p>
-        <p className="mt-0.5 text-xs text-blue-100/70">{HUNT_SESSION_NON_AUTONOMOUS_NOTICE}</p>
-        {started
-          ? <details className="text-xs"><summary className="mt-2 cursor-pointer text-blue-300">Connect another terminal</summary>{body}</details>
-          : <>{<p className="mt-2 text-xs text-gray-400">Run this in a terminal, then paste the prompt into the agent.</p>}{body}</>}
+        <p className="text-sm font-medium text-blue-100">Terminal handoff</p>
+        <p className="mt-0.5 text-xs text-blue-100/70">{HUNT_SESSION_ACTIVITY_NOTICE}</p>
+        <p className="mt-2 text-xs text-gray-400">Run this in a terminal, then paste the prompt into the agent.</p>
+        {body}
       </div>
     </div>
   </Card>
@@ -209,7 +208,7 @@ export function HuntRunView({ hunt, onChange, target }: {
       </div>
     </div>
 
-    {live && <AgentHandoff hunt={hunt} started={actionCount > 0} />}
+    {live && <AgentHandoff hunt={hunt} />}
 
     {(planDecisions.length > 0 || showBudget || permissionDecisions.length > 0) && <section aria-label={decisionHeading}
       className={`space-y-3 rounded-xl border p-4 ${decisions.length > 0 ? 'border-amber-500/40 bg-amber-500/5' : 'border-gray-800 bg-gray-900/60'}`}>

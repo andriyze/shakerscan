@@ -19,27 +19,25 @@ export function workerCountLabel(count: number): string {
 
 /** Placement preview copy for the New Scan page. */
 export function placementPreviewLabel(topology: string, activeWorkerCount: number): string {
+  const usable = Number.isFinite(activeWorkerCount) ? Math.floor(activeWorkerCount) : 0
+  if (usable < 1) return 'no compatible workers available'
   if (topology === 'single') return 'one compatible current worker'
-  const usable = Math.max(1, Number.isFinite(activeWorkerCount) ? Math.floor(activeWorkerCount) : 1)
   return `up to ${usable} compatible current ${pluralize(usable, 'worker')}`
 }
 
 /**
  * A Hunt run's status as shown to an operator.
  *
- * "active" must never read as "the system is working on it": a Hunt only makes
- * network requests when the operator's coding agent submits a capability call.
+ * An open session alone does not establish whether an agent is connected.
  */
 export function huntStatusLabel(status: string): string {
   if (status === 'active') return 'agent session open'
   return status.replaceAll('_', ' ')
 }
 
-/** Shown beside an open Hunt so "open" is not mistaken for autonomous execution. */
-export const HUNT_SESSION_NON_AUTONOMOUS_NOTICE =
-  'This agent session is open for planner actions. It does not investigate ' +
-  'autonomously and is not running background traffic; network activity occurs ' +
-  'only when your coding agent submits a permitted capability call.'
+export const HUNT_SESSION_ACTIVITY_NOTICE =
+  'Authorized web and API Hunts can send background traffic before an agent connects. ' +
+  'The Timeline shows recorded activity. Check your terminal for the agent’s connection status.'
 
 
 /**

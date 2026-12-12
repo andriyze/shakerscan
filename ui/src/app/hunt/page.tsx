@@ -112,7 +112,10 @@ function HuntContent() {
   })
   const [credentialsLoading, setCredentialsLoading] = useState(false)
   const [credentialError, setCredentialError] = useState<string | null>(null)
-  const [hunt, setHunt] = useState<HuntV2 | null>(null)
+  const runId = searchParams.get('run')
+  const [loadedHunt, setHunt] = useState<HuntV2 | null>(null)
+  const hunt = runId && loadedHunt?.hunt_id.toLowerCase() === runId.toLowerCase() ? loadedHunt : null
+  const [runError, setRunError] = useState<{ id: string; message: string } | null>(null)
   // The launcher opens from New Hunt, or straight away when a target was preselected by a link.
   const [launcherOpen, setLauncherOpen] = useState(() => Boolean(searchParams.get('target') && !searchParams.get('run')))
   // A managed (Enterprise) workspace starts Hunts from the terminal: no browser launcher.
@@ -165,22 +168,26 @@ function HuntContent() {
     : null
 
   useEffect(() => {
-    const runId = searchParams.get('run')
-    // Leaving a run (the Hunts link, back navigation, or deleting it) returns to the list.
+    setRunError(null)
     if (!runId) { setHunt(null); return }
     let cancelled = false
-    setError(null)
     getHuntV2(runId)
       .then((run) => {
         if (cancelled) return
+        if (run.hunt_id?.toLowerCase() !== runId.toLowerCase()) {
+          throw new Error('The response did not match the requested run.')
+        }
         setHunt(run)
         setTargetId(run.target_id)
       })
       .catch((cause) => {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : 'Failed to load Hunt')
+        if (!cancelled) {
+          setHunt(null)
+          setRunError({ id: runId, message: cause instanceof Error ? cause.message : 'Failed to load Hunt' })
+        }
       })
     return () => { cancelled = true }
-  }, [searchParams])
+  }, [runId])
 
   // The launcher searches the inventory on the server (one bounded page per query) instead of
   // loading every target; a preselected target is read on its own.
@@ -392,7 +399,7 @@ function HuntContent() {
         '',
         `/hunt?target=${encodeURIComponent(created.target_id)}&run=${encodeURIComponent(created.hunt_id)}`,
       )
-      toast.success('Agent Hunt Session opened through the V2 policy contract')
+      toast.success('Hunt session opened')
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Failed to start Hunt'
       setError(message)
@@ -419,8 +426,13 @@ function HuntContent() {
         </div>
       )}
 
-      {!hunt && searchParams.get('run') && !error ? (
-        <p role="status" className="text-sm text-gray-400">Loading Hunt…</p>
+      {!hunt && runId ? (
+        runError?.id === runId ? (
+          <Card className="space-y-2 p-4">
+            <p role="alert" className="text-sm text-red-300">Could not open this Hunt. {runError.message}</p>
+            <Link href="/hunt" className="text-sm text-blue-300 underline">Back to Hunts</Link>
+          </Card>
+        ) : <p role="status" className="text-sm text-gray-400">Loading Hunt…</p>
       ) : !hunt ? (
         <>
           {managedSeededCommand && (

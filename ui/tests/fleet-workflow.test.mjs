@@ -24,6 +24,9 @@ test('worker labels stay grammatical and completed shards show useful attributio
   assert.equal(workerCountLabel(0), '0 local workers running')
   assert.equal(workerCountLabel(1), '1 local worker running')
   assert.equal(workerCountLabel(2), '2 local workers running')
+  for (const mode of ['single', 'parallel']) {
+    assert.equal(placementPreviewLabel(mode, 0), 'no compatible workers available')
+  }
   assert.equal(placementPreviewLabel('single', 3), 'one compatible current worker')
   assert.equal(placementPreviewLabel('parallel', 1), 'up to 1 compatible current worker')
   assert.equal(placementPreviewLabel('parallel', 4), 'up to 4 compatible current workers')

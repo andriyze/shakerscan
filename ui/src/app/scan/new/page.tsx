@@ -876,8 +876,8 @@ export default function NewScanPage() {
             </label>}
           </div>
           <div className="mt-3 rounded-sm border border-gray-800 bg-gray-950/50 p-3 text-xs text-gray-400">
-            <p>Placement preview: {workerStats ? placementPreviewLabel(topology, currentWorkerCount) : 'checking compatible current workers…'}.</p>
-            <p className="mt-1">Workers ready for this Scan: <strong className="font-medium text-gray-300">{workerStats ? currentWorkerCount : '—'}</strong>{workerStats && (staleWorkers > 0 || pendingWorkers > 0) && <> · {staleWorkers} on an older version · {pendingWorkers} still starting</>}</p>
+            <p>Placement preview: {workerStats ? placementPreviewLabel(topology, runnableWorkerCount) : 'checking compatible current workers…'}.</p>
+            <p className="mt-1">Workers ready for this Scan: <strong className="font-medium text-gray-300">{workerStats ? runnableWorkerCount : '—'}</strong>{workerStats && (staleWorkers > 0 || pendingWorkers > 0) && <> · {staleWorkers} on an older version · {pendingWorkers} still starting</>}</p>
             <details className="mt-2" data-testid="scan-technical-details">
               <summary className="cursor-pointer text-gray-500 hover:text-gray-300">Technical details</summary>
               <p className="mt-1 break-all">Expected build: <span className="font-mono text-gray-300">{workerStats?.expected_build_fingerprint || 'unavailable'}</span></p>
