@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -349,6 +350,9 @@ class HuntSkillLibrary:
                         f"{spec.skill_id}: requires {required}, which is not bindable"
                     )
         self._by_id = MappingProxyType(by_id)
+        self.revision = hashlib.sha256(json.dumps(
+            [spec.public() for spec in self.list()], sort_keys=True, separators=(",", ":")
+        ).encode()).hexdigest()
         self.catalog_status = str(catalog_status)
         self.catalog_root = catalog_root
         self.catalog_issues = tuple(MappingProxyType(dict(item)) for item in catalog_issues)
@@ -865,6 +869,7 @@ def skill_context_section(
     return {
         "schema_version": SKILL_LIBRARY_SCHEMA,
         "catalog": {
+            "revision": resolved_library.revision,
             "url": "/hunt/skills",
             "suggestions_url": "/hunts/{hunt_id}/skills/suggestions",
             "status": resolved_library.catalog_status,
@@ -875,6 +880,7 @@ def skill_context_section(
             "requested_skill_ids": sorted(chosen),
             "selection_optional": True,
             "binding_is_explicit": True,
+            "usage_evidence": "Suggestions and bindings do not establish usage. Read and usage events are separate records.",
             "auto_bound": False,
             "maximum": MAX_SKILLS_PER_HUNT,
             "instruction": (

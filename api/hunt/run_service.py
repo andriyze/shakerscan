@@ -824,6 +824,14 @@ def public_hunt_run(
     # needs to see which methodology a hunt was run under without parsing the whole pack.
     bound_skills = (context.get("skills") or {}).get("bound")
     result["skills"] = list(bound_skills) if isinstance(bound_skills, list) else []
+    if include_context and context.get("start_manifest"):
+        initial = context["start_manifest"].get("catalog_revision")
+        current = skill_library().revision
+        result["methodology_status"] = {
+            "bound_count": len(result["skills"]),
+            "catalog_changed_since_start": (initial != current if initial and current else None),
+            "binding_proves_usage": False,
+        }
     if isinstance(context.get("target_skill"), Mapping):
         # Hunts started before the current trust rule are read under it: agent-written text that no
         # operator confirmed is never returned in the operator-instruction slot.

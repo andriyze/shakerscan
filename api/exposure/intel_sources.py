@@ -36,6 +36,10 @@ async def _read(conn: Any) -> dict[str, bool]:
 
 
 async def load_intel_sources(conn: Any) -> dict[str, bool]:
+    return (await read_source_status(conn))[0]
+
+
+async def read_source_status(conn: Any) -> tuple[dict[str, bool], str]:
     """Which optional sources the operator enabled. Off when unset or unreadable.
 
     Callers read this inside their own transaction. A failed statement would abort that
@@ -45,10 +49,10 @@ async def load_intel_sources(conn: Any) -> dict[str, bool]:
         in_transaction = getattr(conn, "is_in_transaction", None)
         if callable(in_transaction) and in_transaction():
             async with conn.transaction():
-                return await _read(conn)
-        return await _read(conn)
+                return await _read(conn), "available"
+        return await _read(conn), "available"
     except Exception:
-        return disabled()
+        return disabled(), "unavailable"
 
 
 __all__ = ["SETTING_KEYS", "disabled", "load_intel_sources"]

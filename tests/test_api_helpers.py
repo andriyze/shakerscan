@@ -1171,6 +1171,9 @@ def test_native_hunt_start_persists_exact_contract_and_capability_allowlist(monk
     target_id = uuid.uuid4()
 
     class Connection:
+        def transaction(self):
+            return Acquire()
+
         async def fetchval(self, query, *args):
             # Hunt admission snapshots the target's Hunt permissions; the asset owns itself.
             if "FROM targets" in query or "target_asset_access_owner" in query:
@@ -1249,8 +1252,35 @@ def test_native_hunt_start_persists_exact_contract_and_capability_allowlist(monk
     assert policy["allowed_capabilities"] == ["web.probe"]
     assert context["allowed_capabilities"] == ["web.probe"]
     assert context["hunt_start_contract"] == contract.public_dict()
+    assert context["start_manifest"]["policy_sha256"]
+    assert context["start_manifest"]["catalog_revision"]
+    assert context["start_manifest"]["initial_bindings"] == []
     assert [item["name"] for item in result["capabilities"]] == ["web.probe"]
     assert result["context_pack"]["secret_values_visible_to_planner"] is False
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def transaction():
+        captured["in_transaction"] = True
+        try:
+            yield
+        except RuntimeError:
+            captured["rolled_back"] = True
+            raise
+        finally:
+            captured["in_transaction"] = False
+
+    async def failed_permissions(*args):
+        assert captured["in_transaction"] and "args" in captured
+        raise RuntimeError("permission persistence failed")
+
+    captured.clear()
+    monkeypatch.setattr(connection, "transaction", transaction)
+    monkeypatch.setattr(api_module, "record_start_permissions", failed_permissions)
+    with pytest.raises(RuntimeError, match="permission persistence failed"):
+        asyncio.run(api_module._start_hunt_v2(contract))
+    assert captured["rolled_back"]
 
 
 def test_device_control_context_merge_preserves_concurrent_evidence_and_remaps_refs():

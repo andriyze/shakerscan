@@ -216,11 +216,18 @@ async def write_target_skill(conn: Any, target_id: Any, operation: str,
     async with conn.transaction():
         row = await _target(conn, target_id, lock=True)
         current = _public(row)
-        if current['revision'] != expected_revision:
-            raise HTTPException(409, 'Target instructions changed. Reload before saving your edits.')
         purpose = request.purpose if request else purpose
         if purpose not in {'instructions', 'knowledge'}:
             raise HTTPException(422, 'Unsupported target context purpose')
+        # Clients use the aggregate revision. A change to the other slot alone
+        # cannot invalidate this edit. Legacy rows start with a conservative floor.
+        previous_versions = _saved(row).get('slot_versions')
+        versions = {}
+        for key in ('instructions', 'knowledge'):
+            last = previous_versions.get(key) if isinstance(previous_versions, dict) else None
+            versions[key] = last if type(last) is int and 0 <= last <= current['revision'] else current['revision']
+        if not versions[purpose] <= expected_revision <= current['revision']:
+            raise HTTPException(409, f'Target {purpose} changed. Reload before saving your edits.')
         operator = instruction_trust({'written_by': source}) == 'operator'
         # Only the explicit instruction opt-in lets a non-operator writer change instructions;
         # metadata delegation never does (it still covers advisory knowledge upstream).
@@ -240,6 +247,8 @@ async def write_target_skill(conn: Any, target_id: Any, operation: str,
             raise HTTPException(422, 'Unsupported target skill operation')
         saved = {'revision': current['revision'] + 1,
                  'updated_at': datetime.now(timezone.utc).isoformat(), 'written_by': source, 'purpose': purpose}
+        versions[purpose] = saved['revision']
+        saved['slot_versions'] = versions
         # Withheld knowledge texts stay withheld through any write; an operator saving a knowledge
         # text lifts the withholding of exactly that text.
         withheld = withheld_digests(_saved(row).get('knowledge_withheld'))
@@ -277,7 +286,7 @@ async def write_target_skill(conn: Any, target_id: Any, operation: str,
                 from hunt.interpretations import mirror_knowledge_note
             except ModuleNotFoundError:
                 from ..hunt.interpretations import mirror_knowledge_note
-            await mirror_knowledge_note(conn, row['id'])
+            await mirror_knowledge_note(conn, row['id'], restored=operator and request is not None)
         return _public(row)
 
 
@@ -293,7 +302,7 @@ async def attach_target_skill_snapshot(conn: Any, target_id: Any, context: dict,
     actions = await read_target_actions(conn, target_id)
     context['target_actions'] = {**actions, 'actions':[{
         key:item[key] for key in ('id','name','revision','body_sha256','written_by')
-        } | {'instructions':item['instructions'][:1000],
+    } | {'instructions':item['instructions'][:1000], 'instructions_truncated':len(item['instructions']) > 1000,
              # Only an operator or the explicit instruction opt-in makes a recipe operator guidance.
              'trust':action_trust(item),
              'capabilities':[step['capability'] for step in item['steps']]}

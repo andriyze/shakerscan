@@ -722,12 +722,6 @@ def prepare_workspace(
                              "these agent settings (check that you made them):")
                 notes += [f"           {line}" for line in changed]
         written: list[str] = []
-        if (workspace / "skills").is_dir():
-            shutil.rmtree(workspace / "skills")  # fd-based: removes links inside, never follows them
-        _workspace.install_tree(root, sources["skills"], "skills")
-        written.append("skills/")
-        kit_state = _workspace.refresh_claude_dir(sources[".claude"], root, notes, state)
-        written.append(".claude/")
         # The release the kit was built from (the repository VERSION, vendored as _kit/VERSION),
         # and the client carrying it.
         release = ""
@@ -738,9 +732,11 @@ def prepare_workspace(
         template = INSTANCE_NOTE if authenticated else ENGINE_NOTE
         # Rewritten on every launch: a launch without --target leaves no earlier starting point.
         note = template.format(url=url, who=who, kit_version=kit_version) + start_context
-        for name in ("AGENTS.md",):
-            root.write(name, (note + sources[name].read_text(encoding="utf-8")).encode("utf-8"))
-            written.append(name)
+        guide = (note + sources["AGENTS.md"].read_text(encoding="utf-8")).encode("utf-8")
+        managed = _workspace.refresh_guides(root, sources["skills"], guide, state)
+        kit_state = _workspace.refresh_claude_dir(sources[".claude"], root, notes, state)
+        kit_state["managed_guides"] = managed
+        written.extend(["skills/", ".claude/", "AGENTS.md"])
         # `agent --allow`: the launch bounds reach the MCP server even where an agent starts it with
         # a reduced environment. Rewritten on every launch, so a launch without --allow clears them.
         env = dict(mcp_env or {})

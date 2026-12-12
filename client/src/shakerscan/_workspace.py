@@ -45,9 +45,9 @@ _MANAGED_OPENCODE_INSTRUCTIONS = frozenset(_DEFAULT_OPENCODE_INSTRUCTIONS)
 OPENCODE_SCHEMA = "https://opencode.ai/config.json"
 STATE_SCHEMA = "shakerscan-workspace/v1"
 # Every path the client writes in a workspace; none of them may be a link, and nothing under the
-# directories among them may be one either (``skills/`` is replaced whole, links included).
+# directories among them may be one either.
 WRITTEN_PATHS = ("skills", ".claude", "AGENTS.md", ".mcp.json", "opencode.json")
-SCANNED_DIRECTORIES = (".claude",)
+SCANNED_DIRECTORIES = (".claude", "skills")
 _SECRET_PATH = re.compile(r"(api[_-]?key|token|secret|passw|authorization|credential|cookie)", re.IGNORECASE)
 _DISPLAY_CHARS = 200
 
@@ -226,6 +226,8 @@ def refuse_links(workspace: Path) -> None:
 
     def check(path: Path) -> None:
         info = path.lstat()
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            raise WorkspaceError(f"Cannot prepare workspace with special file {path}")
         if stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
             links.append(path.relative_to(workspace).as_posix())
 
@@ -828,6 +830,36 @@ def kept_note(label: str, kept: Sequence[str], managed: str) -> str | None:
 def _mode(source: Path, relative: str) -> int:
     mode = source.stat().st_mode & 0o777
     return mode | 0o111 if relative.startswith("hooks/") and relative.endswith(".sh") else mode
+
+
+def refresh_guides(root: Root, source: Path, guide: bytes, state: Mapping) -> dict[str, str]:
+    """Only replace files the outside record proves we wrote. Preflight before writing."""
+    previous = state.get("managed_guides", {})
+    if not isinstance(previous, dict):
+        previous = {}
+    files = {"AGENTS.md": (guide, 0o644)}
+    for path in sorted(source.rglob("*")):
+        if path.is_file():
+            name = "skills/" + path.relative_to(source).as_posix()
+            files[name] = (path.read_bytes(), _mode(path, name))
+    manifest = {}
+    for name, (data, _) in files.items():
+        existing = root.read(name)
+        if existing is not None and hashlib.sha256(existing).hexdigest() != previous.get(name):
+            if existing == data:
+                continue  # Equal contents alone do not prove ownership.
+            raise WorkspaceError(f"Preserved unmanaged or edited {name}. Choose an empty "
+                                 "workspace with --workspace or move the file before retrying.")
+        manifest[name] = hashlib.sha256(data).hexdigest()
+    for name, (data, mode) in files.items():
+        if name in manifest:
+            root.write(name, data, mode)
+    for name, digest in previous.items():
+        if isinstance(name, str) and name.startswith("skills/") and name not in files:
+            existing = root.read(name)
+            if existing is not None and hashlib.sha256(existing).hexdigest() == digest:
+                root.unlink(name)
+    return manifest
 
 
 def install_tree(root: Root, source: Path, prefix: str) -> None:

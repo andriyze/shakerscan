@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useEffect, useMemo, useState } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from '@/components/WorkspaceLink'
 import { Compass, Plus } from 'lucide-react'
@@ -121,6 +121,7 @@ function HuntContent() {
   // A managed (Enterprise) workspace starts Hunts from the terminal: no browser launcher.
   const managed = useWorkspaceIsManaged()
   const [starting, setStarting] = useState(false)
+  const pendingStart = useRef<{ request: string, id: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   // Link parameters preselect the launcher's target, objective, and seeded CVEs/findings. Only a
@@ -372,7 +373,7 @@ function HuntContent() {
       if (parsedSeeds.valid.length > MAX_SEED_ADVISORIES) {
         throw new Error(`At most ${MAX_SEED_ADVISORIES} seeded advisories may be provided per Hunt.`)
       }
-      const created = await startHuntV2Native({
+      const request = {
         targetId,
         targetKind,
         goal: objective.trim(),
@@ -392,7 +393,15 @@ function HuntContent() {
         requestCollectionIds,
         seedAdvisoryIds: parsedSeeds.valid,
         seedFindingIds,
+      }
+      const key = JSON.stringify(request)
+      if (pendingStart.current?.request !== key && globalThis.crypto?.randomUUID) {
+        pendingStart.current = { request: key, id: crypto.randomUUID() }
+      }
+      const created = await startHuntV2Native({
+        ...request, handoffId: pendingStart.current?.request === key ? pendingStart.current.id : undefined,
       })
+      pendingStart.current = null
       setHunt(created)
       window.history.pushState(
         window.history.state,
@@ -508,6 +517,10 @@ function HuntContent() {
               )}
 
               {selectedChoice && <TargetSkillEditor key={selectedChoice.id} targetId={selectedChoice.id} targetName={selectedChoice.label} />}
+              {selectedChoice && <p className="text-xs leading-5 text-gray-400">
+                Starting here saves the target instructions in the Hunt. Review scope and permissions separately.
+                Suggested methodologies are optional. A suggestion or selection alone does not establish use.
+              </p>}
 
               <Field label="Budget profile">
                 <Select value={budget} onChange={(event) => setBudget(event.target.value as HuntBudgetProfile)}>
