@@ -179,7 +179,7 @@ function CoverageStat({ label, value, accent = '' }: { label: string; value: num
 // ---- Rollup view (no target selected) -------------------------------------
 
 const ROLLUP_GROUPS = 50
-const ROLLUP_MEMBERS = 200
+const ROLLUP_MEMBERS = 25
 
 const UNINVENTORIED_SHOWN = 24
 

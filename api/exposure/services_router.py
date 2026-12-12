@@ -113,6 +113,9 @@ async def exposure_services(
     include_candidates: bool = Query(
         True, description="Include per-service advisory candidates; set false for lightweight host/service inventory.",
     ),
+    candidate_detail: Literal["full", "summary"] = Query(
+        "full", description="full returns every per-service CVE candidate; summary keeps listener_groups and severity_counts intact while omitting candidate bodies for fast list views.",
+    ),
     scan_id: uuid.UUID | None = Query(
         None, description="Only the listeners this Scan observed, on the Scan's own target.",
     ),
@@ -149,6 +152,8 @@ async def exposure_services(
     raw_sort = direct(sort)
     sort_mode = raw_sort if raw_sort in ("default", "risk") else "default"
     inc_candidates = bool(direct(include_candidates))
+    raw_cand_detail = direct(candidate_detail)
+    cand_detail = raw_cand_detail if raw_cand_detail in ("full", "summary") else "full"
     snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
     registry = canonical_registry()
     v1 = wants_list_v1(cursor=cursor, count=count, fields=None, since=None)
@@ -159,6 +164,8 @@ async def exposure_services(
             scoped: dict = {"advisory_id": advisory, "scan_id": str(scan) if scan else None}
             if not inc_candidates:
                 scoped["include_candidates"] = False
+            if cand_detail != "full":
+                scoped["candidate_detail"] = cand_detail
             if adv_status is not None:
                 scoped["advisory_status"] = adv_status
             if intel_filter is not None:

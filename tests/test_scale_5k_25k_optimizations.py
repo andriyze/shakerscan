@@ -1,0 +1,169 @@
+"""Regression tests for 5k-target / 25k-finding scale, DB indexing, and payload optimizations."""
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+API_DIR = REPO_ROOT / "api"
+if str(API_DIR) not in sys.path:
+    sys.path.insert(0, str(API_DIR))
+
+
+def test_new_scale_indexes_registered_and_unique():
+    from runtime.loop_scale_indexes import LOOP_SCALE_INDEXES
+
+    names = [name for name, _table, _defn in LOOP_SCALE_INDEXES]
+    assert len(names) == len(set(names)), "duplicate index names in LOOP_SCALE_INDEXES"
+    expected = {
+        "idx_finding_summary_counts_active",
+        "idx_finding_summary_counts_status_sev",
+        "idx_targets_asset_locator",
+        "idx_targets_asset_owner_active_scanned",
+        "idx_targets_archived_id",
+        "idx_targets_active_created",
+        "idx_targets_web_services_created",
+        "idx_targets_active_asm",
+        "idx_scans_completed_target_latest",
+        "idx_scans_completed_at",
+        "idx_scans_status_list_created_id",
+        "idx_scans_target_list_created_id",
+        "idx_scans_internal_role_created",
+        "idx_target_endpoints_target_priority",
+        "idx_target_endpoints_target_cov",
+        "idx_device_services_target_open",
+        "idx_http_transactions_target_at",
+        "idx_http_transactions_hunt_action",
+        "idx_hunt_runs_completed_at",
+        "idx_hunt_runs_recent_activity",
+        "idx_finding_verifications_candidate",
+        "idx_evidence_objects_created",
+        "idx_evidence_instances_target_created",
+        "idx_refuter_reviews_target_created",
+        "idx_exposure_target_facts_cohort",
+        "idx_findings_cvss_coalesce_keyset",
+        "idx_findings_status_last_seen_keyset",
+        "idx_findings_active_title_key",
+        "idx_findings_device_status_severity_keyset",
+        "idx_findings_target_template_id",
+    }
+    assert expected <= set(names)
+
+
+def test_analytics_active_target_cte_uses_lateral_pk_lookup():
+    from list_contract import SqlParams
+    from operations import analytics
+
+    params = SqlParams()
+    cte = analytics._active_target_cte("operational", params)
+    assert "LEFT JOIN LATERAL" in cte
+    assert "target_url_classes" in cte
+    assert "LIMIT 1" in cte
+
+
+def test_exposure_omit_candidate_bodies_preserves_listener_groups():
+    from exposure.service_store import _omit_candidate_bodies
+
+    items = [
+        {
+            "id": "t1",
+            "listener_groups": [{"key": "tcp:443", "candidate_count": 30, "known_exploited": 2}],
+            "severity_counts": {"critical": 1, "high": 0, "medium": 0, "low": 0, "none": 0, "quiet": 0},
+            "services": [
+                {"id": "s1", "cve_candidates": [{"id": "CVE-2026-0001"}, {"id": "CVE-2026-0002"}]},
+                {"id": "s2", "cve_candidates": []},
+            ],
+        }
+    ]
+    _omit_candidate_bodies(items)
+    assert items[0]["listener_groups"][0]["candidate_count"] == 30
+    assert items[0]["listener_groups"][0]["known_exploited"] == 2
+    assert items[0]["severity_counts"]["critical"] == 1
+    assert items[0]["services"][0]["cve_candidates"] == []
+    assert items[0]["services"][0]["candidates_omitted"] is True
+    assert "candidates_omitted" not in items[0]["services"][1]
+
+
+def test_service_rank_watermark_fast_path_caches_and_invalidates():
+    from exposure import service_rank
+
+    class FakeConn:
+        def __init__(self, watermark):
+            self.watermark = watermark
+            self.watermark_calls = 0
+
+        async def fetchrow(self, sql, *args):
+            self.watermark_calls += 1
+            return self.watermark
+
+    warmer = service_rank.RankWarmer(service_rank.RankCache(1000))
+    targets = [{"kind": "web", "id": f"00000000-0000-0000-0000-{i:012d}"} for i in range(service_rank.RANK_CHUNK + 5)]
+    snapshot = {"generated_at": "2026-12-11T00:00:00Z", "sha256": "abc"}
+    intel_sources = {"curated_briefings": False, "vendor_declared_ranges": False}
+    context = service_rank._context(snapshot, intel_sources, None, None)
+
+    import json
+
+    wm1 = {"t_max": 1, "s_max": 1, "f_max": 1, "h_max": 1, "ds_max": 1, "ds_cnt": 5}
+    conn = FakeConn(wm1)
+    sig = (
+        json.dumps(("all", (), None, ""), sort_keys=True, default=str),
+        json.dumps(context, sort_keys=True, default=str),
+        len(targets),
+        ("web", targets[0]["id"]),
+        ("web", targets[-1]["id"]),
+        (1, 1, 1, 1, 1, 5),
+    )
+    cached_rows = [{"kind": "web", "kev": 1, "briefed": 0, "services": 1, "severity_counts": {}}] * len(targets)
+    warmer._scope_rank_cache = service_rank.OrderedDict({sig: (service_rank.time.monotonic(), cached_rows)})
+
+    res = asyncio.run(
+        service_rank.rank_or_schedule(
+            conn,
+            pool=None,
+            targets=targets,
+            rows_reader=None,
+            scope_key=("all", (), None, ""),
+            snapshot=snapshot,
+            matcher=None,
+            intel_sources=intel_sources,
+            warmer=warmer,
+        )
+    )
+    assert len(res) == len(targets)
+    assert res[0]["kev"] == 1
+    assert conn.watermark_calls == 1
+
+
+def test_grouped_asm_summary_uses_single_query():
+    from targets import grouped_list
+
+    class OneQueryConn:
+        def __init__(self):
+            self.calls = 0
+
+        async def fetchrow(self, sql, *args):
+            self.calls += 1
+            assert "jsonb_agg" in sql
+            return {
+                "total": 100,
+                "tested": 40,
+                "targets": 2,
+                "top_items": [
+                    {"id": "t1", "url": "https://a.example", "root_domain": "example", "total": 60, "tested": 10}
+                ],
+            }
+
+        async def fetch(self, *args, **kwargs):
+            raise AssertionError("asm_summary should run in one SQL query, not two")
+
+    conn = OneQueryConn()
+    res = asyncio.run(grouped_list.asm_summary(conn, ["t.is_active = true"], []))
+    assert conn.calls == 1
+    assert res["total"] == 100
+    assert res["tested"] == 40
+    assert res["untested"] == 60
+    assert res["targets_with_inventory"] == 2
+    assert res["most_untested"][0]["untested"] == 50

@@ -285,11 +285,12 @@ function ScansContent() {
     deps: [fetchScans],
   })
 
-  // Keep running scan elapsed durations fresh without per-second churn.
+  // Keep running scan elapsed durations fresh without per-second churn (idle when no scan runs).
   useEffect(() => {
+    if (!live) return
     const interval = setInterval(() => setDurationTickMs(Date.now()), LIVE_DURATION_REFRESH_MS)
     return () => clearInterval(interval)
-  }, [])
+  }, [live])
 
   const getDurationLabel = useCallback((scan: Scan): string => {
     if (scan.status === 'running') {

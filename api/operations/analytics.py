@@ -73,6 +73,8 @@ def _active_target_cte(cohort: str, params: SqlParams) -> str:
         "t.metadata_json",
         "COALESCE(tuc.exposure_class = 'internal', false)",
     )
+    # LATERAL primary-key lookup into target_url_classes prevents PostgreSQL from ever
+    # planning a Cartesian Nested Loop over stale row estimates on target_url_classes.
     return f"""
         scoped_targets AS MATERIALIZED (
             SELECT
@@ -87,9 +89,13 @@ def _active_target_cte(cohort: str, params: SqlParams) -> str:
                 COALESCE(etf.exposure_class, tuc.exposure_class, 'unknown') AS exposure_class
             FROM targets t
             LEFT JOIN exposure_target_facts etf ON etf.target_id = t.id
-            LEFT JOIN target_url_classes tuc
-              ON tuc.url_hash = {url_hash_sql('t.url')}
-             AND tuc.classifier_version = {version_ref}
+            LEFT JOIN LATERAL (
+                SELECT tuc_inner.exposure_class
+                FROM target_url_classes tuc_inner
+                WHERE tuc_inner.url_hash = {url_hash_sql('t.url')}
+                  AND tuc_inner.classifier_version = {version_ref}
+                LIMIT 1
+            ) tuc ON true
             WHERE t.is_active = true
               AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
               {cohort_clause}
@@ -121,14 +127,14 @@ async def _fetch_top_rows(conn: Any, cohort: str) -> list[Any]:
     the priority order (no proof key) hold at least the missing number of unverified rows once the
     verified ones are dropped; the proof projection then runs on those rows only.
     """
-    columns = f"""
+    base_columns = """
             f.id, f.title, f.severity, f.severity_rank, f.cwe, f.owasp,
             f.url, f.source, f.tool, f.hunt_run_id,
             COALESCE(f.resurfaced_count, 0) AS resurfaced_count,
             f.first_seen_at, f.last_seen_at, f.last_verification_verdict,
             st.id AS target_id, st.url AS target_url, st.name AS target_name,
-            st.root_domain, st.cohort, st.exposure_class,
-            LEFT(CONCAT_WS(' ',
+            st.root_domain, st.cohort, st.exposure_class"""
+    cve_hint_expr = """LEFT(CONCAT_WS(' ',
                 NULLIF(f.evidence->>'cve', ''), NULLIF(f.evidence->>'cve_id', ''),
                 NULLIF(f.evidence->>'advisory_id', ''), NULLIF(f.evidence->>'template_id', ''),
                 NULLIF(f.title, ''), NULLIF(f.fingerprint, '')
@@ -137,13 +143,18 @@ async def _fetch_top_rows(conn: Any, cohort: str) -> list[Any]:
     cte = _active_target_cte(cohort, params)
     verified = await conn.fetch(
         f"""
-        WITH {cte}
-        SELECT {columns}, {_PROOF_SQL} AS proof_state
-        FROM findings f
-        JOIN scoped_targets st ON st.id = f.target_id
-        WHERE f.status = 'active' AND {VERIFIED_FILTER_SQL}
-        ORDER BY {_TOP_ORDER_SQL}
-        LIMIT {TOP_PRIORITY_LIMIT}
+        WITH {cte},
+        vpage AS MATERIALIZED (
+            SELECT {base_columns}, f.fingerprint, f.evidence, f.created_at
+            FROM findings f
+            JOIN scoped_targets st ON st.id = f.target_id
+            WHERE f.status = 'active' AND {VERIFIED_FILTER_SQL}
+            ORDER BY {_TOP_ORDER_SQL}
+            LIMIT {TOP_PRIORITY_LIMIT}
+        )
+        SELECT f.*, {cve_hint_expr}, {_PROOF_SQL} AS proof_state
+        FROM vpage f
+        ORDER BY {_TOP_ORDER_SQL.replace("st.", "f.")}
         """,
         *params.values,
     )
@@ -155,14 +166,14 @@ async def _fetch_top_rows(conn: Any, cohort: str) -> list[Any]:
         f"""
         WITH {cte},
         page AS MATERIALIZED (
-            SELECT {columns}, f.evidence, f.created_at
+            SELECT {base_columns}, f.fingerprint, f.evidence, f.created_at
             FROM findings f
             JOIN scoped_targets st ON st.id = f.target_id
             WHERE f.status = 'active'
             ORDER BY {_TOP_ORDER_SQL}
             LIMIT {TOP_PRIORITY_LIMIT}
         )
-        SELECT f.*, {_PROOF_SQL} AS proof_state, ({VERIFIED_FILTER_SQL}) AS _verified
+        SELECT f.*, {cve_hint_expr}, {_PROOF_SQL} AS proof_state, ({VERIFIED_FILTER_SQL}) AS _verified
         FROM page f
         ORDER BY {_TOP_ORDER_SQL.replace("st.", "f.")}
         """,
@@ -324,7 +335,7 @@ async def build_estate_analytics(
             GROUP BY COALESCE(st.asset_owner_id, st.id)
         ),
         latest_per_target AS (
-            SELECT DISTINCT ON (st.id)
+            SELECT
                 COALESCE(st.asset_owner_id, st.id) AS asset_id,
                 s.completed_at,
                 s.created_at,
@@ -334,12 +345,17 @@ async def build_estate_analytics(
                 {_ASSURANCE_BAND_SQL} AS assurance_band,
                 {risk_state_expr} AS risk_assessment_state,
                 {app_obs_expr} AS application_observed
-            FROM scans s
-            JOIN scoped_targets st ON st.id = s.target_id
-            WHERE s.status = 'completed'
-              AND COALESCE(s.scan_role, 'standalone') NOT IN ('shard', 'asm_recon', 'parallel_discovery')
-              AND COALESCE(s.run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast', 'model_intake')
-            ORDER BY st.id, s.completed_at DESC NULLS LAST, s.created_at DESC
+            FROM scoped_targets st
+            CROSS JOIN LATERAL (
+                SELECT s.*
+                FROM scans s
+                WHERE s.target_id = st.id
+                  AND s.status = 'completed'
+                  AND COALESCE(s.scan_role, 'standalone') NOT IN ('shard', 'asm_recon', 'parallel_discovery')
+                  AND COALESCE(s.run_kind, 'web_dast') NOT IN ('device_posture', 'device_probe', 'device_web_dast', 'model_intake')
+                ORDER BY s.completed_at DESC NULLS LAST, s.created_at DESC
+                LIMIT 1
+            ) s
         ),
         latest_scan AS (
             -- Each member app's newest Scan, then the asset's worst observed grade among them: an F

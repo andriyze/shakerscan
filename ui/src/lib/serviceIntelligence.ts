@@ -170,6 +170,7 @@ export interface ServiceRecord {
   findings: Array<{ id: string; title: string; severity: string; status: string; proof_state: string | null; last_verification_verdict: string | null }>
   cve_candidates: ServiceCandidate[]
   candidates_truncated: boolean
+  candidates_omitted?: boolean
   intelligence_status: string
   activities: ServiceActivity[]
   hunt_href: string | null
@@ -225,6 +226,7 @@ export async function getServiceIntelligence(options: {
   search?: string
   sort?: 'default' | 'risk'
   intel?: Array<'briefed' | 'kev'>
+  candidateDetail?: 'full' | 'summary'
   limit?: number
   offset?: number
   signal?: AbortSignal
@@ -235,6 +237,7 @@ export async function getServiceIntelligence(options: {
   if (options.targetId) params.set('target_id', options.targetId)
   if (options.search) params.set('search', options.search)
   if (options.sort && options.sort !== 'default') params.set('sort', options.sort)
+  if (options.candidateDetail && options.candidateDetail !== 'full') params.set('candidate_detail', options.candidateDetail)
   for (const tag of options.intel || []) {
     if (tag === 'briefed' || tag === 'kev') params.append('intel', tag)
   }

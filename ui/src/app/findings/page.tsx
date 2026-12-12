@@ -339,7 +339,7 @@ function FindingsContent() {
         driven_by: drivenByFilter === 'autonomous_research' ? 'autonomous_research' : undefined,
         research_campaign_id: researchCampaignFilter || undefined,
       }
-      const hiddenOlderPromise = countHiddenOlder(scope, seq, signal)
+      const hiddenOlderPromise = countHiddenOlder(scope, seq, signal, Boolean(options?.invalidateGroupCache))
       if (effectiveGrouped) {
         const sort = `${sortOrder === 'desc' ? '-' : ''}${sortBy}` as FindingsSort
         const pagesKey = JSON.stringify([scope, sort])
@@ -439,13 +439,18 @@ function FindingsContent() {
     }
   }
 
+  const hiddenOlderKeyRef = useRef<string>('')
+
   // Count what the Current view excludes, so the page can say so rather than quietly showing a
-  // shorter list.
-  async function countHiddenOlder(scope: NonNullable<Parameters<typeof getFindings>[0]>, seq: number, signal?: AbortSignal) {
+  // shorter list. Keyed on filter scope so pagination clicks do not re-run the COUNT(*).
+  async function countHiddenOlder(scope: NonNullable<Parameters<typeof getFindings>[0]>, seq: number, signal?: AbortSignal, force?: boolean) {
     if (freshnessFilter !== 'current') {
+      hiddenOlderKeyRef.current = ''
       if (seq === fetchSeqRef.current) setHiddenOlder(0)
       return
     }
+    const scopeKey = JSON.stringify(scope)
+    if (!force && hiddenOlderKeyRef.current === scopeKey) return
     try {
       const older = await getFindings({
         ...scope,
@@ -454,7 +459,10 @@ function FindingsContent() {
         limit: 1,
         offset: 0,
       }, signal)
-      if (!signal?.aborted && seq === fetchSeqRef.current) setHiddenOlder(Number(older?.total || 0))
+      if (!signal?.aborted && seq === fetchSeqRef.current) {
+        hiddenOlderKeyRef.current = scopeKey
+        setHiddenOlder(Number(older?.total || 0))
+      }
     } catch (err) {
       if (!signal?.aborted && !isAbortError(err) && seq === fetchSeqRef.current) setHiddenOlder(0)
     }

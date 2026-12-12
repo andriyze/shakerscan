@@ -58,26 +58,26 @@ export default function DevicesPage() {
   const [form, setForm] = useState({ name: '', primary_locator: '', device_class: 'generic', manufacturer: '', model: '', policy_id: '' })
   const [scanForm, setScanForm] = useState({ profile: 'inventory', safety_profile: 'safe_remote', include_web_dast: true, web_scan_type: 'standard', port_hints: '', confirm_authorized: false })
 
+  useEffect(() => {
+    let active = true
+    getDevicePolicies()
+      .then((policyData) => { if (active) setPolicies(policyData.policies || []) })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
+
   const load = useCallback(async () => {
     const sequence = ++loadSequence.current
     setLoading(true)
     try {
-      const [deviceData, policyData, readiness] = await Promise.all([
-        getDevices({ search: search || undefined, limit: PAGE_SIZE, offset: page * PAGE_SIZE }), getDevicePolicies(), getDeviceReadiness(),
-      ])
+      const deviceData = await getDevices({ search: search || undefined, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
       if (sequence !== loadSequence.current) return
       setDevices(deviceData.devices || [])
       setTotal(deviceData.total || 0)
-      setPolicies(policyData.policies || [])
-      setEnabled(readiness.enabled)
-      setWorkerReady(readiness.status === 'ready')
-      setReadinessState(readiness)
       setFailed(false)
     } catch {
       if (sequence === loadSequence.current) {
         setFailed(true)
-        setWorkerReady(false)
-        setReadinessState({status:'not_ready',message:'Network scanning availability could not be checked. Try refreshing the page.'})
       }
     } finally {
       if (sequence === loadSequence.current) setLoading(false)

@@ -203,36 +203,68 @@ async def groups_page(
     keys = ", ".join(_KEY_COLUMNS)
     generated_at = await snapshot_time(conn)
     keyset = plan.keyset_clauses(params)
-    rows = await conn.fetch(
-        f"""WITH keyed AS (
-                SELECT f.id, f.last_seen_at, f.first_seen_at, {sort_select},
-                       {TITLE_KEY_SQL} AS k_title, COALESCE(f.severity, '') AS k_severity,
-                       {SUBJECT_KEY_SQL} AS k_subject, COALESCE({proof_sql}, '') AS k_proof,
-                       COALESCE(f.status, '') AS k_status
-                FROM {from_sql}
-                WHERE {where_sql(where)}
-            ),
-            ranked AS (
-                SELECT keyed.*, row_number() OVER (PARTITION BY {keys} ORDER BY {member_order}) AS rn
-                FROM keyed
-            ),
-            g AS (
-                SELECT {keys},
-                       count(*) AS member_count,
-                       max(last_seen_at) AS last_seen_at, min(first_seen_at) AS first_seen_at,
-                       array_agg(id ORDER BY rn) FILTER (WHERE rn <= {GROUP_MEMBER_LIMIT}) AS member_ids,
-                       (array_agg(id) FILTER (WHERE rn = 1))[1] AS lead_id,
-                       {lead_values}
-                FROM ranked
-                GROUP BY {keys}
-            ),
-            totals AS (SELECT count(*) AS groups_total, COALESCE(sum(member_count), 0) AS findings_total FROM g)
-            SELECT g.*, {plan.keyset_select}, totals.groups_total, totals.findings_total
-            FROM totals LEFT JOIN g ON {where_sql(keyset)}
-            ORDER BY {plan.order_by}
-            LIMIT {plan.fetch_limit}""",
-        *params.values,
-    )
+    if page.count == "none":
+        rows = await conn.fetch(
+            f"""WITH keyed AS (
+                    SELECT f.id, f.last_seen_at, f.first_seen_at, {sort_select},
+                           {TITLE_KEY_SQL} AS k_title, COALESCE(f.severity, '') AS k_severity,
+                           {SUBJECT_KEY_SQL} AS k_subject, COALESCE({proof_sql}, '') AS k_proof,
+                           COALESCE(f.status, '') AS k_status
+                    FROM {from_sql}
+                    WHERE {where_sql(where)}
+                ),
+                ranked AS (
+                    SELECT keyed.*, row_number() OVER (PARTITION BY {keys} ORDER BY {member_order}) AS rn
+                    FROM keyed
+                ),
+                g AS (
+                    SELECT {keys},
+                           count(*) AS member_count,
+                           max(last_seen_at) AS last_seen_at, min(first_seen_at) AS first_seen_at,
+                           array_agg(id ORDER BY rn) FILTER (WHERE rn <= {GROUP_MEMBER_LIMIT}) AS member_ids,
+                           (array_agg(id) FILTER (WHERE rn = 1))[1] AS lead_id,
+                           {lead_values}
+                    FROM ranked
+                    GROUP BY {keys}
+                )
+                SELECT g.*, {plan.keyset_select}, 0::bigint AS groups_total, 0::bigint AS findings_total
+                FROM g
+                WHERE {where_sql(keyset)}
+                ORDER BY {plan.order_by}
+                LIMIT {plan.fetch_limit}""",
+            *params.values,
+        )
+    else:
+        rows = await conn.fetch(
+            f"""WITH keyed AS (
+                    SELECT f.id, f.last_seen_at, f.first_seen_at, {sort_select},
+                           {TITLE_KEY_SQL} AS k_title, COALESCE(f.severity, '') AS k_severity,
+                           {SUBJECT_KEY_SQL} AS k_subject, COALESCE({proof_sql}, '') AS k_proof,
+                           COALESCE(f.status, '') AS k_status
+                    FROM {from_sql}
+                    WHERE {where_sql(where)}
+                ),
+                ranked AS (
+                    SELECT keyed.*, row_number() OVER (PARTITION BY {keys} ORDER BY {member_order}) AS rn
+                    FROM keyed
+                ),
+                g AS (
+                    SELECT {keys},
+                           count(*) AS member_count,
+                           max(last_seen_at) AS last_seen_at, min(first_seen_at) AS first_seen_at,
+                           array_agg(id ORDER BY rn) FILTER (WHERE rn <= {GROUP_MEMBER_LIMIT}) AS member_ids,
+                           (array_agg(id) FILTER (WHERE rn = 1))[1] AS lead_id,
+                           {lead_values}
+                    FROM ranked
+                    GROUP BY {keys}
+                ),
+                totals AS (SELECT count(*) AS groups_total, COALESCE(sum(member_count), 0) AS findings_total FROM g)
+                SELECT g.*, {plan.keyset_select}, totals.groups_total, totals.findings_total
+                FROM totals LEFT JOIN g ON {where_sql(keyset)}
+                ORDER BY {plan.order_by}
+                LIMIT {plan.fetch_limit}""",
+            *params.values,
+        )
     groups_total = int(rows[0]["groups_total"]) if rows else 0
     findings_total = int(rows[0]["findings_total"]) if rows else 0
     groups = [row for row in rows if row["lead_id"] is not None]

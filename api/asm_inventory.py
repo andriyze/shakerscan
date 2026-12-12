@@ -1321,6 +1321,7 @@ LATEST_ATTEMPT_COUNTS_SQL = """
             LIMIT 1
         ) la
         WHERE te.target_id = $1 AND te.test_status <> 'gone'
+          AND te.id IN (SELECT attempted.endpoint_id FROM asm_endpoint_attempts attempted)
     ),
     normalized AS (
         SELECT CASE

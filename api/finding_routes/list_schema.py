@@ -150,8 +150,18 @@ FINDINGS_LIST_INDEXES: tuple[tuple[str, str], ...] = (
     ("idx_findings_target_status_severity_keyset",
      f"findings (target_id, status, severity_rank, (COALESCE(last_seen_at, {EPOCH})), id)"),
     ("idx_findings_last_seen_keyset", f"findings ((COALESCE(last_seen_at, {EPOCH})), id)"),
+    ("idx_findings_status_last_seen_keyset", f"findings (status, (COALESCE(last_seen_at, {EPOCH})) DESC, id DESC)"),
     ("idx_findings_first_seen_keyset", f"findings ((COALESCE(first_seen_at, {EPOCH})), id)"),
     ("idx_findings_cvss_keyset", "findings (cvss_score DESC NULLS LAST, id DESC)"),
+    ("idx_findings_cvss_coalesce_keyset", "findings ((COALESCE(cvss_score, -1)) DESC, id DESC)"),
+    ("idx_findings_active_title_key",
+     'findings ((lower(btrim(title)) COLLATE "C"), target_id) INCLUDE (severity_rank) WHERE status = \'active\''),
+    ("idx_findings_device_status_severity_keyset",
+     f"findings (device_target_id, status, severity_rank DESC, (COALESCE(last_seen_at, {EPOCH})) DESC, id DESC) "
+     "WHERE device_target_id IS NOT NULL"),
+    ("idx_findings_target_template_id",
+     "findings (target_id, (lower(evidence->>'template_id'))) "
+     "WHERE target_id IS NOT NULL AND (evidence->>'template_id') IS NOT NULL"),
     ("idx_findings_status_severity_first_seen", "findings (status, severity, first_seen_at DESC)"),
     ("idx_findings_status_severity_last_seen",
      "findings (status, severity, last_seen_at DESC NULLS LAST, first_seen_at DESC NULLS LAST)"),
