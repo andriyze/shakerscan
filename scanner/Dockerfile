@@ -104,7 +104,7 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
     done
 
 # --- Stage 2: Runtime with Playwright (Chromium) ---
-FROM mcr.microsoft.com/playwright/python:v1.65.2-noble@sha256:38dd67fc654b56b3cba611e4c8eb71cd33750e1cd29eea2a5dc00b484817a75f
+FROM mcr.microsoft.com/playwright/python:v1.66.0-noble@sha256:3bf4f79ee1a783259b966e0b6f5ec2275c50090afdcb08b12bb4cc03d53396d0
 
 # System deps for network tooling and additional scanners. Retry with fresh signed
 # indexes when a mirror rotates between update and install; omit no packages.
