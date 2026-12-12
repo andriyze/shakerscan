@@ -649,7 +649,7 @@ async def gungnir_start():
                     for img in images:
                         repo_tags = img.get("RepoTags") or []
                         for tag in repo_tags:
-                            if gungnir_image_name in tag:
+                            if tag in (gungnir_image_name, f"{gungnir_image_name}:latest"):
                                 gungnir_image = tag
                                 break
                         if gungnir_image:
@@ -682,10 +682,16 @@ async def gungnir_start():
                 raise HTTPException(500, f"Failed to create Gungnir container: status {create_status}")
 
             container_id = create_data.get("Id") if isinstance(create_data, dict) else None
-            if not container_id and create_status == 409:
+            if create_status == 409:
+                # A Docker name is host-wide. Only reuse a concurrent creation
+                # after checking the same ownership labels as the initial list.
                 inspect_status, inspect_data = docker_socket_request("GET", f"/containers/{urllib.parse.quote(name)}/json")
-                if inspect_status == 200 and isinstance(inspect_data, dict):
-                    container_id = inspect_data.get("Id")
+                inspected = inspect_data if inspect_status == 200 and isinstance(inspect_data, dict) else {}
+                config = inspected.get("Config") or {}
+                labels = config.get("Labels") if isinstance(config, dict) else None
+                if not isinstance(labels, dict) or not _own_gungnir_container([{"Labels": labels}], own_project):
+                    raise HTTPException(409, "Monitor container name is in use and ownership could not be verified.")
+                container_id = inspected.get("Id")
 
             if not container_id:
                 raise HTTPException(500, "Failed to resolve Gungnir container ID after creation.")

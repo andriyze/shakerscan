@@ -2089,7 +2089,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 374 | Python sources + Compose manifests |
+| Runtime environment keys | 373 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -2840,7 +2840,6 @@ Only key names and declaring sources are documented; secret values are never rea
 | `HEALTH_CACHE_SECONDS` | `api/api.py` |
 | `HEARTBEAT_INTERVAL_SECONDS` | `api/worker.py` |
 | `HOSTNAME` | `api/api.py`, `api/broker_worker.py`, `api/hunt/interaction_router.py`, `api/worker.py` |
-| `HOST_RESULTS_PATH` | `api/api.py` |
 | `HTTP_ARCHIVE_MAX_BODY_BYTES` | `api/runtime/http_archive.py` |
 | `HTTP_ARCHIVE_MAX_CAPTURED_CALLS` | `scanner/scanner_tools/http_archive_capture.py` |
 | `HTTP_ARCHIVE_MAX_CAPTURE_BYTES` | `scanner/scanner_tools/http_archive_capture.py` |

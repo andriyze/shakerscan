@@ -104,6 +104,45 @@ def test_start_does_not_take_another_stacks_running_monitor_for_its_own(stack):
     assert redis.status == {"running": "true"}
 
 
+@pytest.mark.parametrize("project,service", [
+    ("first", "gungnir-worker"), ("second", "worker"), (None, None), ("second", "gungnir-worker"),
+])
+def test_monitor_name_conflict_rechecks_ownership(stack, monkeypatch, project, service):
+    socket, redis = stack([container("second", "worker")])
+
+    def conflict(method, path, body=None):
+        if path.startswith("/containers/create"):
+            return 409, {}
+        if path == "/containers/second-gungnir-worker-1/json":
+            labels = container(project, service)["Labels"] if project else None
+            return 200, {"Id": "concurrent", "Config": {"Labels": labels}}
+        return socket(method, path, body)
+
+    monkeypatch.setitem(operations_router._deps, "docker_socket_request", conflict)
+    if (project, service) == ("second", "gungnir-worker"):
+        assert asyncio.run(operations_router.gungnir_start())["status"] == "started"
+        assert socket.changes == [("POST", "/containers/concurrent/start")]
+    else:
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(operations_router.gungnir_start())
+        assert refused.value.status_code == 409
+        assert socket.changes == []
+        assert redis.status == {}
+
+
+def test_monitor_image_does_not_match_another_project_by_suffix(stack, monkeypatch):
+    socket, _ = stack([container("second", "worker")])
+
+    def with_images(method, path, body=None):
+        if path == "/images/json":
+            return 200, [{"RepoTags": ["other-second-gungnir-worker:latest", "second-gungnir-worker:latest"]}]
+        return socket(method, path, body)
+
+    monkeypatch.setitem(operations_router._deps, "docker_socket_request", with_images)
+    asyncio.run(operations_router.gungnir_start())
+    assert socket.created[0]["Image"] == "second-gungnir-worker:latest"
+
+
 def test_start_starts_its_own_stopped_monitor(stack):
     socket, _redis = stack([
         container("first", "gungnir-worker"),

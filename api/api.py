@@ -18030,17 +18030,6 @@ async def _scale_workers(request: WorkerScaleRequest):
             raise HTTPException(400, f"Workers must be between 1 and {_max_allowed}")
 
         if count > current_count:
-            # Remove non-running worker containers (stopped, crash-looping, or left
-            # over from a prior scale-down) instead of restarting them. Restarting a
-            # stopped container brings back its OUTDATED baked image, which then
-            # crashes against the bind-mounted current code (the version-skew bug).
-            # We always (re)create the shortfall from the running fleet's current
-            # image so the whole fleet stays on one code version.
-            for container in stopped:
-                cid = container.get('Id')
-                if cid:
-                    await asyncio.to_thread(docker_socket_request, "DELETE", f"/containers/{cid}?force=true")
-
             started = 0  # stale stopped containers are recreated, never restarted
             new_count = current_count
 
@@ -18080,48 +18069,50 @@ async def _scale_workers(request: WorkerScaleRequest):
                     next_num = max(existing_numbers) + 1 if existing_numbers else 1
                     created = 0
 
-                    # Get env vars, bind mounts, ExtraHosts, and Dns from an existing worker (via inspect)
-                    existing_env = [f"REDIS_URL={REDIS_URL}", f"DATABASE_URL={DATABASE_URL}"]
-                    existing_binds = [f"{os.environ.get('HOST_RESULTS_PATH', '/tmp/scanner-results')}:/results:rw"]
+                    # Validate the same worker that supplied the image and network
+                    # before deleting any stopped containers or creating replacements.
+                    ref_id = next((w.get("Id") for w in ref_pool
+                                   if get_compose_context([w]) == (project, network, image)), None)
+                    if not ref_id:
+                        raise HTTPException(409, "Running worker identity unavailable. Retry scaling.")
+                    inspect_status, inspect_data = await asyncio.to_thread(
+                        docker_socket_request, "GET", f"/containers/{ref_id}/json",
+                    )
+                    if inspect_status != 200 or not isinstance(inspect_data, dict):
+                        raise HTTPException(409, "Could not inspect running worker. Retry scaling.")
+                    config = inspect_data.get("Config")
+                    mounts = inspect_data.get("Mounts")
+                    ref_hc = inspect_data.get("HostConfig")
+                    if (not isinstance(config, dict) or not isinstance(config.get("Env"), list)
+                            or not isinstance(mounts, list) or not isinstance(ref_hc, dict)):
+                        raise HTTPException(409, "Incomplete running worker configuration. Retry scaling.")
+
+                    existing_env = config["Env"]
+                    existing_binds = []
+                    for mount in mounts:
+                        if mount.get("Type") == "bind":
+                            src = mount.get("Source", "")
+                            dst = mount.get("Destination", "")
+                            mode = "ro" if not mount.get("RW", True) else "rw"
+                            if src and dst:
+                                existing_binds.append(f"{src}:{dst}:{mode}")
+
                     existing_extra_hosts: list = []
                     existing_dns: list = []
+                    if isinstance(ref_hc.get("ExtraHosts"), list):
+                        existing_extra_hosts = [
+                            h for h in ref_hc["ExtraHosts"] if isinstance(h, str) and h.strip()
+                        ]
+                    if isinstance(ref_hc.get("Dns"), list):
+                        existing_dns = [
+                            d for d in ref_hc["Dns"] if isinstance(d, str) and d.strip()
+                        ]
 
-                    if ref_pool:
-                        # Inspect a running worker to copy its env, bind mounts, ExtraHosts, and Dns.
-                        ref_worker = ref_pool[0]
-                        ref_id = ref_worker.get("Id", "")
-                        if ref_id:
-                            inspect_status, inspect_data = await asyncio.to_thread(
-                                docker_socket_request, "GET", f"/containers/{ref_id}/json",
-                            )
-                            if inspect_status == 200 and isinstance(inspect_data, dict):
-                                # Copy env vars from existing worker
-                                config_env = inspect_data.get("Config", {}).get("Env", [])
-                                if config_env:
-                                    existing_env = config_env
-
-                                # Copy bind mounts from existing worker
-                                mounts = inspect_data.get("Mounts", [])
-                                binds = []
-                                for mount in mounts:
-                                    if mount.get("Type") == "bind":
-                                        src = mount.get("Source", "")
-                                        dst = mount.get("Destination", "")
-                                        mode = "ro" if not mount.get("RW", True) else "rw"
-                                        if src and dst:
-                                            binds.append(f"{src}:{dst}:{mode}")
-                                if binds:
-                                    existing_binds = binds
-
-                                ref_hc = inspect_data.get("HostConfig") or {}
-                                if isinstance(ref_hc.get("ExtraHosts"), list):
-                                    existing_extra_hosts = [
-                                        h for h in ref_hc["ExtraHosts"] if isinstance(h, str) and h.strip()
-                                    ]
-                                if isinstance(ref_hc.get("Dns"), list):
-                                    existing_dns = [
-                                        d for d in ref_hc["Dns"] if isinstance(d, str) and d.strip()
-                                    ]
+                    # Recreate stale workers from the current image instead of restarting them.
+                    for container in stopped:
+                        cid = container.get("Id")
+                        if cid:
+                            await asyncio.to_thread(docker_socket_request, "DELETE", f"/containers/{cid}?force=true")
 
                     for i in range(needed):
                         worker_num = next_num + i
