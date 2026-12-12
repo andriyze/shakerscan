@@ -589,7 +589,8 @@ class PinnedSocksProxy:
                                 with contextlib.suppress(OSError):
                                     writer.close()
                                 return
-                            if started:
+                            if started or (not counter.measurable and self._backoff is not None
+                                           and self.paced_origin and self._backoff.remaining(self.paced_origin) > 0):
                                 await self._wait_hold()
                             if self._pace is not None and started:
                                 await self._pace.take(self.paced_origin, started)

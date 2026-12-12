@@ -387,13 +387,30 @@ def _tmpl_httpx(url: str, opts: dict[str, Any]) -> list[str]:
             "-no-fallback-scheme", "-disable-update-check"]
 
 
+def _nuclei_target_url(url: str) -> str:
+    """Strip a trailing slash on query/fragment-free target URLs so Nuclei templates using
+    ``{{BaseURL}}/.env`` never emit double-slash paths like ``//.env`` on the wire."""
+    raw = str(url or "").strip()
+    if not raw:
+        return raw
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return raw
+    if not parsed.scheme or not parsed.netloc or parsed.query or parsed.fragment:
+        return raw
+    if parsed.path.endswith("/"):
+        return urllib.parse.urlunsplit(parsed._replace(path=parsed.path.rstrip("/")))
+    return raw
+
+
 def _tmpl_nuclei(url: str, opts: dict[str, Any]) -> list[str]:
     # Bounded template scan. Severity + tags are the ONLY tunables, both regex-gated.
     template_ids = str(opts.get("template_ids") or "").strip().lower()
     severity = str(opts.get("severity") or "").strip().lower()
     if not _SEV_RE.match(severity):
         severity = "high,critical"
-    args = ["-target", url, "-silent", "-jsonl",
+    args = ["-target", _nuclei_target_url(url), "-silent", "-jsonl",
             "-stats", "-stats-json", "-stats-interval", "5",
             "-timeout", "5", "-retries", "0", "-no-color", "-disable-update-check",
             "-disable-redirects", "-no-interactsh", "-type", "http"]

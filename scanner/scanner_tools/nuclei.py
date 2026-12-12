@@ -177,6 +177,9 @@ def _normalize_targets(base_url: str, targets: list[str] | None, max_targets: in
 
     base_url = base_url.strip() if isinstance(base_url, str) else ""
     if base_url:
+        parsed_base = urllib.parse.urlparse(base_url)
+        if parsed_base.scheme and parsed_base.netloc and not parsed_base.query and not parsed_base.fragment and parsed_base.path.endswith("/"):
+            base_url = urllib.parse.urlunparse(parsed_base._replace(path=parsed_base.path.rstrip("/")))
         _add(base_url)
 
     if targets:
@@ -193,9 +196,9 @@ def _normalize_targets(base_url: str, targets: list[str] | None, max_targets: in
                 continue
             if os.path.splitext(parsed.path.lower())[1] in _STATIC_EXTENSIONS:
                 continue
+            if not parsed.query and parsed.path.endswith("/"):
+                parsed = parsed._replace(path=parsed.path.rstrip("/"))
             cleaned = urllib.parse.urlunparse(parsed._replace(fragment=""))
-            if parsed.path and cleaned.endswith("/") and parsed.path != "/":
-                cleaned = cleaned.rstrip("/")
             _add(cleaned)
 
     if max_targets and len(normalized) > max_targets:
