@@ -116,6 +116,10 @@ class _Connection:
     async def fetchrow(self, query, *args):
         if query.startswith("SELECT * FROM hunt_runs"):
             return self.row
+        if "FROM hunt_runs h LEFT JOIN targets t ON t.id=h.target_id" in query:
+            # The run read (include_target) joins the target's url, name and root domain.
+            return {**self.row, "target_url": "https://app.example.test",
+                    "target_name": "App", "root_domain": "example.test"}
         if "SELECT capability_name, status FROM hunt_actions" in query:
             return None
         raise AssertionError(query)

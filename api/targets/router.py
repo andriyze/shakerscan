@@ -314,6 +314,30 @@ _PENDING_PROPOSALS_SQL = """(SELECT count(*) FROM target_instruction_proposals p
                     WHERE p.target_id=t.id AND p.status='pending')::int AS pending_proposals_count"""
 
 
+def _listing_target_ids(target_id: Any) -> list[uuid.UUID]:
+    """The listing's ``target_id`` filter: repeated or comma-separated UUIDs, at most 500."""
+    if not target_id:
+        return []
+    raw_items = [target_id] if isinstance(target_id, str) else list(target_id)
+    try:
+        parsed_ids = list(dict.fromkeys(
+            uuid.UUID(part.strip())
+            for item in raw_items for part in str(item).split(",") if part.strip()
+        ))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="target_id must be a UUID") from exc
+    if len(parsed_ids) > 500:
+        raise HTTPException(status_code=400, detail="target_id: at most 500 values")
+    return parsed_ids
+
+
+# Which targets rows the flat listing reads: web targets only by default (model-intake subjects
+# and host assets excluded), and host assets too with include_hosts.
+_LISTED_WEB_TARGETS_SQL = ("COALESCE(t.discovery_source, 'manual') NOT IN ('model-intake','host')"
+                           " AND t.url NOT LIKE 'host://%'")
+_LISTED_WITH_HOSTS_SQL = "COALESCE(t.discovery_source, 'manual') <> 'model-intake'"
+
+
 @router.get("/targets")
 async def list_targets(
     include_inactive: bool = False,
@@ -330,30 +354,18 @@ async def list_targets(
     """List web targets (one row per registered web app or API), newest first.
 
     Host assets (``host://<locator>`` rows: hosts added with ``POST /targets/hosts`` and the hosts
-    web targets belong to) can be included with `include_hosts=true`; ``GET /targets/inventory`` lists them, with their
-    web targets as services. Each row's ``inventory_kind`` and ``asset_id`` say where it sits
-    there: ``service`` of asset ``asset_id``, or an ``asset`` of its own. ``pending_proposals_count``
-    is the number of instruction and saved-action proposals waiting for review on the row's target."""
+    web targets belong to) are listed with ``include_hosts=true``, and by ``GET /targets/inventory``
+    with their web targets as services. A row's ``inventory_kind`` and ``asset_id`` say where it
+    sits there: ``service`` of asset ``asset_id``, or an ``asset`` of its own.
+    ``pending_proposals_count`` counts the row's instruction and saved-action proposals awaiting
+    review."""
     if target_id and not isinstance(target_id, (str, list, tuple)):
         target_id = None
     if updated_after is not None and not isinstance(updated_after, datetime):
         updated_after = None
-    parsed_ids: list[uuid.UUID] = []
-    if target_id:
-        raw_items = [target_id] if isinstance(target_id, str) else list(target_id)
-        try:
-            parsed_ids = list(dict.fromkeys(
-                uuid.UUID(part.strip())
-                for item in raw_items for part in str(item).split(",") if part.strip()
-            ))
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="target_id must be a UUID") from exc
-        if len(parsed_ids) > 500:
-            raise HTTPException(status_code=400, detail="target_id: at most 500 values")
+    parsed_ids = _listing_target_ids(target_id)
     async with _pool().acquire() as conn:
-        inventory_filter = "COALESCE(t.discovery_source, 'manual') <> 'model-intake'"
-        if not include_hosts:
-            inventory_filter += " AND COALESCE(t.discovery_source, 'manual') <> 'host' AND t.url NOT LIKE 'host://%'"
+        inventory_filter = _LISTED_WITH_HOSTS_SQL if include_hosts else _LISTED_WEB_TARGETS_SQL
         filter_clauses = ""
         filter_params: list[Any] = []
         if not include_inactive:

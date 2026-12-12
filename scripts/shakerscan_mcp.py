@@ -973,7 +973,7 @@ HUNT_GET_VIEW_PROPERTY = {
     "description": "status: live state only (status, budget_used, counts, last 5 actions, in-flight actions, "
                    "pending permissions), no briefing/capabilities: usually 1-5 KB, for polling. "
                    "compact (the default): also includes briefing and capability summaries. "
-                   "Use capability=<name> for one capability's full contract. full: whole record in 32 KB pages.",
+                   "full: whole record in 32 KB pages.",
 }
 # D11: a full Hunt record is 70-150 KB and agent hosts (OpenCode) truncate tool output near 50 KB,
 # so the full view is served in pages of at most this many bytes; shakerscan_hunt_get takes page.

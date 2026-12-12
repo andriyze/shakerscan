@@ -497,7 +497,9 @@ async def inspect_tls_origin(
     # a network gap: the same address answered moments earlier. With no version accepted it stays
     # unknown. The drop is repeated once first (again here for a legacy-only peer, whose first
     # completed handshake is the raw probe above); an unrepeated drop stays unknown rather than
-    # promoting a verified refusal from one transient disconnect.
+    # promoting a verified refusal from one transient disconnect, unless another pinned version's
+    # repeat was dropped or refused again: that shows the peer's drops are not transient, and the
+    # pair's handshake allowance (not the peer) is why this one was not repeated.
     tls13_before_repeat = any(
         item.get("protocol") == "TLSv1.3" and item.get("supported") is True
         for item in protocol_results
@@ -518,10 +520,11 @@ async def inspect_tls_origin(
         accepted_protocols = {
             str(snap.get("protocol") or "") for snap, _ in successful if snap.get("protocol")
         }
+        drops_confirmed = any(index in repeated_rows for index in dropped_rows)
         for index, refusal in dropped_rows.items():
             row = protocol_results[index]
             if (
-                index in repeated_rows
+                (index in repeated_rows or drops_confirmed)
                 and row.get("supported") is None
                 and str(row.get("protocol") or "") not in accepted_protocols
             ):
