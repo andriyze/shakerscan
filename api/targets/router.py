@@ -5889,6 +5889,11 @@ class ScanInternalCompatibilityRequest(_ScanRequestBase):
     options: ScanOptions = Field(default_factory=ScanOptions)
 
 
+def _mask_ai_target_secret(secret: str | None) -> str | None:
+    """Keep the AI target display marker independent of secret length and contents."""
+    return "****" if secret and secret.strip() else None
+
+
 def _normalize_target_credential_profile_name(value: Any) -> str:
     name = re.sub(r"\s+", " ", str(value or "").strip())
     if not name:

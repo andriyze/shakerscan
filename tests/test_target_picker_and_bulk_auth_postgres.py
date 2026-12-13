@@ -235,6 +235,7 @@ def test_web_credential_never_persists_a_preview(monkeypatch, value):
     fields = targets_router._target_credential_profile_values(
         name="example", auth_kind="cookie", secret=value, expires_at=None, metadata_json={},
     )
+    assert targets_router._mask_ai_target_secret(value) == "****"
     assert fields["secret_preview"] is None
     assert fields["secret_value"] != value
     assert targets_router.decrypt_secret(fields["secret_value"]) == value
