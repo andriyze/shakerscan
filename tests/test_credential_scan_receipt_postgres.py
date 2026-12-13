@@ -329,7 +329,10 @@ async def _alias_service(pool):
     async with pool.acquire() as conn:
         owner = await conn.fetchval("INSERT INTO targets(url) VALUES('http://alias.test') RETURNING id")
         source = await target_authorization.authorize_target(conn, owner, approved_by="fixture-owner")
-        service = await conn.fetchval("INSERT INTO targets(url) VALUES('http://www.alias.test') RETURNING id")
+        # The www twin shares the apex key on default ports. Keep a distinct service
+        # so revocation still has to cross target IDs.
+        service = await conn.fetchval("INSERT INTO targets(url) VALUES('http://www.alias.test:8080') RETURNING id")
+        assert service != owner
         receipt = (await target_authorization.evaluate_target_scope(conn, service))["receipt"]
         await target_authorization.persist_scope_receipt(conn, receipt, service)
         alias = await conn.fetchval(
@@ -343,7 +346,7 @@ async def _alias_service(pool):
             }),
         )
     host_binding = TargetBinding(target_id=str(service), target_kind="web", canonical_host="www.alias.test",
-                                 allowed_origins=("http://www.alias.test",), environment="lab",
+                                 allowed_origins=("http://www.alias.test:8080",), environment="lab",
                                  scope_receipt_id=receipt["receipt_id"])
     return owner, service, str(source["approval_receipt_id"]), str(alias), host_binding
 

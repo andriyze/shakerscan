@@ -58,6 +58,24 @@ def test_real_startup_upgrade_and_restart_preserve_new_writes():
     asyncio.run(run())
 
 
+def test_restart_refreshes_device_writes_after_www_unification():
+    async def run():
+        async with startup_database() as conn:
+            module = importlib.import_module("retest_contract")
+            pool = BoundConnectionPool(conn)
+            await module.run_schema_migrations(pool)
+            definition = "SELECT pg_get_functiondef('write_device_target_view()'::regprocedure)"
+            current = await conn.fetchval(definition)
+            # Simulate an already converted database with the old literal lookup.
+            legacy = current.replace("target_asset_canonical_host(target_asset_url(locator))", "locator")
+            assert legacy != current
+            await conn.execute(legacy)
+            await module.run_schema_migrations(pool)
+            assert await conn.fetchval(definition) == current
+
+    asyncio.run(run())
+
+
 def test_restart_repairs_drifted_finding_badges_on_a_converted_database():
     async def run():
         async with startup_database() as conn:

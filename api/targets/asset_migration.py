@@ -19,7 +19,8 @@ except ModuleNotFoundError:  # package import
     from scanner.scanner_tools.host_names import canonical_host
 
 from .asset_schema import (
-    ASSET_MIGRATION, ASSET_SCHEMA_SQL, ASSET_VIEW_SQL, ATTACH_ASSET_OWNER_SQL, TARGET_ASSET_LOCATOR_SQL,
+    ASSET_MIGRATION, ASSET_SCHEMA_SQL, ASSET_VIEW_SQL, ATTACH_ASSET_OWNER_SQL,
+    DEVICE_TARGET_WRITE_SQL, TARGET_ASSET_LOCATOR_SQL,
 )
 from .asset_invariants import _install_host_key
 
@@ -215,6 +216,9 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                     # PL/pgSQL EXCEPTION subtransactions on hostnames).
                     await conn.execute(TARGET_ASSET_LOCATOR_SQL)
                     await conn.execute(ATTACH_ASSET_OWNER_SQL)
+                    # Converted databases skip ASSET_VIEW_SQL. Refresh the existing trigger
+                    # function even when the one-time www/apex merge has already run.
+                    await conn.execute(DEVICE_TARGET_WRITE_SQL)
                 import importlib
                 migrate_asset_inputs = importlib.import_module(
                     f"{__package__}.asset_inputs_migration"
