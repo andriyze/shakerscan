@@ -104,18 +104,7 @@ BEGIN
 END $$;
 """
 
-ASSET_VIEW_SQL = r"""
-CREATE OR REPLACE VIEW device_targets AS
-SELECT t.id, t.name, target_asset_locator(t.url) AS primary_locator,
-       p.device_class, p.manufacturer, p.model, p.firmware_version,
-       p.stable_identity, p.identity_confidence,
-       COALESCE(t.metadata_json->>'environment',t.metadata_json->>'cohort',p.environment) AS environment, p.policy_id,
-       p.sensor_affinity, t.metadata_json, p.last_scanned_at, p.last_scan_id,
-       p.last_score, p.last_grade, p.active_findings_count, p.locator_generation,
-       t.is_active, t.created_at, GREATEST(t.updated_at, p.updated_at) AS updated_at
-FROM targets t JOIN target_device_profiles p ON p.target_id=t.id;
-
-CREATE OR REPLACE FUNCTION write_device_target_view() RETURNS trigger
+DEVICE_TARGET_WRITE_SQL = r"""CREATE OR REPLACE FUNCTION write_device_target_view() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE owner_id uuid; locator text; saved targets%ROWTYPE;
 BEGIN
@@ -164,7 +153,20 @@ BEGIN
     SELECT * INTO NEW FROM device_targets WHERE id=saved.id;
     RETURN NEW;
 END $$;
-CREATE OR REPLACE TRIGGER device_target_compatibility_write
+"""
+
+ASSET_VIEW_SQL = r"""
+CREATE OR REPLACE VIEW device_targets AS
+SELECT t.id, t.name, target_asset_locator(t.url) AS primary_locator,
+       p.device_class, p.manufacturer, p.model, p.firmware_version,
+       p.stable_identity, p.identity_confidence,
+       COALESCE(t.metadata_json->>'environment',t.metadata_json->>'cohort',p.environment) AS environment, p.policy_id,
+       p.sensor_affinity, t.metadata_json, p.last_scanned_at, p.last_scan_id,
+       p.last_score, p.last_grade, p.active_findings_count, p.locator_generation,
+       t.is_active, t.created_at, GREATEST(t.updated_at, p.updated_at) AS updated_at
+FROM targets t JOIN target_device_profiles p ON p.target_id=t.id;
+
+""" + DEVICE_TARGET_WRITE_SQL + r"""CREATE OR REPLACE TRIGGER device_target_compatibility_write
 INSTEAD OF INSERT OR UPDATE OR DELETE ON device_targets
 FOR EACH ROW EXECUTE FUNCTION write_device_target_view();
 
