@@ -278,7 +278,7 @@ test('saved browser workflow rotation requires resubmission or explicit removal'
   await mockPageApi(page, {
     '/health': () => ({ status: 'healthy' }),
     '/targets/inventory': () => ({ items: [httpsAsset], next_cursor: null, has_more: false }),
-    '/credential-profiles/library': () => ({ profiles: [profile], total: 1 }),
+    '/credential-profiles': () => ({ profiles: [profile], count: 1, total: 1 }),
     [`/credential-profiles/${hostId}/rotate`]: (_url, req) => {
       rotations.push(req.postDataJSON())
       return { profile }
