@@ -3,7 +3,7 @@
 import { forwardRef } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/cn'
-import { fieldClasses } from './Input'
+import { fieldClasses, isAriaInvalid } from './Input'
 
 export interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
   error?: boolean
@@ -17,15 +17,15 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
   { error, fullWidth = true, className = '', style, children, ...props },
   ref
 ) {
-  error = Boolean(error || (props['aria-invalid'] && props['aria-invalid'] !== 'false'))
+  error = Boolean(error || isAriaInvalid(props['aria-invalid']))
   return (
     <span className={cn('relative', fullWidth ? 'block w-full' : 'inline-block w-fit shrink-0')}>
       <select
         ref={ref}
-        aria-invalid={error || undefined}
         style={{ WebkitAppearance: 'none', appearance: 'none', ...style }}
         className={cn(fieldClasses(error), 'appearance-none pr-9', fullWidth && 'w-full', className)}
         {...props}
+        aria-invalid={error || undefined}
       >
         {children}
       </select>

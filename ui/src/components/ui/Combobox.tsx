@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { Check, ChevronDown, Search, X } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { canChooseActive, clampActive, filterOptions, groupOptions, initialActive, moveActive } from '@/lib/comboboxModel.mjs'
+import { registerOverlayLayer } from '@/lib/overlayStack.mjs'
 import { fieldClasses } from './Input'
 
 export interface ComboboxOption {
@@ -124,6 +125,7 @@ export function Combobox({
   const chooseReady = canChooseActive({ remote, loading, query, optionsQuery })
   useEffect(() => {
     if (!open) return
+    const layer = registerOverlayLayer({ kind: 'popover', onDismiss: () => close(true) })
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Node
       if (!panel.current?.contains(target) && !trigger.current?.contains(target)) close()
@@ -132,20 +134,12 @@ export function Combobox({
       if (panel.current?.contains(event.target as Node)) return
       if (!place()) close()
     }
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      event.stopImmediatePropagation()
-      close(true)
-    }
     document.addEventListener('pointerdown', onPointer)
-    document.addEventListener('keydown', onEscape, true)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onScroll)
     return () => {
+      layer.remove()
       document.removeEventListener('pointerdown', onPointer)
-      document.removeEventListener('keydown', onEscape, true)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onScroll)
     }
@@ -169,9 +163,6 @@ export function Combobox({
       event.preventDefault()
       // Server search: only a list that answers the text in the box, and only a valid index.
       if (chooseReady && activeIndex >= 0) choose(visible[activeIndex])
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      close(true)
     } else if (event.key === 'Tab') {
       close()
     }
