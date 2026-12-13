@@ -219,7 +219,7 @@ export const checkTargetLiveness = (id: string) =>
   request<{target_id: string; checked: boolean; liveness: TargetLiveness}>(`/targets/${pathSegment(id)}/liveness`, {method: 'POST'})
 export const renameTargetAsset = (id: string, name: string) => request(`/targets/${pathSegment(id)}`, json('PATCH', {name}))
 export const authorizeTargetAsset = (id: string, approvedBy: string, environment?: string) => request(`/targets/${pathSegment(id)}/authorization`, json('POST', {approved_by: approvedBy, environment, risk_tier:'active'}))
-export const bulkAuthorizeTargets = (input: {
+const authorizeBatch = (input: {
   target_ids?: string[]
   root_domain?: string
   approved_by: string
@@ -235,6 +235,32 @@ export const bulkAuthorizeTargets = (input: {
   target_ids: string[]
   failed: { target_id: string; error: string }[]
 }>('/targets/authorization/bulk', json('POST', input))
+// Only split an explicit, reviewed list. Never extend a domain approval to a
+// fresh query or silently override an API caller's smaller limit.
+export async function bulkAuthorizeTargets(input: Parameters<typeof authorizeBatch>[0]) {
+  const ids = [...new Set(input.target_ids)]
+  if (ids.length <= 500 || input.root_domain != null || input.limit != null) {
+    return authorizeBatch(input)
+  }
+  const total = await authorizeBatch({ ...input, target_ids: ids.slice(0, 500) })
+  for (let offset = 500; offset < ids.length; offset += 500) {
+    try {
+      const next = await authorizeBatch({ ...input, target_ids: ids.slice(offset, offset + 500) })
+      total.authorized_count += next.authorized_count
+      total.already_authorized_count += next.already_authorized_count
+      total.failed_count += next.failed_count
+      total.remaining_unauthorized += next.remaining_unauthorized
+      total.target_ids.push(...next.target_ids)
+      total.failed.push(...next.failed)
+    } catch {
+      throw new Error(`Batch interrupted. Earlier batches authorized ${total.authorized_count} targets and reported ${total.failed_count} failures. Refresh and review the remaining targets before retrying.`)
+    }
+  }
+  total.status = total.failed_count === 0 ? 'ok'
+    : total.authorized_count || total.already_authorized_count ? 'partial' : 'failed'
+  return total
+}
+
 export const revokeTargetAsset = (id: string, revokedBy: string, reason: string) => request<{revoked: number}>(`/targets/${pathSegment(id)}/authorization`, json('DELETE', {revoked_by: revokedBy, reason}))
 
 export const archiveTargetAsset = (id: string, input?: { reason?: ArchiveReason; note?: string; archived_by?: string }) =>

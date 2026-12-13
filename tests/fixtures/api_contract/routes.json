@@ -2426,6 +2426,13 @@
     "name": "preview_archive_targets_bulk"
   },
   {
+    "path": "/targets/authorization/bulk",
+    "methods": [
+      "POST"
+    ],
+    "name": "authorize_targets_bulk"
+  },
+  {
     "path": "/targets/dedupe",
     "methods": [
       "POST"

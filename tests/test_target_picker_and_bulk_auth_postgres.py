@@ -4,6 +4,9 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 
+import pytest
+from fastapi import HTTPException
+
 from list_contract import Page
 from scan.assessment_columns import install_scan_assessment_columns
 from targets import router as targets_router
@@ -181,6 +184,24 @@ def test_bulk_target_authorization_and_asm_standing_receipt_resolution(monkeypat
             assert receipt_t2 is not None
             assert await targets_router._resolve_asm_approval_receipt_id(conn, other, None) is None
 
+            limited = await targets_router.authorize_targets_bulk(
+                targets_router.BulkTargetAuthorizationRequest(
+                    target_ids=[str(t1), str(other)], approved_by="operator", limit=1,
+                )
+            )
+            assert limited["status"] == "partial"
+            assert limited["remaining_unauthorized"] == 1
+            assert await targets_router._resolve_asm_approval_receipt_id(conn, other, None) is None
+
+            mixed = await targets_router.authorize_targets_bulk(
+                targets_router.BulkTargetAuthorizationRequest(
+                    target_ids=[str(t1), "00000000-0000-4000-8000-000000000000"],
+                    approved_by="operator",
+                )
+            )
+            assert mixed["status"] == "partial"
+            assert mixed["already_authorized_count"] == mixed["failed_count"] == 1
+
             # Explicit target_ids bulk authorization handles mix of already-authorized + new target cleanly.
             res_ids = await targets_router.authorize_targets_bulk(
                 targets_router.BulkTargetAuthorizationRequest(
@@ -194,3 +215,26 @@ def test_bulk_target_authorization_and_asm_standing_receipt_resolution(monkeypat
             assert await targets_router._resolve_asm_approval_receipt_id(conn, other, None) is not None
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("domain", [" ", ".", "...", "a..b", "https://invalid.example", "*.example"])
+@pytest.mark.parametrize("ids", [None, ["00000000-0000-4000-8000-000000000001"]])
+def test_invalid_bulk_selector_fails_before_inventory_access(monkeypatch, domain, ids):
+    monkeypatch.setattr(targets_router, "_pool", lambda: pytest.fail("unexpected DB access"))
+    request = targets_router.BulkTargetAuthorizationRequest(
+        target_ids=ids, root_domain=domain, approved_by="operator",
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(targets_router.authorize_targets_bulk(request))
+    assert exc.value.status_code == 422
+
+
+@pytest.mark.parametrize("value", ["ab", "enc:fernet:literal-user-input"])
+def test_web_credential_never_persists_a_preview(monkeypatch, value):
+    encryption(monkeypatch)
+    fields = targets_router._target_credential_profile_values(
+        name="example", auth_kind="cookie", secret=value, expires_at=None, metadata_json={},
+    )
+    assert fields["secret_preview"] is None
+    assert fields["secret_value"] != value
+    assert targets_router.decrypt_secret(fields["secret_value"]) == value

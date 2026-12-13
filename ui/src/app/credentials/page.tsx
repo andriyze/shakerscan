@@ -297,6 +297,9 @@ function CredentialsContent() {
     detail: /^https?:\/\//i.test(selectedAsset.url) ? selectedAsset.url : selectedAsset.locator,
   } : undefined, [selectedAsset])
   const targetOptionList = useMemo(() => targetOptions(assets), [assets])
+  const homeAsset = targetSearch.byId(draft.targetId)
+  const homeOptions = useMemo(() => homeAsset && !assets.some(asset => asset.id === homeAsset.id)
+    ? targetOptions([...assets, homeAsset]) : targetOptionList, [assets, homeAsset, targetOptionList])
   // Narrow the loaded list without another request: text, principal slot and status.
   const [search, setSearch] = useState('')
   const [slotFilter, setSlotFilter] = useState<'' | CredentialProfile['principal_slot']>('')
@@ -419,6 +422,7 @@ function CredentialsContent() {
   useEffect(() => {
     if (!editorOpen || rotating) return
     let cancelled = false
+    setCapabilityOptions([])
     setCapabilitiesLoading(true)
     listCredentialCapabilities({ target_kind: targetKind, auth_kind: draft.authKind })
       .then((result) => {
@@ -475,8 +479,16 @@ function CredentialsContent() {
     setFilters({ target_kind: kind === 'web' ? undefined : kind, target: undefined })
   }
 
+  function closeEditor() {
+    setEditorOpen(false)
+    setDraft(EMPTY_DRAFT)
+    setRotating(null)
+    setEditorError(null)
+    setDraftErrors({})
+  }
+
   async function saveProfile() {
-    const effectiveTargetId = rotating ? rotating.target_id : (draft.targetId || targetId)
+    const effectiveTargetId = rotating ? rotating.target_id : draft.targetId
     const validationErrors = validateDraft({ ...draft, targetId: effectiveTargetId }, Boolean(rotating))
     if (Object.keys(validationErrors).length) {
       setDraftErrors(validationErrors)
@@ -484,6 +496,16 @@ function CredentialsContent() {
       return
     }
     if (!effectiveTargetId) return
+    if (!rotating && !homeAsset) {
+      setDraftErrors({ targetId: 'Choose the home target again before saving.' })
+      return
+    }
+    if (!rotating && !draft.allowActiveCapabilities && capabilityOptions.some(
+      option => option.requires_active_approval && splitValues(draft.capabilities).includes(option.name)
+    )) {
+      setEditorError('Confirm the selected active capabilities or choose safe defaults.')
+      return
+    }
     setEditorError(null)
     setBusy(true)
     try {
@@ -496,10 +518,7 @@ function CredentialsContent() {
         })
         toast.success('Credential rotated. Existing jobs remain bound to their admitted version.')
       } else {
-        const chosenAsset = targetSearch.byId(effectiveTargetId) || (effectiveTargetId === targetId ? selectedAsset : undefined)
-        const selectedTargetDetail = chosenAsset
-          ? (/^https?:\/\//i.test(chosenAsset.url) ? chosenAsset.url : chosenAsset.locator)
-          : selectedChoice?.detail
+        const selectedTargetDetail = homeAsset && (/^https?:\/\//i.test(homeAsset.url) ? homeAsset.url : homeAsset.locator)
         const activeApproval = draft.allowActiveCapabilities && selectedTargetDetail
           ? await createTargetPolicyApprovalReceipt({
               targetId: effectiveTargetId,
@@ -522,10 +541,10 @@ function CredentialsContent() {
           created_by: 'credentials_ui',
         })
         toast.success('Encrypted credential profile created')
-        if (!targetId && effectiveTargetId) setTargetId(effectiveTargetId)
+        if (effectiveTargetId !== targetId) setTargetId(effectiveTargetId)
       }
-      setEditorOpen(false)
-      await loadProfiles()
+      closeEditor()
+      if (effectiveTargetId === targetId || rotating) await loadProfiles()
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Credential update failed'
       setEditorError(message)
@@ -731,8 +750,8 @@ function CredentialsContent() {
         open={editorOpen}
         size="lg"
         title={rotating ? `Rotate ${rotating.name}` : 'New credential profile'}
-        onClose={() => { if (!busy) setEditorOpen(false) }}
-        footer={<><Button variant="secondary" disabled={busy} onClick={() => setEditorOpen(false)}>Cancel</Button><Button loading={busy} onClick={() => void saveProfile()}>{rotating ? 'Rotate credential' : 'Create profile'}</Button></>}
+        onClose={() => { if (!busy) closeEditor() }}
+        footer={<><Button variant="secondary" disabled={busy} onClick={closeEditor}>Cancel</Button><Button loading={busy} disabled={busy || (!rotating && capabilitiesLoading)} onClick={() => void saveProfile()}>{rotating ? 'Rotate credential' : 'Create profile'}</Button></>}
       >
         {editorError && (
           <div role="alert" className="mb-4 rounded-sm border border-red-900/60 bg-red-950/30 p-3 text-sm text-red-300">
@@ -744,14 +763,14 @@ function CredentialsContent() {
             <Field className="sm:col-span-2" label="Home target" error={draftErrors.targetId} required hint="Standard https:// sites appear first. Type :port (e.g. :8443) to search discovered alternate ports.">
               <Combobox
                 value={draft.targetId}
-                options={targetOptionList}
+                options={homeOptions}
                 placeholder="Choose a target…"
                 searchPlaceholder="Search targets (type :port for alternate ports)…"
                 onQueryChange={targetSearch.setQuery}
                 loading={targetSearch.loading}
                 optionsQuery={targetSearch.answeredQuery}
                 footerNote={targetSearchNote(targetSearch)}
-                onChange={(value) => updateDraft({ targetId: value })}
+                onChange={(value) => updateDraft({ targetId: value, allowActiveCapabilities: false })}
               />
             </Field>
           )}
@@ -764,6 +783,8 @@ function CredentialsContent() {
                 const kind = event.target.value as CredentialAuthKind
                 updateDraft({
                   authKind: kind,
+                  secret: '', secondarySecret: '', customHeaders: '', username: '', clientId: '',
+                  endpointUrl: '', browserStorageKey: '', headerName: EMPTY_DRAFT.headerName, scopes: '',
                   principalSlot: isSsh(kind) ? 'ssh' : draft.principalSlot === 'ssh' ? 'primary' : draft.principalSlot,
                   capabilities: '',
                   allowActiveCapabilities: false,
@@ -821,7 +842,7 @@ function CredentialsContent() {
                         variant="secondary"
                         type="button"
                         disabled={allSelected}
-                        onClick={() => updateDraft({ capabilities: [...allNames].sort().join(', ') })}
+                        onClick={() => updateDraft({ capabilities: [...allNames].sort().join(', '), allowActiveCapabilities: false })}
                       >
                         Select all
                       </Button>
@@ -866,10 +887,9 @@ function CredentialsContent() {
                               const values = new Set(splitValues(draft.capabilities))
                               if (event.target.checked) values.add(capability.name)
                               else values.delete(capability.name)
-                              const stillActive = capabilityOptions.some((item) => item.requires_active_approval && values.has(item.name))
                               updateDraft({
                                 capabilities: Array.from(values).sort().join(', '),
-                                allowActiveCapabilities: stillActive ? draft.allowActiveCapabilities : false,
+                                allowActiveCapabilities: false,
                               })
                             }}
                             className="mt-1"
