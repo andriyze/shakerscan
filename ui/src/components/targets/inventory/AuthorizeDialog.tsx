@@ -62,11 +62,11 @@ export function AuthorizeDialog({ assets, rootDomain, onClose, onDone }: {
   return <Modal open={domainMode || assets.length > 0} title="Authorize testing" onClose={() => { if (!busy) onClose() }}
     footer={<div className="flex w-full justify-end gap-2">
       <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
-      <Button loading={busy} disabled={!canConfirm} onClick={() => void confirm()}><ShieldCheck className="h-4 w-4" aria-hidden="true" />Authorize {label}</Button>
+      <Button loading={busy} disabled={busy || !canConfirm} onClick={() => void confirm()}><ShieldCheck className="h-4 w-4" aria-hidden="true" />Authorize {label}</Button>
     </div>}>
     <div className="space-y-4">
       {domainMode || pending.length
-        ? <p className="text-sm leading-6 text-gray-300">Confirm that you own or are authorized to test <strong className="font-medium text-white break-all">{label}</strong>. Standing authorization covers active Scans, Hunts, ASM batches, and Continuous ASM for each host and its linked web apps until revoked{domainMode ? ' (up to 500 unauthorized targets per batch)' : ''}.</p>
+        ? <p className="text-sm leading-6 text-gray-300">Confirm that you own or are authorized to test <strong className="font-medium text-white break-all">{label}</strong>. This allows active testing by ASM, Scans, and Hunts for each host and its linked web apps until you revoke it in Targets. {domainMode ? 'Includes targets outside this view. Review again for each batch of up to 500.' : 'Large lists are sent in batches of 500.'}</p>
         : <p className="text-sm text-gray-400">Everything selected is already authorized.</p>}
       {!domainMode && pending.length > 1 && <ul className="max-h-40 overflow-y-auto rounded-lg border border-gray-800 bg-gray-950/40 p-2 font-mono text-xs text-gray-300">
         {pending.map(asset => <li key={asset.id} className="truncate px-1 py-0.5">{asset.locator}</li>)}

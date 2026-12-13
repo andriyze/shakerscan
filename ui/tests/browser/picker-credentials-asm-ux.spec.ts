@@ -113,6 +113,20 @@ test('credentials target picker hides alternate port clutter by default, puts ht
   await expect(page.getByText('Choose the target this credential belongs to.')).toBeVisible()
   await expect(page.getByText(/Use a same-origin path starting with \//)).toBeVisible()
   expect(createCalls).toBe(0)
+
+  // Switching the secret format must clear the previous material.
+  await page.getByLabel('Password').fill('fixture-only')
+  await page.getByLabel('Authentication type').selectOption('bearer_token')
+  await expect(page.getByRole('dialog').getByLabel(/^Secret/)).toHaveValue('')
+  await expect(page.getByText('1 of 3 selected')).toBeVisible()
+  await page.getByRole('button', { name: 'Select all' }).click()
+  const elevation = page.getByRole('checkbox', { name: /I explicitly elevate/ })
+  await elevation.check()
+  await page.getByRole('checkbox', { name: /http\.replay/ }).uncheck()
+  await expect(elevation).not.toBeChecked()
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'New profile' }).click()
+  await expect(page.getByLabel('Profile name')).toHaveValue('')
 })
 
 test('ASM supports bulk domain authorization in rollup and reuses standing authorization with one-click improve', async ({ page }) => {
@@ -222,4 +236,34 @@ test('ASM supports bulk domain authorization in rollup and reuses standing autho
   await improveBtn.click()
   await expect.poll(() => improveRequests.length).toBe(1)
   expect((improveRequests[0] as Record<string, unknown>).approval_receipt_id).toBeUndefined()
+})
+
+test('one approval sends only reviewed IDs in batches of 500', async ({ page }) => {
+  const batches: string[][] = []
+  const items = Array.from({ length: 21 }, (_, group) => {
+    const root = `group${group}.example`
+    const subdomains = Array.from({ length: group === 20 ? 1 : 25 }, (_, index) => ({
+      id: `11111111-1111-4111-8111-${String(group * 25 + index).padStart(12, '0')}`,
+      name: `app${index}.${root}`, url: `https://app${index}.${root}`, root_domain: root,
+      authorized_for_active_testing: false, is_active: true, created_at: now, total_scans: 0,
+    }))
+    return { root_domain: root, subdomains, root_target: null, subdomain_count: subdomains.length, total_count: subdomains.length }
+  })
+  await mockPageApi(page, {
+    '/health': () => ({ status: 'healthy' }),
+    '/workers': () => ({ count: 0, workers: [] }),
+    '/domains': () => ({ domains: items.map(item => item.root_domain) }),
+    '/targets/grouped': () => ({ items, has_more: false, next_cursor: null, total: 21, total_kind: 'exact', generated_at: now }),
+    '/targets/authorization/bulk': (_url, req) => {
+      const ids = req.postDataJSON().target_ids as string[]
+      batches.push(ids)
+      return { status: 'ok', authorized_count: ids.length, already_authorized_count: 0,
+        failed_count: 0, remaining_unauthorized: 0, target_ids: ids, failed: [] }
+    },
+  })
+  await page.goto('/asm')
+  await page.getByRole('button', { name: 'Authorize 501 targets' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Authorize 501 targets' }).click()
+  await expect.poll(() => batches.map(batch => batch.length)).toEqual([500, 1])
+  expect(batches.flat().sort()).toEqual(items.flatMap(item => item.subdomains.map(row => row.id)).sort())
 })

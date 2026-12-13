@@ -217,6 +217,11 @@ def test_restart_mirrors_an_unmirrored_legacy_web_credential_on_a_converted_data
             # The baseline that mirrors legacy rows never runs again after conversion.
             await conn.execute("DELETE FROM app_schema_migrations WHERE name='v2_target_credentials_to_generic_v1'")
             await module.run_schema_migrations(BoundConnectionPool(conn))
+            stored = await conn.fetchrow(
+                "SELECT secret_preview, secret_value FROM target_credential_profiles WHERE id=$1", legacy,
+            )
+            assert stored["secret_preview"] is None
+            assert stored["secret_value"] == secret
             mirrored = await conn.fetchrow(
                 "SELECT target_kind,target_id,name,auth_kind FROM credential_profiles WHERE id=$1", legacy,
             )

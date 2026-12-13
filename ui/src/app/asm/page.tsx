@@ -508,7 +508,7 @@ function RollupView({
         footer={
           <div className="flex w-full justify-end gap-2">
             <Button variant="secondary" disabled={bulkAuthBusy} onClick={() => setBulkAuthOpen(false)}>Cancel</Button>
-            <Button loading={bulkAuthBusy} disabled={!bulkAuthApprover.trim()} onClick={() => void confirmBulkAuthorize()}>
+            <Button loading={bulkAuthBusy} disabled={bulkAuthBusy || !bulkAuthApprover.trim()} onClick={() => void confirmBulkAuthorize()}>
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
               {domainFilter ? `Authorize ${domainFilter}` : `Authorize ${unauthorizedVisible.length} target${unauthorizedVisible.length === 1 ? '' : 's'}`}
             </Button>
@@ -521,7 +521,8 @@ function RollupView({
             <strong className="font-medium text-white break-all">
               {domainFilter ? `all active targets in ${domainFilter}` : `${unauthorizedVisible.length} loaded unauthorized target${unauthorizedVisible.length === 1 ? '' : 's'}`}
             </strong>
-            . Standing authorization is recorded once per target (up to 500 per batch) and reused automatically by ASM batches, Continuous ASM, Scans, and Hunts until revoked.
+            . This allows active testing by ASM, Scans, and Hunts until you revoke it in Targets.
+              {domainFilter ? ' Includes targets outside this view. Review again for each batch of up to 500.' : ' Only the listed targets and their linked web apps are covered. Large lists are sent in batches of 500.'}
           </p>
           {!domainFilter && unauthorizedVisible.length > 0 && (
             <ul className="max-h-44 overflow-y-auto rounded-lg border border-gray-800 bg-gray-950/40 p-2 font-mono text-xs text-gray-300">
@@ -895,14 +896,14 @@ function ContinuousPolicyCard({
                     onClick={() => void authorizeStanding()}
                   >
                     <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                    Authorize target once (standing)
+                    Authorize until revoked
                   </Button>
-                  <span className="text-xs text-amber-200/70">Reused automatically across ASM, Scans, and Hunts.</span>
+                  <span className="text-xs text-amber-200/70">Applies to ASM, Scans, and Hunts. Revoke in Targets.</span>
                 </div>
               )}
             </div>
             <details open={Boolean(cfg.approval_receipt_id)} className="rounded-lg border border-gray-800 bg-gray-950/40 p-2.5 text-xs text-gray-400">
-              <summary className="cursor-pointer hover:text-gray-200">Or use a bounded approval receipt</summary>
+              <summary className="cursor-pointer hover:text-gray-200">Use a time-limited approval instead</summary>
               <div className="mt-2">
                 <ApprovalReceiptField
                   targetId={targetId}
@@ -1280,9 +1281,9 @@ function CoverageAdvisorCard({
                     onClick={() => void authorizeStanding()}
                   >
                     <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                    Authorize target once (standing)
+                    Authorize until revoked
                   </Button>
-                  <span className="text-xs text-amber-200/70">Or authorize an entire domain from the Coverage rollup.</span>
+                  <span className="text-xs text-amber-200/70">Applies to ASM, Scans, and Hunts. Revoke in Targets.</span>
                 </div>
               )}
             </div>

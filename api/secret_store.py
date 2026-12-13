@@ -139,6 +139,11 @@ def encrypt_secret(value: Any) -> Any:
     text = value if isinstance(value, str) else str(value)
     if not text or text.startswith(_PREFIX):
         return text
+    return encrypt_new_secret(text)
+
+
+def encrypt_new_secret(text: str) -> str:
+    """Always encrypt fresh user input, even if it resembles a stored ciphertext."""
     fernet = _get_fernet()
     if fernet is None:
         raise SecretStoreUnavailable("credential encryption is unavailable")

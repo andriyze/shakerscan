@@ -81,7 +81,7 @@ try:
     from target_cohort_sql import COHORT_VIEW_PATTERN, view_cohorts
     from scan.jobs import CanonicalScanJob, admitted_credential_profile_ids
     from scan.manifest_store import PostgresScanManifestStore
-    from secret_store import decrypt_secret, encrypt_secret, encryption_enabled
+    from secret_store import decrypt_secret, encrypt_new_secret, encrypt_secret, encryption_enabled
     from serialization import _decode_json_value, _decode_jsonb_scalar, _json_object, _str_list, row_to_dict
     from target_dedupe import (
         TargetMergeBlockedError,
@@ -125,7 +125,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..action_scope import scope_origin_matches_target
     from ..scan.jobs import CanonicalScanJob, admitted_credential_profile_ids
     from ..scan.manifest_store import PostgresScanManifestStore
-    from ..secret_store import decrypt_secret, encrypt_secret, encryption_enabled
+    from ..secret_store import decrypt_secret, encrypt_new_secret, encrypt_secret, encryption_enabled
     from ..serialization import _decode_json_value, _decode_jsonb_scalar, _json_object, _str_list, row_to_dict
     from ..target_dedupe import (
         TargetMergeBlockedError,
@@ -933,21 +933,30 @@ async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
     from .asset_inventory import authorized_sql
     if request.target_ids is not None and not request.target_ids:
         raise HTTPException(status_code=422, detail="target_ids must not be empty")
-    if not request.target_ids and not request.root_domain:
+    if not request.approved_by.strip():
+        raise HTTPException(status_code=422, detail="approved_by is required")
+    clean_domain = None
+    if request.root_domain is not None:
+        clean_domain = request.root_domain.strip().lower().removesuffix(".")
+        if not clean_domain or any(
+            not re.fullmatch(r"[^\W_](?:[\w-]{0,61}[^\W_])?", label)
+            for label in clean_domain.split(".")
+        ):
+            raise HTTPException(status_code=422, detail="root_domain must contain a domain name")
+    if not request.target_ids and not clean_domain:
         raise HTTPException(status_code=422, detail="Provide target_ids or root_domain")
     parsed_ids = (
         list(dict.fromkeys(_uuid_or_400(tid, "target_id") for tid in request.target_ids))
         if request.target_ids is not None
         else None
     )
-    clean_domain = (request.root_domain or "").strip().lower().rstrip(".") or None
-    if clean_domain and any(ch.isspace() for ch in clean_domain):
-        raise HTTPException(status_code=422, detail="root_domain must contain a domain name")
     bounded_limit = max(1, min(int(request.limit or 500), 500))
     remaining_unauthorized = 0
     async with _pool().acquire() as conn:
-        if parsed_ids is not None and not clean_domain:
+        if clean_domain is None:
+            assert parsed_ids is not None
             candidate_ids = parsed_ids[:bounded_limit]
+            remaining_unauthorized = len(parsed_ids) - len(candidate_ids)
         else:
             # Select active unauthorized root assets in this domain (authorizing a root host
             # covers all linked web origins automatically). Fetch limit+1 to report whether more
@@ -959,7 +968,7 @@ async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
                 WHERE t.is_active = true
                   AND t.asset_owner_id IS NULL
                   AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
-                  AND ($1::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $1
+                  AND (lower(COALESCE(t.root_domain, '')) = $1
                        OR target_asset_locator(t.url) = $1
                        OR right(COALESCE(target_asset_locator(t.url), ''), char_length($1) + 1) = '.' || $1)
                   AND ($2::uuid[] IS NULL OR t.id = ANY($2::uuid[]))
@@ -979,7 +988,7 @@ async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
                     WHERE t.is_active = true
                       AND t.asset_owner_id IS NULL
                       AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
-                      AND ($1::text IS NULL OR lower(COALESCE(t.root_domain, '')) = $1
+                      AND (lower(COALESCE(t.root_domain, '')) = $1
                            OR target_asset_locator(t.url) = $1
                            OR right(COALESCE(target_asset_locator(t.url), ''), char_length($1) + 1) = '.' || $1)
                       AND ($2::uuid[] IS NULL OR t.id = ANY($2::uuid[]))
@@ -1009,8 +1018,11 @@ async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
                 authorized_ids.append(str(tid))
             except target_authorization.TargetAuthorizationError as exc:
                 failed.append({"target_id": str(tid), "error": str(exc)})
+    status = "partial" if remaining_unauthorized else "ok"
+    if failed:
+        status = "partial" if authorized_ids or already_authorized_count else "failed"
     return {
-        "status": "partial" if failed and authorized_ids else ("failed" if failed and not authorized_ids and not already_authorized_count else "ok"),
+        "status": status,
         "authorized_count": len(authorized_ids),
         "already_authorized_count": already_authorized_count,
         "failed_count": len(failed),
@@ -1312,11 +1324,10 @@ async def update_target_credential_profile(
                 secret = request.secret
                 rotated = secret is not None
                 secret_value = existing.get("secret_value")
-                secret_preview = existing.get("secret_preview")
+                secret_preview = None
                 if rotated:
                     normalized_secret = _normalize_target_credential_secret(secret)
-                    secret_value = encrypt_secret(normalized_secret)
-                    secret_preview = _mask_ai_target_secret(normalized_secret)
+                    secret_value = encrypt_new_secret(normalized_secret)
                 expires_at = existing.get("expires_at")
                 if request.clear_expiry:
                     expires_at = None
@@ -3950,6 +3961,7 @@ def _public_target_credential_profile_row(row: Any) -> dict[str, Any]:
     status, refresh_required = _target_credential_profile_status(payload)
     stored_secret = str(payload.pop("secret_value", "") or "")
     payload["metadata_json"] = _redact_agent_payload(_decode_json_value(payload.get("metadata_json")) or {})
+    payload["secret_preview"] = None
     payload["secret_configured"] = bool(stored_secret)
     payload["storage_encrypted"] = stored_secret.startswith("enc:fernet:")
     payload["encryption_available"] = encryption_enabled()
@@ -3974,8 +3986,8 @@ def _target_credential_profile_values(
     return {
         "name": _normalize_target_credential_profile_name(name),
         "auth_kind": kind,
-        "secret_value": encrypt_secret(normalized_secret),
-        "secret_preview": _mask_ai_target_secret(normalized_secret),
+        "secret_value": encrypt_new_secret(normalized_secret),
+        "secret_preview": None,
         "expires_at": expires_at,
         "metadata_json": _redact_agent_payload(metadata_json if isinstance(metadata_json, dict) else {}),
     }
@@ -5878,14 +5890,8 @@ class ScanInternalCompatibilityRequest(_ScanRequestBase):
 
 
 def _mask_ai_target_secret(secret: str | None) -> str | None:
-    if not secret:
-        return None
-    trimmed = secret.strip()
-    if not trimmed:
-        return None
-    if len(trimmed) <= 8:
-        return f"{trimmed[:2]}****"
-    return f"{trimmed[:4]}...{trimmed[-2:]}"
+    """Keep the AI target display marker independent of secret length and contents."""
+    return "****" if secret and secret.strip() else None
 
 
 def _normalize_target_credential_profile_name(value: Any) -> str:

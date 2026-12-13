@@ -220,6 +220,11 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                     f"{__package__}.asset_inputs_migration"
                 ).migrate_asset_inputs
                 await migrate_asset_inputs(conn)
+                # Converted installations skip the baseline. Remove legacy web secret fragments
+                # here as well as on fresh installations, without rewriting encrypted values.
+                await conn.execute(
+                    "UPDATE target_credential_profiles SET secret_preview=NULL WHERE secret_preview IS NOT NULL"
+                )
                 # Keep dashboard_metrics view aligned with active-target finding filtering on both
                 # fresh and already-converted databases (retest_contract baseline is frozen).
                 await conn.execute("""

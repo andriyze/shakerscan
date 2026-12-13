@@ -48,9 +48,9 @@ except ModuleNotFoundError:
     from api.runtime.scan_credentials import SCAN_SEMANTIC_CREDENTIAL_CAPABILITIES
 
 try:
-    from secret_store import SecretStoreUnavailable, encrypt_secret, encryption_enabled
+    from secret_store import SecretStoreUnavailable, encrypt_new_secret as encrypt_secret, encryption_enabled
 except ModuleNotFoundError:
-    from api.secret_store import SecretStoreUnavailable, encrypt_secret, encryption_enabled
+    from api.secret_store import SecretStoreUnavailable, encrypt_new_secret as encrypt_secret, encryption_enabled
 try:
     from list_compat import mark_deprecated, v1_page, wants_list_v1
     from list_contract import CURSOR_MAX_LENGTH
@@ -585,7 +585,7 @@ async def _sync_legacy_web_from_generic(
         await conn.execute(
             """UPDATE target_credential_profiles
                SET name=$2, expires_at=$3, is_active=$4,
-                   secret_value=COALESCE($5, secret_value),
+                   secret_value=COALESCE($5, secret_value), secret_preview=NULL,
                    rotated_at=CASE WHEN $5 IS NULL THEN rotated_at ELSE $6 END,
                    updated_at=$6
                WHERE id=$1""",
