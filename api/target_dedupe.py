@@ -189,7 +189,10 @@ async def _table_exists(conn, table: str) -> bool:
         # Lightweight unit-test connections model the current schema and only record
         # mutations. Production asyncpg connections always take the catalog path.
         return True
-    return bool(await fetchval("SELECT to_regclass($1) IS NOT NULL", f"public.{table}"))
+    return bool(await fetchval(
+        "SELECT to_regclass(format('%I.%I', current_schema(), $1::text)) IS NOT NULL",
+        table,
+    ))
 
 
 async def _column_exists(conn, table: str, column: str) -> bool:
