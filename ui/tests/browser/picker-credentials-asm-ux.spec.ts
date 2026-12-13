@@ -92,8 +92,17 @@ test('credentials target picker hides alternate port clutter by default, puts ht
 
   // 2. "+ New profile" is clickable even when "All targets" is selected, and modal has Home target + endpoint validation + Select all.
   await page.getByRole('button', { name: 'New profile' }).click()
-  await expect(page.getByRole('dialog')).toBeVisible()
-  await expect(page.getByLabel('Home target')).toBeVisible()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  const homeTargetTrigger = dialog.getByLabel('Home target')
+  await expect(homeTargetTrigger).toBeVisible()
+
+  // Pressing Escape while the Home target dropdown is open closes ONLY the dropdown, never the parent modal.
+  await homeTargetTrigger.click()
+  await expect(page.getByRole('listbox')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('listbox')).toBeHidden()
+  await expect(dialog).toBeVisible()
 
   await page.getByLabel('Authentication type').selectOption('form_login')
   // Password label is shown instead of generic "Secret" for form_login.
@@ -102,16 +111,31 @@ test('credentials target picker hides alternate port clutter by default, puts ht
   await page.getByLabel('Username').fill('alice')
   await page.getByLabel('Login / token endpoint').fill('b')
 
-  // Clicking "Select all" checks every capability and reveals the active elevation confirmation.
-  await expect(page.getByText('1 of 3 selected')).toBeVisible()
-  await page.getByRole('button', { name: 'Select all' }).click()
-  await expect(page.getByText('3 of 3 selected')).toBeVisible()
-  await expect(page.getByText('I explicitly elevate this profile for the selected active capabilities')).toBeVisible()
+  // Clicking "Select all" checks every capability and reveals the active elevation confirmation right above the list.
+  const selectAllBtn = dialog.getByRole('button', { name: 'Select all' })
+  await expect(dialog.getByText('1 of 3 selected')).toBeVisible()
+  await expect(selectAllBtn).toBeVisible()
+  // Regression guard: on desktop viewports, Select all must sit on the header row inside the modal viewport, not clipped off the bottom.
+  if ((page.viewportSize()?.width ?? 1280) >= 640) {
+    const btnBox = await selectAllBtn.boundingBox()
+    const dialogBox = await dialog.boundingBox()
+    expect(btnBox).not.toBeNull()
+    expect(dialogBox).not.toBeNull()
+    expect(btnBox!.y + btnBox!.height).toBeLessThanOrEqual(dialogBox!.y + dialogBox!.height)
+  }
 
-  // Client-side validation catches missing Home target AND malformed endpoint "b" without hitting the server.
-  await page.getByRole('dialog').getByRole('button', { name: 'Create profile' }).click()
-  await expect(page.getByText('Choose the target this credential belongs to.')).toBeVisible()
-  await expect(page.getByText(/Use a same-origin path starting with \//)).toBeVisible()
+  await selectAllBtn.click()
+  await expect(dialog.getByText('3 of 3 selected')).toBeVisible()
+  await expect(dialog.getByText('I explicitly elevate this profile for the selected active capabilities')).toBeVisible()
+
+  // Client-side validation catches missing Home target AND malformed endpoint "b" without hitting the server,
+  // and highlights the invalid input with aria-invalid + red border classes.
+  await dialog.getByRole('button', { name: 'Create profile' }).click()
+  await expect(dialog.getByText('Choose the target this credential belongs to.')).toBeVisible()
+  await expect(dialog.getByText(/Use a same-origin path starting with \//)).toBeVisible()
+  const endpointInput = dialog.getByLabel('Login / token endpoint')
+  await expect(endpointInput).toHaveAttribute('aria-invalid', 'true')
+  await expect(endpointInput).toHaveClass(/border-red-500/)
   expect(createCalls).toBe(0)
 
   // Switching the secret format must clear the previous material.

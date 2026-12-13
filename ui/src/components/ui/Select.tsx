@@ -17,6 +17,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
   { error, fullWidth = true, className = '', style, children, ...props },
   ref
 ) {
+  error = Boolean(error || (props['aria-invalid'] && props['aria-invalid'] !== 'false'))
   return (
     <span className={cn('relative', fullWidth ? 'block w-full' : 'inline-block w-fit shrink-0')}>
       <select

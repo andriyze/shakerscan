@@ -16,7 +16,12 @@ export const FIELD_BASE =
 // Width-agnostic (no w-full) so inline filters can size to content. Bare
 // <Input>/<Select>/<Textarea> default to full width; raw consumers add w-full.
 export function fieldClasses(error?: boolean): string {
-  return cn(FIELD_BASE, error ? 'border-red-500/70' : 'border-gray-700')
+  return cn(
+    FIELD_BASE,
+    error
+      ? 'border-red-500/80 ring-1 ring-red-500/40 focus:border-red-400 focus:ring-red-500/50'
+      : 'border-gray-700',
+  )
 }
 
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
@@ -29,11 +34,12 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   { error, fullWidth = true, className = '', ...props },
   ref
 ) {
+  const invalid = Boolean(error || (props['aria-invalid'] && props['aria-invalid'] !== 'false'))
   return (
     <input
       ref={ref}
-      aria-invalid={error || undefined}
-      className={cn(fieldClasses(error), fullWidth && 'w-full', className)}
+      aria-invalid={invalid || undefined}
+      className={cn(fieldClasses(invalid), fullWidth && 'w-full', className)}
       {...props}
     />
   )

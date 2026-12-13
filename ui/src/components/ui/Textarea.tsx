@@ -16,12 +16,13 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
   { error, mono, fullWidth = true, className = '', rows = 4, ...props },
   ref
 ) {
+  const invalid = Boolean(error || (props['aria-invalid'] && props['aria-invalid'] !== 'false'))
   return (
     <textarea
       ref={ref}
       rows={rows}
-      aria-invalid={error || undefined}
-      className={cn(fieldClasses(error), fullWidth && 'w-full', mono && 'font-mono text-xs leading-relaxed', className)}
+      aria-invalid={invalid || undefined}
+      className={cn(fieldClasses(invalid), fullWidth && 'w-full', mono && 'font-mono text-xs leading-relaxed', className)}
       {...props}
     />
   )

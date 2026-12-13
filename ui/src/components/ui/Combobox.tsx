@@ -135,15 +135,17 @@ export function Combobox({
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
       close(true)
     }
     document.addEventListener('pointerdown', onPointer)
-    document.addEventListener('keydown', onEscape)
+    document.addEventListener('keydown', onEscape, true)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onScroll)
     return () => {
       document.removeEventListener('pointerdown', onPointer)
-      document.removeEventListener('keydown', onEscape)
+      document.removeEventListener('keydown', onEscape, true)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onScroll)
     }
@@ -188,7 +190,11 @@ export function Combobox({
       className={cn(fieldClasses(invalid), 'flex w-full min-w-0 items-center gap-2 pr-9 text-left')}>
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate', selected ? 'text-white' : 'text-gray-500')}>{selected ? selected.label : placeholder}</span>
-        {selected?.description && <span className="block truncate text-[11px] leading-4 text-gray-500">{selected.description}</span>}
+        {(selected?.meta || selected?.description) && (
+          <span className="block truncate text-[11px] leading-4 text-gray-500">
+            {[selected.meta, selected.description].filter(Boolean).join(' · ')}
+          </span>
+        )}
       </span>
       {selected?.badge}
       <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" aria-hidden="true" />
