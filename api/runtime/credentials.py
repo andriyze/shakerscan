@@ -144,8 +144,8 @@ INTERACTIVE_ENDPOINT_KINDS = frozenset({
 })
 
 
-def public_endpoint_url(value: Any) -> str | None:
-    """Return a query/fragment-free endpoint URL safe for credential profile metadata."""
+def public_endpoint_path(value: Any) -> str | None:
+    """Return only the path component of an endpoint URL (no host/origin, userinfo, query, or fragment)."""
     text = str(value or "").strip()
     if not text:
         return None
@@ -158,7 +158,7 @@ def public_endpoint_url(value: Any) -> str | None:
     if parsed.scheme or parsed.netloc:
         if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
             return None
-        return urllib.parse.urlunsplit((parsed.scheme.lower(), parsed.netloc, parsed.path or "/", "", ""))
+        return parsed.path or "/"
     if text.startswith("/") and not text.startswith("//"):
         return parsed.path or "/"
     return None
@@ -436,7 +436,7 @@ def public_credential_configuration(material: Mapping[str, Any]) -> dict[str, An
         "secondary_secret_configured": bool(material.get("secondary_secret")),
         "header_name": material.get("header_name"),
         "endpoint_configured": bool(endpoint),
-        "endpoint_url": public_endpoint_url(endpoint),
+        "endpoint_path": public_endpoint_path(endpoint),
         "endpoint_scope": endpoint_scope,
         "client_id_configured": bool(material.get("client_id")),
         "scope_count": len(material.get("scopes") or ()),

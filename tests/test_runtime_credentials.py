@@ -147,11 +147,12 @@ def test_public_credential_configuration_reports_sanitized_endpoint_and_scope():
         ),
     ))
     assert relative["endpoint_configured"] is True
-    assert relative["endpoint_url"] == "/login"
+    assert relative["endpoint_path"] == "/login"
     assert relative["endpoint_scope"] == "relative_path"
     assert absolute["endpoint_configured"] is True
-    assert absolute["endpoint_url"] == "https://example.com/login"
+    assert absolute["endpoint_path"] == "/login"
     assert absolute["endpoint_scope"] == "absolute_url"
+    assert "example.com" not in json.dumps(absolute)
     assert "never-leak-query-secret" not in json.dumps(absolute)
 
 

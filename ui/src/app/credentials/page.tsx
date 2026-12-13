@@ -488,7 +488,7 @@ function CredentialsContent() {
       authKind: profile.auth_kind,
       principalLabel: profile.principal_label || '',
       principalSlot: profile.principal_slot,
-      endpointUrl: profile.configuration.endpoint_url || '',
+      endpointUrl: profile.configuration.endpoint_url || profile.configuration.endpoint_path || '',
       expiresAt: toDatetimeLocalValue(profile.expires_at),
       capabilities: profile.allowed_capabilities.join(', '),
       allowActiveCapabilities: false,
@@ -508,7 +508,7 @@ function CredentialsContent() {
       authKind: profile.auth_kind,
       principalLabel: profile.principal_label || '',
       principalSlot: profile.principal_slot,
-      endpointUrl: profile.configuration.endpoint_url || '',
+      endpointUrl: profile.configuration.endpoint_url || profile.configuration.endpoint_path || '',
       headerName: profile.configuration.parameter_name || profile.configuration.header_name || 'X-API-Key',
       browserStorageKey: profile.configuration.browser_storage_key || '',
       capabilities: profile.allowed_capabilities.join(', '),
@@ -619,7 +619,7 @@ function CredentialsContent() {
           name: draft.name.trim(),
           principal_slot: draft.principalSlot,
           principal_label: draft.principalLabel.trim() || null,
-          ...(needsEndpoint(editing.auth_kind) && trimmedEndpoint && trimmedEndpoint !== (editing.configuration.endpoint_url || '')
+          ...(needsEndpoint(editing.auth_kind) && trimmedEndpoint && trimmedEndpoint !== (editing.configuration.endpoint_url || editing.configuration.endpoint_path || '')
             ? { endpoint_url: trimmedEndpoint }
             : {}),
           ...(nextExpiryIso
@@ -825,7 +825,7 @@ function CredentialsContent() {
                     {profile.auth_kind.replaceAll('_', ' ')} · version {profile.current_version}
                     {identityComposition(profile) ? ` · ${identityComposition(profile)}` : ''}
                     {profile.principal_label ? ` · ${profile.principal_label}` : ''}
-                    {profile.configuration.endpoint_url ? <> · <span className="font-mono text-gray-300">{profile.configuration.endpoint_url}</span></> : null}
+                    {(profile.configuration.endpoint_url || profile.configuration.endpoint_path) ? <> · <span className="font-mono text-gray-300">{profile.configuration.endpoint_url || profile.configuration.endpoint_path}</span></> : null}
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2 text-xs text-gray-500">
                     {profile.allowed_capabilities.length

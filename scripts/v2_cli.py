@@ -1253,7 +1253,7 @@ def _run_credentials(args: argparse.Namespace, client: ApiClient) -> Any:
                 payload["username"] = args.username
             if secret is not None:
                 payload["secret"] = secret
-            endpoint = args.endpoint.strip() if args.endpoint else config.get("endpoint_url")
+            endpoint = args.endpoint.strip() if args.endpoint else (config.get("endpoint_url") or config.get("endpoint_path"))
             if endpoint:
                 payload["endpoint_url"] = str(endpoint)
             if args.clear_expiry:

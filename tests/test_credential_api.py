@@ -591,8 +591,9 @@ def test_patch_updates_form_login_endpoint_without_secret_rotation(client):
     ))
     assert created.status_code == 201, created.text
     profile = created.json()["profile"]
-    assert profile["configuration"]["endpoint_url"] == "/admin"
+    assert profile["configuration"]["endpoint_path"] == "/admin"
     assert profile["configuration"]["endpoint_scope"] == "relative_path"
+    assert "endpoint_url" not in profile["configuration"]
     assert len(pool.conn.versions) == 1
 
     # Editing endpoint_url updates metadata without rotating/exposing secret ciphertext.
@@ -603,6 +604,7 @@ def test_patch_updates_form_login_endpoint_without_secret_rotation(client):
     assert patched.status_code == 200, patched.text
     updated = patched.json()["profile"]
     assert updated["configuration"]["endpoint_url"] == "/login"
+    assert updated["configuration"]["endpoint_path"] == "/login"
     assert updated["configuration"]["endpoint_scope"] == "relative_path"
     assert updated["current_version"] == 1
     assert updated["record_version"] == 2

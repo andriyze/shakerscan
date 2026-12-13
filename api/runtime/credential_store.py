@@ -32,6 +32,7 @@ PUBLIC_CONFIGURATION_KEYS = frozenset({
     "secondary_secret_configured",
     "header_name",
     "endpoint_configured",
+    "endpoint_path",
     "endpoint_url",
     "endpoint_scope",
     "client_id_configured",

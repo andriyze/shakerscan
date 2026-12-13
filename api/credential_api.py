@@ -25,6 +25,7 @@ try:
         build_credential_secret,
         parse_credential_secret,
         public_credential_configuration,
+        public_endpoint_path,
         validate_public_endpoint_url,
     )
     from runtime.capability_registry import CAPABILITY_REGISTRY
@@ -44,6 +45,7 @@ except ModuleNotFoundError:
         build_credential_secret,
         parse_credential_secret,
         public_credential_configuration,
+        public_endpoint_path,
         validate_public_endpoint_url,
     )
     from api.runtime.capability_registry import CAPABILITY_REGISTRY
@@ -968,6 +970,7 @@ async def patch_credential_profile(
                     next_configuration = {
                         **existing.configuration,
                         "endpoint_configured": True,
+                        "endpoint_path": public_endpoint_path(validated_endpoint),
                         "endpoint_url": validated_endpoint,
                         "endpoint_scope": (
                             "relative_path" if validated_endpoint.startswith("/") else "absolute_url"

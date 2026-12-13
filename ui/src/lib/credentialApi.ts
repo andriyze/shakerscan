@@ -25,6 +25,7 @@ export interface CredentialProfile {
     secondary_secret_configured: boolean
     header_name?: string | null
     endpoint_configured: boolean
+    endpoint_path?: string | null
     endpoint_url?: string | null
     endpoint_scope?: 'relative_path' | 'absolute_url' | null
     client_id_configured: boolean
