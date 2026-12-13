@@ -167,7 +167,12 @@ export async function updateCredentialProfile(
 
 export async function rotateCredentialProfile(
   profileId: string,
-  payload: CredentialSecretPayload & { expected_record_version: number; created_by?: string },
+  payload: CredentialSecretPayload & {
+    expected_record_version: number
+    preserve_unchanged?: boolean
+    clear_expiry?: boolean
+    created_by?: string
+  },
 ): Promise<{ profile: CredentialProfile }> {
   const response = await fetch(`${API_URL}/credential-profiles/${pathSegment(profileId)}/rotate`, {
     method: 'POST',

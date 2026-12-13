@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import uuid
 
@@ -21,14 +22,26 @@ PROFILE_ID = str(uuid.uuid4())
 
 
 class _FakeCredentialClient:
-    def __init__(self):
+    def __init__(self, *, allowed_capabilities=None, endpoint_scope="relative_path", endpoint_url="/admin"):
         self.calls: list[tuple[str, str, object]] = []
+        self.allowed_capabilities = list(allowed_capabilities or ["web.probe", "http.request"])
+        self.endpoint_scope = endpoint_scope
+        self.endpoint_url = endpoint_url
 
     def get(self, path: str):
         self.calls.append(("GET", path, None))
         if path.startswith("/targets/lookup?"):
             return {"target": {"id": TARGET_ID, "url": "https://mriyaamrclub.com", "name": "mriyaamrclub.com"}}
+        if path == f"/targets/{TARGET_ID}/asset":
+            return {"target": {"id": TARGET_ID, "url": "https://mriyaamrclub.com", "locator": "mriyaamrclub.com"}}
         if path == f"/credential-profiles/{PROFILE_ID}":
+            config = {
+                "endpoint_configured": True,
+                "endpoint_path": "/admin",
+                "endpoint_scope": self.endpoint_scope,
+            }
+            if self.endpoint_url is not None:
+                config["endpoint_url"] = self.endpoint_url
             return {
                 "profile": {
                     "id": PROFILE_ID,
@@ -38,7 +51,8 @@ class _FakeCredentialClient:
                     "name": "s",
                     "record_version": 3,
                     "home_target_locator": "https://mriyaamrclub.com",
-                    "configuration": {"endpoint_url": "/admin", "endpoint_configured": True},
+                    "allowed_capabilities": self.allowed_capabilities,
+                    "configuration": config,
                 }
             }
         if path.startswith("/credential-profiles/capabilities?"):
@@ -56,10 +70,17 @@ class _FakeCredentialClient:
 
     def post(self, path: str, payload=None, **_kwargs):
         self.calls.append(("POST", path, payload))
-        if path == "/scope/evaluate":
-            return {"receipt_id": "scope-1"}
-        if path == "/approvals":
-            return {"approval_receipt_id": "approval-1"}
+        if path == "/arsenal/scope/preview":
+            assert payload["url"] == "https://mriyaamrclub.com"
+            assert payload["allowed_hosts"] == ["mriyaamrclub.com"]
+            assert payload["target_id"] == TARGET_ID
+            return {"scope_receipt": {"receipt_id": "scope-1", "verdict": "needs_approval"}}
+        if path == "/arsenal/approvals":
+            assert payload["scope_receipt_id"] == "scope-1"
+            assert payload["risk_tier"] == "credential"
+            assert "action_name" not in payload
+            assert "expires_at" in payload
+            return {"approval_receipt": {"id": "approval-1"}}
         if path == "/credential-profiles":
             return {"profile": {"id": PROFILE_ID, "name": payload["name"]}}
         if path == f"/credential-profiles/{PROFILE_ID}/grants":
@@ -144,3 +165,99 @@ def test_credentials_create_list_and_share_resolve_target_urls(monkeypatch, caps
     rc = v2_cli.main(["--api-url", "http://127.0.0.1:8080", "credentials", "unshare", PROFILE_ID, "--target", "https://mriyaamrclub.com"])
     assert rc == 0
     assert any(call == ("DELETE", f"/credential-profiles/{PROFILE_ID}/grants/{TARGET_ID}", None) for call in fake.calls)
+
+
+def test_every_credentials_cli_route_exists_in_openapi_manifest(monkeypatch, capsys):
+    manifest = json.loads((ROOT / "docs/generated/public-openapi-manifest.json").read_text())
+    patterns = [
+        (key.split(" ", 1)[0], re.compile("^" + re.sub(r"\{[^/]+\}", r"[^/]+", key.split(" ", 1)[1]) + "$"))
+        for key in manifest["operations"]
+    ]
+    fake = _FakeCredentialClient()
+    monkeypatch.setattr(v2_cli, "ApiClient", lambda *_args, **_kwargs: fake)
+    rc = v2_cli.main([
+        "--api-url", "http://127.0.0.1:8080",
+        "credentials", "edit", PROFILE_ID,
+        "--endpoint", "/login",
+        "--allow-all-capabilities",
+    ])
+    assert rc == 0
+    capsys.readouterr()
+    for method, path, _payload in fake.calls:
+        base = path.split("?", 1)[0]
+        assert any(m == method and rx.match(base) for m, rx in patterns), f"CLI called nonexistent route {method} {path}"
+
+
+def test_credentials_edit_narrowing_active_capabilities_needs_no_new_approval(monkeypatch, capsys):
+    fake = _FakeCredentialClient(allowed_capabilities=["web.probe", "http.request", "templates.scan"])
+    monkeypatch.setattr(v2_cli, "ApiClient", lambda *_args, **_kwargs: fake)
+    rc = v2_cli.main([
+        "--api-url", "http://127.0.0.1:8080",
+        "credentials", "edit", PROFILE_ID,
+        "--capabilities", "web.probe,templates.scan",
+    ])
+    assert rc == 0
+    capsys.readouterr()
+    assert not any(call[1] == "/arsenal/approvals" for call in fake.calls)
+    patch_calls = [call for call in fake.calls if call[0] == "PATCH"]
+    assert patch_calls[0][2]["allow_active_capabilities"] is False
+    assert "approval_receipt_id" not in patch_calls[0][2]
+
+
+def test_credentials_rotate_refuses_to_strip_absolute_endpoint_origin(monkeypatch, capsys):
+    fake = _FakeCredentialClient(endpoint_scope="absolute_url", endpoint_url=None)
+    monkeypatch.setattr(v2_cli, "ApiClient", lambda *_args, **_kwargs: fake)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("new-password\n"))
+    rc = v2_cli.main([
+        "--api-url", "http://127.0.0.1:8080",
+        "credentials", "rotate", PROFILE_ID,
+        "--secret-stdin",
+    ])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "absolute login/token URL" in err
+    assert not any(call[1].endswith("/rotate") for call in fake.calls)
+
+
+def test_credentials_edit_updates_metadata_and_partial_secret_together(monkeypatch, capsys):
+    fake = _FakeCredentialClient()
+    monkeypatch.setattr(v2_cli, "ApiClient", lambda *_args, **_kwargs: fake)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("new-secret-pw\n"))
+    rc = v2_cli.main([
+        "--api-url", "http://127.0.0.1:8080",
+        "credentials", "edit", PROFILE_ID,
+        "--name", "Edited Hub",
+        "--endpoint", "/hub/login",
+        "--username", "hub-user",
+        "--secret-stdin",
+    ])
+    assert rc == 0
+    capsys.readouterr()
+    patch_calls = [call for call in fake.calls if call[0] == "PATCH"]
+    rotate_calls = [call for call in fake.calls if call[0] == "POST" and call[1].endswith("/rotate")]
+    assert len(patch_calls) == 1
+    assert patch_calls[0][2]["name"] == "Edited Hub"
+    assert patch_calls[0][2]["endpoint_url"] == "/hub/login"
+    assert len(rotate_calls) == 1
+    assert rotate_calls[0][2]["preserve_unchanged"] is True
+    assert rotate_calls[0][2]["username"] == "hub-user"
+    assert rotate_calls[0][2]["secret"] == "new-secret-pw"
+    assert rotate_calls[0][2]["expected_record_version"] == 4
+
+
+def test_credentials_edit_username_only_skips_patch_and_preserves_password(monkeypatch, capsys):
+    fake = _FakeCredentialClient()
+    monkeypatch.setattr(v2_cli, "ApiClient", lambda *_args, **_kwargs: fake)
+    rc = v2_cli.main([
+        "--api-url", "http://127.0.0.1:8080",
+        "credentials", "edit", PROFILE_ID,
+        "--username", "only-user-changed",
+    ])
+    assert rc == 0
+    capsys.readouterr()
+    assert not any(call[0] == "PATCH" for call in fake.calls)
+    rotate_calls = [call for call in fake.calls if call[0] == "POST" and call[1].endswith("/rotate")]
+    assert len(rotate_calls) == 1
+    assert rotate_calls[0][2]["preserve_unchanged"] is True
+    assert rotate_calls[0][2]["username"] == "only-user-changed"
+    assert "secret" not in rotate_calls[0][2]
