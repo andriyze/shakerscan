@@ -220,6 +220,7 @@ export const checkTargetLiveness = (id: string) =>
 export const renameTargetAsset = (id: string, name: string) => request(`/targets/${pathSegment(id)}`, json('PATCH', {name}))
 export const authorizeTargetAsset = (id: string, approvedBy: string, environment?: string) => request(`/targets/${pathSegment(id)}/authorization`, json('POST', {approved_by: approvedBy, environment, risk_tier:'active'}))
 const authorizeBatch = (input: {
+  after_target_id?: string
   target_ids?: string[]
   root_domain?: string
   approved_by: string
@@ -232,6 +233,7 @@ const authorizeBatch = (input: {
   already_authorized_count: number
   failed_count: number
   remaining_unauthorized: number
+  next_after_target_id?: string | null
   target_ids: string[]
   failed: { target_id: string; error: string }[]
 }>('/targets/authorization/bulk', json('POST', input))

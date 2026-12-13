@@ -929,6 +929,8 @@ async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
 
     Already-authorized targets are skipped cleanly without duplicating receipts. Blocked scopes or
     missing targets are reported per-target in ``failed`` without aborting the rest of the batch.
+    For domain batches pass ``next_after_target_id`` as ``after_target_id`` with the same filters
+    until null. Earlier failures are reported separately from the remaining page count.
     """
     from .asset_inventory import authorized_sql
     if request.target_ids is not None and not request.target_ids:
@@ -950,20 +952,24 @@ async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
         if request.target_ids is not None
         else None
     )
-    bounded_limit = max(1, min(int(request.limit or 500), 500))
+    if request.after_target_id is not None and not clean_domain:
+        raise HTTPException(status_code=422, detail="after_target_id requires root_domain")
+    bounded_limit = request.limit
+    deferred = []
+    next_after_target_id = None
     remaining_unauthorized = 0
     async with _pool().acquire() as conn:
         if clean_domain is None:
             assert parsed_ids is not None
             candidate_ids = parsed_ids[:bounded_limit]
-            remaining_unauthorized = len(parsed_ids) - len(candidate_ids)
+            # A deferred ID can already inherit standing approval from its host.
+            deferred = parsed_ids[bounded_limit:]
         else:
-            # Select active unauthorized root assets in this domain (authorizing a root host
-            # covers all linked web origins automatically). Fetch limit+1 to report whether more
-            # unauthorized targets remain beyond the batch cap.
+            # Advance past every attempted ID, including refusals. Reapply scope and
+            # current authorization on every page. The count and page share a snapshot.
             rows = await conn.fetch(
                 f"""
-                SELECT t.id
+                SELECT t.id, count(*) OVER () AS total
                 FROM targets t
                 WHERE t.is_active = true
                   AND t.asset_owner_id IS NULL
@@ -972,32 +978,18 @@ async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
                        OR target_asset_locator(t.url) = $1
                        OR right(COALESCE(target_asset_locator(t.url), ''), char_length($1) + 1) = '.' || $1)
                   AND ($2::uuid[] IS NULL OR t.id = ANY($2::uuid[]))
+                  AND ($3::uuid IS NULL OR t.id > $3)
                   AND NOT {authorized_sql('t')}
                 ORDER BY t.id
-                LIMIT $3
+                LIMIT $4
                 """,
-                clean_domain,
-                parsed_ids,
-                bounded_limit + 1,
+                clean_domain, parsed_ids, request.after_target_id, bounded_limit,
             )
-            if len(rows) > bounded_limit:
-                remaining_unauthorized = await conn.fetchval(
-                    f"""
-                    SELECT count(*)::int
-                    FROM targets t
-                    WHERE t.is_active = true
-                      AND t.asset_owner_id IS NULL
-                      AND COALESCE(t.discovery_source, 'manual') <> 'model-intake'
-                      AND (lower(COALESCE(t.root_domain, '')) = $1
-                           OR target_asset_locator(t.url) = $1
-                           OR right(COALESCE(target_asset_locator(t.url), ''), char_length($1) + 1) = '.' || $1)
-                      AND ($2::uuid[] IS NULL OR t.id = ANY($2::uuid[]))
-                      AND NOT {authorized_sql('t')}
-                    """,
-                    clean_domain,
-                    parsed_ids,
-                ) - bounded_limit
-            candidate_ids = [row["id"] for row in rows[:bounded_limit]]
+            candidate_ids = [row["id"] for row in rows]
+            if rows:
+                remaining_unauthorized = rows[0]["total"] - len(rows)
+                if remaining_unauthorized:
+                    next_after_target_id = str(candidate_ids[-1])
 
         authorized_ids: list[str] = []
         already_authorized_count = 0
@@ -1018,6 +1010,9 @@ async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
                 authorized_ids.append(str(tid))
             except target_authorization.TargetAuthorizationError as exc:
                 failed.append({"target_id": str(tid), "error": str(exc)})
+        for tid in deferred:
+            if not await target_authorization.current_target_authorization(conn, tid):
+                remaining_unauthorized += 1
     status = "partial" if remaining_unauthorized else "ok"
     if failed:
         status = "partial" if authorized_ids or already_authorized_count else "failed"
@@ -1026,7 +1021,8 @@ async def authorize_targets_bulk(request: BulkTargetAuthorizationRequest):
         "authorized_count": len(authorized_ids),
         "already_authorized_count": already_authorized_count,
         "failed_count": len(failed),
-        "remaining_unauthorized": max(0, int(remaining_unauthorized)),
+        "remaining_unauthorized": remaining_unauthorized,
+        "next_after_target_id": next_after_target_id,
         "target_ids": authorized_ids,
         "failed": failed,
     }
@@ -3742,6 +3738,7 @@ class BulkTargetAuthorizationRequest(BaseModel):
 
     target_ids: Optional[list[str]] = Field(default=None, max_length=500)
     root_domain: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    after_target_id: uuid.UUID | None = None
     approved_by: str = Field(min_length=1, max_length=200)
     environment: Optional[str] = Field(default=None, max_length=40)
     risk_tier: Literal["active", "intrusive"] = "active"

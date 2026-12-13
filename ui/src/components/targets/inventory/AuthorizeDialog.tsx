@@ -6,11 +6,12 @@ import { Button, Field, Input, Modal } from '@/components/ui'
 import { authorizeTargetAsset, bulkAuthorizeTargets, type TargetAsset } from '@/lib/targetAssetApi'
 
 /** Record standing authorization for one or more assets (or an entire domain group). */
-export function AuthorizeDialog({ assets, rootDomain, onClose, onDone }: {
+export function AuthorizeDialog({ assets, rootDomain, afterTargetId, onClose, onDone }: {
   assets: TargetAsset[]
   rootDomain?: string | null
+  afterTargetId?: string
   onClose: () => void
-  onDone: (authorized: number, failures: string[], remainingUnauthorized?: number) => void
+  onDone: (authorized: number, failures: string[], remainingUnauthorized?: number, nextId?: string | null) => void
 }) {
   const [approvedBy, setApprovedBy] = useState('operator')
   const [busy, setBusy] = useState(false)
@@ -23,10 +24,10 @@ export function AuthorizeDialog({ assets, rootDomain, onClose, onDone }: {
     const approver = approvedBy.trim()
     try {
       if (domainMode && rootDomain) {
-        const res = await bulkAuthorizeTargets({ root_domain: rootDomain, approved_by: approver, risk_tier: 'active' })
+        const res = await bulkAuthorizeTargets({ root_domain: rootDomain, after_target_id: afterTargetId, approved_by: approver, risk_tier: 'active' })
         const failures = (res.failed || []).map(item => `${item.target_id}: ${item.error}`)
         setBusy(false)
-        onDone(res.authorized_count, failures, res.remaining_unauthorized)
+        onDone(res.authorized_count, failures, res.remaining_unauthorized, res.next_after_target_id ?? null)
         return
       }
       if (pending.length === 1) {
@@ -56,7 +57,7 @@ export function AuthorizeDialog({ assets, rootDomain, onClose, onDone }: {
   }
 
   const label = domainMode && rootDomain
-    ? `all targets in ${rootDomain}`
+    ? `${afterTargetId ? "the next batch" : "all targets"} in ${rootDomain}`
     : pending.length === 1 ? pending[0].name || pending[0].locator : `${pending.length} targets`
 
   return <Modal open={domainMode || assets.length > 0} title="Authorize testing" onClose={() => { if (!busy) onClose() }}

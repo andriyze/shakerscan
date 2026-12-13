@@ -267,3 +267,42 @@ test('one approval sends only reviewed IDs in batches of 500', async ({ page }) 
   await expect.poll(() => batches.map(batch => batch.length)).toEqual([500, 1])
   expect(batches.flat().sort()).toEqual(items.flatMap(item => item.subdomains.map(row => row.id)).sort())
 })
+
+test('saved browser workflow rotation requires resubmission or explicit removal', async ({ page }) => {
+  const profile = {
+    id: hostId, target_id: httpsId, target_kind: 'web', name: 'Member', auth_kind: 'form_login',
+    current_version: 1, record_version: 1, principal_slot: 'primary', status: 'active', is_active: true,
+    allowed_capabilities: [], configuration: { browser_login_configured: true },
+  }
+  const rotations: Record<string, unknown>[] = []
+  await mockPageApi(page, {
+    '/health': () => ({ status: 'healthy' }),
+    '/targets/inventory': () => ({ items: [httpsAsset], next_cursor: null, has_more: false }),
+    '/credential-profiles': () => ({ profiles: [profile], count: 1, total: 1 }),
+    [`/credential-profiles/${hostId}/rotate`]: (_url, req) => {
+      rotations.push(req.postDataJSON())
+      return { profile }
+    },
+  })
+  await page.goto('/credentials')
+  const dialog = page.getByRole('dialog')
+  const submit = dialog.getByRole('button', { name: 'Rotate credential' })
+  const workflow = { version: 1 }
+  for (const remove of [false, true]) {
+    await page.getByRole('button', { name: 'Rotate', exact: true }).click()
+    await dialog.getByLabel('Password').fill('fixture-only')
+    await dialog.getByLabel('Login / token endpoint').fill('/login')
+    await expect(dialog.locator('textarea')).toHaveValue('')
+    if (remove) {
+      await dialog.getByRole('checkbox', { name: /Remove the saved browser/ }).check()
+    } else {
+      await submit.click()
+      await expect(dialog.getByText(/Paste the browser login JSON object/)).toBeVisible()
+      expect(rotations).toHaveLength(0)
+      await dialog.locator('textarea').fill(JSON.stringify(workflow))
+    }
+    await submit.click()
+    await expect(dialog).toBeHidden()
+  }
+  expect(rotations.map(row => row.browser_login)).toEqual([workflow, null])
+})
