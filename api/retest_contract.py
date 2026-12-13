@@ -2085,7 +2085,6 @@ async def _run_schema_migrations_once(pool) -> None:
                         CHECK (auth_kind IN ('authorization_header', 'cookie'))
                 )
             """)
-            await conn.execute("UPDATE target_credential_profiles SET secret_preview=NULL WHERE secret_preview IS NOT NULL")
             await conn.execute("""
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_target_credential_profiles_name
                 ON target_credential_profiles(target_id, lower(name))

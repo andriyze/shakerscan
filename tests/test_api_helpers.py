@@ -2603,7 +2603,7 @@ def test_target_credential_profile_expiry_and_inactive_states():
 
 
 def test_target_credential_profile_values_encrypt_and_reject_header_injection(monkeypatch):
-    monkeypatch.setattr(targets_router_module, "encrypt_secret", lambda value: f"encrypted:{value}")
+    monkeypatch.setattr(targets_router_module, "encrypt_new_secret", lambda value: f"encrypted:{value}")
     values = api_module._target_credential_profile_values(
         name=" Customer A ",
         auth_kind="authorization_header",
@@ -2614,7 +2614,7 @@ def test_target_credential_profile_values_encrypt_and_reject_header_injection(mo
 
     assert values["name"] == "Customer A"
     assert values["secret_value"] == "encrypted:Bearer token"
-    assert values["secret_preview"] != "Bearer token"
+    assert values["secret_preview"] is None
 
     with pytest.raises(api_module.HTTPException) as exc:
         api_module._target_credential_profile_values(
