@@ -73,6 +73,13 @@ def test_restart_refreshes_device_writes_after_www_unification():
             await module.run_schema_migrations(pool)
             assert await conn.fetchval(definition) == current
 
+            # The www spelling must hit the existing device guard before the upsert.
+            import asyncpg
+            insert = "INSERT INTO device_targets(name,primary_locator) VALUES('Device',$1)"
+            await conn.execute(insert, "device.example.test")
+            with pytest.raises(asyncpg.UniqueViolationError, match="device profile already exists"):
+                await conn.execute(insert, "www.device.example.test")
+
     asyncio.run(run())
 
 
