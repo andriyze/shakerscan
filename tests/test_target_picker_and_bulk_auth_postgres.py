@@ -145,6 +145,29 @@ def test_bulk_target_authorization_and_asm_standing_receipt_resolution(monkeypat
             # Before authorization, ASM standing receipt resolver returns None.
             assert await targets_router._resolve_asm_approval_receipt_id(conn, t1, None) is None
 
+            # A rejected first page stays unauthorized. Continuation must visit the next
+            # host without retrying the first or including the unrelated domain.
+            async def refuse(*args, **kwargs):
+                raise targets_router.target_authorization.TargetAuthorizationError("blocked")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(targets_router.target_authorization, "authorize_target", refuse)
+                page = targets_router.BulkTargetAuthorizationRequest(
+                    root_domain="bulkauth.example", approved_by="operator", limit=1,
+                )
+                first = await targets_router.authorize_targets_bulk(page)
+                assert first["failed_count"] == first["remaining_unauthorized"] == 1
+                assert first["next_after_target_id"] == first["failed"][0]["target_id"]
+                second = await targets_router.authorize_targets_bulk(
+                    targets_router.BulkTargetAuthorizationRequest(
+                        **page.model_dump(exclude_none=True), after_target_id=first["next_after_target_id"],
+                    )
+                )
+                assert second["failed_count"] == 1
+                assert second["remaining_unauthorized"] == 0
+                assert second["next_after_target_id"] is None
+                assert first["failed"][0]["target_id"] != second["failed"][0]["target_id"]
+
             # Bulk authorize the whole bulkauth.example domain in one request.
             res = await targets_router.authorize_targets_bulk(
                 targets_router.BulkTargetAuthorizationRequest(
@@ -183,6 +206,14 @@ def test_bulk_target_authorization_and_asm_standing_receipt_resolution(monkeypat
             assert receipt_t1 is not None
             assert receipt_t2 is not None
             assert await targets_router._resolve_asm_approval_receipt_id(conn, other, None) is None
+
+            covered = await targets_router.authorize_targets_bulk(
+                targets_router.BulkTargetAuthorizationRequest(
+                    target_ids=[str(t1), str(t2)], approved_by="operator", limit=1,
+                )
+            )
+            assert covered["status"] == "ok"
+            assert covered["remaining_unauthorized"] == 0
 
             limited = await targets_router.authorize_targets_bulk(
                 targets_router.BulkTargetAuthorizationRequest(

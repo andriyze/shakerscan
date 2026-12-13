@@ -214,11 +214,13 @@ function RollupView({
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const toast = useToast()
   const [reloadKey, setReloadKey] = useState(0)
+  const [domainPages, setDomainPages] = useState<Record<string, string | undefined>>({})
   const [bulkAuthOpen, setBulkAuthOpen] = useState(false)
   const [bulkAuthApprover, setBulkAuthApprover] = useState('operator')
   const [bulkAuthBusy, setBulkAuthBusy] = useState(false)
   const controllerRef = useRef<AbortController | null>(null)
   const domainFilter = filters.domain ?? ''
+  const afterTargetId = domainFilter ? domainPages[domainFilter] : undefined
 
   const fetchPage = useCallback((cursor: string | null, signal: AbortSignal) => getTargetsGroupedPage({
     limit: ROLLUP_GROUPS,
@@ -309,7 +311,7 @@ function RollupView({
     }
     return list
   }, [visible, visibleUninventoried])
-  const canBulkAuthorize = Boolean(domainFilter && (unauthorizedVisible.length > 0 || truncatedGroups > 0)) || unauthorizedVisible.length > 0
+  const canBulkAuthorize = Boolean(afterTargetId) || Boolean(domainFilter && (unauthorizedVisible.length > 0 || truncatedGroups > 0)) || unauthorizedVisible.length > 0
 
   const confirmBulkAuthorize = async () => {
     const approver = bulkAuthApprover.trim()
@@ -317,13 +319,14 @@ function RollupView({
     setBulkAuthBusy(true)
     try {
       const res = domainFilter
-        ? await bulkAuthorizeTargets({ root_domain: domainFilter, approved_by: approver, risk_tier: 'active' })
+        ? await bulkAuthorizeTargets({ root_domain: domainFilter, after_target_id: afterTargetId, approved_by: approver, risk_tier: 'active' })
         : await bulkAuthorizeTargets({
             target_ids: unauthorizedVisible.map((item) => item.target.id),
             approved_by: approver,
             risk_tier: 'active',
           })
       setBulkAuthOpen(false)
+      if (domainFilter) setDomainPages(pages => ({ ...pages, [domainFilter]: res.next_after_target_id ?? undefined }))
       if (res.authorized_count > 0) {
         const more = res.remaining_unauthorized > 0
           ? ` (${res.remaining_unauthorized} more unauthorized remaining — click again to continue)`
@@ -331,11 +334,13 @@ function RollupView({
         toast.success(
           `Authorized ${res.authorized_count} target${res.authorized_count === 1 ? '' : 's'}${domainFilter ? ` in ${domainFilter}` : ''} for active ASM testing${more}`,
         )
+      } else if (afterTargetId && !res.failed_count) {
+        toast.success('No more targets in this batch sequence. Review any earlier failures separately.')
       } else if (!res.failed_count) {
         toast.success(domainFilter ? `All active targets in ${domainFilter} are already authorized` : 'All shown targets are already authorized')
       }
       if (res.failed_count > 0 && res.failed[0]) {
-        toast.error(`${res.failed_count} target${res.failed_count === 1 ? '' : 's'} could not be authorized: ${res.failed[0].error}`)
+        toast.error(`${res.failed_count} target${res.failed_count === 1 ? '' : 's'} could not be authorized: ${res.failed[0].error}${res.next_after_target_id ? " Continue to the next batch to skip these failures." : ""}`)
       }
       load()
     } catch (e) {
@@ -375,7 +380,7 @@ function RollupView({
             <Button variant="secondary" size="sm" onClick={() => setBulkAuthOpen(true)}>
               <ShieldCheck className="h-4 w-4 text-emerald-400" aria-hidden="true" />
               {domainFilter
-                ? `Authorize all in ${domainFilter}`
+                ? `${afterTargetId ? "Authorize next batch" : "Authorize all"} in ${domainFilter}`
                 : `Authorize ${unauthorizedVisible.length} target${unauthorizedVisible.length === 1 ? '' : 's'}`}
             </Button>
           )}
@@ -503,7 +508,7 @@ function RollupView({
       )}
       <Modal
         open={bulkAuthOpen}
-        title={domainFilter ? `Authorize all targets in ${domainFilter}` : `Authorize ${unauthorizedVisible.length} targets`}
+        title={domainFilter ? `${afterTargetId ? "Authorize next batch" : "Authorize all targets"} in ${domainFilter}` : `Authorize ${unauthorizedVisible.length} targets`}
         onClose={() => { if (!bulkAuthBusy) setBulkAuthOpen(false) }}
         footer={
           <div className="flex w-full justify-end gap-2">
@@ -519,7 +524,7 @@ function RollupView({
           <p className="text-sm leading-6 text-gray-300">
             Confirm that you own or are explicitly authorized to run active ASM testing against{' '}
             <strong className="font-medium text-white break-all">
-              {domainFilter ? `all active targets in ${domainFilter}` : `${unauthorizedVisible.length} loaded unauthorized target${unauthorizedVisible.length === 1 ? '' : 's'}`}
+              {domainFilter ? `${afterTargetId ? "the next batch of active targets" : "all active targets"} in ${domainFilter}` : `${unauthorizedVisible.length} loaded unauthorized target${unauthorizedVisible.length === 1 ? '' : 's'}`}
             </strong>
             . This allows active testing by ASM, Scans, and Hunts until you revoke it in Targets.
               {domainFilter ? ' Includes targets outside this view. Review again for each batch of up to 500.' : ' Only the listed targets and their linked web apps are covered. Large lists are sent in batches of 500.'}

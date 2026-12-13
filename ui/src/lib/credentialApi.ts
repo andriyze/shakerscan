@@ -30,6 +30,7 @@ export interface CredentialProfile {
     custom_header_names: string[]
     parameter_name?: string | null
     browser_storage_key?: string | null
+    browser_login_configured?: boolean
     interactive_exchange_required: boolean
     secret_values_visible: false
   }

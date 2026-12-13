@@ -80,6 +80,7 @@ export function TargetInventory() {
   const mayEdit = useCan('targets.edit')
   const [adding, setAdding] = useState(parameters.get('add') === '1')
   const [authorizing, setAuthorizing] = useState<TargetAsset[]>([])
+  const [domainPages, setDomainPages] = useState<Record<string, string | undefined>>({})
   const [authorizingDomain, setAuthorizingDomain] = useState<string | null>(null)
   const [revoking, setRevoking] = useState<TargetAsset | null>(null)
   const [revokeReason, setRevokeReason] = useState('')
@@ -505,18 +506,22 @@ export function TargetInventory() {
     {(authorizing.length > 0 || authorizingDomain !== null) && <AuthorizeDialog
       assets={authorizing}
       rootDomain={authorizingDomain}
+      afterTargetId={authorizingDomain ? domainPages[authorizingDomain] : undefined}
       onClose={() => { setAuthorizing([]); setAuthorizingDomain(null) }}
-      onDone={(count, failures, remaining) => {
+      onDone={(count, failures, remaining, nextId) => {
         const domainName = authorizingDomain
+        if (domainName && nextId !== undefined) setDomainPages(pages => ({ ...pages, [domainName]: nextId ?? undefined }))
         setAuthorizing([])
         setAuthorizingDomain(null)
         if (count) {
           const suffix = remaining ? ` (${remaining} more unauthorized remaining — run again to continue)` : ''
           toast.success(`Authorized ${count} target${count === 1 ? '' : 's'}${domainName ? ` in ${domainName}` : ''} for testing${suffix}`)
+        } else if (domainName && domainPages[domainName] && !failures.length) {
+          toast.success('No more targets in this batch sequence. Review any earlier failures separately.')
         } else if (!failures.length) {
           toast.success(domainName ? `All active targets in ${domainName} are already authorized` : 'Selected targets are already authorized')
         }
-        if (failures.length) toast.error(failures[0])
+        if (failures.length) toast.error(failures[0] + (nextId ? ' Continue to the next batch without retrying these failures.' : ''))
         setSelected(new Set())
         refresh()
       }}

@@ -75,6 +75,8 @@ type Draft = {
   secondarySecret: string
   headerName: string
   browserStorageKey: string
+  browserWorkflow: string
+  removeWorkflow: boolean
   endpointUrl: string
   clientId: string
   scopes: string
@@ -97,6 +99,8 @@ const EMPTY_DRAFT: Draft = {
   secondarySecret: '',
   headerName: 'X-API-Key',
   browserStorageKey: '',
+  browserWorkflow: '',
+  removeWorkflow: false,
   endpointUrl: '',
   clientId: '',
   scopes: '',
@@ -490,6 +494,22 @@ function CredentialsContent() {
   async function saveProfile() {
     const effectiveTargetId = rotating ? rotating.target_id : draft.targetId
     const validationErrors = validateDraft({ ...draft, targetId: effectiveTargetId }, Boolean(rotating))
+    let workflow: CredentialSecretPayload['browser_login']
+    if (rotating?.configuration.browser_login_configured) {
+      if (draft.removeWorkflow) {
+        workflow = null
+      } else {
+        try {
+          const parsed: unknown = JSON.parse(draft.browserWorkflow)
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.keys(parsed).length) {
+            throw new Error('Invalid workflow')
+          }
+          workflow = parsed as Record<string, unknown>
+        } catch {
+          validationErrors.browserWorkflow = 'Paste the browser login JSON object or explicitly choose to remove it.'
+        }
+      }
+    }
     if (Object.keys(validationErrors).length) {
       setDraftErrors(validationErrors)
       setEditorError('Complete the highlighted required fields before saving this credential.')
@@ -513,6 +533,7 @@ function CredentialsContent() {
       if (rotating) {
         await rotateCredentialProfile(rotating.id, {
           ...material,
+          ...(workflow !== undefined ? { browser_login: workflow } : {}),
           expected_record_version: rotating.record_version,
           created_by: 'credentials_ui',
         })
@@ -810,6 +831,22 @@ function CredentialsContent() {
           ))}
           {draft.authKind === 'ssh_private_key_with_passphrase' && <Field className="sm:col-span-2" label="Key passphrase" error={draftErrors.secondarySecret} required><Input type="password" autoComplete="new-password" value={draft.secondarySecret} onChange={(event) => updateDraft({ secondarySecret: event.target.value })} /></Field>}
           {draft.authKind === 'custom_headers' && <Field className="sm:col-span-2" label="Headers" hint="One Name: value pair per line. Values are encrypted and will not be shown again." error={draftErrors.customHeaders} required><Textarea rows={6} value={draft.customHeaders} onChange={(event) => updateDraft({ customHeaders: event.target.value })} /></Field>}
+          {rotating?.configuration.browser_login_configured && (
+            <div className="sm:col-span-2 space-y-2">
+              {!draft.removeWorkflow && (
+                <Field label="Browser login workflow" required error={draftErrors.browserWorkflow}
+                  hint="The encrypted workflow cannot be displayed. Paste its original JSON to keep it, or paste a replacement.">
+                  <Textarea rows={5} autoComplete="off" spellCheck={false} value={draft.browserWorkflow}
+                    onChange={event => updateDraft({ browserWorkflow: event.target.value })} />
+                </Field>
+              )}
+              <label className="flex gap-2 text-sm text-amber-200">
+                <input type="checkbox" checked={draft.removeWorkflow}
+                  onChange={event => updateDraft({ removeWorkflow: event.target.checked, browserWorkflow: '' })} />
+                Remove the saved browser login workflow when rotating this credential
+              </label>
+            </div>
+          )}
           <Field label="Expires at"><Input type="datetime-local" value={draft.expiresAt} onChange={(event) => updateDraft({ expiresAt: event.target.value })} /></Field>
           {!rotating && (() => {
             const selectedSet = new Set(splitValues(draft.capabilities))
