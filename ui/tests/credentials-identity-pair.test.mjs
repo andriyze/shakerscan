@@ -40,10 +40,10 @@ test('client identity-pair kinds match the backend constant exactly', () => {
 })
 
 test('neither half of an identity pair is individually required', () => {
-  // Username is required only for SSH; the secret only for non-pair kinds.
+  // Username is required only for SSH on create; the secret only for non-pair kinds on create.
   assert.match(page, /if \(isSsh\(draft\.authKind\) && !draft\.username\.trim\(\)\)/)
-  assert.match(page, /required=\{isSsh\(draft\.authKind\)\}/)
-  assert.match(page, /required=\{!isIdentityPair\(draft\.authKind\)\}/)
+  assert.match(page, /required=\{!editing && !rotating && isSsh\(draft\.authKind\)\}/)
+  assert.match(page, /required=\{!editing && !rotating && !isIdentityPair\(draft\.authKind\)\}/)
 })
 
 test('a pair kind with neither half is rejected before submit', () => {

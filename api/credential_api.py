@@ -52,9 +52,19 @@ except ModuleNotFoundError:
     from api.runtime.scan_credentials import SCAN_SEMANTIC_CREDENTIAL_CAPABILITIES
 
 try:
-    from secret_store import SecretStoreUnavailable, encrypt_new_secret as encrypt_secret, encryption_enabled
+    from secret_store import (
+        SecretStoreUnavailable,
+        decrypt_secret,
+        encrypt_new_secret as encrypt_secret,
+        encryption_enabled,
+    )
 except ModuleNotFoundError:
-    from api.secret_store import SecretStoreUnavailable, encrypt_new_secret as encrypt_secret, encryption_enabled
+    from api.secret_store import (
+        SecretStoreUnavailable,
+        decrypt_secret,
+        encrypt_new_secret as encrypt_secret,
+        encryption_enabled,
+    )
 try:
     from list_compat import mark_deprecated, v1_page, wants_list_v1
     from list_contract import CURSOR_MAX_LENGTH
@@ -199,6 +209,7 @@ class CredentialProfileRotate(BaseModel):
     browser_login: dict[str, Any] | None = None
     expires_at: datetime | None = None
     clear_expiry: bool = False
+    preserve_unchanged: bool = False
     created_by: str = Field(default="api", max_length=120)
 
 
@@ -264,6 +275,7 @@ def _credential_capabilities(
     target_kind: str,
     auth_kind: str,
     allow_active: bool,
+    already_approved_active: frozenset[str] = frozenset(),
 ) -> list[str]:
     requested = list(dict.fromkeys(
         str(value or "").strip().lower() for value in values if str(value or "").strip()
@@ -297,7 +309,7 @@ def _credential_capabilities(
         ssh_capability = spec.placement_requirements.get('credential_binding') == 'ssh' or spec.name.startswith('device.ssh.')
         if auth_kind.startswith('ssh_') != ssh_capability:
             raise HTTPException(status_code=422,detail=f"capability {name} cannot consume {auth_kind} credentials")
-        if _requires_active_elevation(spec) and not allow_active:
+        if _requires_active_elevation(spec) and not allow_active and spec.name not in already_approved_active:
             raise HTTPException(
                 status_code=422,
                 detail=(
@@ -679,6 +691,8 @@ async def _sync_legacy_device_from_generic(
         }, sort_keys=True, separators=(",", ":")))
         username = str(material.get("username") or "").strip() or None
         login_path = str(material.get("endpoint_url") or "").strip() or None
+    elif profile.configuration.get("endpoint_url"):
+        login_path = str(profile.configuration.get("endpoint_url") or "").strip() or None
     timestamp = rotated_at or datetime.now(timezone.utc)
     try:
         await conn.execute(
@@ -686,7 +700,7 @@ async def _sync_legacy_device_from_generic(
                SET name=$2, expires_at=$3, is_active=$4,
                    secret_value=COALESCE($5, secret_value),
                    username=CASE WHEN $5 IS NULL THEN username ELSE $6 END,
-                   login_path=CASE WHEN $5 IS NULL THEN login_path ELSE $7 END,
+                   login_path=CASE WHEN $5 IS NULL THEN COALESCE($7, login_path) ELSE $7 END,
                    rotated_at=CASE WHEN $5 IS NULL THEN rotated_at ELSE $8 END,
                    updated_at=$8
                WHERE id=$1""",
@@ -804,8 +818,7 @@ async def list_credential_profiles(
                 else:
                     body, rows = await library_page(conn, page, include_inactive=include_inactive, search=search)
                 profiles = {key: CredentialProfileMetadata.from_row(row) for key, row in rows.items()}
-                labels = await _target_labels(conn, {
-                    p.target_id for p in profiles.values() if target_id is None or p.shared})
+                labels = await _target_labels(conn, {p.target_id for p in profiles.values()})
 
                 def render(row: Any) -> dict[str, Any]:
                     item = _with_home_label(_public(profiles[row["id"]]), labels)
@@ -822,7 +835,7 @@ async def list_credential_profiles(
                     target_id=target_id,
                     include_inactive=include_inactive,
                 )
-                labels = await _target_labels(conn, {p.target_id for p in profiles if p.shared})
+                labels = await _target_labels(conn, {p.target_id for p in profiles})
                 items = [_with_home_label(_public(profile), labels) for profile in profiles]
                 mark_deprecated(response)
                 return {
@@ -923,9 +936,10 @@ async def get_credential_profile(request: Request, profile_id: uuid.UUID):
     try:
         async with pool.acquire() as conn:
             profile = await _store.get_profile(conn, profile_id=profile_id)
+            labels = await _target_labels(conn, {profile.target_id})
     except CredentialStoreError as exc:
         raise _store_error(exc) from exc
-    return {"profile": _public(profile)}
+    return {"profile": _with_home_label(_public(profile), labels)}
 
 
 @router.patch("/{profile_id}")
@@ -939,6 +953,7 @@ async def patch_credential_profile(
         async with pool.acquire() as conn:
             async with conn.transaction():
                 existing = await _store.get_profile(conn, profile_id=profile_id)
+                existing_capabilities = frozenset(existing.allowed_capabilities)
                 if payload.allowed_capabilities is not None and payload.allow_active_capabilities:
                     await _require_active_capability_approval(
                         conn,
@@ -951,6 +966,7 @@ async def patch_credential_profile(
                         target_kind=existing.target_kind,
                         auth_kind=existing.auth_kind,
                         allow_active=payload.allow_active_capabilities,
+                        already_approved_active=existing_capabilities,
                     )
                     if payload.allowed_capabilities is not None else None
                 )
@@ -1004,6 +1020,85 @@ async def patch_credential_profile(
     return {"profile": _public(profile)}
 
 
+async def _merge_preserved_material(
+    conn: Any,
+    existing: CredentialProfileMetadata,
+    payload: CredentialProfileRotate,
+) -> tuple[str, dict[str, Any]]:
+    row = await conn.fetchrow(
+        """SELECT encrypted_secret FROM credential_profile_versions
+           WHERE profile_id=$1 AND version=$2""",
+        uuid.UUID(existing.profile_id),
+        existing.current_version,
+    )
+    if not row or not row.get("encrypted_secret"):
+        raise HTTPException(
+            status_code=503,
+            detail="Existing credential version could not be loaded for partial update.",
+        )
+    try:
+        raw = decrypt_secret(row["encrypted_secret"])
+        current = parse_credential_secret(existing.auth_kind, str(raw or ""))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Existing encrypted credential material could not be decrypted for partial update.",
+        ) from exc
+    fields = payload.model_fields_set
+
+    def _pick_secret(name: str, incoming: SecretStr | None) -> str | None:
+        val = _secret(incoming)
+        if name in fields and val is not None and val.strip():
+            return val
+        prev = current.get(name)
+        return str(prev) if prev is not None and str(prev).strip() else None
+
+    def _pick_text(name: str, incoming: str | None, fallback: Any = None) -> str | None:
+        if name in fields and incoming is not None and incoming.strip():
+            return incoming.strip()
+        val = fallback if fallback is not None else current.get(name)
+        return str(val).strip() if val is not None and str(val).strip() else None
+
+    endpoint_fallback = existing.configuration.get("endpoint_url") or current.get("endpoint_url")
+    custom_headers = (
+        _custom_headers(payload.custom_headers)
+        if "custom_headers" in fields and payload.custom_headers
+        else current.get("custom_headers")
+    )
+    scopes = list(payload.scopes) if "scopes" in fields else list(current.get("scopes") or [])
+    browser_storage_key = (
+        (payload.browser_storage_key or "").strip() or None
+        if "browser_storage_key" in fields
+        else current.get("browser_storage_key")
+    )
+    browser_login = (
+        payload.browser_login
+        if "browser_login" in fields
+        else current.get("browser_login")
+    )
+    try:
+        envelope = build_credential_secret(
+            existing.auth_kind,
+            secret=_pick_secret("secret", payload.secret),
+            username=_pick_secret("username", payload.username),
+            secondary_secret=_pick_secret("secondary_secret", payload.secondary_secret),
+            header_name=_pick_text("header_name", payload.header_name),
+            endpoint_url=_pick_text("endpoint_url", payload.endpoint_url, fallback=endpoint_fallback),
+            client_id=_pick_secret("client_id", payload.client_id),
+            scopes=scopes,
+            custom_headers=custom_headers if existing.auth_kind == "custom_headers" else None,
+            parameter_name=_pick_text("parameter_name", payload.parameter_name),
+            browser_storage_key=browser_storage_key,
+            browser_login=browser_login,
+        )
+        configuration = public_credential_configuration(
+            parse_credential_secret(existing.auth_kind, envelope)
+        )
+    except CredentialContractError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return envelope, configuration
+
+
 @router.post("/{profile_id}/rotate")
 async def rotate_credential_profile(
     request: Request,
@@ -1015,13 +1110,16 @@ async def rotate_credential_profile(
         async with pool.acquire() as conn:
             async with conn.transaction():
                 existing = await _store.get_profile(conn, profile_id=profile_id)
-                if (existing.configuration.get("browser_login_configured")
-                        and "browser_login" not in payload.model_fields_set):
-                    raise HTTPException(
-                        status_code=422,
-                        detail="Resubmit browser_login when rotating this profile, or explicitly set it to null to remove the saved workflow.",
-                    )
-                envelope, configuration = _material(existing.auth_kind, payload)
+                if payload.preserve_unchanged:
+                    envelope, configuration = await _merge_preserved_material(conn, existing, payload)
+                else:
+                    if (existing.configuration.get("browser_login_configured")
+                            and "browser_login" not in payload.model_fields_set):
+                        raise HTTPException(
+                            status_code=422,
+                            detail="Resubmit browser_login when rotating this profile, or explicitly set it to null to remove the saved workflow.",
+                        )
+                    envelope, configuration = _material(existing.auth_kind, payload)
                 expires_at = None if payload.clear_expiry else (
                     payload.expires_at
                     if "expires_at" in payload.model_fields_set

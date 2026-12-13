@@ -699,7 +699,7 @@ async def _merge_v2_target_assets_and_collections(conn, survivor_id, dupe_ids: l
             dupe_ids,
             survivor_id,
         )
-    for table in ("target_device_profiles", "target_liveness", "target_exposure_facts"):
+    for table in ("target_device_profiles", "target_liveness", "target_exposure_facts", "exposure_target_facts"):
         if not await _table_exists(conn, table):
             continue
         await conn.execute(
@@ -921,6 +921,18 @@ async def merge_target_group(conn, survivor_id, dupe_ids: list) -> None:
                 dupe_ids,
                 survivor_id,
             )
+    if await _table_exists(conn, "http_transactions"):
+        await conn.execute(
+            "UPDATE http_transactions SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
+            dupe_ids,
+            survivor_id,
+        )
+    if await _table_exists(conn, "auth_sessions"):
+        await conn.execute(
+            "UPDATE auth_sessions SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
+            dupe_ids,
+            survivor_id,
+        )
     await conn.execute(
         "UPDATE targets SET parent_target_id = $2 WHERE parent_target_id = ANY($1::uuid[])",
         dupe_ids, survivor_id)

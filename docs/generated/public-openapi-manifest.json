@@ -72,7 +72,7 @@
     "CredentialGrantCreate": "3e5a611bf478571c2b71e44f2e1221e4d086d03751d11c57469a90d436ecd2e2",
     "CredentialProfileCreate": "e126e6b782f64c10eeb4544e2bc0f6719234992b16c69520d41847fdc8567738",
     "CredentialProfilePatch": "65cdb76d8b4b9c3a56ed7aa4f07f7204b14c989185e0a5ff50bd0c8c9b5e24f5",
-    "CredentialProfileRotate": "4ca3ebdc99522e21b55ad4c1f39ef1ebe49103f815d8d6f566ab15b7ce24df46",
+    "CredentialProfileRotate": "03d212f7597241fb2927dc56f49fb9d23d213d7546bd6b61260080b0d50cf88a",
     "DecisionInput": "ec01dcbf5828c250a85fdc2b71b43cb7ab3757a7596969d31aeb5413eeb7a905",
     "DedupeTargetsRequest": "64aa909bb1d9fb6b41e6f127353cfa9d02e6231bf6bba7b3d66c0faa27915c81",
     "DeletionExecution": "a55dc767725f6b0a6e9d58915878ec3206837e740bff406a1d549e8afb9f8923",
@@ -206,7 +206,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "a27058fd0858805c37ac4b278acaeafb569d2dfb4d2d44a1e0e92c70eaf87f00",
+  "contract_sha256": "130efd1dfa4f3da1b0d939f6acb4ba89a5637c2f95f0c967faf4c7394cb923ee",
   "openapi": "3.1.0",
   "operation_count": 441,
   "operations": {

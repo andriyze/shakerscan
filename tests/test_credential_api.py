@@ -626,3 +626,100 @@ def test_patch_updates_form_login_endpoint_without_secret_rotation(client):
         "endpoint_url": "/login",
     })
     assert bad_kind.status_code == 422
+
+
+def test_patch_allows_narrowing_existing_active_capabilities_without_new_approval(client):
+    http, _pool = client
+    created = http.post("/credential-profiles", json=_create_payload(
+        target_kind="web",
+        auth_kind="form_login",
+        username="admin",
+        secret="secret-password",
+        endpoint_url="/login",
+        allowed_capabilities=["auth.session.establish", "http.request", "templates.scan", "web.probe"],
+        allow_active_capabilities=True,
+        approval_receipt_id="11111111-1111-4111-8111-111111111111",
+    ))
+    assert created.status_code == 201, created.text
+    profile = created.json()["profile"]
+
+    # Removing web.probe while keeping already-approved templates.scan needs no new receipt.
+    narrowed = http.patch(f"/credential-profiles/{profile['id']}", json={
+        "expected_record_version": profile["record_version"],
+        "allowed_capabilities": ["auth.session.establish", "http.request", "templates.scan"],
+        "allow_active_capabilities": False,
+    })
+    assert narrowed.status_code == 200, narrowed.text
+    assert narrowed.json()["profile"]["allowed_capabilities"] == [
+        "auth.session.establish", "http.request", "templates.scan",
+    ]
+
+    # Adding a brand-new active capability still fails closed without elevation + receipt.
+    widened = http.patch(f"/credential-profiles/{profile['id']}", json={
+        "expected_record_version": narrowed.json()["profile"]["record_version"],
+        "allowed_capabilities": ["auth.session.establish", "http.request", "templates.scan", "verify.xss"],
+        "allow_active_capabilities": False,
+    })
+    assert widened.status_code == 422
+
+
+def test_rotate_preserve_unchanged_updates_password_or_username_without_wiping_other_fields(client, monkeypatch):
+    http, pool = client
+    vault: dict[str, str] = {}
+
+    def fake_encrypt(value: str) -> str:
+        token = f"enc:fernet:tok-{len(vault) + 1}"
+        vault[token] = value
+        return token
+
+    def fake_decrypt(token: str) -> str:
+        return vault[token]
+
+    monkeypatch.setattr(credential_api, "encrypt_secret", fake_encrypt)
+    monkeypatch.setattr(credential_api, "decrypt_secret", fake_decrypt)
+
+    created = http.post("/credential-profiles", json=_create_payload(
+        target_kind="web",
+        auth_kind="form_login",
+        username="initial-user",
+        secret="initial-pass",
+        endpoint_url="/wrong-path",
+    ))
+    assert created.status_code == 201, created.text
+    profile = created.json()["profile"]
+
+    # First metadata-edit endpoint_url to /hub/login
+    patched = http.patch(f"/credential-profiles/{profile['id']}", json={
+        "expected_record_version": profile["record_version"],
+        "endpoint_url": "/hub/login",
+    })
+    assert patched.status_code == 200, patched.text
+
+    # Rotate ONLY password with preserve_unchanged=True: username and /hub/login must survive
+    rot_pass = http.post(f"/credential-profiles/{profile['id']}/rotate", json={
+        "expected_record_version": patched.json()["profile"]["record_version"],
+        "secret": "updated-pass",
+        "preserve_unchanged": True,
+    })
+    assert rot_pass.status_code == 200, rot_pass.text
+    assert "updated-pass" not in rot_pass.text
+    assert "initial-user" not in rot_pass.text
+    assert rot_pass.json()["profile"]["configuration"]["username_configured"] is True
+    assert rot_pass.json()["profile"]["configuration"]["secret_configured"] is True
+    assert rot_pass.json()["profile"]["configuration"]["endpoint_path"] == "/hub/login"
+    v2_raw = json.loads(vault[pool.conn.versions[(uuid.UUID(profile["id"]), 2)]["encrypted_secret"]])
+    assert v2_raw["username"] == "initial-user"
+    assert v2_raw["secret"] == "updated-pass"
+    assert v2_raw["endpoint_url"] == "/hub/login"
+
+    # Rotate ONLY username with preserve_unchanged=True: updated-pass and /hub/login must survive
+    rot_user = http.post(f"/credential-profiles/{profile['id']}/rotate", json={
+        "expected_record_version": rot_pass.json()["profile"]["record_version"],
+        "username": "updated-user",
+        "preserve_unchanged": True,
+    })
+    assert rot_user.status_code == 200, rot_user.text
+    v3_raw = json.loads(vault[pool.conn.versions[(uuid.UUID(profile["id"]), 3)]["encrypted_secret"]])
+    assert v3_raw["username"] == "updated-user"
+    assert v3_raw["secret"] == "updated-pass"
+    assert v3_raw["endpoint_url"] == "/hub/login"

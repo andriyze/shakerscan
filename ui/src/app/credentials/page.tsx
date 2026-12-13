@@ -164,33 +164,80 @@ function sameCapabilitySet(left: string[], right: string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
-function validateDraft(draft: Draft, mode: 'create' | 'edit' | 'rotate'): DraftErrors {
+function initialEndpointInput(profile: CredentialProfile): string {
+  if (profile.configuration.endpoint_url) return profile.configuration.endpoint_url
+  // Never prefill a stripped path for an absolute external URL: rotating would otherwise
+  // silently overwrite https://idp.example.com/oauth/token with a broken relative path.
+  if (profile.configuration.endpoint_scope === 'absolute_url') return ''
+  return profile.configuration.endpoint_path || ''
+}
+
+function validateDraft(draft: Draft, mode: 'create' | 'edit' | 'rotate', existing?: CredentialProfile | null): DraftErrors {
   const errors: DraftErrors = {}
   if (mode === 'create' && !draft.targetId.trim()) errors.targetId = 'Choose the target this credential belongs to.'
   if (mode !== 'rotate' && !draft.name.trim()) errors.name = 'Enter a profile name.'
   if (mode !== 'rotate' && isSsh(draft.authKind) && !splitValues(draft.capabilities).length) {
     errors.capabilities = 'Select at least one explicitly approved SSH capability.'
   }
-  if (mode === 'edit') {
-    if (needsEndpoint(draft.authKind)) {
-      const endpoint = draft.endpointUrl.trim()
-      if (endpoint) {
-        if (!/^(\/|https?:\/\/[^\s/]+)/i.test(endpoint)) {
-          errors.endpointUrl = 'Use a same-origin path starting with / (e.g. /login) or a full https:// URL.'
-        } else if (endpoint.includes('?')) {
-          errors.endpointUrl = 'Query parameters cannot be saved on metadata edit; use Rotate instead.'
-        }
-      }
-    }
-    return errors
-  }
-  if (isSsh(draft.authKind) && !draft.username.trim()) errors.username = 'Enter the username for this identity.'
   if ((draft.authKind === 'api_key_header' || draft.authKind === 'query_parameter') && !draft.headerName.trim()) {
     errors.headerName = draft.authKind === 'query_parameter' ? 'Enter the parameter name.' : 'Enter the header name.'
   }
   if (draft.authKind === 'bearer_token' && draft.browserStorageKey.trim() && !/^[A-Za-z0-9_.:-]{1,200}$/.test(draft.browserStorageKey.trim())) {
     errors.browserStorageKey = 'Use 1–200 letters, numbers, dots, colons, underscores, or hyphens.'
   }
+  if (mode === 'edit') {
+    if (needsEndpoint(draft.authKind)) {
+      const endpoint = draft.endpointUrl.trim()
+      if (endpoint && !/^(\/|https?:\/\/[^\s/]+)/i.test(endpoint)) {
+        errors.endpointUrl = 'Use a same-origin path starting with / (e.g. /login) or a full https:// URL.'
+      }
+    }
+    if (draft.authKind === 'custom_headers' && draft.customHeaders.trim()) {
+      try {
+        customHeaders(draft.customHeaders)
+      } catch (cause) {
+        errors.customHeaders = cause instanceof Error ? cause.message : 'Invalid custom headers.'
+      }
+    }
+    return errors
+  }
+  if (mode === 'rotate') {
+    if (needsEndpoint(draft.authKind)) {
+      const endpoint = draft.endpointUrl.trim()
+      if (endpoint && !/^(\/|https?:\/\/[^\s/]+)/i.test(endpoint)) {
+        errors.endpointUrl = 'Use a same-origin path starting with / (e.g. /login) or a full https:// URL.'
+      }
+    }
+    if (draft.authKind === 'custom_headers' && draft.customHeaders.trim()) {
+      try {
+        customHeaders(draft.customHeaders)
+      } catch (cause) {
+        errors.customHeaders = cause instanceof Error ? cause.message : 'Invalid custom headers.'
+      }
+    }
+    const hadAnyInput = Boolean(
+      draft.secret.trim()
+      || draft.username.trim()
+      || draft.secondarySecret.trim()
+      || draft.clientId.trim()
+      || draft.scopes.trim()
+      || draft.customHeaders.trim()
+      || draft.removeWorkflow
+      || draft.browserWorkflow.trim()
+      || (needsEndpoint(draft.authKind) && draft.endpointUrl.trim() && draft.endpointUrl.trim() !== (existing ? initialEndpointInput(existing) : ''))
+      || ((draft.authKind === 'api_key_header' || draft.authKind === 'query_parameter')
+        && draft.headerName.trim() !== (existing?.configuration.parameter_name || existing?.configuration.header_name || ''))
+      || (draft.authKind === 'bearer_token'
+        && draft.browserStorageKey.trim() !== (existing?.configuration.browser_storage_key || ''))
+      || (draft.expiresAt !== toDatetimeLocalValue(existing?.expires_at))
+    )
+    if (!hadAnyInput) {
+      if (draft.authKind === 'custom_headers') errors.customHeaders = 'Enter updated headers or change another field to rotate.'
+      else errors.secret = 'Enter at least one updated credential field (e.g. password or username) to rotate.'
+    }
+    return errors
+  }
+  if (isSsh(draft.authKind) && !draft.username.trim()) errors.username = 'Enter the username for this identity.'
   if (needsEndpoint(draft.authKind)) {
     const endpoint = draft.endpointUrl.trim()
     if (!endpoint) {
@@ -215,6 +262,41 @@ function validateDraft(draft: Draft, mode: 'create' | 'edit' | 'rotate'): DraftE
     errors.secondarySecret = 'Enter the private-key passphrase.'
   }
   return errors
+}
+
+function partialSecretPayload(draft: Draft, profile: CredentialProfile): CredentialSecretPayload {
+  const kind = profile.auth_kind
+  const payload: CredentialSecretPayload = {}
+  if (kind !== 'custom_headers' && draft.secret.trim()) payload.secret = draft.secret
+  if (showsUsername(kind) && draft.username.trim()) payload.username = draft.username
+  if (kind === 'ssh_private_key_with_passphrase' && draft.secondarySecret.trim()) {
+    payload.secondary_secret = draft.secondarySecret
+  }
+  if (kind === 'api_key_header' && draft.headerName.trim() !== (profile.configuration.header_name || '')) {
+    payload.header_name = draft.headerName.trim()
+  }
+  if (kind === 'query_parameter' && draft.headerName.trim() !== (profile.configuration.parameter_name || '')) {
+    payload.parameter_name = draft.headerName.trim()
+  }
+  if (kind === 'bearer_token' && draft.browserStorageKey.trim() !== (profile.configuration.browser_storage_key || '')) {
+    payload.browser_storage_key = draft.browserStorageKey.trim()
+  }
+  if (needsEndpoint(kind)) {
+    const trimmed = draft.endpointUrl.trim()
+    if (trimmed && trimmed !== initialEndpointInput(profile)) {
+      payload.endpoint_url = trimmed
+    }
+  }
+  if ((kind === 'oauth_client_credentials' || kind === 'oauth_password') && draft.clientId.trim()) {
+    payload.client_id = draft.clientId
+  }
+  if ((kind === 'oauth_client_credentials' || kind === 'oauth_password') && draft.scopes.trim()) {
+    payload.scopes = splitValues(draft.scopes)
+  }
+  if (kind === 'custom_headers' && draft.customHeaders.trim()) {
+    payload.custom_headers = customHeaders(draft.customHeaders)
+  }
+  return payload
 }
 
 function secretPayload(draft: Draft): CredentialSecretPayload {
@@ -440,6 +522,7 @@ function CredentialsContent() {
 
   function openCreate() {
     const firstKind = availableKinds[0]?.value || 'bearer_token'
+    setEditing(null)
     setRotating(null)
     setDraft({
       ...EMPTY_DRAFT,
@@ -488,7 +571,9 @@ function CredentialsContent() {
       authKind: profile.auth_kind,
       principalLabel: profile.principal_label || '',
       principalSlot: profile.principal_slot,
-      endpointUrl: profile.configuration.endpoint_url || profile.configuration.endpoint_path || '',
+      endpointUrl: initialEndpointInput(profile),
+      headerName: profile.configuration.parameter_name || profile.configuration.header_name || 'X-API-Key',
+      browserStorageKey: profile.configuration.browser_storage_key || '',
       expiresAt: toDatetimeLocalValue(profile.expires_at),
       capabilities: profile.allowed_capabilities.join(', '),
       allowActiveCapabilities: false,
@@ -508,9 +593,10 @@ function CredentialsContent() {
       authKind: profile.auth_kind,
       principalLabel: profile.principal_label || '',
       principalSlot: profile.principal_slot,
-      endpointUrl: profile.configuration.endpoint_url || profile.configuration.endpoint_path || '',
+      endpointUrl: initialEndpointInput(profile),
       headerName: profile.configuration.parameter_name || profile.configuration.header_name || 'X-API-Key',
       browserStorageKey: profile.configuration.browser_storage_key || '',
+      expiresAt: toDatetimeLocalValue(profile.expires_at),
       capabilities: profile.allowed_capabilities.join(', '),
     })
     setDraftErrors({})
@@ -550,12 +636,12 @@ function CredentialsContent() {
   async function saveProfile() {
     const mode: 'create' | 'edit' | 'rotate' = rotating ? 'rotate' : editing ? 'edit' : 'create'
     const effectiveTargetId = rotating ? rotating.target_id : editing ? editing.target_id : draft.targetId
-    const validationErrors = validateDraft({ ...draft, targetId: effectiveTargetId }, mode)
+    const validationErrors = validateDraft({ ...draft, targetId: effectiveTargetId }, mode, rotating || editing)
     let workflow: CredentialSecretPayload['browser_login']
     if (rotating?.configuration.browser_login_configured) {
       if (draft.removeWorkflow) {
         workflow = null
-      } else {
+      } else if (draft.browserWorkflow.trim()) {
         try {
           const parsed: unknown = JSON.parse(draft.browserWorkflow)
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.keys(parsed).length) {
@@ -563,7 +649,7 @@ function CredentialsContent() {
           }
           workflow = parsed as Record<string, unknown>
         } catch {
-          validationErrors.browserWorkflow = 'Paste the browser login JSON object or explicitly choose to remove it.'
+          validationErrors.browserWorkflow = 'Paste the browser login JSON object, leave blank to keep it, or explicitly choose to remove it.'
         }
       }
     }
@@ -579,9 +665,13 @@ function CredentialsContent() {
     }
     const selectedCapabilities = splitValues(draft.capabilities)
     const editCapabilitiesChanged = Boolean(editing) && !sameCapabilitySet(selectedCapabilities, editing!.allowed_capabilities)
-    const needsActiveConfirmation = (mode === 'create' || editCapabilitiesChanged) && capabilityOptions.some(
-      option => option.requires_active_approval && selectedCapabilities.includes(option.name)
+    const existingCapabilitySet = new Set(editing?.allowed_capabilities || [])
+    const addedActiveCapabilities = capabilityOptions.some(
+      option => option.requires_active_approval
+        && selectedCapabilities.includes(option.name)
+        && (mode === 'create' || !existingCapabilitySet.has(option.name))
     )
+    const needsActiveConfirmation = (mode === 'create' || editCapabilitiesChanged) && addedActiveCapabilities
     if (needsActiveConfirmation && !draft.allowActiveCapabilities) {
       setEditorError('Confirm the selected active capabilities or choose safe defaults.')
       return
@@ -590,10 +680,18 @@ function CredentialsContent() {
     setBusy(true)
     try {
       if (rotating) {
-        const material = secretPayload(draft)
+        const material = partialSecretPayload(draft, rotating)
+        const hadExpiry = Boolean(rotating.expires_at)
+        const nextExpiryIso = draft.expiresAt ? new Date(draft.expiresAt).toISOString() : null
         await rotateCredentialProfile(rotating.id, {
           ...material,
           ...(workflow !== undefined ? { browser_login: workflow } : {}),
+          ...(nextExpiryIso
+            ? { expires_at: nextExpiryIso }
+            : hadExpiry
+              ? { clear_expiry: true }
+              : {}),
+          preserve_unchanged: true,
           expected_record_version: rotating.record_version,
           created_by: 'credentials_ui',
         })
@@ -603,7 +701,7 @@ function CredentialsContent() {
           || (homeAsset && (/^https?:\/\//i.test(homeAsset.url) ? homeAsset.url : homeAsset.locator))
           || editing.home_target_name
           || editing.target_id
-        const activeApproval = editCapabilitiesChanged && draft.allowActiveCapabilities
+        const activeApproval = editCapabilitiesChanged && addedActiveCapabilities && draft.allowActiveCapabilities
           ? await createTargetPolicyApprovalReceipt({
               targetId: effectiveTargetId,
               targetUrl: targetDetail,
@@ -612,30 +710,55 @@ function CredentialsContent() {
             })
           : null
         const trimmedEndpoint = draft.endpointUrl.trim()
+        const endpointChanged = needsEndpoint(editing.auth_kind) && Boolean(trimmedEndpoint) && trimmedEndpoint !== initialEndpointInput(editing)
+        const endpointHasQuery = endpointChanged && trimmedEndpoint.includes('?')
+        const secretUpdates = partialSecretPayload(draft, editing)
+        // If endpoint has no query string, handle it on PATCH; if it has query params, route it via rotate.
+        if (!endpointHasQuery) delete secretUpdates.endpoint_url
+        const hasSecretUpdates = Object.keys(secretUpdates).length > 0
         const hadExpiry = Boolean(editing.expires_at)
         const nextExpiryIso = draft.expiresAt ? new Date(draft.expiresAt).toISOString() : null
-        await updateCredentialProfile(editing.id, {
-          expected_record_version: editing.record_version,
-          name: draft.name.trim(),
-          principal_slot: draft.principalSlot,
-          principal_label: draft.principalLabel.trim() || null,
-          ...(needsEndpoint(editing.auth_kind) && trimmedEndpoint && trimmedEndpoint !== (editing.configuration.endpoint_url || editing.configuration.endpoint_path || '')
-            ? { endpoint_url: trimmedEndpoint }
-            : {}),
-          ...(nextExpiryIso
-            ? { expires_at: nextExpiryIso }
-            : hadExpiry
-              ? { clear_expiry: true }
+        const expiryChanged = draft.expiresAt !== toDatetimeLocalValue(editing.expires_at)
+        const metadataChanged = (
+          draft.name.trim() !== editing.name
+          || draft.principalSlot !== editing.principal_slot
+          || (draft.principalLabel.trim() || null) !== (editing.principal_label || null)
+          || (endpointChanged && !endpointHasQuery)
+          || expiryChanged
+          || editCapabilitiesChanged
+        )
+        let nextRecordVersion = editing.record_version
+        if (metadataChanged || !hasSecretUpdates) {
+          const updated = await updateCredentialProfile(editing.id, {
+            expected_record_version: editing.record_version,
+            name: draft.name.trim(),
+            principal_slot: draft.principalSlot,
+            principal_label: draft.principalLabel.trim() || null,
+            ...(endpointChanged && !endpointHasQuery ? { endpoint_url: trimmedEndpoint } : {}),
+            ...(nextExpiryIso
+              ? { expires_at: nextExpiryIso }
+              : hadExpiry
+                ? { clear_expiry: true }
+                : {}),
+            ...(editCapabilitiesChanged
+              ? {
+                  allowed_capabilities: selectedCapabilities,
+                  allow_active_capabilities: addedActiveCapabilities && draft.allowActiveCapabilities,
+                  approval_receipt_id: activeApproval?.approvalReceiptId,
+                }
               : {}),
-          ...(editCapabilitiesChanged
-            ? {
-                allowed_capabilities: selectedCapabilities,
-                allow_active_capabilities: draft.allowActiveCapabilities,
-                approval_receipt_id: activeApproval?.approvalReceiptId,
-              }
-            : {}),
-        })
-        toast.success('Credential profile updated')
+          })
+          nextRecordVersion = updated.profile.record_version
+        }
+        if (hasSecretUpdates) {
+          await rotateCredentialProfile(editing.id, {
+            ...secretUpdates,
+            preserve_unchanged: true,
+            expected_record_version: nextRecordVersion,
+            created_by: 'credentials_ui',
+          })
+        }
+        toast.success(hasSecretUpdates ? 'Credential profile and encrypted secret updated' : 'Credential profile updated')
       } else {
         const material = secretPayload(draft)
         const selectedTargetDetail = homeAsset && (/^https?:\/\//i.test(homeAsset.url) ? homeAsset.url : homeAsset.locator)
@@ -920,24 +1043,148 @@ function CredentialsContent() {
           </Field>
           {!rotating && <Field label="Principal slot"><Select value={draft.principalSlot} disabled={isSsh(draft.authKind)} onChange={(event) => updateDraft({ principalSlot: event.target.value as CredentialPrincipalSlot })}><option value="primary">Primary</option><option value="secondary">Secondary</option><option value="service">Service</option>{isSsh(draft.authKind) && <option value="ssh">SSH</option>}</Select></Field>}
           {!rotating && <Field label="Principal label"><Input value={draft.principalLabel} onChange={(event) => updateDraft({ principalLabel: event.target.value })} placeholder="Optional label (e.g. admin)" /></Field>}
-          {!editing && showsUsername(draft.authKind) && <Field label="Username" error={draftErrors.username} required={isSsh(draft.authKind)} hint={isIdentityPair(draft.authKind) ? 'Optional if you supply a password.' : undefined}><Input autoComplete="off" value={draft.username} onChange={(event) => updateDraft({ username: event.target.value })} /></Field>}
-          {!editing && draft.authKind !== 'custom_headers' && (draft.authKind === 'ssh_private_key' || draft.authKind === 'ssh_private_key_with_passphrase' ? (
-            <Field className="sm:col-span-2" label="Private key" error={draftErrors.secret} required><Textarea rows={6} value={draft.secret} onChange={(event) => updateDraft({ secret: event.target.value })} /></Field>
+          {showsUsername(draft.authKind) && (
+            <Field
+              label="Username"
+              error={draftErrors.username}
+              required={!editing && !rotating && isSsh(draft.authKind)}
+              hint={
+                (editing || rotating)
+                  ? ((editing || rotating)?.configuration.username_configured
+                    ? 'Leave blank to keep the saved username.'
+                    : 'Optional. Enter a username to store with this profile.')
+                  : (isIdentityPair(draft.authKind) ? 'Optional if you supply a password.' : undefined)
+              }
+            >
+              <Input
+                autoComplete="off"
+                value={draft.username}
+                placeholder={(editing || rotating) ? 'Leave blank to keep existing' : undefined}
+                onChange={(event) => updateDraft({ username: event.target.value })}
+              />
+            </Field>
+          )}
+          {draft.authKind !== 'custom_headers' && (draft.authKind === 'ssh_private_key' || draft.authKind === 'ssh_private_key_with_passphrase' ? (
+            <Field
+              className="sm:col-span-2"
+              label="Private key"
+              error={draftErrors.secret}
+              required={!editing && !rotating}
+              hint={(editing || rotating) ? 'Leave blank to keep the saved private key.' : undefined}
+            >
+              <Textarea
+                rows={editing ? 4 : 6}
+                value={draft.secret}
+                placeholder={(editing || rotating) ? 'Leave blank to keep existing private key' : undefined}
+                onChange={(event) => updateDraft({ secret: event.target.value })}
+              />
+            </Field>
           ) : (
-            <Field className={showsUsername(draft.authKind) ? undefined : 'sm:col-span-2'} label={draft.authKind === 'authorization_header' ? 'Full Authorization value' : draft.authKind === 'cookie' ? 'Cookie value' : (isIdentityPair(draft.authKind) || draft.authKind === 'ssh_password') ? 'Password' : 'Secret'} error={draftErrors.secret} required={!isIdentityPair(draft.authKind)} hint={isIdentityPair(draft.authKind) ? 'Optional if you supply a username.' : undefined}><Input type="password" autoComplete="new-password" value={draft.secret} onChange={(event) => updateDraft({ secret: event.target.value })} /></Field>
+            <Field
+              className={showsUsername(draft.authKind) ? undefined : 'sm:col-span-2'}
+              label={draft.authKind === 'authorization_header' ? 'Full Authorization value' : draft.authKind === 'cookie' ? 'Cookie value' : (isIdentityPair(draft.authKind) || draft.authKind === 'ssh_password') ? 'Password' : 'Secret'}
+              error={draftErrors.secret}
+              required={!editing && !rotating && !isIdentityPair(draft.authKind)}
+              hint={
+                (editing || rotating)
+                  ? ((editing || rotating)?.configuration.secret_configured
+                    ? 'Leave blank to keep the saved secret.'
+                    : 'Optional. Enter a secret to store with this profile.')
+                  : (isIdentityPair(draft.authKind) ? 'Optional if you supply a username.' : undefined)
+              }
+            >
+              <Input
+                type="password"
+                autoComplete="new-password"
+                value={draft.secret}
+                placeholder={(editing || rotating) ? 'Leave blank to keep existing' : undefined}
+                onChange={(event) => updateDraft({ secret: event.target.value })}
+              />
+            </Field>
           ))}
-          {!editing && (draft.authKind === 'api_key_header' || draft.authKind === 'query_parameter') && <Field label={draft.authKind === 'query_parameter' ? 'Parameter name' : 'Header name'} error={draftErrors.headerName} required><Input value={draft.headerName} onChange={(event) => updateDraft({ headerName: event.target.value })} /></Field>}
-          {!editing && draft.authKind === 'bearer_token' && <Field label="Browser localStorage key" error={draftErrors.browserStorageKey} hint="Optional. Set only when the app reads its token from localStorage."><Input value={draft.browserStorageKey} onChange={(event) => updateDraft({ browserStorageKey: event.target.value })} placeholder="token" /></Field>}
-          {needsEndpoint(draft.authKind) && <Field className={editing ? 'sm:col-span-2' : undefined} label="Login / token endpoint" error={draftErrors.endpointUrl} required={!editing} hint={editing ? 'Change the login path (e.g. /login) without re-entering the password.' : 'Path starting with / (e.g. /login) or full https:// URL.'}><Input value={draft.endpointUrl} onChange={(event) => updateDraft({ endpointUrl: event.target.value })} placeholder="/login or https://target/token" /></Field>}
-          {!editing && (draft.authKind === 'oauth_client_credentials' || draft.authKind === 'oauth_password') && <Field label={draft.authKind === 'oauth_client_credentials' ? 'Client ID' : 'Client ID (required for Scan)'} error={draftErrors.clientId} required={draft.authKind === 'oauth_client_credentials'}><Input autoComplete="off" value={draft.clientId} onChange={(event) => updateDraft({ clientId: event.target.value })} /></Field>}
-          {!editing && (draft.authKind === 'oauth_client_credentials' || draft.authKind === 'oauth_password') && <Field label="OAuth scopes"><Input value={draft.scopes} onChange={(event) => updateDraft({ scopes: event.target.value })} placeholder="openid profile" /></Field>}
-          {!editing && draft.authKind === 'ssh_private_key_with_passphrase' && <Field className="sm:col-span-2" label="Key passphrase" error={draftErrors.secondarySecret} required><Input type="password" autoComplete="new-password" value={draft.secondarySecret} onChange={(event) => updateDraft({ secondarySecret: event.target.value })} /></Field>}
-          {!editing && draft.authKind === 'custom_headers' && <Field className="sm:col-span-2" label="Headers" hint="One Name: value pair per line. Values are encrypted and will not be shown again." error={draftErrors.customHeaders} required><Textarea rows={5} value={draft.customHeaders} onChange={(event) => updateDraft({ customHeaders: event.target.value })} /></Field>}
+          {(draft.authKind === 'api_key_header' || draft.authKind === 'query_parameter') && <Field label={draft.authKind === 'query_parameter' ? 'Parameter name' : 'Header name'} error={draftErrors.headerName} required><Input value={draft.headerName} onChange={(event) => updateDraft({ headerName: event.target.value })} /></Field>}
+          {draft.authKind === 'bearer_token' && <Field label="Browser localStorage key" error={draftErrors.browserStorageKey} hint="Optional. Set only when the app reads its token from localStorage."><Input value={draft.browserStorageKey} onChange={(event) => updateDraft({ browserStorageKey: event.target.value })} placeholder="token" /></Field>}
+          {needsEndpoint(draft.authKind) && (
+            <Field
+              className={editing ? 'sm:col-span-2' : undefined}
+              label="Login / token endpoint"
+              error={draftErrors.endpointUrl}
+              required={!editing && !rotating}
+              hint={
+                (editing || rotating)
+                  ? ((editing || rotating)?.configuration.endpoint_scope === 'absolute_url' && !(editing || rotating)?.configuration.endpoint_url
+                    ? `Current absolute URL ends with ${(editing || rotating)?.configuration.endpoint_path || '/'}. Leave blank to keep it, or enter a new /path or full https:// URL.`
+                    : 'Change the login path (e.g. /login) without re-entering the secret.')
+                  : 'Path starting with / (e.g. /login) or full https:// URL.'
+              }
+            >
+              <Input
+                value={draft.endpointUrl}
+                onChange={(event) => updateDraft({ endpointUrl: event.target.value })}
+                placeholder={
+                  (editing || rotating)?.configuration.endpoint_scope === 'absolute_url'
+                    ? `https://auth.example.com${(editing || rotating)?.configuration.endpoint_path || '/login'}`
+                    : '/login or https://target/token'
+                }
+              />
+            </Field>
+          )}
+          {(draft.authKind === 'oauth_client_credentials' || draft.authKind === 'oauth_password') && (
+            <Field
+              label={draft.authKind === 'oauth_client_credentials' ? 'Client ID' : 'Client ID (required for Scan)'}
+              error={draftErrors.clientId}
+              required={!editing && !rotating && draft.authKind === 'oauth_client_credentials'}
+              hint={(editing || rotating) ? 'Leave blank to keep the saved client ID.' : undefined}
+            >
+              <Input
+                autoComplete="off"
+                value={draft.clientId}
+                placeholder={(editing || rotating) ? 'Leave blank to keep existing' : undefined}
+                onChange={(event) => updateDraft({ clientId: event.target.value })}
+              />
+            </Field>
+          )}
+          {(draft.authKind === 'oauth_client_credentials' || draft.authKind === 'oauth_password') && (
+            <Field
+              label="OAuth scopes"
+              hint={(editing || rotating) ? 'Leave blank to keep saved scopes.' : undefined}
+            >
+              <Input value={draft.scopes} onChange={(event) => updateDraft({ scopes: event.target.value })} placeholder="openid profile" />
+            </Field>
+          )}
+          {draft.authKind === 'ssh_private_key_with_passphrase' && (
+            <Field
+              className="sm:col-span-2"
+              label="Key passphrase"
+              error={draftErrors.secondarySecret}
+              required={!editing && !rotating}
+              hint={(editing || rotating) ? 'Leave blank to keep the saved passphrase.' : undefined}
+            >
+              <Input
+                type="password"
+                autoComplete="new-password"
+                value={draft.secondarySecret}
+                placeholder={(editing || rotating) ? 'Leave blank to keep existing' : undefined}
+                onChange={(event) => updateDraft({ secondarySecret: event.target.value })}
+              />
+            </Field>
+          )}
+          {draft.authKind === 'custom_headers' && (
+            <Field
+              className="sm:col-span-2"
+              label="Headers"
+              hint={(editing || rotating) ? 'Leave blank to keep saved headers, or enter one Name: value pair per line to replace them.' : 'One Name: value pair per line. Values are encrypted and will not be shown again.'}
+              error={draftErrors.customHeaders}
+              required={!editing && !rotating}
+            >
+              <Textarea rows={editing ? 4 : 5} value={draft.customHeaders} onChange={(event) => updateDraft({ customHeaders: event.target.value })} />
+            </Field>
+          )}
           {rotating?.configuration.browser_login_configured && (
             <div className="sm:col-span-2 space-y-2">
               {!draft.removeWorkflow && (
-                <Field label="Browser login workflow" required error={draftErrors.browserWorkflow}
-                  hint="The encrypted workflow cannot be displayed. Paste its original JSON to keep it, or paste a replacement.">
+                <Field label="Browser login workflow" error={draftErrors.browserWorkflow}
+                  hint="The encrypted workflow cannot be displayed. Leave blank to keep it unchanged, or paste a replacement JSON.">
                   <Textarea rows={5} autoComplete="off" spellCheck={false} value={draft.browserWorkflow}
                     onChange={event => updateDraft({ browserWorkflow: event.target.value })} />
                 </Field>
@@ -949,20 +1196,17 @@ function CredentialsContent() {
               </label>
             </div>
           )}
-          <div className={editing ? 'sm:col-span-2 flex items-end gap-2' : undefined}>
-            <Field className={editing ? 'min-w-0 flex-1' : undefined} label="Expires at">
+          <div className={(editing || rotating) ? 'sm:col-span-2 flex items-end gap-2' : undefined}>
+            <Field className={(editing || rotating) ? 'min-w-0 flex-1' : undefined} label="Expires at">
               <Input type="datetime-local" value={draft.expiresAt} onChange={(event) => updateDraft({ expiresAt: event.target.value })} />
             </Field>
-            {editing && draft.expiresAt && (
+            {(editing || rotating) && draft.expiresAt && (
               <Button size="sm" variant="ghost" type="button" onClick={() => updateDraft({ expiresAt: '' })}>Clear expiry</Button>
             )}
           </div>
           {editing && (
             <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-gray-950/70 px-3 py-2.5 text-xs text-gray-400">
-              <span>Encrypted username/password stay unchanged here.</span>
-              <Button size="sm" variant="ghost" type="button" onClick={() => openRotate(editing)}>
-                <RotateCw className="h-3.5 w-3.5" /> Rotate secret…
-              </Button>
+              <span>Leave username/secret fields blank to keep existing encrypted values unchanged; entering new values rotates only the fields you provide.</span>
             </div>
           )}
           </div>
@@ -971,8 +1215,11 @@ function CredentialsContent() {
             const allNames = capabilityOptions.map((item) => item.name)
             const defaultNames = capabilityOptions.filter((item) => item.default).map((item) => item.name)
             const allSelected = allNames.length > 0 && allNames.every((name) => selectedSet.has(name))
+            const existingSet = new Set(editing?.allowed_capabilities || [])
             const editChanged = !editing || !sameCapabilitySet(Array.from(selectedSet), editing.allowed_capabilities)
-            const hasActiveSelected = editChanged && capabilityOptions.some((item) => item.requires_active_approval && selectedSet.has(item.name))
+            const hasActiveSelected = editChanged && capabilityOptions.some(
+              (item) => item.requires_active_approval && selectedSet.has(item.name) && (!editing || !existingSet.has(item.name))
+            )
             return (
               <div className="flex flex-col rounded-lg border border-gray-800 bg-gray-950 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1073,7 +1320,7 @@ function CredentialsContent() {
             )
           })()}
         </div>
-        <p className="mt-5 text-xs text-gray-500">The secret is sent once over the local API, encrypted before storage, and resolved only inside an authorized worker action.</p>
+        {!editing && <p className="mt-5 text-xs text-gray-500">The secret is sent once over the API, encrypted before storage, and resolved only inside an authorized worker action.</p>}
       </Modal>
 
       <ShareCredentialDialog

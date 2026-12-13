@@ -88,6 +88,8 @@ async def rotate_device_profile(conn: Any, device_id: Any, profile_id: Any, requ
     material = parse_credential_secret(profile.auth_kind, decrypt_secret(version['encrypted_secret']))
     material['secret'] = request.secret
     material['secondary_secret'] = request.secondary_secret
+    if profile.configuration.get('endpoint_url'):
+        material['endpoint_url'] = profile.configuration['endpoint_url']
     encoded = build_credential_secret(profile.auth_kind, **{
         key: material.get(key) for key in (
             'secret','username','secondary_secret','header_name','endpoint_url','client_id','scopes',
@@ -147,6 +149,8 @@ async def resolve_device_credential(conn: Any, device_id: Any, ref: dict[str, An
         if ref.get(field) is not None and int(ref[field]) != getattr(resolved.metadata, field):
             raise CredentialStoreError('Credential profile changed after this scan was queued; start a new scan')
     material = parse_credential_secret(resolved.metadata.auth_kind, decrypt_secret(resolved.encrypted_secret))
+    if resolved.metadata.configuration.get('endpoint_url'):
+        material['endpoint_url'] = resolved.metadata.configuration['endpoint_url']
     if (ref['role'] == 'ssh') != (resolved.metadata.auth_kind in SSH_CREDENTIAL_KINDS):
         raise CredentialStoreError('Credential profile protocol does not match its selected role')
     return {'role': ref['role'], 'profile_id': str(ref['profile_id']),

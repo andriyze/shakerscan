@@ -145,6 +145,10 @@ class MemoryCredentialConn:
                     self.binding["allowed_capabilities"] if self.binding else []
                 ),
             }
+        if normalized.startswith("SELECT encrypted_secret FROM credential_profile_versions"):
+            profile_id, version = args
+            row = self.versions.get((profile_id, version))
+            return {"encrypted_secret": row["encrypted_secret"]} if row else None
         if normalized.startswith("SELECT * FROM credential_profiles"):
             if not self.profile:
                 return None
@@ -249,6 +253,12 @@ class MemoryCredentialConn:
         raise AssertionError(query)
 
     async def fetch(self, query, *args):
+        if "FROM targets WHERE id=ANY($1::uuid[])" in query:
+            ids = args[0] if args else ()
+            return [
+                {"id": str(item), "name": "Example target", "locator": "https://example.test", "source": "target"}
+                for item in ids
+            ]
         if not self.profile:
             return []
         target_kind, target_text, target_id, include_inactive = args
