@@ -1,4 +1,4 @@
-import { expect, type ConsoleMessage, type Page } from '@playwright/test'
+import { expect, type ConsoleMessage, type Locator, type Page } from '@playwright/test'
 
 function isInsecureOriginCoopWarning(message: string, responseUrl: string): boolean {
   let origin: URL
@@ -77,5 +77,115 @@ export async function visitAndAuditPage(page: Page, route: string, settleMs = 30
   } finally {
     page.off('pageerror', onPageError)
     page.off('console', onConsole)
+  }
+}
+
+export interface DialogAuditOptions {
+  /** Assert that the modal body does not vertically overflow at the current viewport. */
+  noVerticalOverflow?: boolean
+  /** Require at least one visibly red invalid control inside the dialog. */
+  expectInvalidControls?: number
+}
+
+/**
+ * Automated geometry + computed-style contract audit for open dialogs.
+ * Catches viewport clipping, horizontal overflow, silently clipped modal bodies
+ * (missing scroll cue), and broken aria-invalid error borders across every modal.
+ */
+export async function auditDialog(page: Page, dialog: Locator, options: DialogAuditOptions = {}) {
+  await expect(dialog).toBeVisible()
+  const report = await dialog.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    const viewport = { width: window.innerWidth, height: window.innerHeight }
+    const body = el.querySelector<HTMLElement>('[data-modal-body="true"]')
+    const bodyMetrics = body
+      ? {
+          clientWidth: body.clientWidth,
+          scrollWidth: body.scrollWidth,
+          clientHeight: body.clientHeight,
+          scrollHeight: body.scrollHeight,
+          scrollTop: body.scrollTop,
+          overflowBottom: body.getAttribute('data-overflow-bottom'),
+        }
+      : null
+    const cue = el.querySelector<HTMLElement>('[data-modal-scroll-cue="true"]')
+    const cueRect = cue ? cue.getBoundingClientRect() : null
+    const cueVisible = Boolean(
+      cue && cueRect && cueRect.width > 0 && cueRect.height > 0 && cueRect.bottom <= rect.bottom + 1,
+    )
+
+    // Resolve any CSS Color 4 syntax (rgb, oklch, color-mix) to [r, g, b, a].
+    const canvas = document.createElement('canvas')
+    canvas.width = 1
+    canvas.height = 1
+    const ctx = canvas.getContext('2d')
+    const toRgba = (color: string): [number, number, number, number] => {
+      if (!ctx) return [0, 0, 0, 0]
+      ctx.clearRect(0, 0, 1, 1)
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 1, 1)
+      const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+      return [r, g, b, a]
+    }
+
+    const invalidControls = [...el.querySelectorAll<HTMLElement>('[aria-invalid="true"]')]
+      .filter((node) => {
+        const box = node.getBoundingClientRect()
+        return box.width > 0 && box.height > 0
+      })
+      .map((node) => {
+        const style = getComputedStyle(node)
+        const [r, g, b, a] = toRgba(style.borderTopColor)
+        return {
+          tag: node.tagName.toLowerCase(),
+          id: node.id || null,
+          borderColor: style.borderTopColor,
+          rgba: [r, g, b, a],
+          isRed: a > 0 && r >= 140 && r > g * 1.4 && r > b * 1.4,
+        }
+      })
+
+    return {
+      rect: { top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.right },
+      viewport,
+      bodyMetrics,
+      cueVisible,
+      invalidControls,
+    }
+  })
+
+  expect(report.rect.top, 'dialog top clipped above viewport').toBeGreaterThanOrEqual(-1)
+  expect(report.rect.left, 'dialog left clipped outside viewport').toBeGreaterThanOrEqual(-1)
+  expect(report.rect.bottom, 'dialog bottom clipped below viewport').toBeLessThanOrEqual(report.viewport.height + 1)
+  expect(report.rect.right, 'dialog right clipped outside viewport').toBeLessThanOrEqual(report.viewport.width + 1)
+
+  if (report.bodyMetrics) {
+    expect(
+      report.bodyMetrics.scrollWidth,
+      'horizontal overflow inside modal body',
+    ).toBeLessThanOrEqual(report.bodyMetrics.clientWidth + 1)
+
+    const overflowsBottom =
+      report.bodyMetrics.scrollHeight - report.bodyMetrics.clientHeight > 4
+      && report.bodyMetrics.scrollTop + report.bodyMetrics.clientHeight < report.bodyMetrics.scrollHeight - 4
+
+    if (options.noVerticalOverflow) {
+      expect(
+        report.bodyMetrics.scrollHeight,
+        'modal body unexpectedly overflows vertically',
+      ).toBeLessThanOrEqual(report.bodyMetrics.clientHeight + 4)
+    } else if (overflowsBottom) {
+      expect(report.cueVisible, 'overflowing modal body must render visible scroll cue').toBe(true)
+    }
+  }
+
+  for (const control of report.invalidControls) {
+    expect(
+      control.isRed,
+      `aria-invalid control <${control.tag}#${control.id}> must render a red border (got ${control.borderColor} -> rgba(${control.rgba.join(',')}))`,
+    ).toBe(true)
+  }
+  if (options.expectInvalidControls !== undefined) {
+    expect(report.invalidControls.length).toBeGreaterThanOrEqual(options.expectInvalidControls)
   }
 }

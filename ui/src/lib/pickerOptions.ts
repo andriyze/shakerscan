@@ -37,7 +37,8 @@ export function targetOptions(assets: TargetAsset[]): ComboboxOption[] {
   const ordered = [...assets].sort((a, b) => targetSortBucket(a) - targetSortBucket(b))
   return ordered.map(asset => {
     const label = asset.name || asset.locator || locatorOf(asset.url)
-    const rawMeta = asset.locator || locatorOf(asset.url)
+    const originUrl = /^https?:\/\//i.test(String(asset.url || '').trim()) ? String(asset.url).trim() : ''
+    const rawMeta = originUrl || asset.locator || locatorOf(asset.url)
     const discoveredAlt = isDiscoveredAltPort(asset)
     return {
       value: asset.id,

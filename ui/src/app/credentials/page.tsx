@@ -769,7 +769,7 @@ function CredentialsContent() {
 
       <Modal
         open={editorOpen}
-        size="lg"
+        size={rotating ? 'lg' : 'xl'}
         title={rotating ? `Rotate ${rotating.name}` : 'New credential profile'}
         onClose={() => { if (!busy) closeEditor() }}
         footer={<><Button variant="secondary" disabled={busy} onClick={closeEditor}>Cancel</Button><Button loading={busy} disabled={busy || (!rotating && capabilitiesLoading)} onClick={() => void saveProfile()}>{rotating ? 'Rotate credential' : 'Create profile'}</Button></>}
@@ -779,7 +779,8 @@ function CredentialsContent() {
             {editorError}
           </div>
         )}
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className={rotating ? 'grid gap-3 sm:grid-cols-2' : 'grid gap-5 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] lg:items-start'}>
+          <div className={rotating ? 'contents' : 'grid gap-3 sm:grid-cols-2'}>
           {!rotating && (
             <Field className="sm:col-span-2" label="Home target" error={draftErrors.targetId} required hint="Standard https:// sites appear first. Type :port (e.g. :8443) to search discovered alternate ports.">
               <Combobox
@@ -817,20 +818,20 @@ function CredentialsContent() {
             </Select>
           </Field>
           {!rotating && <Field label="Principal slot"><Select value={draft.principalSlot} disabled={isSsh(draft.authKind)} onChange={(event) => updateDraft({ principalSlot: event.target.value as CredentialPrincipalSlot })}><option value="primary">Primary</option><option value="secondary">Secondary</option><option value="service">Service</option>{isSsh(draft.authKind) && <option value="ssh">SSH</option>}</Select></Field>}
-          {!rotating && <Field label="Principal label"><Input value={draft.principalLabel} onChange={(event) => updateDraft({ principalLabel: event.target.value })} placeholder="Optional human-readable identity" /></Field>}
-          {showsUsername(draft.authKind) && <Field label="Username" error={draftErrors.username} required={isSsh(draft.authKind)} hint={isIdentityPair(draft.authKind) ? 'Optional if you supply a password below.' : undefined}><Input autoComplete="off" value={draft.username} onChange={(event) => updateDraft({ username: event.target.value })} /></Field>}
+          {!rotating && <Field label="Principal label"><Input value={draft.principalLabel} onChange={(event) => updateDraft({ principalLabel: event.target.value })} placeholder="Optional label (e.g. admin)" /></Field>}
+          {showsUsername(draft.authKind) && <Field label="Username" error={draftErrors.username} required={isSsh(draft.authKind)} hint={isIdentityPair(draft.authKind) ? 'Optional if you supply a password.' : undefined}><Input autoComplete="off" value={draft.username} onChange={(event) => updateDraft({ username: event.target.value })} /></Field>}
+          {draft.authKind !== 'custom_headers' && (draft.authKind === 'ssh_private_key' || draft.authKind === 'ssh_private_key_with_passphrase' ? (
+            <Field className="sm:col-span-2" label="Private key" error={draftErrors.secret} required><Textarea rows={6} value={draft.secret} onChange={(event) => updateDraft({ secret: event.target.value })} /></Field>
+          ) : (
+            <Field className={showsUsername(draft.authKind) ? undefined : 'sm:col-span-2'} label={draft.authKind === 'authorization_header' ? 'Full Authorization value' : draft.authKind === 'cookie' ? 'Cookie value' : (isIdentityPair(draft.authKind) || draft.authKind === 'ssh_password') ? 'Password' : 'Secret'} error={draftErrors.secret} required={!isIdentityPair(draft.authKind)} hint={isIdentityPair(draft.authKind) ? 'Optional if you supply a username.' : undefined}><Input type="password" autoComplete="new-password" value={draft.secret} onChange={(event) => updateDraft({ secret: event.target.value })} /></Field>
+          ))}
           {(draft.authKind === 'api_key_header' || draft.authKind === 'query_parameter') && <Field label={draft.authKind === 'query_parameter' ? 'Parameter name' : 'Header name'} error={draftErrors.headerName} required><Input value={draft.headerName} onChange={(event) => updateDraft({ headerName: event.target.value })} /></Field>}
-          {draft.authKind === 'bearer_token' && <Field label="Browser localStorage key" error={draftErrors.browserStorageKey} hint="Optional. Set this only when the application reads its bearer token from localStorage."><Input value={draft.browserStorageKey} onChange={(event) => updateDraft({ browserStorageKey: event.target.value })} placeholder="token" /></Field>}
-          {needsEndpoint(draft.authKind) && <Field label="Login / token endpoint" error={draftErrors.endpointUrl} required hint="Same-origin path starting with / (e.g. /login) or full https:// URL."><Input value={draft.endpointUrl} onChange={(event) => updateDraft({ endpointUrl: event.target.value })} placeholder="/login or https://target/token" /></Field>}
+          {draft.authKind === 'bearer_token' && <Field label="Browser localStorage key" error={draftErrors.browserStorageKey} hint="Optional. Set only when the app reads its token from localStorage."><Input value={draft.browserStorageKey} onChange={(event) => updateDraft({ browserStorageKey: event.target.value })} placeholder="token" /></Field>}
+          {needsEndpoint(draft.authKind) && <Field label="Login / token endpoint" error={draftErrors.endpointUrl} required hint="Path starting with / (e.g. /login) or full https:// URL."><Input value={draft.endpointUrl} onChange={(event) => updateDraft({ endpointUrl: event.target.value })} placeholder="/login or https://target/token" /></Field>}
           {(draft.authKind === 'oauth_client_credentials' || draft.authKind === 'oauth_password') && <Field label={draft.authKind === 'oauth_client_credentials' ? 'Client ID' : 'Client ID (required for Scan)'} error={draftErrors.clientId} required={draft.authKind === 'oauth_client_credentials'}><Input autoComplete="off" value={draft.clientId} onChange={(event) => updateDraft({ clientId: event.target.value })} /></Field>}
           {(draft.authKind === 'oauth_client_credentials' || draft.authKind === 'oauth_password') && <Field label="OAuth scopes"><Input value={draft.scopes} onChange={(event) => updateDraft({ scopes: event.target.value })} placeholder="openid profile" /></Field>}
-          {draft.authKind !== 'custom_headers' && (draft.authKind === 'ssh_private_key' || draft.authKind === 'ssh_private_key_with_passphrase' ? (
-            <Field className="sm:col-span-2" label="Private key" error={draftErrors.secret} required><Textarea rows={7} value={draft.secret} onChange={(event) => updateDraft({ secret: event.target.value })} /></Field>
-          ) : (
-            <Field className="sm:col-span-2" label={draft.authKind === 'authorization_header' ? 'Full Authorization value' : draft.authKind === 'cookie' ? 'Cookie value' : (isIdentityPair(draft.authKind) || draft.authKind === 'ssh_password') ? 'Password' : 'Secret'} error={draftErrors.secret} required={!isIdentityPair(draft.authKind)} hint={isIdentityPair(draft.authKind) ? 'Optional if you supply a username above.' : undefined}><Input type="password" autoComplete="new-password" value={draft.secret} onChange={(event) => updateDraft({ secret: event.target.value })} /></Field>
-          ))}
           {draft.authKind === 'ssh_private_key_with_passphrase' && <Field className="sm:col-span-2" label="Key passphrase" error={draftErrors.secondarySecret} required><Input type="password" autoComplete="new-password" value={draft.secondarySecret} onChange={(event) => updateDraft({ secondarySecret: event.target.value })} /></Field>}
-          {draft.authKind === 'custom_headers' && <Field className="sm:col-span-2" label="Headers" hint="One Name: value pair per line. Values are encrypted and will not be shown again." error={draftErrors.customHeaders} required><Textarea rows={6} value={draft.customHeaders} onChange={(event) => updateDraft({ customHeaders: event.target.value })} /></Field>}
+          {draft.authKind === 'custom_headers' && <Field className="sm:col-span-2" label="Headers" hint="One Name: value pair per line. Values are encrypted and will not be shown again." error={draftErrors.customHeaders} required><Textarea rows={5} value={draft.customHeaders} onChange={(event) => updateDraft({ customHeaders: event.target.value })} /></Field>}
           {rotating?.configuration.browser_login_configured && (
             <div className="sm:col-span-2 space-y-2">
               {!draft.removeWorkflow && (
@@ -848,6 +849,7 @@ function CredentialsContent() {
             </div>
           )}
           <Field label="Expires at"><Input type="datetime-local" value={draft.expiresAt} onChange={(event) => updateDraft({ expiresAt: event.target.value })} /></Field>
+          </div>
           {!rotating && (() => {
             const selectedSet = new Set(splitValues(draft.capabilities))
             const allNames = capabilityOptions.map((item) => item.name)
@@ -855,22 +857,15 @@ function CredentialsContent() {
             const allSelected = allNames.length > 0 && allNames.every((name) => selectedSet.has(name))
             const hasActiveSelected = capabilityOptions.some((item) => item.requires_active_approval && selectedSet.has(item.name))
             return (
-              <div className="sm:col-span-2 rounded-lg border border-gray-800 bg-gray-950 p-3.5">
+              <div className="flex flex-col rounded-lg border border-gray-800 bg-gray-950 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <p className="text-sm font-medium text-gray-200">Allowed capabilities</p>
-                      {!capabilitiesLoading && capabilityOptions.length > 0 && (
-                        <span className="rounded-sm bg-gray-800 px-1.5 py-0.5 text-[11px] text-gray-400">
-                          {selectedSet.size} of {capabilityOptions.length} selected
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-xs text-gray-500">
-                      {isSsh(draft.authKind)
-                        ? 'SSH profiles require an explicit capability selection and target-bound approval.'
-                        : 'Selected from the canonical registry. No selection resolves to the server\'s safe defaults, never unrestricted access.'}
-                    </p>
+                  <div className="flex items-center gap-2">
+                    <p className="text-sm font-medium text-gray-200">Allowed capabilities</p>
+                    {!capabilitiesLoading && capabilityOptions.length > 0 && (
+                      <span className="rounded-sm bg-gray-800 px-1.5 py-0.5 text-[11px] text-gray-400">
+                        {selectedSet.size} of {capabilityOptions.length} selected
+                      </span>
+                    )}
                   </div>
                   {!capabilitiesLoading && capabilityOptions.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -908,11 +903,22 @@ function CredentialsContent() {
                     </div>
                   )}
                 </div>
+                <p className="mt-1 text-xs text-gray-500">
+                  {isSsh(draft.authKind)
+                    ? 'SSH profiles require an explicit capability selection and target-bound approval.'
+                    : 'Selected from the canonical registry. No selection resolves to the server\'s safe defaults, never unrestricted access.'}
+                </p>
                 {draftErrors.capabilities && <p className="mt-2 text-xs text-red-300">{draftErrors.capabilities}</p>}
+                {hasActiveSelected && (
+                  <label className="mt-2.5 flex cursor-pointer items-start gap-2 rounded-sm border border-amber-700/60 bg-amber-500/10 p-2 text-xs text-amber-100">
+                    <input type="checkbox" checked={draft.allowActiveCapabilities} onChange={(event) => updateDraft({ allowActiveCapabilities: event.target.checked })} className="mt-0.5" />
+                    I explicitly elevate this profile for the selected active capabilities. Runtime policy and target-bound approval are still required.
+                  </label>
+                )}
                 {capabilitiesLoading ? (
                   <p className="mt-3 text-xs text-gray-500">Loading canonical capabilities…</p>
                 ) : (
-                  <div className="mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">
+                  <div className="mt-2.5 max-h-[340px] space-y-1.5 overflow-y-auto pr-1">
                     {capabilityOptions.map((capability) => {
                       const selected = selectedSet.has(capability.name)
                       return (
@@ -945,12 +951,6 @@ function CredentialsContent() {
                       )
                     })}
                   </div>
-                )}
-                {hasActiveSelected && (
-                  <label className="mt-3 flex items-start gap-2 rounded-sm border border-amber-700/50 bg-amber-500/10 p-2 text-xs text-amber-100">
-                    <input type="checkbox" checked={draft.allowActiveCapabilities} onChange={(event) => updateDraft({ allowActiveCapabilities: event.target.checked })} className="mt-0.5" />
-                    I explicitly elevate this profile for the selected active capabilities. Runtime policy and target-bound approval are still required.
-                  </label>
                 )}
               </div>
             )

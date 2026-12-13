@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { Check, ChevronDown, Search, X } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { canChooseActive, clampActive, filterOptions, groupOptions, initialActive, moveActive } from '@/lib/comboboxModel.mjs'
+import { registerOverlayLayer } from '@/lib/overlayStack.mjs'
 import { fieldClasses } from './Input'
 
 export interface ComboboxOption {
@@ -124,6 +125,7 @@ export function Combobox({
   const chooseReady = canChooseActive({ remote, loading, query, optionsQuery })
   useEffect(() => {
     if (!open) return
+    const layer = registerOverlayLayer({ kind: 'popover', onDismiss: () => close(true) })
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Node
       if (!panel.current?.contains(target) && !trigger.current?.contains(target)) close()
@@ -132,18 +134,12 @@ export function Combobox({
       if (panel.current?.contains(event.target as Node)) return
       if (!place()) close()
     }
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      close(true)
-    }
     document.addEventListener('pointerdown', onPointer)
-    document.addEventListener('keydown', onEscape)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onScroll)
     return () => {
+      layer.remove()
       document.removeEventListener('pointerdown', onPointer)
-      document.removeEventListener('keydown', onEscape)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onScroll)
     }
@@ -167,9 +163,6 @@ export function Combobox({
       event.preventDefault()
       // Server search: only a list that answers the text in the box, and only a valid index.
       if (chooseReady && activeIndex >= 0) choose(visible[activeIndex])
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      close(true)
     } else if (event.key === 'Tab') {
       close()
     }
@@ -188,7 +181,11 @@ export function Combobox({
       className={cn(fieldClasses(invalid), 'flex w-full min-w-0 items-center gap-2 pr-9 text-left')}>
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate', selected ? 'text-white' : 'text-gray-500')}>{selected ? selected.label : placeholder}</span>
-        {selected?.description && <span className="block truncate text-[11px] leading-4 text-gray-500">{selected.description}</span>}
+        {(selected?.meta || selected?.description) && (
+          <span className="block truncate text-[11px] leading-4 text-gray-500">
+            {[selected.meta, selected.description].filter(Boolean).join(' · ')}
+          </span>
+        )}
       </span>
       {selected?.badge}
       <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" aria-hidden="true" />

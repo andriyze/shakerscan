@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, type RefObject } from 'react'
+import { registerOverlayLayer } from '@/lib/overlayStack.mjs'
 
 // Count of open modals currently holding the background inert, so stacked
 // modals (e.g. a drawer plus a confirm dialog) don't release it early.
@@ -17,10 +18,11 @@ function releaseBackgroundInert() {
 }
 
 /**
- * Shared modal accessibility behaviour: traps Tab focus inside `panelRef`,
- * closes on Escape, restores focus to the previously focused element on
- * close, and makes the page background (`main`) inert so screen readers and
- * sequential focus can't reach the content behind the modal.
+ * Shared modal accessibility behaviour: traps Tab focus inside `panelRef`
+ * when this modal is the topmost modal layer, closes on Escape via the shared
+ * LIFO overlay stack (so open popovers/Comboboxes or stacked confirm dialogs
+ * dismiss first), restores focus to the previously focused element on close,
+ * and makes the page background (`main`) inert.
  *
  * The modal must be rendered in a portal OUTSIDE `main` (e.g. document.body),
  * otherwise the inert background disables the modal itself.
@@ -47,13 +49,13 @@ export function useModalA11y(
     const previouslyFocused = document.activeElement as HTMLElement | null
     ;(initialFocus.current?.current ?? panelRef.current)?.focus()
     acquireBackgroundInert()
+    const layer = registerOverlayLayer({
+      kind: 'modal',
+      onDismiss: () => onCloseRef.current(),
+    })
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onCloseRef.current()
-        return
-      }
-      if (e.key !== 'Tab' || !panelRef.current) return
+      if (e.key !== 'Tab' || !panelRef.current || !layer.isTopOfKind()) return
       const focusables = panelRef.current.querySelectorAll<HTMLElement>(
         'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
       )
@@ -75,6 +77,7 @@ export function useModalA11y(
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('keydown', onKey)
+      layer.remove()
       releaseBackgroundInert()
       previouslyFocused?.focus?.()
     }
