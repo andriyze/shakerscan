@@ -136,6 +136,48 @@ def _endpoint(value: Any, *, name: str, required: bool) -> str | None:
     return endpoint
 
 
+INTERACTIVE_ENDPOINT_KINDS = frozenset({
+    "form_login",
+    "oauth_client_credentials",
+    "oauth_password",
+    "json_login",
+})
+
+
+def public_endpoint_path(value: Any) -> str | None:
+    """Return only the path component of an endpoint URL (no host/origin, userinfo, query, or fragment)."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except ValueError:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.scheme or parsed.netloc:
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return None
+        return parsed.path or "/"
+    if text.startswith("/") and not text.startswith("//"):
+        return parsed.path or "/"
+    return None
+
+
+def validate_public_endpoint_url(value: Any, *, auth_kind: str) -> str:
+    """Validate an endpoint URL update on metadata-only PATCH (no secrets or query params)."""
+    kind = normalize_credential_kind(auth_kind)
+    if kind not in INTERACTIVE_ENDPOINT_KINDS:
+        raise CredentialContractError(f"endpoint_url is not supported for {kind}")
+    endpoint = _endpoint(value, name="endpoint_url", required=True)
+    assert endpoint is not None
+    if "?" in endpoint:
+        raise CredentialContractError(
+            "endpoint_url cannot include query parameters on metadata edit; use rotate to store secret query parameters"
+        )
+    return endpoint
+
+
 def _headers(value: Any) -> dict[str, str]:
     if value is None:
         return {}
@@ -376,6 +418,12 @@ def public_credential_configuration(material: Mapping[str, Any]) -> dict[str, An
     """Return content-free configuration flags safe for profile APIs and receipts."""
     kind = str(material.get("auth_kind") or "")
     browser = material.get("browser_login")
+    endpoint = str(material.get("endpoint_url") or "").strip()
+    endpoint_scope = (
+        "relative_path" if endpoint.startswith("/")
+        else "absolute_url" if endpoint
+        else None
+    )
     return {
         **({"browser_login_configured": True} if browser else {}),
         "schema_version": CREDENTIAL_SECRET_SCHEMA,
@@ -387,7 +435,9 @@ def public_credential_configuration(material: Mapping[str, Any]) -> dict[str, An
         "secret_configured": bool(material.get("secret")),
         "secondary_secret_configured": bool(material.get("secondary_secret")),
         "header_name": material.get("header_name"),
-        "endpoint_configured": bool(material.get("endpoint_url")),
+        "endpoint_configured": bool(endpoint),
+        "endpoint_path": public_endpoint_path(endpoint),
+        "endpoint_scope": endpoint_scope,
         "client_id_configured": bool(material.get("client_id")),
         "scope_count": len(material.get("scopes") or ()),
         "custom_header_names": sorted(dict(material.get("custom_headers") or {})),

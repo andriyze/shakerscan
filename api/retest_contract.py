@@ -1323,7 +1323,11 @@ async def _ensure_target_canonical_key_invariant(conn) -> None:
                    OR (scheme_part IS NULL AND port_part IN ('80', '443')) THEN
                     port_part := NULL;
                 END IF;
-                NEW.canonical_key := 'web:' || rtrim(host_part, '.')
+                host_part := rtrim(host_part, '.');
+                IF host_part ~ '^www\.[^.]+\..+' THEN
+                    host_part := substring(host_part FROM 5);
+                END IF;
+                NEW.canonical_key := 'web:' || host_part
                     || COALESCE(':' || port_part, '');
             END IF;
             RETURN NEW;

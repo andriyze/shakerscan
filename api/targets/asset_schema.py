@@ -29,6 +29,11 @@ BEGIN
     END IF;
     RETURN locator;
 END $$;
+CREATE OR REPLACE FUNCTION target_asset_canonical_host(value text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT AS $$
+    SELECT CASE WHEN loc ~ '^www\.[^.]+\..+' THEN substring(loc FROM 5) ELSE loc END
+    FROM (SELECT target_asset_locator(value) AS loc) s
+$$;
 """
 
 ASSET_SCHEMA_SQL = r"""
@@ -68,7 +73,7 @@ $$;
 CREATE OR REPLACE FUNCTION target_asset_access_owner(value uuid) RETURNS uuid
 LANGUAGE sql STABLE STRICT AS $$
     SELECT CASE WHEN owner.id IS NOT NULL AND owner.is_active AND member.is_active
-                      AND target_asset_locator(owner.url)=target_asset_locator(member.url)
+                      AND target_asset_canonical_host(owner.url)=target_asset_canonical_host(member.url)
                 THEN owner.id ELSE member.id END
     FROM targets member LEFT JOIN targets owner ON owner.id=member.asset_owner_id
     WHERE member.id=value
@@ -121,7 +126,8 @@ BEGIN
     locator := target_asset_locator(target_asset_url(NEW.primary_locator));
     IF locator IS NULL THEN RAISE EXCEPTION 'device locator is invalid' USING ERRCODE='22023'; END IF;
     IF TG_OP = 'INSERT' THEN
-        SELECT id INTO owner_id FROM targets WHERE canonical_key='host:' || locator FOR UPDATE;
+        SELECT id INTO owner_id FROM targets
+         WHERE canonical_key='host:' || target_asset_canonical_host(target_asset_url(locator)) FOR UPDATE;
         IF owner_id IS NOT NULL AND EXISTS (SELECT 1 FROM target_device_profiles WHERE target_id=owner_id) THEN
             RAISE EXCEPTION 'device profile already exists for this target' USING ERRCODE='23505';
         END IF;
@@ -182,11 +188,11 @@ END $$;
 -- Observed application origins become service records under the asset, not another inventory.
 CREATE OR REPLACE FUNCTION link_device_service_origin() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE locator text;
+DECLARE canon text;
 BEGIN
     IF NEW.web_origin IS NULL OR NEW.web_origin !~* '^https?://' THEN RETURN NEW; END IF;
-    SELECT target_asset_locator(url) INTO locator FROM targets WHERE id=NEW.device_target_id;
-    IF locator IS NULL OR target_asset_locator(NEW.web_origin) IS DISTINCT FROM locator THEN RETURN NEW; END IF;
+    SELECT target_asset_canonical_host(url) INTO canon FROM targets WHERE id=NEW.device_target_id;
+    IF canon IS NULL OR target_asset_canonical_host(NEW.web_origin) IS DISTINCT FROM canon THEN RETURN NEW; END IF;
     INSERT INTO targets(url,name,discovery_source,asset_owner_id)
     VALUES(NEW.web_origin,NEW.web_origin,'device-service',NEW.device_target_id)
     ON CONFLICT(canonical_key) DO NOTHING;

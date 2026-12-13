@@ -130,7 +130,30 @@ def test_query_parameter_configuration_exposes_only_the_parameter_name():
     )
 
     assert public["parameter_name"] == "api_key"
+    assert public["endpoint_scope"] is None
     assert "opaque-query-token" not in json.dumps(public)
+
+
+def test_public_credential_configuration_reports_sanitized_endpoint_and_scope():
+    relative = public_credential_configuration(parse_credential_secret(
+        "form_login",
+        build_credential_secret("form_login", username="u", secret="p", endpoint_url="/login"),
+    ))
+    absolute = public_credential_configuration(parse_credential_secret(
+        "form_login",
+        build_credential_secret(
+            "form_login", username="u", secret="p",
+            endpoint_url="https://example.com/login?token=never-leak-query-secret",
+        ),
+    ))
+    assert relative["endpoint_configured"] is True
+    assert relative["endpoint_path"] == "/login"
+    assert relative["endpoint_scope"] == "relative_path"
+    assert absolute["endpoint_configured"] is True
+    assert absolute["endpoint_path"] == "/login"
+    assert absolute["endpoint_scope"] == "absolute_url"
+    assert "example.com" not in json.dumps(absolute)
+    assert "never-leak-query-secret" not in json.dumps(absolute)
 
 
 def test_query_parameter_requires_a_bounded_name():

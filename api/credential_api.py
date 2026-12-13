@@ -25,6 +25,8 @@ try:
         build_credential_secret,
         parse_credential_secret,
         public_credential_configuration,
+        public_endpoint_path,
+        validate_public_endpoint_url,
     )
     from runtime.capability_registry import CAPABILITY_REGISTRY
     from runtime.scan_credentials import SCAN_SEMANTIC_CREDENTIAL_CAPABILITIES
@@ -43,6 +45,8 @@ except ModuleNotFoundError:
         build_credential_secret,
         parse_credential_secret,
         public_credential_configuration,
+        public_endpoint_path,
+        validate_public_endpoint_url,
     )
     from api.runtime.capability_registry import CAPABILITY_REGISTRY
     from api.runtime.scan_credentials import SCAN_SEMANTIC_CREDENTIAL_CAPABILITIES
@@ -172,6 +176,7 @@ class CredentialProfilePatch(BaseModel):
     expires_at: datetime | None = None
     clear_expiry: bool = False
     is_active: bool | None = None
+    endpoint_url: str | None = Field(default=None, max_length=2_000)
     allowed_capabilities: list[str] | None = Field(default=None, max_length=128)
     allow_active_capabilities: bool = False
     approval_receipt_id: str | None = None
@@ -954,6 +959,23 @@ async def patch_credential_profile(
                     payload.expires_at if "expires_at" in payload.model_fields_set
                     else existing.expires_at
                 )
+                next_configuration = None
+                if "endpoint_url" in payload.model_fields_set and payload.endpoint_url is not None:
+                    try:
+                        validated_endpoint = validate_public_endpoint_url(
+                            payload.endpoint_url, auth_kind=existing.auth_kind,
+                        )
+                    except CredentialContractError as exc:
+                        raise HTTPException(status_code=422, detail=str(exc)) from exc
+                    next_configuration = {
+                        **existing.configuration,
+                        "endpoint_configured": True,
+                        "endpoint_path": public_endpoint_path(validated_endpoint),
+                        "endpoint_url": validated_endpoint,
+                        "endpoint_scope": (
+                            "relative_path" if validated_endpoint.startswith("/") else "absolute_url"
+                        ),
+                    }
                 profile = await _store.update_profile_metadata(
                     conn,
                     profile_id=profile_id,
@@ -973,6 +995,7 @@ async def patch_credential_profile(
                         else existing.is_active
                     ),
                     allowed_capabilities=allowed_capabilities,
+                    configuration=next_configuration,
                     now=datetime.now(timezone.utc),
                 )
                 await _sync_legacy_from_generic(conn, profile)

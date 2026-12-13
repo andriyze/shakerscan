@@ -458,7 +458,7 @@ async def restore_archived_members(conn, target_id: UUID) -> int:
           AND app.url ~* '^https?://'
           AND active_host.is_active
           AND active_host.discovery_source = 'host'
-          AND active_host.canonical_key = 'host:' || target_asset_locator(app.url)
+          AND active_host.canonical_key = 'host:' || target_asset_canonical_host(app.url)
           AND active_host.id <> old_host.id""", target_id)
     return len(restored)
 

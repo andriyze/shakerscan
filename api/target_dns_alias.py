@@ -74,12 +74,16 @@ async def prepare_scan_dns_alias(
 
 
 async def standing_authorization_for_target_url(pool: Any, target_url: str) -> str | None:
-    """Resolve an exact target's current standing receipt without changing its scope."""
+    """Resolve an exact target's current standing receipt (including its www/apex spelling)."""
     if pool is None:
         return None
     try:
         async with pool.acquire() as conn:
-            target = await conn.fetchrow("SELECT id FROM targets WHERE url = $1", target_url)
+            target = await conn.fetchrow(
+                "SELECT id FROM targets WHERE url = $1 OR canonical_key = $2 ORDER BY (url = $1) DESC LIMIT 1",
+                target_url,
+                target_resolution.canonical_web_key(target_url),
+            )
             if not target:
                 return None
             standing = await target_authorization.current_target_authorization(conn, target["id"])

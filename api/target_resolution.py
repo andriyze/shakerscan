@@ -277,9 +277,15 @@ def replace_host(value: str, hostname: str) -> str:
 
 
 def canonical_web_key(url: str) -> str:
-    """Match the targets table's host/port identity for a normalized HTTP(S) URL."""
+    """Match the targets table's host/port identity for a normalized HTTP(S) URL.
+
+    Collapses a leading ``www.`` label with its apex twin when at least two labels remain,
+    matching ``target_dedupe.canonical_target_key`` and ``targets_set_canonical_key``.
+    """
     parsed = urllib.parse.urlsplit(url)
     host = str(parsed.hostname or "").lower().rstrip(".")
+    if host.startswith("www.") and "." in host[4:] and not _is_address_literal(host):
+        host = host[4:]
     port = parsed.port
     if port in (None, 443 if parsed.scheme == "https" else 80):
         return f"web:{host}"
@@ -579,9 +585,10 @@ async def store_discovered_targets(
             added += 1
             continue
         is_archived = False
+        canon_key = canonical_web_key(f"https://{name}")
         try:
             existing_active = await conn.fetchval(
-                "SELECT is_active FROM targets WHERE canonical_key = $1", f"web:{name}",
+                "SELECT is_active FROM targets WHERE canonical_key = $1", canon_key,
             )
             is_archived = existing_active is False
         except Exception:  # noqa: BLE001
@@ -596,7 +603,7 @@ async def store_discovered_targets(
                     """UPDATE targets SET metadata_json = jsonb_set(metadata_json,
                            '{discovery,last_observed_at}', to_jsonb($2::text), true)
                        WHERE canonical_key = $1 AND jsonb_typeof(metadata_json->'discovery') = 'object'""",
-                    f"web:{name}", observed_at,
+                    canon_key, observed_at,
                 )
             except Exception:  # noqa: BLE001 -- a refresh never fails the run
                 pass

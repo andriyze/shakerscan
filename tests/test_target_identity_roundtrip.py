@@ -122,11 +122,13 @@ def test_the_lookup_route_answers_by_the_registered_identity(monkeypatch):
     for url in ("https://app.example.com/admin?x=1#f", "http://APP.example.com", "app.example.com/x"):
         answer, conn = _lookup(monkeypatch, rows, url)
         assert answer["target"] == {"id": TARGET, "url": "https://app.example.com", "name": "app", "is_active": True}
-    # Another port is another target; the www twin is asked after the name itself.
+    # Another port is another target; www and non-www collapse to one canonical key.
     answer, conn = _lookup(monkeypatch, rows, "https://app.example.com:8443/")
-    assert answer["target"] is None and conn.asked == [["web:app.example.com:8443", "web:www.app.example.com:8443"]]
+    assert answer["target"] is None and conn.asked == [["web:app.example.com:8443"]]
     answer, conn = _lookup(monkeypatch, {canonical_target_key("https://www.example.com"): row}, "https://example.com")
-    assert answer["target"]["id"] == TARGET and conn.asked == [["web:example.com", "web:www.example.com"]]
+    assert answer["target"]["id"] == TARGET and conn.asked == [["web:example.com"]]
+    answer, conn = _lookup(monkeypatch, {canonical_target_key("https://example.com"): row}, "https://www.example.com")
+    assert answer["target"]["id"] == TARGET and conn.asked == [["web:example.com"]]
     # An address has no twin.
     _answer, conn = _lookup(monkeypatch, {}, "https://[2606:4700:4700::1111]/x")
     assert conn.asked == [["web:2606:4700:4700::1111"]]

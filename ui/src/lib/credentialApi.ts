@@ -25,6 +25,9 @@ export interface CredentialProfile {
     secondary_secret_configured: boolean
     header_name?: string | null
     endpoint_configured: boolean
+    endpoint_path?: string | null
+    endpoint_url?: string | null
+    endpoint_scope?: 'relative_path' | 'absolute_url' | null
     client_id_configured: boolean
     scope_count: number
     custom_header_names: string[]
@@ -83,6 +86,20 @@ export type CredentialProfileCreatePayload = GeneratedCredentialProfileCreate & 
   approval_receipt_id?: string
 }
 
+export interface CredentialProfilePatchPayload {
+  expected_record_version: number
+  name?: string
+  principal_label?: string | null
+  principal_slot?: CredentialPrincipalSlot
+  expires_at?: string | null
+  clear_expiry?: boolean
+  is_active?: boolean
+  endpoint_url?: string
+  allowed_capabilities?: string[]
+  allow_active_capabilities?: boolean
+  approval_receipt_id?: string
+}
+
 export interface CredentialCapabilityOption {
   name: string
   description: string
@@ -132,6 +149,19 @@ export async function createCredentialProfile(
     body: JSON.stringify(payload),
   })
   if (!response.ok) throw new Error(await getApiErrorMessage(response, 'Failed to create credential profile'))
+  return response.json()
+}
+
+export async function updateCredentialProfile(
+  profileId: string,
+  payload: CredentialProfilePatchPayload,
+): Promise<{ profile: CredentialProfile }> {
+  const response = await fetch(`${API_URL}/credential-profiles/${pathSegment(profileId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) throw new Error(await getApiErrorMessage(response, 'Failed to update credential profile'))
   return response.json()
 }
 

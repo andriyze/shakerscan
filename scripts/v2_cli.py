@@ -335,6 +335,17 @@ class ApiClient:
             "POST", path, payload=payload, idempotency_key=idempotency_key,
         )
 
+    def patch(
+        self,
+        path: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        return self.request(
+            "PATCH", path, payload=payload, idempotency_key=idempotency_key,
+        )
+
     def delete(self, path: str) -> Any:
         return self.request("DELETE", path)
 
@@ -991,30 +1002,282 @@ def _run_hunt(args: argparse.Namespace, client: ApiClient) -> Any:
     raise CliError("unknown Hunt command")
 
 
+def _resolve_credential_target_id(client: ApiClient, target_ref: str) -> tuple[str, str]:
+    """Resolve a target UUID or URL/host into ``(target_id, locator)``."""
+    raw = str(target_ref or "").strip()
+    if not raw:
+        raise CliError("--target is required")
+    try:
+        parsed = uuid.UUID(raw)
+        return str(parsed), raw
+    except ValueError:
+        pass
+    query = urllib.parse.urlencode({"url": raw})
+    looked = client.get(f"/targets/lookup?{query}")
+    target = looked.get("target") if isinstance(looked, Mapping) else None
+    if not isinstance(target, Mapping) or not target.get("id"):
+        raise CliError(f"target not found for {raw!r}; register it first or pass its target UUID")
+    return str(target["id"]), str(target.get("url") or raw)
+
+
+def _read_cli_secret(args: argparse.Namespace, *, prompt: str, required: bool) -> str | None:
+    """Read a secret from stdin or an interactive TTY prompt (never from argv)."""
+    if getattr(args, "no_secret", False):
+        return None
+    if getattr(args, "secret_stdin", False):
+        value = sys.stdin.read().rstrip("\r\n")
+        if required and not value:
+            raise CliError("no secret value received on stdin")
+        return value or None
+    if sys.stdin.isatty():
+        import getpass
+        value = getpass.getpass(prompt)
+        if required and not value:
+            raise CliError("secret value cannot be empty")
+        return value or None
+    if required:
+        raise CliError("pass --secret-stdin (or run in an interactive terminal to enter the secret safely)")
+    return None
+
+
+def _mint_credential_approval(
+    client: ApiClient, *, target_id: str, target_url: str, target_kind: str,
+) -> str:
+    """Create a target-bound credential elevation approval receipt for active capabilities."""
+    env = "lab" if target_kind in {"device", "network"} else "production"
+    scope = client.post(
+        "/scope/evaluate",
+        {"scope": target_url, "environment": env, "target_id": target_id},
+    )
+    receipt_id = scope.get("receipt_id") if isinstance(scope, Mapping) else None
+    if not receipt_id:
+        raise CliError("failed to evaluate scope for active credential capabilities")
+    approval = client.post(
+        "/approvals",
+        {
+            "scope_receipt_id": str(receipt_id),
+            "risk_tier": "credential",
+            "confirmations": ["confirm_authorized", "confirm_scope_reviewed"],
+            "action_name": "credential.capabilities.elevate",
+            "action_context": {"target_id": target_id, "target_kind": target_kind},
+            "approved_by": "shakerscan_cli",
+        },
+    )
+    approval_id = approval.get("approval_receipt_id") or approval.get("id") if isinstance(approval, Mapping) else None
+    if not approval_id:
+        raise CliError("failed to create approval receipt for active credential capabilities")
+    return str(approval_id)
+
+
+def _resolve_capability_selection(
+    client: ApiClient,
+    *,
+    target_kind: str,
+    auth_kind: str,
+    target_id: str,
+    target_url: str,
+    allow_all: bool,
+    safe_defaults: bool,
+    explicit_csv: str | None,
+) -> tuple[list[str] | None, bool, str | None]:
+    """Resolve CLI capability flags into ``(allowed_capabilities, allow_active, approval_receipt_id)``."""
+    if not allow_all and not safe_defaults and explicit_csv is None:
+        return None, False, None
+    query = urllib.parse.urlencode({"target_kind": target_kind, "auth_kind": auth_kind})
+    catalog = client.get(f"/credential-profiles/capabilities?{query}")
+    entries = catalog.get("capabilities") if isinstance(catalog, Mapping) else None
+    if not isinstance(entries, list):
+        raise CliError("running server returned invalid credential capability catalog")
+    active_names = {
+        str(item["name"])
+        for item in entries
+        if isinstance(item, Mapping) and item.get("requires_active_approval") and item.get("name")
+    }
+    if allow_all:
+        chosen = sorted(str(item["name"]) for item in entries if isinstance(item, Mapping) and item.get("name"))
+    elif safe_defaults:
+        chosen = sorted(str(item) for item in (catalog.get("safe_defaults") or ()))
+    else:
+        chosen = [item.strip() for item in str(explicit_csv or "").split(",") if item.strip()]
+    needs_active = any(name in active_names for name in chosen)
+    approval_id = (
+        _mint_credential_approval(client, target_id=target_id, target_url=target_url, target_kind=target_kind)
+        if needs_active
+        else None
+    )
+    return chosen, needs_active, approval_id
+
+
 def _run_credentials(args: argparse.Namespace, client: ApiClient) -> Any:
+    if args.credentials_command == "list":
+        params: dict[str, str] = {}
+        if args.target:
+            target_id, _locator = _resolve_credential_target_id(client, args.target)
+            params["target_id"] = target_id
+            params["target_kind"] = args.target_kind
+        if args.include_inactive:
+            params["include_inactive"] = "true"
+        query = f"?{urllib.parse.urlencode(params)}" if params else ""
+        return client.get(f"/credential-profiles{query}")
     if args.credentials_command == "create":
-        schema = _openapi_schema(client, "CredentialProfileCreate")
-        payload = _validate_schema_object(
-            _read_json(args.request, default={}), schema,
-            label="credential create request",
-        )
+        if args.request:
+            schema = _openapi_schema(client, "CredentialProfileCreate")
+            payload = _validate_schema_object(
+                _read_json(args.request, default={}), schema,
+                label="credential create request",
+            )
+        else:
+            if not args.target or not args.name or not args.kind:
+                raise CliError("pass --request FILE, or pass --target, --name, and --kind")
+            target_id, target_url = _resolve_credential_target_id(client, args.target)
+            kind = str(args.kind).strip().lower()
+            pair_kind = kind in {"basic_auth", "form_login", "oauth_password", "json_login"}
+            needs_endpoint = kind in {"form_login", "oauth_client_credentials", "oauth_password", "json_login"}
+            if needs_endpoint and not args.endpoint:
+                raise CliError(f"--endpoint (e.g. /login) is required for {kind}")
+            secret_required = not (pair_kind and bool(args.username))
+            secret = _read_cli_secret(
+                args,
+                prompt=f"{'Password' if pair_kind or kind == 'ssh_password' else 'Secret'} (hidden): ",
+                required=secret_required,
+            )
+            payload: dict[str, Any] = {
+                "target_kind": args.target_kind,
+                "target_id": target_id,
+                "name": args.name.strip(),
+                "auth_kind": kind,
+                "principal_slot": "ssh" if kind.startswith("ssh_") else args.slot,
+                "created_by": "shakerscan_cli",
+            }
+            if args.label:
+                payload["principal_label"] = args.label.strip()
+            if args.username:
+                payload["username"] = args.username
+            if secret is not None:
+                payload["secret"] = secret
+            if args.endpoint:
+                payload["endpoint_url"] = args.endpoint.strip()
+            if args.header_name:
+                payload["header_name"] = args.header_name.strip()
+            if args.parameter_name:
+                payload["parameter_name"] = args.parameter_name.strip()
+            if args.client_id:
+                payload["client_id"] = args.client_id
+            if args.scopes:
+                payload["scopes"] = [item.strip() for item in args.scopes.split(",") if item.strip()]
+            caps, allow_active, approval_id = _resolve_capability_selection(
+                client,
+                target_kind=args.target_kind,
+                auth_kind=kind,
+                target_id=target_id,
+                target_url=target_url,
+                allow_all=bool(args.allow_all_capabilities),
+                safe_defaults=False,
+                explicit_csv=args.capabilities,
+            )
+            if caps is not None:
+                payload["allowed_capabilities"] = caps
+                payload["allow_active_capabilities"] = allow_active
+                if approval_id:
+                    payload["approval_receipt_id"] = approval_id
         return client.post(
             "/credential-profiles",
             payload,
             idempotency_key=_validate_idempotency_key(args.idempotency_key),
         )
-    if args.credentials_command == "rotate":
-        schema = _openapi_schema(client, "CredentialProfileRotate")
-        payload = _validate_schema_object(
-            _read_json(args.request, default={}), schema,
-            label="credential rotation request",
-        )
+    if args.credentials_command == "edit":
         profile_id = urllib.parse.quote(args.profile_id, safe="")
+        current_resp = client.get(f"/credential-profiles/{profile_id}")
+        profile = current_resp.get("profile") if isinstance(current_resp, Mapping) else None
+        if not isinstance(profile, Mapping) or not profile.get("record_version"):
+            raise CliError("credential profile not found or missing record_version")
+        payload = {"expected_record_version": int(profile["record_version"])}
+        if args.name is not None:
+            payload["name"] = args.name.strip()
+        if args.slot is not None:
+            payload["principal_slot"] = args.slot
+        if args.label is not None:
+            payload["principal_label"] = args.label.strip() or None
+        if args.endpoint is not None:
+            payload["endpoint_url"] = args.endpoint.strip()
+        if args.clear_expiry:
+            payload["clear_expiry"] = True
+        if args.active:
+            payload["is_active"] = True
+        elif args.inactive:
+            payload["is_active"] = False
+        caps, allow_active, approval_id = _resolve_capability_selection(
+            client,
+            target_kind=str(profile.get("target_kind") or "web"),
+            auth_kind=str(profile.get("auth_kind") or ""),
+            target_id=str(profile.get("target_id") or ""),
+            target_url=str(profile.get("home_target_locator") or profile.get("target_id") or ""),
+            allow_all=bool(args.allow_all_capabilities),
+            safe_defaults=bool(args.safe_defaults),
+            explicit_csv=args.capabilities,
+        )
+        if caps is not None:
+            payload["allowed_capabilities"] = caps
+            payload["allow_active_capabilities"] = allow_active
+            if approval_id:
+                payload["approval_receipt_id"] = approval_id
+        if len(payload) == 1:
+            raise CliError("specify at least one field to update (e.g. --endpoint, --name, --slot, --allow-all-capabilities)")
+        return client.patch(f"/credential-profiles/{profile_id}", payload)
+    if args.credentials_command == "rotate":
+        profile_id = urllib.parse.quote(args.profile_id, safe="")
+        if args.request:
+            schema = _openapi_schema(client, "CredentialProfileRotate")
+            payload = _validate_schema_object(
+                _read_json(args.request, default={}), schema,
+                label="credential rotation request",
+            )
+        else:
+            current_resp = client.get(f"/credential-profiles/{profile_id}")
+            profile = current_resp.get("profile") if isinstance(current_resp, Mapping) else None
+            if not isinstance(profile, Mapping) or not profile.get("record_version"):
+                raise CliError("credential profile not found or missing record_version")
+            kind = str(profile.get("auth_kind") or "")
+            pair_kind = kind in {"basic_auth", "form_login", "oauth_password", "json_login"}
+            config = profile.get("configuration") if isinstance(profile.get("configuration"), Mapping) else {}
+            secret = _read_cli_secret(
+                args,
+                prompt=f"New {'password' if pair_kind or kind == 'ssh_password' else 'secret'} (hidden): ",
+                required=not (pair_kind and bool(args.username)),
+            )
+            payload = {
+                "expected_record_version": int(profile["record_version"]),
+                "created_by": "shakerscan_cli",
+            }
+            if args.username is not None:
+                payload["username"] = args.username
+            if secret is not None:
+                payload["secret"] = secret
+            endpoint = args.endpoint.strip() if args.endpoint else (config.get("endpoint_url") or config.get("endpoint_path"))
+            if endpoint:
+                payload["endpoint_url"] = str(endpoint)
+            if args.clear_expiry:
+                payload["clear_expiry"] = True
         return client.post(
             f"/credential-profiles/{profile_id}/rotate",
             payload,
             idempotency_key=_validate_idempotency_key(args.idempotency_key),
         )
+    if args.credentials_command == "share":
+        profile_id = urllib.parse.quote(args.profile_id, safe="")
+        target_id, _locator = _resolve_credential_target_id(client, args.target)
+        return client.post(
+            f"/credential-profiles/{profile_id}/grants",
+            {
+                "target_kind": args.target_kind,
+                "target_id": target_id,
+                "granted_by": "shakerscan_cli",
+            },
+        )
+    if args.credentials_command == "unshare":
+        profile_id = urllib.parse.quote(args.profile_id, safe="")
+        target_id, _locator = _resolve_credential_target_id(client, args.target)
+        return client.delete(f"/credential-profiles/{profile_id}/grants/{urllib.parse.quote(target_id, safe='')}")
     if args.credentials_command == "test":
         profile_id = urllib.parse.quote(args.profile_id, safe="")
         result = client.get(f"/credential-profiles/{profile_id}")
@@ -1635,22 +1898,80 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Enterprise step-up: a TOTP code, or a USB/NFC security key (needs python-fido2)")
 
     credentials = products.add_parser(
-        "credentials", help="Create, rotate, or admission-test an encrypted profile",
+        "credentials", help="List, create, edit, rotate, share, or test encrypted credential profiles",
     )
     credential_commands = credentials.add_subparsers(
         dest="credentials_command", required=True,
     )
-    credential_create = credential_commands.add_parser(
-        "create", help="Create from server-contract JSON read from a file or stdin",
+    credential_list = credential_commands.add_parser(
+        "list", help="List encrypted credential profiles (optionally for one target URL or UUID)",
     )
-    credential_create.add_argument("--request", required=True, metavar="FILE")
+    credential_list.add_argument("--target", help="Target URL, host, or UUID (defaults to full library)")
+    credential_list.add_argument("--target-kind", default="web", choices=("web", "api", "network", "device"))
+    credential_list.add_argument("--include-inactive", action="store_true")
+
+    credential_create = credential_commands.add_parser(
+        "create", help="Create a credential profile interactively (or from --request JSON file)",
+    )
+    credential_create.add_argument("--request", metavar="FILE", help="Raw CredentialProfileCreate JSON file or - for stdin")
+    credential_create.add_argument("--target", help="Home target URL, host, or UUID")
+    credential_create.add_argument("--target-kind", default="web", choices=("web", "api", "network", "device"))
+    credential_create.add_argument("--name", help="Profile display name")
+    credential_create.add_argument("--kind", help="Auth kind (e.g. form_login, bearer_token, cookie, basic_auth)")
+    credential_create.add_argument("--slot", default="primary", choices=("primary", "secondary", "service", "ssh"))
+    credential_create.add_argument("--label", help="Optional principal label (e.g. admin)")
+    credential_create.add_argument("--username", help="Username for pair/SSH kinds")
+    credential_create.add_argument("--endpoint", help="Login/token endpoint path (/login) or https:// URL")
+    credential_create.add_argument("--header-name", help="Header name for api_key_header")
+    credential_create.add_argument("--parameter-name", help="Query parameter name for query_parameter")
+    credential_create.add_argument("--client-id", help="OAuth client ID")
+    credential_create.add_argument("--scopes", help="Comma-separated OAuth scopes")
+    credential_create.add_argument("--secret-stdin", action="store_true", help="Read secret/password from stdin instead of prompting")
+    credential_create.add_argument("--no-secret", action="store_true", help="Create username-only profile without a password")
+    credential_create.add_argument("--allow-all-capabilities", action="store_true", help="Elevate and allow all capabilities for this auth kind")
+    credential_create.add_argument("--capabilities", help="Comma-separated capability allowlist")
     credential_create.add_argument("--idempotency-key")
+
+    credential_edit = credential_commands.add_parser(
+        "edit", help="Edit profile name, slot, label, login endpoint, expiry, or capabilities without re-entering the secret",
+    )
+    credential_edit.add_argument("profile_id")
+    credential_edit.add_argument("--name", help="New profile name")
+    credential_edit.add_argument("--slot", choices=("primary", "secondary", "service", "ssh"))
+    credential_edit.add_argument("--label", help="New principal label (pass empty string to clear)")
+    credential_edit.add_argument("--endpoint", help="New login/token endpoint path (e.g. /login) or https:// URL")
+    credential_edit.add_argument("--allow-all-capabilities", action="store_true", help="Select all capabilities for this auth kind")
+    credential_edit.add_argument("--safe-defaults", action="store_true", help="Reset to safe default capabilities")
+    credential_edit.add_argument("--capabilities", help="Comma-separated capability allowlist")
+    credential_edit.add_argument("--clear-expiry", action="store_true")
+    credential_edit.add_argument("--active", action="store_true", help="Reactivate profile")
+    credential_edit.add_argument("--inactive", action="store_true", help="Deactivate profile")
+
     credential_rotate = credential_commands.add_parser(
-        "rotate", help="Rotate from server-contract JSON read from a file or stdin",
+        "rotate", help="Rotate secret material interactively (or from --request JSON file)",
     )
     credential_rotate.add_argument("profile_id")
-    credential_rotate.add_argument("--request", required=True, metavar="FILE")
+    credential_rotate.add_argument("--request", metavar="FILE", help="Raw CredentialProfileRotate JSON file or - for stdin")
+    credential_rotate.add_argument("--username", help="Updated username")
+    credential_rotate.add_argument("--endpoint", help="Updated login/token endpoint")
+    credential_rotate.add_argument("--secret-stdin", action="store_true", help="Read new secret from stdin")
+    credential_rotate.add_argument("--no-secret", action="store_true", help="Rotate username-only without password")
+    credential_rotate.add_argument("--clear-expiry", action="store_true")
     credential_rotate.add_argument("--idempotency-key")
+
+    credential_share = credential_commands.add_parser(
+        "share", help="Share a credential profile with another target (explicit operator grant)",
+    )
+    credential_share.add_argument("profile_id")
+    credential_share.add_argument("--target", required=True, help="Receiving target URL, host, or UUID")
+    credential_share.add_argument("--target-kind", default="web", choices=("web", "api", "network", "device"))
+
+    credential_unshare = credential_commands.add_parser(
+        "unshare", help="Revoke a shared credential grant for a target",
+    )
+    credential_unshare.add_argument("profile_id")
+    credential_unshare.add_argument("--target", required=True, help="Target URL, host, or UUID to unshare from")
+
     credential_test = credential_commands.add_parser(
         "test", help="Run a content-free storage and execution-admission check",
     )

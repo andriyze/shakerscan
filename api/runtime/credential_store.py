@@ -32,6 +32,9 @@ PUBLIC_CONFIGURATION_KEYS = frozenset({
     "secondary_secret_configured",
     "header_name",
     "endpoint_configured",
+    "endpoint_path",
+    "endpoint_url",
+    "endpoint_scope",
     "client_id_configured",
     "scope_count",
     "custom_header_names",
@@ -607,6 +610,7 @@ class PostgresCredentialProfileStore:
         expires_at_changed: bool,
         is_active: bool,
         allowed_capabilities: list[str] | tuple[str, ...] | None,
+        configuration: Mapping[str, Any] | None = None,
         now: datetime,
     ) -> CredentialProfileMetadata:
         timestamp = _now(now)
@@ -638,22 +642,50 @@ class PostgresCredentialProfileStore:
             if allowed_capabilities is not None
             else None
         )
+        next_config_json = (
+            json.dumps(_public_configuration(configuration, auth_kind=existing.auth_kind), separators=(",", ":"))
+            if configuration is not None
+            else None
+        )
+        endpoint_changed = (
+            configuration is not None
+            and configuration.get("endpoint_url") != existing.configuration.get("endpoint_url")
+        )
         try:
-            updated = await conn.fetchrow(
-                """UPDATE credential_profiles
-                   SET name=$1, principal_label=$2, principal_slot=$3, expires_at=$4,
-                       is_active=$5, record_version=record_version+1, updated_at=$6
-                   WHERE id=$7 AND record_version=$8
-                   RETURNING *""",
-                _name(name),
-                _principal_label(principal_label),
-                slot,
-                normalized_expiry,
-                bool(is_active),
-                timestamp,
-                profile_uuid,
-                existing.record_version,
-            )
+            if next_config_json is not None:
+                updated = await conn.fetchrow(
+                    """UPDATE credential_profiles
+                       SET name=$1, principal_label=$2, principal_slot=$3, expires_at=$4,
+                           is_active=$5, record_version=record_version+1, updated_at=$6,
+                           configuration_json=$9::jsonb
+                       WHERE id=$7 AND record_version=$8
+                       RETURNING *""",
+                    _name(name),
+                    _principal_label(principal_label),
+                    slot,
+                    normalized_expiry,
+                    bool(is_active),
+                    timestamp,
+                    profile_uuid,
+                    existing.record_version,
+                    next_config_json,
+                )
+            else:
+                updated = await conn.fetchrow(
+                    """UPDATE credential_profiles
+                       SET name=$1, principal_label=$2, principal_slot=$3, expires_at=$4,
+                           is_active=$5, record_version=record_version+1, updated_at=$6
+                       WHERE id=$7 AND record_version=$8
+                       RETURNING *""",
+                    _name(name),
+                    _principal_label(principal_label),
+                    slot,
+                    normalized_expiry,
+                    bool(is_active),
+                    timestamp,
+                    profile_uuid,
+                    existing.record_version,
+                )
         except Exception as exc:
             _raise_write_error(
                 exc, conflict_message="credential profile identity already exists"
@@ -672,8 +704,8 @@ class PostgresCredentialProfileStore:
             timestamp,
             profile_uuid,
         )
-        if not is_active:
-            # Switching a profile off ends its live logins exactly as deleting it does.
+        if not is_active or endpoint_changed:
+            # Switching a profile off or moving its login endpoint ends stale live logins.
             await self._end_live_sessions(conn, profile_uuid, timestamp)
         return await self.get_profile(conn, profile_id=profile_uuid)
 

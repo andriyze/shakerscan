@@ -174,21 +174,35 @@ class MemoryCredentialConn:
             })
             return dict(self.profile)
         if normalized.startswith("UPDATE credential_profiles") and "SET name=" in query:
-            (
-                name,
-                principal_label,
-                principal_slot,
-                expires_at,
-                active,
-                changed_at,
-                profile_id,
-                expected,
-            ) = args
+            if len(args) == 9:
+                (
+                    name,
+                    principal_label,
+                    principal_slot,
+                    expires_at,
+                    active,
+                    changed_at,
+                    profile_id,
+                    expected,
+                    config_json,
+                ) = args
+            else:
+                (
+                    name,
+                    principal_label,
+                    principal_slot,
+                    expires_at,
+                    active,
+                    changed_at,
+                    profile_id,
+                    expected,
+                ) = args
+                config_json = None
             if not self.profile or self.profile["id"] != profile_id:
                 return None
             if self.profile["record_version"] != expected:
                 return None
-            self.profile.update({
+            updates = {
                 "name": name,
                 "principal_label": principal_label,
                 "principal_slot": principal_slot,
@@ -196,7 +210,10 @@ class MemoryCredentialConn:
                 "is_active": active,
                 "record_version": expected + 1,
                 "updated_at": changed_at,
-            })
+            }
+            if config_json is not None:
+                updates["configuration_json"] = json.loads(config_json)
+            self.profile.update(updates)
             return dict(self.profile)
         if normalized.startswith("SELECT p.*, v.encrypted_secret"):
             if not self.profile or not self.binding or not self.binding["is_active"]:

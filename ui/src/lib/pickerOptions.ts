@@ -25,12 +25,21 @@ function isDiscoveredAltPort(asset: Pick<TargetAsset, 'id' | 'asset_id' | 'url'>
   return Boolean(asset.asset_id && asset.asset_id !== asset.id && hasNonDefaultPort(asset.url))
 }
 
-function targetSortBucket(asset: Pick<TargetAsset, 'id' | 'asset_id' | 'url' | 'connected_device'>): number {
+function targetSortBucket(
+  asset: Pick<TargetAsset, 'id' | 'asset_id' | 'url' | 'connected_device' | 'authorized' | 'last_scanned_at'>,
+): number {
   const url = String(asset.url || '').trim()
-  if (asset.connected_device || /^host:\/\//i.test(url)) return 2
+  if (asset.connected_device || /^host:\/\//i.test(url)) return 4
   const altPort = hasNonDefaultPort(url)
-  if (!altPort) return /^https:\/\//i.test(url) ? 0 : 1
-  return isDiscoveredAltPort(asset) ? 4 : 3
+  if (!altPort) {
+    if (/^https:\/\//i.test(url)) {
+      if (asset.authorized && asset.last_scanned_at) return 0
+      if (asset.authorized || asset.last_scanned_at) return 1
+      return 2
+    }
+    return 3
+  }
+  return isDiscoveredAltPort(asset) ? 6 : 5
 }
 
 export function targetOptions(assets: TargetAsset[]): ComboboxOption[] {
@@ -40,10 +49,13 @@ export function targetOptions(assets: TargetAsset[]): ComboboxOption[] {
     const originUrl = /^https?:\/\//i.test(String(asset.url || '').trim()) ? String(asset.url).trim() : ''
     const rawMeta = originUrl || asset.locator || locatorOf(asset.url)
     const discoveredAlt = isDiscoveredAltPort(asset)
+    const statusParts: string[] = []
+    if (asset.authorized === true) statusParts.push('authorized')
+    if (asset.last_scanned_at) statusParts.push('scanned')
     return {
       value: asset.id,
       label,
-      description: [targetKindLabel(asset), asset.environment].filter(Boolean).join(' · '),
+      description: [targetKindLabel(asset), asset.environment, ...statusParts].filter(Boolean).join(' · '),
       meta: rawMeta && rawMeta !== label ? rawMeta : undefined,
       keywords: `${asset.url} ${asset.root_domain || ''}`,
       group: asset.connected_device

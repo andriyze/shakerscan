@@ -60,13 +60,33 @@ async def ensure_no_executing_retention_previews(conn, target_ids: list[Any]) ->
         )
 
 
+_WWW_SUBDOMAIN_RE = re.compile(r"^www\.[^.]+\..+$")
+
+
+def canonical_domain_host(host: Any) -> str:
+    """Normalize a hostname so ``www.example.com`` and ``example.com`` share one identity.
+
+    Strips a single leading ``www.`` only when at least two labels remain (so ``www.com``
+    and ``www.localhost`` stay intact, and IP literals are returned in compressed form).
+    """
+    value = str(host or "").strip().strip("[]").rstrip(".").lower()
+    if not value:
+        return ""
+    try:
+        return ipaddress.ip_address(value).compressed.lower()
+    except ValueError:
+        pass
+    if _WWW_SUBDOMAIN_RE.match(value):
+        return value[4:]
+    return value
+
+
 def canonical_web_host(url: Any) -> str:
     """Return the host identity shared by every HTTP(S) origin on that host.
 
-    Scheme, credentials, port, path, query, and fragment are deliberately not part of
-    a web target's identity. They remain part of the concrete scan/hunt origin. This is
-    what lets ``http://app:8080`` and ``https://app:9090`` contribute evidence to one
-    target without accidentally sending a request to the wrong origin.
+    Scheme, credentials, port, path, query, fragment, and a leading ``www.`` label are
+    deliberately not part of a web target's identity. Concrete scheme/host/port origins
+    remain on stored target URLs and scans/hunts.
     """
     raw = str(url or "").strip()
     if not raw:
@@ -77,12 +97,7 @@ def canonical_web_host(url: Any) -> str:
         host = str(parsed.hostname or "").strip().strip("[]").rstrip(".").lower()
     except ValueError:
         return ""
-    if not host:
-        return ""
-    try:
-        return ipaddress.ip_address(host).compressed.lower()
-    except ValueError:
-        return host
+    return canonical_domain_host(host)
 
 
 def canonical_web_asset(url: Any) -> str:
@@ -114,18 +129,27 @@ def canonical_web_asset(url: Any) -> str:
 def canonical_target_key(url: Any, discovery_source: Any = None) -> str:
     """Return the durable target identity key.
 
-    Web targets are host assets keyed by host and non-default port: every HTTP(S) scheme on
-    the default ports shares one ``web:`` key, and a service on another port is its own
-    target. Model Intake rows are artifact subjects and therefore retain their complete
-    scheme-insensitive path/query identity under ``artifact:``. Callers that create
-    artifact subjects must therefore provide the ``model-intake`` discovery source;
-    ordinary DAST and Deep Hunt URLs remain web targets even when they include a path.
+    Web targets are host assets keyed by canonical host (collapsing ``www.`` with its apex)
+    and non-default port: every HTTP(S) scheme on the default ports shares one ``web:`` key,
+    and a service on another port is its own target. Host assets use ``host:<canonical_host>``
+    (preserving ``:retired:<id>`` suffixes for archived hosts). Model Intake rows are artifact
+    subjects and therefore retain their complete scheme-insensitive path/query identity under
+    ``artifact:``.
 
-    This MUST stay equivalent to ``targets_set_canonical_key`` in ``db/init.sql`` and
-    ``retest_contract.py`` for normalized stored URLs.
+    This MUST stay equivalent to ``targets_set_canonical_key`` in ``db/init.sql``,
+    ``targets/asset_invariants.py``, and ``retest_contract.py`` for normalized stored URLs.
     """
     raw = str(url or "").strip().lower()
     source = str(discovery_source or "").strip().lower()
+    if source == "host":
+        retired_suffix = ""
+        if "#retired=" in raw:
+            raw, retired_id = raw.split("#retired=", 1)
+            retired_suffix = f":retired:{retired_id}"
+        host_part = re.sub(r"^host://", "", raw)
+        host_part = re.sub(r"[/?#].*$", "", host_part).strip("[]")
+        canon = canonical_domain_host(host_part)
+        return f"host:{canon}{retired_suffix}" if canon else f"host:{retired_suffix}"
     if source == "model-intake":
         subject = re.sub(r"^https?://", "", raw).rstrip("/")
         return f"artifact:{subject}"
@@ -165,7 +189,25 @@ async def _table_exists(conn, table: str) -> bool:
         # Lightweight unit-test connections model the current schema and only record
         # mutations. Production asyncpg connections always take the catalog path.
         return True
-    return bool(await fetchval("SELECT to_regclass($1) IS NOT NULL", f"public.{table}"))
+    return bool(await fetchval(
+        "SELECT to_regclass(format('%I.%I', current_schema(), $1::text)) IS NOT NULL",
+        table,
+    ))
+
+
+async def _column_exists(conn, table: str, column: str) -> bool:
+    """Migration-safe column check for tables whose columns evolved across releases."""
+    fetchval = getattr(conn, "fetchval", None)
+    if not callable(fetchval):
+        return False
+    return bool(await fetchval(
+        """SELECT EXISTS (
+               SELECT 1 FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2
+           )""",
+        table,
+        column,
+    ))
 
 
 async def _merge_named_credentials(conn, survivor_id, dupe_ids: list) -> None:
@@ -333,11 +375,23 @@ async def _merge_findings(conn, survivor_id, dupe_ids: list) -> None:
         all_ids,
         survivor_id,
     )
-    await conn.execute(
-        "UPDATE findings SET target_id=$2 WHERE target_id=ANY($1::uuid[])",
-        dupe_ids,
-        survivor_id,
-    )
+    if await _column_exists(conn, "findings", "device_target_id"):
+        await conn.execute(
+            """
+            UPDATE findings
+               SET target_id = CASE WHEN target_id = ANY($1::uuid[]) THEN $2 ELSE target_id END,
+                   device_target_id = CASE WHEN device_target_id = ANY($1::uuid[]) THEN $2 ELSE device_target_id END
+             WHERE target_id = ANY($1::uuid[]) OR device_target_id = ANY($1::uuid[])
+            """,
+            dupe_ids,
+            survivor_id,
+        )
+    else:
+        await conn.execute(
+            "UPDATE findings SET target_id=$2 WHERE target_id=ANY($1::uuid[])",
+            dupe_ids,
+            survivor_id,
+        )
 
 
 async def _merge_target_endpoints(conn, survivor_id, dupe_ids: list) -> None:
@@ -552,11 +606,259 @@ async def _merge_endpoint_expectations(conn, survivor_id, dupe_ids: list) -> Non
     )
 
 
+async def _merge_v2_credentials(conn, survivor_id, dupe_ids: list) -> None:
+    """Move V2 encrypted credential profiles and target grants without dropping secrets."""
+    if await _table_exists(conn, "credential_profiles"):
+        # Resolve case-insensitive (target_kind, target_id, lower(name)) collisions by
+        # suffixing the duplicate's name before moving it, so no operator credential is lost.
+        await conn.execute(
+            """
+            WITH all_profiles AS (
+                SELECT id, target_kind, lower(name) AS lname,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY target_kind, lower(name)
+                           ORDER BY (target_id = $2) DESC, updated_at DESC, id DESC
+                       ) AS rn
+                FROM credential_profiles
+                WHERE target_id = $2 OR target_id = ANY($1::uuid[])
+            )
+            UPDATE credential_profiles p
+               SET name = LEFT(p.name, 95) || ' (' || LEFT(p.id::text, 8) || ')',
+                   updated_at = NOW()
+            FROM all_profiles a
+            WHERE p.id = a.id
+              AND p.target_id = ANY($1::uuid[])
+              AND a.rn > 1
+            """,
+            dupe_ids,
+            survivor_id,
+        )
+        await conn.execute(
+            "UPDATE credential_profiles SET target_id = $2, updated_at = NOW() WHERE target_id = ANY($1::uuid[])",
+            dupe_ids,
+            survivor_id,
+        )
+    if await _table_exists(conn, "credential_profile_bindings"):
+        dupe_texts = [str(item) for item in dupe_ids]
+        survivor_text = str(survivor_id)
+        # If the merged-away target had an active grant while the survivor had a revoked one
+        # for the same profile, keep the active grant when collapsing the binding rows.
+        await conn.execute(
+            """
+            UPDATE credential_profile_bindings keep
+               SET is_active = true, revoked_at = NULL, updated_at = NOW()
+            FROM credential_profile_bindings dupe
+            WHERE keep.profile_id = dupe.profile_id
+              AND keep.binding_kind = 'target' AND keep.binding_id = $2
+              AND dupe.binding_kind = 'target' AND dupe.binding_id = ANY($1::text[])
+              AND (NOT keep.is_active OR keep.revoked_at IS NOT NULL)
+              AND dupe.is_active AND dupe.revoked_at IS NULL
+            """,
+            dupe_texts,
+            survivor_text,
+        )
+        await conn.execute(
+            """
+            WITH ranked AS (
+                SELECT id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY profile_id
+                           ORDER BY (binding_id = $2) DESC,
+                                    (is_active AND revoked_at IS NULL) DESC,
+                                    updated_at DESC,
+                                    id DESC
+                       ) AS rn
+                FROM credential_profile_bindings
+                WHERE binding_kind = 'target'
+                  AND (binding_id = $2 OR binding_id = ANY($1::text[]))
+            )
+            DELETE FROM credential_profile_bindings b
+            USING ranked r
+            WHERE b.id = r.id AND r.rn > 1
+            """,
+            dupe_texts,
+            survivor_text,
+        )
+        await conn.execute(
+            """
+            UPDATE credential_profile_bindings
+               SET binding_id = $2, updated_at = NOW()
+             WHERE binding_kind = 'target' AND binding_id = ANY($1::text[])
+            """,
+            dupe_texts,
+            survivor_text,
+        )
+
+
+async def _merge_v2_target_assets_and_collections(conn, survivor_id, dupe_ids: list) -> None:
+    """Reassign unified host ownership, device profiles/services, collections, hunts, and receipts."""
+    # Re-home child origins before updating device_target_id references so asset alias triggers hold.
+    if await _column_exists(conn, "targets", "asset_owner_id"):
+        await conn.execute(
+            "UPDATE targets SET asset_owner_id = $2 WHERE asset_owner_id = ANY($1::uuid[]) AND id <> $2",
+            dupe_ids,
+            survivor_id,
+        )
+    for table in ("target_device_profiles", "target_liveness", "target_exposure_facts"):
+        if not await _table_exists(conn, table):
+            continue
+        await conn.execute(
+            f"""
+            WITH ranked AS (
+                SELECT target_id,
+                       ROW_NUMBER() OVER (
+                           ORDER BY (target_id = $2) DESC, target_id DESC
+                       ) AS rn
+                FROM {table}
+                WHERE target_id = $2 OR target_id = ANY($1::uuid[])
+            )
+            DELETE FROM {table} t
+            USING ranked r
+            WHERE t.target_id = r.target_id AND r.rn > 1
+            """,
+            dupe_ids,
+            survivor_id,
+        )
+        await conn.execute(
+            f"UPDATE {table} SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
+            dupe_ids,
+            survivor_id,
+        )
+    if await _table_exists(conn, "device_services"):
+        has_target_id = await _column_exists(conn, "device_services", "target_id")
+        if has_target_id:
+            await conn.execute(
+                """
+                WITH ranked AS (
+                    SELECT id,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY transport, port
+                               ORDER BY (COALESCE(target_id, device_target_id) = $2) DESC,
+                                        last_seen_at DESC,
+                                        id DESC
+                           ) AS rn
+                    FROM device_services
+                    WHERE target_id = $2 OR target_id = ANY($1::uuid[])
+                       OR device_target_id = $2 OR device_target_id = ANY($1::uuid[])
+                )
+                DELETE FROM device_services s
+                USING ranked r
+                WHERE s.id = r.id AND r.rn > 1
+                """,
+                dupe_ids,
+                survivor_id,
+            )
+            await conn.execute(
+                """
+                UPDATE device_services
+                   SET target_id = CASE WHEN target_id = ANY($1::uuid[]) THEN $2 ELSE target_id END,
+                       device_target_id = CASE WHEN device_target_id = ANY($1::uuid[]) THEN $2 ELSE device_target_id END
+                 WHERE target_id = ANY($1::uuid[]) OR device_target_id = ANY($1::uuid[])
+                """,
+                dupe_ids,
+                survivor_id,
+            )
+        else:
+            await conn.execute(
+                """
+                WITH ranked AS (
+                    SELECT id,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY transport, port
+                               ORDER BY (device_target_id = $2) DESC,
+                                        last_seen_at DESC,
+                                        id DESC
+                           ) AS rn
+                    FROM device_services
+                    WHERE device_target_id = $2 OR device_target_id = ANY($1::uuid[])
+                )
+                DELETE FROM device_services s
+                USING ranked r
+                WHERE s.id = r.id AND r.rn > 1
+                """,
+                dupe_ids,
+                survivor_id,
+            )
+            await conn.execute(
+                "UPDATE device_services SET device_target_id = $2 WHERE device_target_id = ANY($1::uuid[])",
+                dupe_ids,
+                survivor_id,
+            )
+    if await _table_exists(conn, "request_collection_bindings"):
+        await conn.execute(
+            """
+            WITH ranked AS (
+                SELECT id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY collection_id, target_kind
+                           ORDER BY (target_id = $2) DESC, is_active DESC, updated_at DESC, id DESC
+                       ) AS rn
+                FROM request_collection_bindings
+                WHERE target_id = $2 OR target_id = ANY($1::uuid[])
+            )
+            DELETE FROM request_collection_bindings b
+            USING ranked r
+            WHERE b.id = r.id AND r.rn > 1
+            """,
+            dupe_ids,
+            survivor_id,
+        )
+        await conn.execute(
+            "UPDATE request_collection_bindings SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
+            dupe_ids,
+            survivor_id,
+        )
+    if await _table_exists(conn, "request_collections"):
+        if await _column_exists(conn, "request_collections", "device_target_id"):
+            await conn.execute(
+                """
+                UPDATE request_collections
+                   SET target_id = CASE WHEN target_id = ANY($1::uuid[]) THEN $2 ELSE target_id END,
+                       device_target_id = CASE WHEN device_target_id = ANY($1::uuid[]) THEN $2 ELSE device_target_id END
+                 WHERE target_id = ANY($1::uuid[]) OR device_target_id = ANY($1::uuid[])
+                """,
+                dupe_ids,
+                survivor_id,
+            )
+        else:
+            await conn.execute(
+                "UPDATE request_collections SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
+                dupe_ids,
+                survivor_id,
+            )
+    if await _table_exists(conn, "hunt_runs"):
+        if await _column_exists(conn, "hunt_runs", "device_target_id"):
+            await conn.execute(
+                """
+                UPDATE hunt_runs
+                   SET target_id = CASE WHEN target_id = ANY($1::uuid[]) THEN $2 ELSE target_id END,
+                       device_target_id = CASE WHEN device_target_id = ANY($1::uuid[]) THEN $2 ELSE device_target_id END
+                 WHERE target_id = ANY($1::uuid[]) OR device_target_id = ANY($1::uuid[])
+                """,
+                dupe_ids,
+                survivor_id,
+            )
+        else:
+            await conn.execute(
+                "UPDATE hunt_runs SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
+                dupe_ids,
+                survivor_id,
+            )
+    if await _table_exists(conn, "scope_receipts"):
+        await conn.execute(
+            "UPDATE scope_receipts SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
+            dupe_ids,
+            survivor_id,
+        )
+
+
 async def merge_target_group(conn, survivor_id, dupe_ids: list) -> None:
     """Reassign every child row of the duplicate targets to the survivor, then delete
     the duplicates and recompute the survivor's counts. Runs in the caller's txn."""
     group_target_ids = [survivor_id, *dupe_ids]
     await ensure_no_executing_retention_previews(conn, group_target_ids)
+    await _merge_v2_target_assets_and_collections(conn, survivor_id, dupe_ids)
+    await _merge_v2_credentials(conn, survivor_id, dupe_ids)
     await _merge_named_credentials(conn, survivor_id, dupe_ids)
     await _merge_target_principals(conn, survivor_id, dupe_ids)
     await _merge_findings(conn, survivor_id, dupe_ids)
@@ -590,9 +892,35 @@ async def merge_target_group(conn, survivor_id, dupe_ids: list) -> None:
     for table in MERGE_PLAIN_TABLES:
         if not await _table_exists(conn, table):
             continue
-        await conn.execute(
-            f"UPDATE {table} SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
-            dupe_ids, survivor_id)
+        if await _column_exists(conn, table, "device_target_id"):
+            await conn.execute(
+                f"""UPDATE {table}
+                       SET target_id = CASE WHEN target_id = ANY($1::uuid[]) THEN $2 ELSE target_id END,
+                           device_target_id = CASE WHEN device_target_id = ANY($1::uuid[]) THEN $2 ELSE device_target_id END
+                     WHERE target_id = ANY($1::uuid[]) OR device_target_id = ANY($1::uuid[])""",
+                dupe_ids,
+                survivor_id,
+            )
+        else:
+            await conn.execute(
+                f"UPDATE {table} SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
+                dupe_ids, survivor_id)
+    if await _table_exists(conn, "investigation_candidates"):
+        if await _column_exists(conn, "investigation_candidates", "device_target_id"):
+            await conn.execute(
+                """UPDATE investigation_candidates
+                      SET target_id = CASE WHEN target_id = ANY($1::uuid[]) THEN $2 ELSE target_id END,
+                          device_target_id = CASE WHEN device_target_id = ANY($1::uuid[]) THEN $2 ELSE device_target_id END
+                    WHERE target_id = ANY($1::uuid[]) OR device_target_id = ANY($1::uuid[])""",
+                dupe_ids,
+                survivor_id,
+            )
+        else:
+            await conn.execute(
+                "UPDATE investigation_candidates SET target_id = $2 WHERE target_id = ANY($1::uuid[])",
+                dupe_ids,
+                survivor_id,
+            )
     await conn.execute(
         "UPDATE targets SET parent_target_id = $2 WHERE parent_target_id = ANY($1::uuid[])",
         dupe_ids, survivor_id)
@@ -613,25 +941,65 @@ async def merge_target_group(conn, survivor_id, dupe_ids: list) -> None:
     """, survivor_id)
 
 
+def _is_www_url(url: Any) -> bool:
+    raw = str(url or "").strip().lower()
+    if raw.startswith("host://"):
+        host = raw[len("host://"):].split("#", 1)[0].split("/", 1)[0]
+    else:
+        candidate = raw if "://" in raw else f"//{raw}"
+        try:
+            host = str(urllib.parse.urlsplit(candidate).hostname or "").lower().rstrip(".")
+        except ValueError:
+            host = ""
+    return bool(_WWW_SUBDOMAIN_RE.match(host))
+
+
 async def plan_canonical_merges(conn) -> list[dict]:
     """Group targets by canonical key and, for each group with >1 member, pick a
-    survivor (active > most findings > most scans > https) and list the merges."""
+    survivor (active > authorized > most findings > most scans > https > non-www) and list merges.
+
+    Web groups are ordered before host groups so duplicate child web origins collapse before
+    their owning host assets merge. Retired (archived) host rows carry ``:retired:<id>`` and
+    never collide with active hosts.
+    """
     rows = await conn.fetch(
         """SELECT id, url, discovery_source, is_active, total_scans, active_findings_count
            FROM targets WHERE COALESCE(discovery_source, 'manual') <> 'model-intake'""")
+    authorized_ids: set[str] = set()
+    if rows and getattr(conn, "fetchval", None) is not None and await _table_exists(conn, "approval_receipts"):
+        auth_rows = await conn.fetch(
+            """SELECT DISTINCT s.target_id
+                 FROM approval_receipts a
+                 JOIN scope_receipts s ON s.id = a.scope_receipt_id
+                WHERE a.status = 'active'
+                  AND a.action_name = 'target.authorization'
+                  AND (a.expires_at IS NULL OR a.expires_at > NOW())
+                  AND s.target_id IS NOT NULL"""
+        )
+        authorized_ids = {str(item["target_id"]) for item in auth_rows}
+
     groups: dict[str, list] = {}
     for r in rows:
+        source = str(r.get("discovery_source") or "").strip().lower()
+        if source == "host" and not r.get("is_active", True):
+            # Retired hosts carry a unique :retired:<id> canonical key; keep them separate.
+            continue
         groups.setdefault(canonical_target_key(r["url"], r.get("discovery_source")), []).append(r)
 
     plan: list[dict] = []
-    for key, members in groups.items():
+    # Merge web duplicates before host duplicates so child origins settle cleanly first.
+    ordered_keys = sorted(groups.keys(), key=lambda key: (1 if key.startswith("host:") else 0, key))
+    for key in ordered_keys:
+        members = groups[key]
         if len(members) < 2:
             continue
         ranked = sorted(members, key=lambda r: (
             1 if r["is_active"] else 0,
+            1 if str(r["id"]) in authorized_ids else 0,
             int(r["active_findings_count"] or 0),
             int(r["total_scans"] or 0),
             1 if str(r["url"] or "").lower().startswith("https://") else 0,
+            0 if _is_www_url(r["url"]) else 1,
         ), reverse=True)
         survivor, dupes = ranked[0], ranked[1:]
         plan.append({

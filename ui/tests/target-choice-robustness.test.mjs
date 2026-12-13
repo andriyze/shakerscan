@@ -29,7 +29,7 @@ test('secret-bearing forms require an explicit target choice', () => {
   assert.match(collectionsPage, /<Button onClick=\{openUploader\} disabled=\{!targetId\}>/)
   // Credentials without a target is the library; creating one still requires an explicit target choice inside the modal.
   assert.match(credentialsPage, /noneLabel="All targets"/)
-  assert.match(credentialsPage, /if \(!rotating && !draft\.targetId\.trim\(\)\) errors\.targetId = 'Choose the target this credential belongs to\.'/)
+  assert.match(credentialsPage, /if \(mode === 'create' && !draft\.targetId\.trim\(\)\) errors\.targetId = 'Choose the target this credential belongs to\.'/)
   assert.match(credentialsPage, /label="Home target" error=\{draftErrors\.targetId\} required/)
   // A target ID from the URL is used only once it has been read and accepted as a choice.
   assert.match(credentialsPage, /<Combobox value=\{selectedChoice \? targetId : ''\}/)

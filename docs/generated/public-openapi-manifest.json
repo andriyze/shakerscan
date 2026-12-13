@@ -71,7 +71,7 @@
     "ConfirmedTargetSkillResponse": "92db68f7933cea7263a1a0f1b801e4f46fb8f9d05d609ce5c75e9c590c7f2511",
     "CredentialGrantCreate": "3e5a611bf478571c2b71e44f2e1221e4d086d03751d11c57469a90d436ecd2e2",
     "CredentialProfileCreate": "e126e6b782f64c10eeb4544e2bc0f6719234992b16c69520d41847fdc8567738",
-    "CredentialProfilePatch": "b27d3790c601e9eebf639ae8991422fe4b36d1e3c6d39a9ee6fd344d6482aca1",
+    "CredentialProfilePatch": "65cdb76d8b4b9c3a56ed7aa4f07f7204b14c989185e0a5ff50bd0c8c9b5e24f5",
     "CredentialProfileRotate": "4ca3ebdc99522e21b55ad4c1f39ef1ebe49103f815d8d6f566ab15b7ce24df46",
     "DecisionInput": "ec01dcbf5828c250a85fdc2b71b43cb7ab3757a7596969d31aeb5413eeb7a905",
     "DedupeTargetsRequest": "64aa909bb1d9fb6b41e6f127353cfa9d02e6231bf6bba7b3d66c0faa27915c81",
@@ -206,7 +206,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "0a0251994fa562aeca9076152c0c35dadcd842d065b30350dfa1ba98a39ad6bb",
+  "contract_sha256": "a27058fd0858805c37ac4b278acaeafb569d2dfb4d2d44a1e0e92c70eaf87f00",
   "openapi": "3.1.0",
   "operation_count": 441,
   "operations": {
