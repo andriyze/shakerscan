@@ -35,6 +35,16 @@ def test_canonical_web_key_is_scheme_slash_case_insensitive_and_keeps_a_non_defa
     assert k("https://example.com///", "manual") == "web:example.com"
     assert k("https://user:pw@example.com:8443/") == "web:example.com:8443"
     assert k("  https://example.com  ") == "web:example.com"
+    # www and non-www are the same target identity (web and host alike).
+    assert k("https://www.example.com") == "web:example.com"
+    assert k("https://WWW.Example.com/") == "web:example.com"
+    assert k("https://www.example.com:8443") == "web:example.com:8443"
+    assert k("https://www.example.co.uk") == "web:example.co.uk"
+    assert k("https://www.localhost") == "web:www.localhost"
+    assert k("https://www.com") == "web:www.com"
+    assert k("host://www.example.com", "host") == "host:example.com"
+    assert k("host://example.com", "host") == "host:example.com"
+    assert k("host://www.example.com#retired=abc", "host") == "host:example.com:retired:abc"
 
 
 def test_canonical_key_keeps_path_drops_only_trailing_slash():

@@ -40,7 +40,7 @@ from ._vendored import helper, kit_sources, load
 INSTALL_ONE_LINER = "curl -fsSL https://install.shakerscan.com | sh"
 CLIENT_COMMANDS = (
     "connect", "disconnect", "agent", "catalog", "api", "scan", "evidence", "check", "mcp", "hunt", "approve",
-    "deny", "knowledge", "secrets", "targets", "record", "doctor", "version",
+    "deny", "knowledge", "secrets", "credentials", "targets", "record", "doctor", "version",
 )
 AGENTS = ("codex", "claude", "opencode", "pi")
 CONNECT_PATH = "/_enterprise/connect/"
@@ -1578,6 +1578,7 @@ COMMANDS = {
     "deny": cmd_approval,
     "knowledge": cmd_approval,
     "secrets": cmd_approval,
+    "credentials": cmd_approval,
     "doctor": cmd_doctor,
     "connect": cmd_connect,
     "disconnect": cmd_disconnect,
@@ -1591,7 +1592,7 @@ COMMANDS = {
 }
 
 # Commands that forward their arguments to a runtime CLI after the connection options.
-FORWARDING_COMMANDS = ("api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets")
+FORWARDING_COMMANDS = ("api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials")
 _CONNECTION_OPTIONS = ("--url", "--token-file", "--timeout")
 
 
@@ -1817,6 +1818,14 @@ def build_parser() -> argparse.ArgumentParser:
     connection(secrets)
     secrets.add_argument("args", nargs=argparse.REMAINDER,
                          help="list | revoke | reactivate | expiry | grant | ungrant | promote | reveal ...")
+    credentials = commands.add_parser(
+        "credentials",
+        help="manage encrypted target credentials: credentials list [--target URL], create, edit <id> "
+             "[--endpoint /login] [--allow-all-capabilities], rotate <id>, share|unshare <id> --target URL, test <id>",
+    )
+    connection(credentials)
+    credentials.add_argument("args", nargs=argparse.REMAINDER,
+                             help="list | create | edit | rotate | share | unshare | test ...")
     from .decisions import add_parser as add_targets_parser
     from .record import add_parser as add_record_parser
 
@@ -1858,13 +1867,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         # `shakerscan scan --budget-profile fast URL` failed unless `--` came first.
         # Only the leading connection options are the client's; the rest is forwarded as is.
         own, forwarded = split_connection_options(argv[1:])
-        if argv[0] in {"api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets"}:
+        if argv[0] in {"api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials"}:
             # The runtime CLI's own options and subcommands are what `scan --help` and
             # `hunt --help` should list; the wrapper's usage named none of them.
             if any(token in ("-h", "--help") for token in own):
                 own = [token for token in own if token not in ("-h", "--help")]
                 forwarded = ["--help", *forwarded]
-        if argv[0] in {"catalog", "evidence", "hunt", "approve", "deny", "knowledge", "secrets"}:
+        if argv[0] in {"catalog", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials"}:
             extra, forwarded = extract_connection_options(forwarded)
             own += extra
         args = parser.parse_args([argv[0], *own])

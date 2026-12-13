@@ -350,7 +350,11 @@ class ResolvedCredential:
             auth_kind=self.profile.auth_kind,
             username=str(self._material.get("username") or "") or None,
             secret=str(self._material.get("secret") or ""),
-            endpoint_url=str(self._material.get("endpoint_url") or ""),
+            endpoint_url=str(
+                self.profile.configuration.get("endpoint_url")
+                or self._material.get("endpoint_url")
+                or ""
+            ),
             client_id=str(self._material.get("client_id") or "") or None,
             scopes=tuple(str(item) for item in self._material.get("scopes") or ()),
         )

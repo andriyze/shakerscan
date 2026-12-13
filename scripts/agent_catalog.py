@@ -108,6 +108,8 @@ CLI_COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("knowledge", "mixed", "read: show, changes, continue, measures, releases; a person's: review --accept/--reject, "
                            "dismiss, reopen, release, allow-changes"),
     ("secrets", "mixed", "discovered secrets: list (never values); reveal, grant and promote are a person's"),
+    ("credentials", "mixed", "manage encrypted credential profiles: list [--target URL], create, edit <id> "
+                             "[--endpoint /login] [--allow-all-capabilities], rotate <id>, share|unshare, test"),
     ("targets", "person", "targets authorize|unauthorize <url-or-id>: standing authorization for active testing"),
     ("record", "agent", "record a browser capture of a target (masked request index)"),
     ("doctor", "agent", "check the connection, token transport and MCP tool catalogue"),

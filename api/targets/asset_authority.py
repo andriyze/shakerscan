@@ -19,11 +19,11 @@ BEGIN
     IF OLD.is_active AND NOT NEW.is_active AND NEW.asset_owner_id IS NULL THEN
         UPDATE targets SET is_active=false,asm_enabled=false,updated_at=NOW()
           WHERE asset_owner_id=NEW.id AND is_active
-            AND target_asset_locator(url)=target_asset_locator(NEW.url);
+            AND target_asset_canonical_host(url)=target_asset_canonical_host(NEW.url);
         UPDATE schedules SET is_active=false,next_run_at=NULL,updated_at=NOW()
           WHERE (is_active OR next_run_at IS NOT NULL) AND (target_id=NEW.id OR target_id IN (
             SELECT id FROM targets WHERE asset_owner_id=NEW.id
-              AND target_asset_locator(url)=target_asset_locator(NEW.url)
+              AND target_asset_canonical_host(url)=target_asset_canonical_host(NEW.url)
           ));
     END IF;
     RETURN NEW;

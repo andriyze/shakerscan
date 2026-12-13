@@ -433,6 +433,11 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                 except ModuleNotFoundError:
                     from api.targets.host_canonical_repair import repair_target_host_spellings
                 await repair_target_host_spellings(conn)
+                # Unify www.<domain> and <domain> into one canonical target identity on upgraded
+                # databases (merges preexisting www/apex duplicates and installs updated triggers).
+                # Marker-gated: runs once.
+                from .www_unification import unify_www_apex_targets
+                await unify_www_apex_targets(conn)
                 # Idempotent, on every startup: instructions and saved actions no operator wrote
                 # are marked agent-written and unconfirmed (advisory until an operator saves them).
                 from .instruction_origin_migration import mark_unconfirmed_agent_writes

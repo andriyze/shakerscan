@@ -578,3 +578,49 @@ def test_the_grant_route_refuses_an_incompatible_target_with_422(client):
         "target_kind": "web", "target_id": str(WEB_HOST),
     })
     assert missing.status_code == 404
+
+
+def test_patch_updates_form_login_endpoint_without_secret_rotation(client):
+    http, pool = client
+    created = http.post("/credential-profiles", json=_create_payload(
+        target_kind="web",
+        auth_kind="form_login",
+        username="admin",
+        secret="never-return-this-password",
+        endpoint_url="/admin",
+    ))
+    assert created.status_code == 201, created.text
+    profile = created.json()["profile"]
+    assert profile["configuration"]["endpoint_url"] == "/admin"
+    assert profile["configuration"]["endpoint_scope"] == "relative_path"
+    assert len(pool.conn.versions) == 1
+
+    # Editing endpoint_url updates metadata without rotating/exposing secret ciphertext.
+    patched = http.patch(f"/credential-profiles/{profile['id']}", json={
+        "expected_record_version": profile["record_version"],
+        "endpoint_url": "/login",
+    })
+    assert patched.status_code == 200, patched.text
+    updated = patched.json()["profile"]
+    assert updated["configuration"]["endpoint_url"] == "/login"
+    assert updated["configuration"]["endpoint_scope"] == "relative_path"
+    assert updated["current_version"] == 1
+    assert updated["record_version"] == 2
+    assert "never-return-this-password" not in patched.text
+    assert len(pool.conn.versions) == 1
+
+    # Query strings on metadata-only PATCH are refused so secret query tokens never land in configuration_json.
+    bad_query = http.patch(f"/credential-profiles/{profile['id']}", json={
+        "expected_record_version": updated["record_version"],
+        "endpoint_url": "/login?token=nope",
+    })
+    assert bad_query.status_code == 422
+
+    # Non-interactive profiles reject endpoint_url edits.
+    bearer = http.post("/credential-profiles", json=_create_payload(auth_kind="bearer_token"))
+    assert bearer.status_code == 201
+    bad_kind = http.patch(f"/credential-profiles/{bearer.json()['profile']['id']}", json={
+        "expected_record_version": 1,
+        "endpoint_url": "/login",
+    })
+    assert bad_kind.status_code == 422

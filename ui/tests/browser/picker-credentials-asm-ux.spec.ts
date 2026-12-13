@@ -345,3 +345,111 @@ test('saved browser workflow rotation requires resubmission or explicit removal'
   }
   expect(rotations.map(row => row.browser_login)).toEqual([workflow, null])
 })
+
+test('credentials page offers Edit button to update name and login endpoint without re-entering password', async ({ page }) => {
+  const profile = {
+    id: hostId,
+    target_id: httpsId,
+    target_kind: 'web',
+    name: 'Admin login',
+    auth_kind: 'form_login',
+    principal_label: 'admin',
+    principal_slot: 'primary',
+    current_version: 1,
+    record_version: 1,
+    status: 'active',
+    is_active: true,
+    refresh_required: false,
+    execution_compatible: true,
+    storage_encrypted: true,
+    encryption_available: true,
+    secret_configured: true,
+    secret_values_visible: false,
+    rotated_at: now,
+    created_at: now,
+    updated_at: now,
+    allowed_capabilities: ['web.probe', 'http.request'],
+    configuration: {
+      schema_version: 'credential-secret/v3',
+      auth_kind: 'form_login',
+      username_configured: true,
+      secret_configured: true,
+      secondary_secret_configured: false,
+      endpoint_configured: true,
+      endpoint_url: '/admin',
+      endpoint_scope: 'relative_path',
+      client_id_configured: false,
+      scope_count: 0,
+      custom_header_names: [],
+      interactive_exchange_required: true,
+      secret_values_visible: false,
+    },
+  }
+  const patches: Record<string, unknown>[] = []
+  let current = { ...profile }
+
+  await mockPageApi(page, {
+    '/health': () => ({ status: 'healthy' }),
+    '/targets/inventory': () => ({ items: [{ ...httpsAsset, authorized: true, last_scanned_at: now }], next_cursor: null, has_more: false }),
+    '/credential-profiles/capabilities': () => ({
+      capabilities: [
+        { name: 'web.probe', risk_tier: 'read_only', requires_active_approval: false, default: true, description: 'Passive HTTP fingerprint.' },
+        { name: 'http.request', risk_tier: 'read_only', requires_active_approval: false, default: true, description: 'HTTP request.' },
+        { name: 'templates.scan', risk_tier: 'active', requires_active_approval: true, default: false, description: 'Active templates.' },
+      ],
+      safe_defaults: ['web.probe', 'http.request'],
+    }),
+    '/credential-profiles': () => ({ profiles: [current], count: 1, total: 1 }),
+    [`/credential-profiles/${hostId}`]: (_url, req) => {
+      if (req.method() === 'PATCH') {
+        const body = req.postDataJSON() as Record<string, unknown>
+        patches.push(body)
+        current = {
+          ...current,
+          name: String(body.name || current.name),
+          record_version: current.record_version + 1,
+          configuration: {
+            ...current.configuration,
+            endpoint_url: String(body.endpoint_url || current.configuration.endpoint_url),
+          },
+        }
+        return { profile: current }
+      }
+      return { profile: current }
+    },
+  })
+
+  await visitAndAuditPage(page, '/credentials', 600)
+  // Card displays the current endpoint_url and an Edit button.
+  await expect(page.getByText('/admin')).toBeVisible()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByLabel('Profile name')).toHaveValue('Admin login')
+  const endpointInput = dialog.getByLabel('Login / token endpoint')
+  await expect(endpointInput).toHaveValue('/admin')
+  // Encrypted secret fields are not required or shown when editing metadata/endpoint.
+  await expect(dialog.getByLabel('Password')).toHaveCount(0)
+
+  // Validation catches malformed endpoint and renders a real red border.
+  await endpointInput.fill('bad-endpoint')
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(endpointInput).toHaveAttribute('aria-invalid', 'true')
+  await auditDialog(page, dialog, { expectInvalidControls: 1 })
+  expect(patches).toHaveLength(0)
+
+  // Fix endpoint to /login and rename, then save without re-entering password.
+  await dialog.getByLabel('Profile name').fill('Admin login (fixed)')
+  await endpointInput.fill('/login')
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(dialog).toBeHidden()
+
+  expect(patches).toHaveLength(1)
+  expect(patches[0]).toMatchObject({
+    expected_record_version: 1,
+    name: 'Admin login (fixed)',
+    endpoint_url: '/login',
+  })
+  await expect(page.getByText('/login')).toBeVisible()
+})
