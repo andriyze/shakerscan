@@ -40,17 +40,24 @@ SELECT b.id,b.action_id,b.action_digest,b.state_json,b.state_digest,
        h.id AS hunt_id,h.target_id,h.device_target_id,h.target_kind,h.created_at AS hunt_created_at,
        h.context_pack->'target' AS target_context,
        h.context_pack->'authorized_target_addresses' AS authorized_addresses
-FROM hunt_runs h JOIN hunt_actions a ON a.hunt_run_id=h.id
-JOIN budget_reservations b ON b.owner_kind='hunt' AND b.owner_id=h.id::text
- AND b.action_id=a.id::text AND b.capability_name=a.capability_name
-WHERE (($1::text='web' AND h.target_id=$2 AND h.device_target_id IS NULL)
-    OR ($1::text='device' AND h.device_target_id=$2 AND (h.target_id IS NULL OR h.target_id=$2)))
- AND b.capability_name=ANY($4::text[])
- AND b.status IN ('committed','failed')
- AND a.status IN ('completed','partial','failed','cancelled','blocked')
- AND b.receipt_json IS NOT NULL
-ORDER BY b.finished_at DESC,b.id
-LIMIT $5
+FROM (
+    SELECT b.id,b.finished_at,a.id AS hunt_action_id,h.id AS hunt_id
+    FROM hunt_runs h JOIN hunt_actions a ON a.hunt_run_id=h.id
+    JOIN budget_reservations b ON b.owner_kind='hunt' AND b.owner_id=h.id::text
+     AND b.action_id=a.id::text AND b.capability_name=a.capability_name
+    WHERE (($1::text='web' AND h.target_id=$2 AND h.device_target_id IS NULL)
+        OR ($1::text='device' AND h.device_target_id=$2 AND (h.target_id IS NULL OR h.target_id=$2)))
+     AND b.capability_name=ANY($4::text[])
+     AND b.status IN ('committed','failed')
+     AND a.status IN ('completed','partial','failed','cancelled','blocked')
+     AND b.receipt_json IS NOT NULL
+    ORDER BY b.finished_at DESC,b.id
+    LIMIT $5
+) top_rows
+JOIN budget_reservations b ON b.id=top_rows.id
+JOIN hunt_actions a ON a.id=top_rows.hunt_action_id
+JOIN hunt_runs h ON h.id=top_rows.hunt_id
+ORDER BY top_rows.finished_at DESC,top_rows.id
 """
 
 

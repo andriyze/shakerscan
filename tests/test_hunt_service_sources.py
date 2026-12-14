@@ -234,3 +234,22 @@ def test_a_port_hint_does_not_refresh_a_previous_product_fingerprint():
     service = build_inventory(TARGET, [old_source, new_source], now=NOW + timedelta(days=9))[0][0]
     assert service["product"] == "test-server"
     assert service["identity_stale"] is True and service["freshness"] == "recent"
+
+
+def test_hunt_sources_sql_defers_receipt_detoast_until_after_limit():
+    # Evaluating octet_length(b.receipt_json::text) before LIMIT forces Postgres to
+    # detoast and serialize thousands of discarded receipts, tripping statement_timeout
+    # on targets with rich Hunt history (e.g. GET /targets/{id}/asset -> 504).
+    from api.exposure.service_rank import HUNT_SOURCES_BATCH_SQL, HUNT_META_BATCH_SQL
+
+    limit_pos = HUNT_SOURCES_SQL.index("LIMIT $5")
+    subquery_open = HUNT_SOURCES_SQL.index("FROM (")
+    subquery_close = HUNT_SOURCES_SQL.index(") top_rows")
+    inner_sql = HUNT_SOURCES_SQL[subquery_open:subquery_close]
+    assert "octet_length" not in inner_sql
+    assert subquery_open < limit_pos < subquery_close
+    assert "octet_length(b.receipt_json::text)" in HUNT_SOURCES_SQL[:subquery_open]
+    for batch_sql in (HUNT_SOURCES_BATCH_SQL, HUNT_META_BATCH_SQL):
+        assert ") top_rows" in batch_sql
+        assert "t.kind" in batch_sql and "t.id" in batch_sql
+        assert "$3" in batch_sql and "$4" in batch_sql and "$5" in batch_sql

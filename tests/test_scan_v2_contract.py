@@ -407,3 +407,27 @@ def test_a_ceiling_lowered_below_its_floor_keeps_the_standard_set_without_active
     assert "nuclei_active" in families({}, {"max_state_changing_requests": 0})
     # Naming them still adds them at any ceiling.
     assert "nuclei_active" in families({"include_families": ["nuclei_active"]}, {"max_http_requests": 3_000})
+
+
+def test_bind_scan_approval_receipt_binds_passive_standing_and_rebinds_derived():
+    from api.scan.contracts import bind_scan_approval_receipt
+
+    passive = resolve_scan_contract(budget_profile="fast", policy={"active_testing": False}, signed_in=True)
+    assert passive.policy.approval_receipt_id is None
+
+    # Late standing authorization resolution binds None -> standing receipt and updates plan digest.
+    bound = bind_scan_approval_receipt(passive, None, "standing-1")
+    assert bound.policy.approval_receipt_id == "standing-1"
+    assert bound.execution_plan.policy.approval_receipt_id == "standing-1"
+    assert bound.execution_plan.digest != passive.execution_plan.digest
+
+    # Rebinding standing -> derived replaces only when expected matches.
+    derived = bind_scan_approval_receipt(bound, "standing-1", "derived-1")
+    assert derived.policy.approval_receipt_id == "derived-1"
+    assert derived.execution_plan.policy.approval_receipt_id == "derived-1"
+
+    # Mismatched expected receipt leaves the contract untouched (never overwrites another receipt).
+    unchanged = bind_scan_approval_receipt(derived, None, "intruder-1")
+    assert unchanged.policy.approval_receipt_id == "derived-1"
+    unchanged2 = bind_scan_approval_receipt(derived, "wrong-id", "intruder-2")
+    assert unchanged2.policy.approval_receipt_id == "derived-1"
