@@ -1,6 +1,7 @@
 """Read models over one target inventory, with service-level attribution preserved."""
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 import uuid
 
@@ -163,7 +164,23 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
     table, columns, extra = HISTORY[kind]
     where = f"r.target_id IN (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1) {extra}"
     total = await conn.fetchval(f'SELECT count(*) FROM {table} r WHERE {where}', owner)
-    if kind == 'findings':
+    if kind == 'scans':
+        # Read at most one window of IDs per origin before loading assessment fields.
+        records = await conn.fetch(f"""
+            WITH picked AS MATERIALIZED (
+                SELECT recent.id, recent.created_at
+                FROM targets member CROSS JOIN LATERAL (
+                    SELECT r.id, r.created_at FROM scans r
+                    WHERE r.target_id = member.id {extra}
+                    ORDER BY r.created_at DESC, r.id DESC LIMIT ($2::bigint + $3::bigint)
+                ) recent
+                WHERE member.id=$1 OR member.asset_owner_id=$1
+                ORDER BY recent.created_at DESC, recent.id DESC LIMIT $2 OFFSET $3
+            )
+            SELECT {columns} FROM picked JOIN scans r ON r.id = picked.id
+            ORDER BY picked.created_at DESC, picked.id DESC
+        """, owner, limit, offset)
+    elif kind == 'findings':
         async with without_jit(conn):
             records = await conn.fetch(
                 f'SELECT {columns} FROM {table} r WHERE {where} ORDER BY r.created_at DESC,r.id DESC LIMIT $2 OFFSET $3',
@@ -178,8 +195,21 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
             'total': int(total), 'limit': limit, 'offset': offset}
 
 
-async def asset_detail(conn: Any, target_id: Any) -> dict[str, Any]:
+async def _service_preview(conn: Any, owner: uuid.UUID, *, seconds: float = 1.5) -> dict[str, Any]:
+    """Keep the asset and history usable if optional service enrichment is slow."""
     from .asset_services import asset_service_knowledge
+    try:
+        # Roll back the cancelled query to a savepoint before reading history.
+        async with conn.transaction(), asyncio.timeout(seconds):
+            return await asset_service_knowledge(conn, owner)
+    except TimeoutError:
+        return {
+            "services": [], "sources_truncated": True,
+            "warnings": ["Service history took too long to load. Open the exposure view for details."],
+        }
+
+
+async def asset_detail(conn: Any, target_id: Any) -> dict[str, Any]:
     owner = await resolve_asset_id(conn, target_id)
     row = await conn.fetchrow(f'SELECT {ROOT_COLUMNS} FROM {ROOT_FROM} WHERE t.id=$1', owner)
     origins = await conn.fetch(f"""SELECT member.id,member.url,member.name,member.is_active,
@@ -197,13 +227,19 @@ async def asset_detail(conn: Any, target_id: Any) -> dict[str, Any]:
         request_count,safe_request_count,potentially_mutating_request_count,is_active,updated_at
         FROM request_collections WHERE target_collection_visible(id,$1)
           OR target_asset_access_owner(target_id)=$1 ORDER BY lower(name),id""", owner)
-    finding_counts = await conn.fetch("""SELECT f.severity, count(*) AS count
-        FROM findings f
-        JOIN targets m ON m.id = f.target_id
-        WHERE f.status='active'
-          AND (m.id=$1 OR m.asset_owner_id=$1)
-          AND (m.is_active OR NOT $2::bool)
-        GROUP BY f.severity""", owner, bool(row['is_active']))
+    # Use the same transactional counters as inventory, including pending deltas.
+    finding_counts = await conn.fetch("""
+        WITH members AS MATERIALIZED (
+            SELECT id FROM targets WHERE (id=$1 OR asset_owner_id=$1)
+              AND (is_active OR NOT $2::bool)
+        )
+        SELECT severity, sum(n) AS count FROM (
+            SELECT severity, n FROM finding_summary_counts
+            WHERE status='active' AND target_id IN (SELECT id FROM members)
+            UNION ALL
+            SELECT severity, n FROM finding_summary_deltas
+            WHERE status='active' AND target_id IN (SELECT id FROM members)
+        ) counts GROUP BY severity HAVING sum(n) > 0""", owner, bool(row['is_active']))
     try:
         from target_authorization import current_target_authorization
     except ModuleNotFoundError:
@@ -212,7 +248,7 @@ async def asset_detail(conn: Any, target_id: Any) -> dict[str, Any]:
         'authorization': await current_target_authorization(conn,owner),
         'target': public_asset(row), 'requested_target_id': str(target_id),
         'origins': [dict(item) for item in origins], 'services': [dict(item) for item in services],
-        'service_intelligence': await asset_service_knowledge(conn,owner),
+        'service_intelligence': await _service_preview(conn, owner),
         'services_limit': 1000,
         'credentials': [profile.public_dict() for profile in profiles],
         'request_collections': [dict(item) for item in collections],

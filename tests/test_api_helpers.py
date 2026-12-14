@@ -15842,11 +15842,17 @@ def test_normalize_target_url_rejects_oversized_hostname():
         api_module.normalize_target_url(oversized)
 
 
+class _CreatedTargetOwner:
+    async def fetchval(self, query, target_id):
+        assert "SELECT asset_owner_id FROM targets WHERE id=$1" in query
+        return uuid.UUID(int=42)
+
+
 def test_create_target_reuse_reports_stored_host_metadata(monkeypatch):
     """A new origin may reuse a target whose stored root classification differs."""
     existing_id = uuid.uuid4()
 
-    class Conn:
+    class Conn(_CreatedTargetOwner):
         def transaction(self):
             # Target creation and its authorization run in one transaction, so a refused
             # authorization leaves no target behind.
@@ -15889,6 +15895,8 @@ def test_create_target_reuse_reports_stored_host_metadata(monkeypatch):
     assert response["status"] == "already_exists"
     # The stored name, not the one requested: a reused target keeps a name someone chose.
     assert response["name"] == "stored internal target"
+    assert response["asset_id"] == str(uuid.UUID(int=42))
+    assert response["inventory_kind"] == "service"
     # The reuse must also be announced. Returning only the stored metadata let a caller believe it
     # had registered https://localhost:9090; a scope receipt and a Hunt were then bound to one
     # application while the work ran against another on the same host, and the result looked
@@ -15910,7 +15918,7 @@ def test_create_target_registers_the_www_twin_when_the_apex_has_no_address(monke
     inserted: list[tuple] = []
     authorized: list[tuple] = []
 
-    class Conn:
+    class Conn(_CreatedTargetOwner):
         def transaction(self):
             class _Tx:
                 async def __aenter__(self_inner):
@@ -15971,7 +15979,7 @@ def test_create_target_reuses_an_existing_dead_host_identity_for_its_www_twin(mo
     existing_id = uuid.uuid4()
     marked: list[tuple] = []
 
-    class Conn:
+    class Conn(_CreatedTargetOwner):
         def transaction(self):
             class Transaction:
                 async def __aenter__(self):
@@ -16017,7 +16025,7 @@ def test_create_target_keeps_the_typed_name_when_it_resolves_or_the_resolver_fai
     import socket
     import target_resolution
 
-    class Conn:
+    class Conn(_CreatedTargetOwner):
         def transaction(self):
             class _Tx:
                 async def __aenter__(self_inner):

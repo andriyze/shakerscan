@@ -46,6 +46,7 @@ def test_new_scale_indexes_registered_and_unique():
         "idx_findings_cvss_coalesce_keyset",
         "idx_findings_status_last_seen_keyset",
         "idx_findings_active_title_key",
+        "idx_findings_active_proof_priority",
         "idx_findings_device_status_severity_keyset",
         "idx_findings_target_template_id",
     }
@@ -247,3 +248,28 @@ def test_load_service_intelligence_reuses_index_across_labelled_shallow_copies(m
     assert s3 is not s1
     assert m3 is not m1
     service_intel.invalidate_service_intelligence_cache()
+
+
+def test_asset_preview_timeout_rolls_back_before_history(monkeypatch):
+    from contextlib import asynccontextmanager
+    import uuid
+    from targets import asset_services, asset_store
+
+    rolled_back = []
+
+    @asynccontextmanager
+    async def transaction():
+        try:
+            yield
+        except TimeoutError:
+            rolled_back.append(True)
+            raise
+
+    async def stalled(conn, owner):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(asset_services, "asset_service_knowledge", stalled)
+    conn = SimpleNamespace(transaction=transaction)
+    result = asyncio.run(asset_store._service_preview(conn, uuid.uuid4(), seconds=0.01))
+    assert rolled_back == [True]
+    assert result["sources_truncated"] and result["warnings"] and not result["services"]

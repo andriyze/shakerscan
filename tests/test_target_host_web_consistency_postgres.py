@@ -75,6 +75,8 @@ def test_list_targets_says_where_host_assets_are(template_database, monkeypatch)
             row = listed["targets"][0]
             host = await _host_of(pool, web["id"])
             assert row["inventory_kind"] == "service" and row["asset_id"] == str(host["id"])
+            assert web["asset_id"] == row["asset_id"]
+            assert web["inventory_kind"] == row["inventory_kind"]
             assert listed["host_assets"]["listed_here"] is False
             assert listed["host_assets"]["list"] == "/targets/inventory"
             all_rows = await router.list_targets(include_hosts=True, limit=100, offset=0)

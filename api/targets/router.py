@@ -818,6 +818,10 @@ async def create_target(request: TargetCreate):
                     # here, which a caller only learned by reading the target again.
                     'name': row.get('name'),
                 }
+                # The AFTER trigger attaches the owner after INSERT RETURNING.
+                owner = await conn.fetchval("SELECT asset_owner_id FROM targets WHERE id=$1", row["id"])
+                response["asset_id"] = str(owner or row["id"])
+                response["inventory_kind"] = "service" if owner else "asset"
                 if archived_existing:
                     response['archived_existing'] = True
                     response['is_active'] = False
