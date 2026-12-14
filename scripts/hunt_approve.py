@@ -840,6 +840,12 @@ class StepUp:
 
     def _account(self) -> str:
         if not self.account:
+            self.terminal.say(
+                f"Note: this terminal's token on {self.origin} is not bound to a personal user account.\n"
+                "Enter your exact local Enterprise sign-in name (from Console -> Users, not role/display name),\n"
+                f"or approve in the browser at {self.origin}/_enterprise/#hunt-requests "
+                "(or run `shakerscan connect` with your user account to skip this prompt)."
+            )
             self.account = self.terminal.line("Your ShakerScan Enterprise sign-in name: ").strip()
         if not self.account or len(self.account) > 200:
             raise ApprovalError("an account name is needed: the person who approves proves who they are")

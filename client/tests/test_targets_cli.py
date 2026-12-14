@@ -1,0 +1,125 @@
+"""Unit tests for `shakerscan targets add|list|authorize|unauthorize` CLI commands."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+CLIENT_SRC = Path(__file__).resolve().parents[1] / "src"
+if str(CLIENT_SRC) not in sys.path:
+    sys.path.insert(0, str(CLIENT_SRC))
+
+from shakerscan import cli, decisions  # noqa: E402
+
+
+class _FakeClient:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls: list[tuple[str, str, dict | None]] = []
+
+    def request(self, method: str, path: str, payload: dict | None = None):
+        self.calls.append((method, path, payload))
+        return self.responses.pop(0)
+
+    def get(self, path: str):
+        self.calls.append(("GET", path, None))
+        return None
+
+
+def test_targets_add_web_and_host_without_authorize(monkeypatch, capsys):
+    fake = _FakeClient(
+        [
+            {
+                "id": "11111111-2222-3333-4444-555555555555",
+                "url": "https://app.example.com",
+                "name": "My App",
+                "status": "created",
+            }
+        ]
+    )
+    monkeypatch.setattr(cli, "apply_connection", lambda args: "https://enterprise.test")
+    monkeypatch.setattr(decisions, "_client", lambda url, timeout: (SimpleNamespace(CliError=RuntimeError), fake))
+    monkeypatch.setattr(decisions, "_me", lambda client: None)
+
+    parser = cli.build_parser()
+    args = parser.parse_args(
+        ["targets", "add", "https://app.example.com", "--name", "My App", "--cohort", "staging"]
+    )
+    rc = decisions.cmd_targets(args)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "11111111-2222-3333-4444-555555555555" in out
+    assert fake.calls == [
+        ("POST", "/targets", {"url": "https://app.example.com", "name": "My App", "cohort": "staging"})
+    ]
+
+
+def test_targets_add_host_locator_and_json(monkeypatch, capsys):
+    fake = _FakeClient(
+        [
+            {
+                "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                "url": "host://ipinfo.io",
+                "name": "ipinfo",
+                "status": "created",
+            }
+        ]
+    )
+    monkeypatch.setattr(cli, "apply_connection", lambda args: "https://enterprise.test")
+    monkeypatch.setattr(decisions, "_client", lambda url, timeout: (SimpleNamespace(CliError=RuntimeError), fake))
+    monkeypatch.setattr(decisions, "_me", lambda client: None)
+
+    parser = cli.build_parser()
+    args = parser.parse_args(
+        ["targets", "add", "host://ipinfo.io", "--name", "ipinfo", "--environment", "external", "--json"]
+    )
+    rc = decisions.cmd_targets(args)
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["id"] == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    assert fake.calls == [
+        ("POST", "/targets/hosts", {"locator": "ipinfo.io", "name": "ipinfo", "environment": "external"})
+    ]
+
+
+def test_targets_list_prints_registered_targets(monkeypatch, capsys):
+    fake = _FakeClient(
+        [
+            {
+                "targets": [
+                    {
+                        "id": "11111111-2222-3333-4444-555555555555",
+                        "url": "https://app.example.com",
+                        "name": "App",
+                        "target_kind": "web",
+                    }
+                ]
+            }
+        ]
+    )
+    monkeypatch.setattr(cli, "apply_connection", lambda args: "https://enterprise.test")
+    monkeypatch.setattr(decisions, "_client", lambda url, timeout: (SimpleNamespace(CliError=RuntimeError), fake))
+
+    parser = cli.build_parser()
+    args = parser.parse_args(["targets", "list"])
+    rc = decisions.cmd_targets(args)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "11111111-2222-3333-4444-555555555555" in out
+    assert "https://app.example.com" in out
+
+
+def test_targets_add_requires_target_argument(monkeypatch, capsys):
+    fake = _FakeClient([])
+    monkeypatch.setattr(cli, "apply_connection", lambda args: "https://enterprise.test")
+    monkeypatch.setattr(decisions, "_client", lambda url, timeout: (SimpleNamespace(CliError=RuntimeError), fake))
+
+    parser = cli.build_parser()
+    args = parser.parse_args(["targets", "add"])
+    rc = decisions.cmd_targets(args)
+    assert rc == 2
+    assert "needs a target URL" in capsys.readouterr().err
