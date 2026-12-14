@@ -387,7 +387,7 @@ async def list_targets(
                     FROM targets t
                     WHERE {inventory_filter}
                     {filter_clauses}
-                    ORDER BY t.updated_at DESC
+                    ORDER BY t.updated_at DESC, t.id DESC
                     LIMIT ${len(filter_params) + 1} OFFSET ${len(filter_params) + 2}
                 ) t
             )

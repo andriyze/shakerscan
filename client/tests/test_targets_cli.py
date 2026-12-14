@@ -123,3 +123,31 @@ def test_targets_add_requires_target_argument(monkeypatch, capsys):
     rc = decisions.cmd_targets(args)
     assert rc == 2
     assert "needs a target URL" in capsys.readouterr().err
+
+
+def test_targets_list_includes_hosts_and_follows_pages(monkeypatch, capsys):
+    host = {"id": "1", "url": "host://example.test"}
+    web = {"id": "2", "url": "https://example.test"}
+    fake = _FakeClient([{"targets": [host], "total": 2}, {"targets": [web], "total": 2}])
+    monkeypatch.setattr(cli, "apply_connection", lambda args: "https://enterprise.test")
+    monkeypatch.setattr(decisions, "_client", lambda url, timeout: (SimpleNamespace(CliError=RuntimeError), fake))
+    monkeypatch.setattr(decisions, "TARGET_PAGE", 1)
+    args = cli.build_parser().parse_args(["targets", "list", "--json"])
+    assert decisions.cmd_targets(args) == 0
+    assert json.loads(capsys.readouterr().out) == [host, web]
+    assert fake.calls == [
+        ("GET", f"/targets?limit=1&offset={offset}&include_hosts=true", None)
+        for offset in (0, 1)
+    ]
+
+
+@pytest.mark.parametrize("second", [[], [{"id": "1"}]])
+def test_targets_list_rejects_stalled_pages(monkeypatch, capsys, second):
+    fake = _FakeClient([{"targets": [{"id": "1"}], "total": 2}, {"targets": second, "total": 2}])
+    monkeypatch.setattr(cli, "apply_connection", lambda args: "https://enterprise.test")
+    monkeypatch.setattr(decisions, "_client", lambda url, timeout: (SimpleNamespace(CliError=ValueError), fake))
+    args = cli.build_parser().parse_args(["targets", "list", "--json"])
+    assert decisions.cmd_targets(args) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "retry" in captured.err
