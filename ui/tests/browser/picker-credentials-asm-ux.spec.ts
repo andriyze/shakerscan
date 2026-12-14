@@ -307,7 +307,7 @@ test('one approval sends only reviewed IDs in batches of 500', async ({ page }) 
   expect(batches.flat().sort()).toEqual(items.flatMap(item => item.subdomains.map(row => row.id)).sort())
 })
 
-test('saved browser workflow rotation requires resubmission or explicit removal', async ({ page }) => {
+test('saved browser workflow rotation preserves blank workflow, validates invalid JSON, and allows replacement or explicit removal', async ({ page }) => {
   const profile = {
     id: hostId, target_id: httpsId, target_kind: 'web', name: 'Member', auth_kind: 'form_login',
     current_version: 1, record_version: 1, principal_slot: 'primary', status: 'active', is_active: true,
@@ -327,23 +327,35 @@ test('saved browser workflow rotation requires resubmission or explicit removal'
   const dialog = page.getByRole('dialog')
   const submit = dialog.getByRole('button', { name: 'Rotate credential' })
   const workflow = { version: 1 }
-  for (const remove of [false, true]) {
-    await page.getByRole('button', { name: 'Rotate', exact: true }).click()
-    await dialog.getByLabel('Password').fill('fixture-only')
-    await dialog.getByLabel('Login / token endpoint').fill('/login')
-    await expect(dialog.locator('textarea')).toHaveValue('')
-    if (remove) {
-      await dialog.getByRole('checkbox', { name: /Remove the saved browser/ }).check()
-    } else {
-      await submit.click()
-      await expect(dialog.getByText(/Paste the browser login JSON object/)).toBeVisible()
-      expect(rotations).toHaveLength(0)
-      await dialog.locator('textarea').fill(JSON.stringify(workflow))
-    }
-    await submit.click()
-    await expect(dialog).toBeHidden()
-  }
-  expect(rotations.map(row => row.browser_login)).toEqual([workflow, null])
+
+  // 1) Leaving workflow blank preserves the saved workflow (preserve_unchanged: true, browser_login omitted).
+  await page.getByRole('button', { name: 'Rotate', exact: true }).click()
+  await dialog.getByLabel('Password').fill('fixture-only')
+  await dialog.getByLabel('Login / token endpoint').fill('/login')
+  await expect(dialog.locator('textarea')).toHaveValue('')
+  await submit.click()
+  await expect(dialog).toBeHidden()
+
+  // 2) Malformed JSON is rejected client-side; valid replacement JSON is sent.
+  await page.getByRole('button', { name: 'Rotate', exact: true }).click()
+  await dialog.getByLabel('Password').fill('fixture-only')
+  await dialog.locator('textarea').fill('not-json')
+  await submit.click()
+  await expect(dialog.getByText(/Paste the browser login JSON object/)).toBeVisible()
+  expect(rotations).toHaveLength(1)
+  await dialog.locator('textarea').fill(JSON.stringify(workflow))
+  await submit.click()
+  await expect(dialog).toBeHidden()
+
+  // 3) Checking remove sends explicit browser_login: null.
+  await page.getByRole('button', { name: 'Rotate', exact: true }).click()
+  await dialog.getByLabel('Password').fill('fixture-only')
+  await dialog.getByRole('checkbox', { name: /Remove the saved browser/ }).check()
+  await submit.click()
+  await expect(dialog).toBeHidden()
+
+  expect(rotations.map(row => row.preserve_unchanged)).toEqual([true, true, true])
+  expect(rotations.map(row => row.browser_login)).toEqual([undefined, workflow, null])
 })
 
 test('credentials page offers Edit button to update name and login endpoint without re-entering password', async ({ page }) => {
@@ -429,8 +441,8 @@ test('credentials page offers Edit button to update name and login endpoint with
   await expect(dialog.getByLabel('Profile name')).toHaveValue('Admin login')
   const endpointInput = dialog.getByLabel('Login / token endpoint')
   await expect(endpointInput).toHaveValue('/admin')
-  // Encrypted secret fields are not required or shown when editing metadata/endpoint.
-  await expect(dialog.getByLabel('Password')).toHaveCount(0)
+  // Encrypted secret fields are optional and start blank when editing metadata/endpoint.
+  await expect(dialog.getByLabel('Password')).toHaveValue('')
 
   // Validation catches malformed endpoint and renders a real red border.
   await endpointInput.fill('bad-endpoint')
