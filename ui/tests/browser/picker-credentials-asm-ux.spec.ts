@@ -319,6 +319,7 @@ test('saved browser workflow rotation preserves blank workflow, validates invali
   const profile = {
     id: hostId, target_id: httpsId, target_kind: 'web', name: 'Member', auth_kind: 'form_login',
     current_version: 1, record_version: 1, principal_slot: 'primary', status: 'active', is_active: true,
+    expires_at: '2035-11-04T06:32:47.888Z',
     allowed_capabilities: [], configuration: { browser_login_configured: true },
   }
   const rotations: Record<string, unknown>[] = []
@@ -362,6 +363,10 @@ test('saved browser workflow rotation preserves blank workflow, validates invali
   await submit.click()
   await expect(dialog).toBeHidden()
 
+  for (const request of rotations) {
+    expect(request).not.toHaveProperty('expires_at')
+    expect(request).not.toHaveProperty('clear_expiry')
+  }
   expect(rotations.map(row => row.preserve_unchanged)).toEqual([true, true, true])
   expect(rotations.map(row => row.browser_login)).toEqual([undefined, workflow, null])
 })
@@ -372,6 +377,7 @@ test('credentials page offers Edit button to update name and login endpoint with
     target_id: httpsId,
     target_kind: 'web',
     name: 'Admin login',
+    expires_at: '2035-11-04T06:32:47.888Z',
     auth_kind: 'form_login',
     principal_label: 'admin',
     principal_slot: 'primary',
@@ -406,6 +412,7 @@ test('credentials page offers Edit button to update name and login endpoint with
     },
   }
   const patches: Record<string, unknown>[] = []
+  const versions: number[] = []
   let current = { ...profile }
 
   await mockPageApi(page, {
@@ -420,6 +427,11 @@ test('credentials page offers Edit button to update name and login endpoint with
       safe_defaults: ['web.probe', 'http.request'],
     }),
     '/credential-profiles': () => ({ profiles: [current], count: 1, total: 1 }),
+    [`/credential-profiles/${hostId}/rotate`]: (_url, req) => {
+      versions.push(req.postDataJSON().expected_record_version)
+      if (versions.length === 1) return { status: 422, json: { detail: 'Retry this change' } }
+      return { profile: current }
+    },
     [`/credential-profiles/${hostId}`]: (_url, req) => {
       if (req.method() === 'PATCH') {
         const body = req.postDataJSON() as Record<string, unknown>
@@ -471,5 +483,18 @@ test('credentials page offers Edit button to update name and login endpoint with
     name: 'Admin login (fixed)',
     endpoint_url: '/login',
   })
+  expect(patches[0]).not.toHaveProperty('expires_at')
   await expect(page.getByText('/login')).toBeVisible()
+
+  // A committed rename must survive a failed rotation and must not be sent twice.
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await dialog.getByLabel('Profile name').fill('Member')
+  await dialog.getByLabel('Password').fill('mock-value')
+  const save = dialog.getByRole('button', { name: 'Save changes' })
+  await save.click()
+  await expect(dialog.getByText(/Profile changes saved/)).toBeVisible()
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(patches).toHaveLength(2)
+  expect(versions).toEqual([3, 3])
 })
