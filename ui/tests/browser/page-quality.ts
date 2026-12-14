@@ -94,6 +94,13 @@ export interface DialogAuditOptions {
  */
 export async function auditDialog(page: Page, dialog: Locator, options: DialogAuditOptions = {}) {
   await expect(dialog).toBeVisible()
+  // The validation message appears before transition-colors reaches its final border color.
+  await dialog.locator('[aria-invalid="true"]').evaluateAll(async controls => {
+    const borders = controls.flatMap(control => control.getAnimations()).filter(
+      animation => animation instanceof CSSTransition && animation.transitionProperty === 'border-top-color',
+    )
+    await Promise.allSettled(borders.map(animation => animation.finished))
+  })
   const report = await dialog.evaluate((el) => {
     const rect = el.getBoundingClientRect()
     const viewport = { width: window.innerWidth, height: window.innerHeight }

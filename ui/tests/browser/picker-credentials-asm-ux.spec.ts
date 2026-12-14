@@ -94,6 +94,14 @@ test('credentials target picker hides alternate port clutter by default, puts ht
   await page.getByRole('button', { name: 'New profile' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
+  // The panel receives initial focus outside the form's tab order.
+  await expect(dialog).toBeFocused()
+  const create = dialog.getByRole('button', { name: 'Create profile' })
+  await expect(create).toBeEnabled()
+  await page.keyboard.press('Shift+Tab')
+  await expect(create).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeFocused()
   const homeTargetTrigger = dialog.getByLabel('Home target')
   await expect(homeTargetTrigger).toBeVisible()
 

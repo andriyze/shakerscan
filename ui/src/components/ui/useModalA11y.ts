@@ -47,7 +47,9 @@ export function useModalA11y(
   useEffect(() => {
     if (!open) return
     const previouslyFocused = document.activeElement as HTMLElement | null
-    ;(initialFocus.current?.current ?? panelRef.current)?.focus()
+    const initial = initialFocus.current?.current
+    if (initial && !initial.matches(':disabled')) initial.focus()
+    else panelRef.current?.focus()
     acquireBackgroundInert()
     const layer = registerOverlayLayer({
       kind: 'modal',
@@ -56,14 +58,21 @@ export function useModalA11y(
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || !panelRef.current || !layer.isTopOfKind()) return
-      const focusables = panelRef.current.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      )
-      if (focusables.length === 0) return
+      const panel = panelRef.current
+      const focusables = Array.from(panel.querySelectorAll<HTMLElement>(
+        'a[href], button, input, select, textarea, [tabindex]'
+      )).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]')
+        && el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible')
+      if (focusables.length === 0) {
+        e.preventDefault()
+        panel.focus()
+        return
+      }
       const first = focusables[0]
       const last = focusables[focusables.length - 1]
       const active = document.activeElement as HTMLElement | null
-      const inside = panelRef.current.contains(active)
+      // The panel itself receives initial focus but is outside the tab order.
+      const inside = active !== panel && panel.contains(active)
       if (e.shiftKey) {
         if (!inside || active === first) {
           e.preventDefault()
@@ -77,9 +86,10 @@ export function useModalA11y(
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('keydown', onKey)
+      const restoreFocus = layer.isTopOfKind()
       layer.remove()
       releaseBackgroundInert()
-      previouslyFocused?.focus?.()
+      if (restoreFocus) previouslyFocused?.focus?.()
     }
   }, [open, panelRef])
 }
