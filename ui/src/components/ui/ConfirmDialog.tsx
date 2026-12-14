@@ -51,6 +51,7 @@ export function ConfirmDialog({
       <div
         ref={panelRef}
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-label={title}
         className="w-full max-w-md rounded-lg border border-gray-800 bg-gray-900 p-6 shadow-xl"
