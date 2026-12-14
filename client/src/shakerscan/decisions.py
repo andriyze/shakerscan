@@ -357,10 +357,30 @@ def cmd_targets(args: argparse.Namespace) -> int:
     v2, client = _client(url, args.timeout)
     if args.action == "list":
         try:
-            listed = client.request("GET", f"/targets?limit={TARGET_PAGE}&offset=0")
+            rows = []
+            seen = set()
+            while True:
+                listed = client.request(
+                    "GET", f"/targets?limit={TARGET_PAGE}&offset={len(rows)}&include_hosts=true"
+                )
+                page = listed if isinstance(listed, list) else (listed or {}).get("targets") or []
+                total = listed.get("total") if isinstance(listed, Mapping) else None
+                for row in page:
+                    if not isinstance(row, Mapping) or not row.get("id"):
+                        raise DecisionError("invalid target in list response")
+                    if row["id"] in seen:
+                        raise DecisionError("target list changed during pagination; retry the command")
+                    seen.add(row["id"])
+                    rows.append(row)
+                if isinstance(total, int):
+                    if len(rows) >= total:
+                        break
+                    if not page:
+                        raise DecisionError("incomplete target list; retry the command")
+                elif len(page) < TARGET_PAGE:
+                    break
         except (v2.CliError, DecisionError) as exc:
             return _exit(v2, exc)
-        rows = listed if isinstance(listed, list) else (listed or {}).get("targets") or []
         if args.json:
             print(json.dumps(rows, indent=2, sort_keys=True))
             return 0
