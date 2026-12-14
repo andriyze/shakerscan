@@ -130,6 +130,7 @@ def test_exposure_services_limit_stays_within_what_older_engines_take():
 
     agent_tools._asm_read("exposure_services")(Client(), {"limit": 100})
     assert "limit=25" in sent[-1]
+    assert "include_candidates=false" in sent[-1].lower()
     described = agent_tools.ASM.descriptor()["description"]
     assert "Engine 2.18+ only" in described and "silently ignored" in described
 
@@ -157,3 +158,24 @@ def test_exposure_services_keeps_oversized_targets_addressable():
     assert len(json.dumps(page)) < mcp.MCP_ANSWER_BYTES
     assert page["targets"][0]["id"] == "one" and page["targets"][0]["details_omitted"]
     assert page["next_offset"] == 6 and page["has_more"]
+
+
+def test_standalone_status_fallbacks_preserve_unrelated_errors():
+    class Client(mcp.ArsenalClient):
+        def request_json(self, method, path, payload=None):
+            if path == "/health":
+                return {"fleet": {"enabled": False}}
+            if path == "/fleet/nodes":
+                raise mcp.MCPError(-32000, "disabled", http_status=403)
+            raise mcp.MCPError(-32000, "missing", json.dumps({"detail": self.reason}), http_status=404)
+
+    client = Client.__new__(Client)
+    fleet = agent_tools._system_read("fleet")(client, {})
+    assert fleet["untrusted_data"]["fleet"] == {"enabled": False}
+    client.reason = "authenticated_assurance_disabled"
+    read = agent_tools._cred_read("saved_logins")
+    answer = read(client, {"target_id": "one"})
+    assert answer["enabled"] is False and answer["saved_logins"] == []
+    client.reason = "target not found"
+    with pytest.raises(mcp.MCPError):
+        read(client, {"target_id": "missing"})

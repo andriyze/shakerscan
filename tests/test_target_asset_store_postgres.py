@@ -430,6 +430,8 @@ def test_inventory_counts_leave_out_a_service_archived_on_its_own(monkeypatch):
                 row = next(row for row in result['targets'] if row['locator'] == 'delta.test')
                 v1 = await list_assets_v1(conn, Page(limit=20, sort='name'), group_by='domain', **kwargs)
                 group = next(item for item in v1['items'] if item['root_domain'] == 'delta.test')
+                detail = await asset_detail(conn, service)
+                assert detail['active_findings'] == row['severity_counts']
                 return row, result['facets']['findings'], group['severity_counts']
 
             row, facet, pills = await counts()
@@ -437,6 +439,8 @@ def test_inventory_counts_leave_out_a_service_archived_on_its_own(monkeypatch):
             assert row['severity_counts'] == {'high': 1, 'low': 1}
             assert facet['critical_high'] == 1 and pills == {'high': 1, 'low': 1}
 
+            from targets.scale_summary import compact
+            await compact(conn)
             await conn.execute('UPDATE targets SET is_active=false WHERE id=$1', service)
             row, facet, pills = await counts()
             assert row['active_findings_count'] == 1

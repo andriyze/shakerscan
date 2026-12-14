@@ -87,3 +87,74 @@ def test_a_read_running_at_the_read_deadline_is_rolled_back_and_left_unranked(mo
     assert summaries[first:] == [None] * (len(targets) - first)
     assert len(calls) == 2 and conn.rolled_back == 1
     assert len(ensured) == 1
+
+
+def test_background_pass_publishes_only_a_stable_scope(monkeypatch):
+    targets = _targets(service_rank.RANK_CHUNK + 1)
+    read, calls = _cached_reader(set(), 0)
+    monkeypatch.setattr(service_rank, "_read_chunk", read)
+
+    class Connection(_Conn):
+        revision = 1
+
+        def transaction(self, **kwargs):
+            return self._transaction()
+
+        async def execute(self, statement):
+            assert statement == "SET LOCAL jit = off"
+
+        async def fetchrow(self, sql):
+            return {"t_max": self.revision}
+
+        @contextlib.asynccontextmanager
+        async def acquire(self):
+            yield self
+
+    async def sources(conn):
+        return {}
+
+    async def rows(conn):
+        return targets
+
+    monkeypatch.setattr(service_rank, "load_intel_sources", sources)
+    conn = Connection()
+    warmer = service_rank.RankWarmer(service_rank.RankCache(1000))
+
+    async def warm():
+        await warmer.ensure(conn, (("scope",), None, None), rows, {}, None)
+
+    asyncio.run(warm())
+    assert len(calls) == 2
+    result = _rank(warmer, conn, targets)
+    assert [item["id"] for item in result] == [t["id"] for t in targets]
+    assert len(calls) == 2
+    conn.revision += 1
+    _rank(warmer, conn, targets)
+    assert len(calls) == 4
+
+    async def changing(*args, **kwargs):
+        conn.revision += 1
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(service_rank, "_read_chunk", changing)
+    warmer._scope_rank_cache.clear()
+    asyncio.run(warm())
+    assert not warmer._scope_rank_cache
+
+
+def test_inline_compute_cannot_hold_the_request_past_deadline(monkeypatch):
+    async def miss(conn, targets, *args, **kwargs):
+        chunk = service_rank._Chunk(targets=targets, ids={}, scan_meta={}, device_rows={}, hunt_meta={},
+                                    finding_rows={}, tokens={})
+        chunk.misses = targets.copy()
+        return chunk
+
+    async def stall(*args, **kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(service_rank, "_read_chunk", miss)
+    monkeypatch.setattr(service_rank, "_compute_chunk", stall)
+    warmer, ensured = _warmer(monkeypatch, inline_seconds=0.05)
+    conn = _Conn()
+    assert _rank(warmer, conn, _targets(1)) == [None]
+    assert conn.rolled_back == 1 and len(ensured) == 1

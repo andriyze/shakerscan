@@ -322,8 +322,10 @@ async def build_estate_analytics(
     stale_cutoff_param = p_pos.add(now - timedelta(days=30))
     risk_state_expr = assessment_sql("risk_assessment_state", "s")
     app_obs_expr = assessment_sql("application_observed", "s")
-    posture_row = await conn.fetchrow(
-        f"""
+    # Avoid paying LLVM compilation costs for the lateral latest-scan and coverage query.
+    async with without_jit(conn):
+        posture_row = await conn.fetchrow(
+            f"""
         WITH {cte_pos},
         scoped_assets AS (
             SELECT
@@ -430,9 +432,9 @@ async def build_estate_analytics(
             count(*) FILTER (WHERE COALESCE(any_stale, false))::int AS stale_count,
             count(*) FILTER (WHERE NOT has_scan AND NOT has_hunt AND COALESCE(total_scans, 0) = 0)::int AS never_scanned_count
         FROM per_asset
-        """,
-        *p_pos.values,
-    )
+            """,
+            *p_pos.values,
+        )
     p_arch = SqlParams()
     arch_cohorts = view_cohorts(cohort)
     arch_cohort_clause = f" AND ({cohort_filter_sql('t', arch_cohorts, p_arch)})" if arch_cohorts else ""

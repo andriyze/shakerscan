@@ -54,11 +54,11 @@ RANK_CACHE_ENTRIES = 20_000
 #: answered complete. More misses than this, a cold estate, are ranked by the background job.
 INLINE_RANK_TARGETS = RANK_CHUNK
 #: The request's own ranking stops after this long; what is left goes to the background job.
-INLINE_RANK_SECONDS = 2.0
+INLINE_RANK_SECONDS = 1.0
 #: A ranked request reads the cached summaries of its whole scope (one chunk at a time) for at most
 #: this long; a chunk not read by then is served as not ranked yet and left to the background job.
 #: Separate from ``INLINE_RANK_SECONDS``: computing misses must never cut the reads of cached ones.
-RANK_READ_SECONDS = 30.0
+RANK_READ_SECONDS = 1.5
 #: Misses computed per step of a request's own ranking (the budget is checked between steps).
 INLINE_RANK_STEP = 25
 #: Oversized contexts (more targets than the shared cache holds) kept resident, least recently used
@@ -529,6 +529,7 @@ class RankWarmer:
                  inline_seconds: float = INLINE_RANK_SECONDS, read_seconds: float = RANK_READ_SECONDS):
         self.cache = cache
         self.read_seconds = read_seconds
+        self._scope_rank_cache: OrderedDict = OrderedDict()
         self._max_jobs = max_jobs
         self.inline_targets = inline_targets
         self.inline_seconds = inline_seconds
@@ -624,7 +625,7 @@ class RankWarmer:
     def _start(self, key: tuple, job: tuple) -> asyncio.Task:
         pool, rows_reader, snapshot, matcher, advisory_id, scan_id = job
         task = asyncio.create_task(self._run(
-            pool, rows_reader, snapshot, matcher, advisory_id=advisory_id, scan_id=scan_id))
+            pool, rows_reader, snapshot, matcher, scope_key=key[0], advisory_id=advisory_id, scan_id=scan_id))
         self._jobs[key] = task
         # The sources are recorded once the job has read them (``_warm``): the caller's copy may
         # be older than what the job will rank with.
@@ -643,14 +644,14 @@ class RankWarmer:
             job = self._pending.pop(waiting)
             self._start(waiting, job)
 
-    async def _run(self, pool: Any, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, *,
+    async def _run(self, pool: Any, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, *, scope_key: tuple,
                    advisory_id: str | None, scan_id: str | None) -> int:
         assert self._lock is not None
         async with self._lock:
             self.jobs_started += 1
             started = time.monotonic()
             try:
-                return await self._warm(pool, rows_reader, snapshot, matcher, started,
+                return await self._warm(pool, rows_reader, snapshot, matcher, started, scope_key=scope_key,
                                         advisory_id=advisory_id, scan_id=scan_id)
             except asyncio.CancelledError:
                 raise
@@ -659,31 +660,46 @@ class RankWarmer:
                 return 0
 
     async def _warm(self, pool: Any, rows_reader: Any, snapshot: Mapping[str, Any], matcher: Any, started: float,
-                    *, advisory_id: str | None, scan_id: str | None) -> int:
+                    *, scope_key: tuple, advisory_id: str | None, scan_id: str | None) -> int:
         statements, matcher = _statements(), _memoized(matcher)
         computed = 0
         async with pool.acquire() as conn:
             async with conn.transaction(isolation="repeatable_read", readonly=True):
                 targets = await rows_reader(conn)
                 intel_sources = await load_intel_sources(conn)
+                watermark = await _scope_watermark(conn) if len(targets) > RANK_CHUNK else None
             self._record_sources(snapshot, intel_sources)
+            completed = []
             cache = self._large_cache(advisory_id, scan_id, len(targets))
             context = _context(snapshot, intel_sources, advisory_id, scan_id)
             for start in range(0, len(targets), RANK_CHUNK):
                 async with conn.transaction(isolation="repeatable_read", readonly=True):
+                    await conn.execute("SET LOCAL jit = off")
                     chunk = await _read_chunk(conn, targets[start:start + RANK_CHUNK], statements, context,
                                               cache, advisory_id=advisory_id, scan_id=scan_id)
                     if chunk.misses:
                         await _compute_chunk(conn, chunk, statements, snapshot, matcher, intel_sources,
                                              cache, advisory_id=advisory_id, scan_id=scan_id)
+                if watermark is not None:
+                    completed.extend(chunk.fresh[id(t)] for t in chunk.targets)
                 computed += len(chunk.misses)
                 if chunk.misses:
                     logger.info("exposure rank warm-up: %d/%d targets checked, %d computed, %.1fs",
                                 min(start + RANK_CHUNK, len(targets)), len(targets), computed,
                                 time.monotonic() - started)
+            # Chunks use separate transactions. Never publish a mixed-revision pass.
+            if watermark is not None and watermark == await _scope_watermark(conn):
+                self._publish(_scope_signature(scope_key, context, targets, watermark), completed)
         logger.info("exposure rank warm-up done: %d targets, %d computed, %.1fs",
                     len(targets), computed, time.monotonic() - started)
         return computed
+
+    def _publish(self, signature: tuple, summaries: list) -> None:
+        cache = self._scope_rank_cache
+        cache[signature] = (time.monotonic(), [_copy(item) for item in summaries])
+        cache.move_to_end(signature)
+        while len(cache) > _SCOPE_CACHE_MAX:
+            cache.popitem(last=False)
 
 
 WARMER = RankWarmer(CACHE)
@@ -711,6 +727,14 @@ def _scope_membership(targets: list[dict[str, Any]]) -> bytes:
             default=str, separators=(",", ":"),
         ).encode())
     return digest.digest()
+
+
+def _scope_signature(scope_key: tuple, context: list, targets: list, watermark: tuple) -> tuple:
+    return (
+        json.dumps(scope_key, sort_keys=True, default=str),
+        json.dumps(context, sort_keys=True, default=str),
+        len(targets), _scope_membership(targets), watermark,
+    )
 
 
 async def _scope_watermark(conn: Any) -> tuple[Any, ...] | None:
@@ -756,20 +780,18 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
 
     # Fast path for large estates: when all targets in this scope were already ranked under the
     # same estate watermark and context, skip re-running ~180 chunk-validation queries.
-    scope_cache = getattr(warmer, "_scope_rank_cache", None)
-    if scope_cache is None:
-        scope_cache = OrderedDict()
-        warmer._scope_rank_cache = scope_cache
-    watermark = await _scope_watermark(conn) if len(targets) > RANK_CHUNK else None
+    scope_cache = warmer._scope_rank_cache
+    read_deadline = time.monotonic() + warmer.read_seconds
     scope_sig = None
-    if watermark is not None and targets:
-        scope_sig = (
-            json.dumps(scope_key, sort_keys=True, default=str),
-            json.dumps(context, sort_keys=True, default=str),
-            len(targets),
-            _scope_membership(targets),
-            watermark,
-        )
+    watermark = None
+    if len(targets) > RANK_CHUNK:
+        try:
+            async with asyncio.timeout(warmer.read_seconds):
+                watermark = await _scope_watermark(conn)
+        except TimeoutError:
+            pass
+    if watermark is not None:
+        scope_sig = _scope_signature(scope_key, context, targets, watermark)
         cached_entry = scope_cache.get(scope_sig)
         if cached_entry is not None:
             cached_at, cached_summaries = cached_entry
@@ -779,8 +801,7 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
             scope_cache.pop(scope_sig, None)
 
     inline_remaining = max(0, int(warmer.inline_targets))
-    deadline = time.monotonic() + warmer.inline_seconds
-    read_deadline = time.monotonic() + warmer.read_seconds
+    deadline = min(read_deadline, time.monotonic() + warmer.inline_seconds)
     memo: Any = None
     summaries: list[dict[str, Any] | None] = []
     any_missing = False
@@ -813,10 +834,15 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
                 while chunk.misses and time.monotonic() < deadline:
                     step, chunk.misses = chunk.misses[:INLINE_RANK_STEP], chunk.misses[INLINE_RANK_STEP:]
                     # The step shares ``chunk.fresh``: what it computes is the request's answer too.
-                    await _compute_chunk(
-                        conn, replace(chunk, misses=step), statements, snapshot, memo,
-                        intel_sources, cache, advisory_id=advisory_id, scan_id=scan_id,
-                    )
+                    try:
+                        async with conn.transaction(), asyncio.timeout(max(0, deadline - time.monotonic())):
+                            await _compute_chunk(
+                                conn, replace(chunk, misses=step), statements, snapshot, memo,
+                                intel_sources, cache, advisory_id=advisory_id, scan_id=scan_id,
+                            )
+                    except TimeoutError:
+                        inline_remaining = 0
+                        break
                     inline_remaining = max(0, inline_remaining - len(step))
             else:
                 inline_remaining = 0
@@ -831,10 +857,7 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
         warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
                       advisory_id=advisory_id, scan_id=scan_id, intel_sources=intel_sources)
     elif scope_sig is not None:
-        scope_cache[scope_sig] = (time.monotonic(), [_copy(item) for item in summaries])
-        scope_cache.move_to_end(scope_sig)
-        while len(scope_cache) > _SCOPE_CACHE_MAX:
-            scope_cache.popitem(last=False)
+        warmer._publish(scope_sig, summaries)
     return summaries
 
 

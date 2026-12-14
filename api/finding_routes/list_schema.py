@@ -185,6 +185,12 @@ FINDINGS_LIST_INDEXES: tuple[tuple[str, str], ...] = (
     ("idx_findings_active_priority",
      f"findings (severity_rank DESC, ((COALESCE(resurfaced_count, 0) > 0)) DESC, "
      f"(COALESCE(last_seen_at, {EPOCH})) DESC, id DESC) WHERE status = 'active'"),
+    # Verified priority pages can walk just the candidate subset in final order.
+    # The query still checks the complete proof expression before applying LIMIT.
+    ("idx_findings_active_proof_priority",
+     f"findings (severity_rank DESC, ((COALESCE(resurfaced_count, 0) > 0)) DESC, "
+     f"(COALESCE(last_seen_at, {EPOCH})) DESC, id DESC) "
+     f"WHERE status = 'active' AND {PROOF_CANDIDATE_PREDICATE}"),
     # Rows that could be proven (proof_sql.verified_candidate_sql): the verified filter and the
     # per-asset verified counts read these instead of projecting proof on every row.
     ("idx_findings_proof_candidates", f"findings (target_id) WHERE {PROOF_CANDIDATE_PREDICATE}"),
