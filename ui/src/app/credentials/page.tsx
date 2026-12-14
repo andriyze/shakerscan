@@ -158,6 +158,13 @@ function toDatetimeLocalValue(iso: string | null | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+// datetime-local only displays minutes. Omit unchanged values so the server
+// retains its precise timestamp, including the offset during a DST overlap.
+function expiryUpdate(value: string, previous?: string | null) {
+  if (value === toDatetimeLocalValue(previous)) return {}
+  return value ? { expires_at: new Date(value).toISOString() } : { clear_expiry: true }
+}
+
 function sameCapabilitySet(left: string[], right: string[]): boolean {
   const a = [...new Set(left)].sort()
   const b = [...new Set(right)].sort()
@@ -678,19 +685,14 @@ function CredentialsContent() {
     }
     setEditorError(null)
     setBusy(true)
+    let savedMetadata: CredentialProfile | undefined
     try {
       if (rotating) {
         const material = partialSecretPayload(draft, rotating)
-        const hadExpiry = Boolean(rotating.expires_at)
-        const nextExpiryIso = draft.expiresAt ? new Date(draft.expiresAt).toISOString() : null
         await rotateCredentialProfile(rotating.id, {
           ...material,
           ...(workflow !== undefined ? { browser_login: workflow } : {}),
-          ...(nextExpiryIso
-            ? { expires_at: nextExpiryIso }
-            : hadExpiry
-              ? { clear_expiry: true }
-              : {}),
+          ...expiryUpdate(draft.expiresAt, rotating.expires_at),
           preserve_unchanged: true,
           expected_record_version: rotating.record_version,
           created_by: 'credentials_ui',
@@ -716,8 +718,6 @@ function CredentialsContent() {
         // If endpoint has no query string, handle it on PATCH; if it has query params, route it via rotate.
         if (!endpointHasQuery) delete secretUpdates.endpoint_url
         const hasSecretUpdates = Object.keys(secretUpdates).length > 0
-        const hadExpiry = Boolean(editing.expires_at)
-        const nextExpiryIso = draft.expiresAt ? new Date(draft.expiresAt).toISOString() : null
         const expiryChanged = draft.expiresAt !== toDatetimeLocalValue(editing.expires_at)
         const metadataChanged = (
           draft.name.trim() !== editing.name
@@ -735,11 +735,7 @@ function CredentialsContent() {
             principal_slot: draft.principalSlot,
             principal_label: draft.principalLabel.trim() || null,
             ...(endpointChanged && !endpointHasQuery ? { endpoint_url: trimmedEndpoint } : {}),
-            ...(nextExpiryIso
-              ? { expires_at: nextExpiryIso }
-              : hadExpiry
-                ? { clear_expiry: true }
-                : {}),
+            ...expiryUpdate(draft.expiresAt, editing.expires_at),
             ...(editCapabilitiesChanged
               ? {
                   allowed_capabilities: selectedCapabilities,
@@ -748,6 +744,7 @@ function CredentialsContent() {
                 }
               : {}),
           })
+          savedMetadata = updated.profile
           nextRecordVersion = updated.profile.record_version
         }
         if (hasSecretUpdates) {
@@ -789,7 +786,15 @@ function CredentialsContent() {
       closeEditor()
       if (effectiveTargetId === targetId || rotating || editing) await loadProfiles()
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : 'Credential update failed'
+      const detail = cause instanceof Error ? cause.message : 'Credential update failed'
+      if (savedMetadata) {
+        // Keep the draft for retry, but compare it against the committed PATCH.
+        setEditing(savedMetadata)
+        await loadProfiles()
+      }
+      const message = savedMetadata
+        ? `Profile changes saved. Rotation was not confirmed. Review the remaining changes and retry. ${detail}`
+        : detail
       setEditorError(message)
       toast.error(message)
     } finally {
