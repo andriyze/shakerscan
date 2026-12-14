@@ -410,7 +410,7 @@ def test_a_ceiling_lowered_below_its_floor_keeps_the_standard_set_without_active
 
 
 def test_bind_scan_approval_receipt_binds_passive_standing_and_rebinds_derived():
-    from api.scan.contracts import bind_scan_approval_receipt
+    from scan.contracts import bind_scan_approval_receipt
 
     passive = resolve_scan_contract(budget_profile="fast", policy={"active_testing": False}, signed_in=True)
     assert passive.policy.approval_receipt_id is None
