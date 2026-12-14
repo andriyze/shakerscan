@@ -63,13 +63,25 @@ class DecisionError(Exception):
 def add_parser(commands: Any, connection: Any) -> None:
     targets = commands.add_parser(
         "targets",
-        help="authorize a target for active testing in your own terminal, or withdraw it: "
-             "targets authorize|unauthorize <url-or-id>",
+        help="add, list, authorize, or unauthorize targets from your terminal: "
+             "targets add|list|authorize|unauthorize [url-or-id]",
     )
     connection(targets)
-    targets.add_argument("action", choices=("authorize", "unauthorize"))
-    targets.add_argument("target", help="the target's URL (https://app.example.com), its id (a device's id too), "
-                                        "or host://<address> for a host target")
+    targets.add_argument("action", choices=("add", "list", "authorize", "unauthorize"))
+    targets.add_argument(
+        "target",
+        nargs="?",
+        help="the target's URL (https://app.example.com), its id (a device's id too), "
+             "or host://<address> for a host target (omitted for `list`)",
+    )
+    targets.add_argument("--name", help="add: optional display name for the target")
+    targets.add_argument("--cohort", help="add: optional cohort for web/API targets (e.g. staging, production)")
+    targets.add_argument("--environment", help="add: optional environment for host:// targets")
+    targets.add_argument(
+        "--authorize",
+        action="store_true",
+        help="add: also record standing active-testing authorization in your own terminal",
+    )
     targets.add_argument("--reason", help="unauthorize: why it is withdrawn (recorded)")
     targets.add_argument("--json", action="store_true", help="print the instance's answer as JSON")
 
@@ -195,7 +207,15 @@ def target_url(value: str) -> str:
     return text if "://" in text else "https://" + text
 
 
-def find_target(client: Any, value: str, *, create: bool) -> dict[str, Any]:
+def find_target(
+    client: Any,
+    value: str,
+    *,
+    create: bool,
+    name: str | None = None,
+    cohort: str | None = None,
+    environment: str | None = None,
+) -> dict[str, Any]:
     """The target for a URL, an id or ``host://<address>``: registered on the instance
     (``create``: registered now, as adding it does; never an authorization) or found among the
     registered ones. An id the targets do not hold may be a connected device's, which is
@@ -219,7 +239,12 @@ def find_target(client: Any, value: str, *, create: bool) -> dict[str, Any]:
         if not locator or any(ch.isspace() for ch in locator):
             raise DecisionError("name a host target as host://<address>")
         if create:
-            created = client.request("POST", "/targets/hosts", payload={"locator": locator})
+            body: dict[str, Any] = {"locator": locator}
+            if name and name.strip():
+                body["name"] = name.strip()
+            if environment and environment.strip():
+                body["environment"] = environment.strip()
+            created = client.request("POST", "/targets/hosts", payload=body)
             if not isinstance(created, Mapping) or not created.get("id"):
                 raise DecisionError("the instance registered no host target for that address")
             return dict(created)
@@ -227,7 +252,12 @@ def find_target(client: Any, value: str, *, create: bool) -> dict[str, Any]:
     else:
         url = target_url(value)
     if create:
-        created = client.request("POST", "/targets", payload={"url": url})
+        body = {"url": url}
+        if name and name.strip():
+            body["name"] = name.strip()
+        if cohort and cohort.strip():
+            body["cohort"] = cohort.strip()
+        created = client.request("POST", "/targets", payload=body)
         if not isinstance(created, Mapping) or not created.get("id"):
             raise DecisionError("the instance registered no target for that URL")
         return dict(created)
@@ -325,12 +355,41 @@ def cmd_targets(args: argparse.Namespace) -> int:
 
     url = apply_connection(args)
     v2, client = _client(url, args.timeout)
+    if args.action == "list":
+        try:
+            listed = client.request("GET", f"/targets?limit={TARGET_PAGE}&offset=0")
+        except (v2.CliError, DecisionError) as exc:
+            return _exit(v2, exc)
+        rows = listed if isinstance(listed, list) else (listed or {}).get("targets") or []
+        if args.json:
+            print(json.dumps(rows, indent=2, sort_keys=True))
+            return 0
+        if not rows:
+            print("no targets registered")
+            return 0
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            tid = str(row.get("id") or "")
+            label = _named(row)
+            kind = str(row.get("target_kind") or row.get("kind") or "")
+            suffix = f"  [{kind}]" if kind else ""
+            print(f"{tid}  {label}{suffix}")
+        return 0
+
     target: dict[str, Any] = {}
     try:
+        if not args.target:
+            raise DecisionError(
+                f"`shakerscan targets {args.action}` needs a target URL, host://<address>, or id"
+            )
         args.target = checked_target(args.target)
     except DecisionError as exc:
         return _exit(v2, exc)
-    if args.action == "authorize":
+    wants_authorize = args.action == "authorize" or (
+        args.action == "add" and bool(getattr(args, "authorize", False))
+    )
+    if wants_authorize:
         # Only in the person's own terminal, switch on or off: said before the target is
         # registered, so nothing at all changes (unauthorize withdraws, and needs no person).
         word = helper("_person_decision")._word(args.target.strip())
@@ -340,11 +399,22 @@ def cmd_targets(args: argparse.Namespace) -> int:
             return refused
     me = _me(client)
     try:
-        target = find_target(client, args.target, create=args.action == "authorize")
+        target = find_target(
+            client,
+            args.target,
+            create=args.action in ("add", "authorize"),
+            name=getattr(args, "name", None),
+            cohort=getattr(args, "cohort", None),
+            environment=getattr(args, "environment", None),
+        )
         identifier = str(target.get("id") or "")
         if not UUID.fullmatch(identifier):
             raise DecisionError("the instance answered without a target id")
-        if args.action == "authorize":
+        if args.action == "add" and not wants_authorize:
+            answer: Any = target
+            state = str(target.get("status") or "registered")
+            line = f"{state} target {_named(target)} ({identifier})"
+        elif wants_authorize:
             # Active testing only; an intrusive authorization is made in the browser. Who decided
             # is the person the connection acts for (_decider); a gateway that requires a touch
             # writes the person who touched over it.
@@ -368,7 +438,7 @@ def cmd_targets(args: argparse.Namespace) -> int:
                     else f"{_named(target)} had no standing authorization")
     except (v2.CliError, DecisionError) as exc:
         code = _exit(v2, exc)
-        if args.action == "authorize" and target.get("status") == "created":
+        if wants_authorize and target.get("status") == "created":
             # Registered just now (an ordinary add, before any decision): "nothing was changed"
             # above is about the authorization, which was not recorded.
             print(f"note: {_named(target)} was registered as a target just now and stays registered, "
