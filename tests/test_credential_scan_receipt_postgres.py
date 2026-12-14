@@ -180,7 +180,7 @@ class _AdmittedToFamilies(Exception):
     """Raised where admission has bound the scan's receipts, before the scan is queued."""
 
 
-def _submit(monkeypatch, template_database, *, supplied=False, credentialed=True):
+def _submit(monkeypatch, template_database, *, supplied=False, credentialed=True, active_testing=True):
     """Drive the real submission through receipt binding; the credential admission is a labelled
     double (an exact-target profile ref) so no encrypted profile is needed, and the run stops at
     the family prerequisite check, which reads the bound options."""
@@ -248,7 +248,7 @@ def _submit(monkeypatch, template_database, *, supplied=False, credentialed=True
             monkeypatch.setattr(api_module, "db_pool", pool)
             with pytest.raises(_AdmittedToFamilies):
                 await api_module._submit_scan(api_module.ScanRequest(
-                    target=url, policy={"active_testing": True},
+                    target=url, policy={"active_testing": active_testing},
                     credential_profile_ids=[str(uuid.uuid4())] if credentialed else [],
                     approval_receipt_id=receipt))
             bound = seen["options"]["approval_receipt_id"]
@@ -268,6 +268,19 @@ def test_a_terminal_credentialed_scan_is_bound_to_a_credential_tier_receipt(temp
     assert options["risk_tier"] == "credential"
     assert options["scope_receipt_id"] == standing["scope_receipt_id"]
     # The plan the scan runs under names the same receipt as its options.
+    assert options["scan_policy"]["approval_receipt_id"] == options["approval_receipt_id"]
+    assert options["scan_execution_plan"]["policy"]["approval_receipt_id"] == options["approval_receipt_id"]
+
+
+def test_a_passive_credentialed_scan_binds_derived_receipt_into_plan_and_policy(
+        template_database, monkeypatch):
+    """A passive authenticated Scan reusing standing authorization must bind the receipt into both
+    scan_policy and scan_execution_plan, otherwise ScanAuthorityGuard blocks auth.session.establish."""
+    standing, _supplied, options, row = _submit(
+        monkeypatch, template_database, credentialed=True, active_testing=False,
+    )
+    assert options["approval_receipt_id"] != standing["approval_receipt_id"]
+    assert row["risk_tier"] == "credential" and row["action_name"] == "scan.submit"
     assert options["scan_policy"]["approval_receipt_id"] == options["approval_receipt_id"]
     assert options["scan_execution_plan"]["policy"]["approval_receipt_id"] == options["approval_receipt_id"]
 

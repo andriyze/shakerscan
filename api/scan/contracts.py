@@ -467,14 +467,18 @@ def bind_scan_scope_receipt(
 def bind_scan_approval_receipt(
     contract: ResolvedScanContract, replaced_receipt_id: str | None, approval_receipt_id: str,
 ) -> ResolvedScanContract:
-    """Rebind a contract resolved with ``replaced_receipt_id`` to ``approval_receipt_id``.
+    """Bind or rebind a contract's approval receipt to ``approval_receipt_id``.
 
-    Admission replaces the standing receipt a credentialed Scan resolved with by the
-    credential-tier receipt derived from it; the plan is rebuilt so its digest names the receipt
-    the Scan runs under. A contract resolved with another receipt (or none) is left as it is.
+    When ``replaced_receipt_id`` is None, binds an approval receipt onto a contract that had none
+    (for example, a passive authenticated Scan whose target's standing authorization was resolved
+    after target admission). Otherwise replaces ``replaced_receipt_id`` (for example, replacing the
+    standing receipt with the credential-tier receipt derived from it). The execution plan is
+    rebuilt so its digest names the receipt the Scan runs under. A contract resolved with a
+    different receipt is left as it is.
     """
     current = contract.policy.approval_receipt_id
-    if not replaced_receipt_id or current != str(replaced_receipt_id):
+    expected = str(replaced_receipt_id) if replaced_receipt_id else None
+    if current != expected:
         return contract
     policy = replace(contract.policy, approval_receipt_id=str(approval_receipt_id))
     plan = ScanExecutionPlan(

@@ -9613,8 +9613,17 @@ async def _submit_scan(
             )
             if not approval_receipt_id and durable_approval_required:
                 # The standing authorization covers the credentials selected for this target, so a
-                # passive authenticated scan reuses it exactly as an active one does.
+                # passive authenticated scan reuses it exactly as an active one does. Bind it into
+                # the canonical contract and policy snapshot so both ScanAuthorityGuard and any
+                # derived credential-tier rebinding see the same receipt.
                 approval_receipt_id = await target_dns_alias.standing_authorization_for_target_url(db_pool, normalized_target)
+                if approval_receipt_id:
+                    scan_contract = bind_scan_approval_receipt(
+                        scan_contract, None, approval_receipt_id,
+                    )
+                    if not options_payload["scan_policy"].get("approval_receipt_id"):
+                        options_payload["scan_policy"]["approval_receipt_id"] = approval_receipt_id
+                    execution_options.approval_receipt_id = approval_receipt_id
 
             approval_context = await _validate_approval_receipt_for_action(
                 conn,
