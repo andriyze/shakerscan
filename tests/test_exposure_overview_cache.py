@@ -1,0 +1,63 @@
+import asyncio
+
+import pytest
+
+from api.exposure import router
+from api.finding_routes.list_query import FindingFilters, SqlParams
+from api.operations.dashboard_data import KeyedSingleFlightCache
+
+
+@pytest.mark.asyncio
+async def test_changes_share_only_identical_unfiltered_windows(monkeypatch):
+    calls = []
+    pool = object()
+    monkeypatch.setattr(router, "_pool", lambda: pool)
+    monkeypatch.setattr(router, "_overview", KeyedSingleFlightCache(ttl=lambda: 15, cancel_on_disconnect=True))
+
+    async def read(*args):
+        calls.append(args)
+        await asyncio.sleep(0)
+        return {"total_changes": len(calls)}
+
+    monkeypatch.setattr(router, "_read_changes", read)
+    first, second = await asyncio.gather(router.exposure_changes(), router.exposure_changes())
+    assert first == second and len(calls) == 1
+    await router.exposure_changes(days=30)
+    await router.exposure_changes(examples=0)
+    for _ in range(2):
+        await router.exposure_changes(root_domain="example.test")
+    assert len(calls) == 5
+
+
+@pytest.mark.asyncio
+async def test_cancelled_read_releases_database_work_and_waiter_retries():
+    cache = KeyedSingleFlightCache(ttl=lambda: 15, cancel_on_disconnect=True)
+    started, released = asyncio.Event(), asyncio.Event()
+
+    async def slow():
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            released.set()
+
+    async def retry():
+        assert released.is_set()
+        return 42
+
+    task = asyncio.create_task(cache.get("overview", slow))
+    await started.wait()
+    waiter = asyncio.create_task(cache.get("overview", retry))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await asyncio.wait_for(waiter, 1) == 42
+
+
+def test_active_priority_predicate_is_visible_to_generic_plans():
+    params = SqlParams()
+    assert "f.status = 'active'" in FindingFilters(status="active").clauses(params)
+    assert params.values == []
+    assert "f.status = $1" in FindingFilters(status="resolved").clauses(params)
+    assert params.values == ["resolved"]

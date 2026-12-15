@@ -342,7 +342,7 @@ class _ScanRequestBase(BaseModel):
         default=None,
         description=("active_testing, allow_state_changing_http, network_discovery, subdomain_discovery, "
                      "preset (passive, standard_active or custom), include_families, exclude_families. "
-                     "Without preset, include_families is added to the preset active_testing implies "
+                     "Without a preset, passive recon alone is exact. Other selections add to the implied preset "
                      "(standard_active when allowed, passive otherwise); preset \"custom\" makes "
                      "include_families the exact selection, e.g. {\"preset\": \"custom\", "
                      "\"include_families\": [\"recon\"]} for recon only."),
@@ -406,7 +406,7 @@ class ScanAdvancedLimits(BaseModel):
     max_workers: Optional[int] = Field(default=None, ge=1, le=128)
     include_families: list[str] = Field(
         default_factory=list, max_length=100,
-        description=("Families added to the preset (policy.preset; standard_active when active_testing is allowed, passive otherwise). To run exactly these families and nothing else, set policy.preset to \"custom\": a recon-only Scan is {\"policy\": {\"preset\": \"custom\", \"include_families\": [\"recon\"]}}. The answer lists what the preset added (families_added_by_preset)."),
+        description=("Passive recon alone without a preset is exact. Other families are added to the preset (policy.preset; standard_active when active_testing is allowed, passive otherwise). To run exactly these families and nothing else, set policy.preset to \"custom\": a recon-only Scan is {\"policy\": {\"preset\": \"custom\", \"include_families\": [\"recon\"]}}. The answer lists what the preset added (families_added_by_preset)."),
     )
     exclude_families: list[str] = Field(default_factory=list, max_length=100)
     force_single_worker: bool = False

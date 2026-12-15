@@ -22,12 +22,23 @@ SID = "33333333-3333-4333-8333-333333333333"
 class Connection:
     def __init__(self):
         self.transaction_options = None
+        self.local_settings = []
         self.loaded = 0
 
     @asynccontextmanager
     async def transaction(self, **options):
         self.transaction_options = options
-        yield self
+        self.in_transaction = True
+        try:
+            yield self
+        finally:
+            self.in_transaction = False
+
+    async def execute(self, sql):
+        assert self.in_transaction
+        assert sql == "SET LOCAL jit = off"
+        self.local_settings.append(sql)
+        return "SET"
 
 
 class Pool:
@@ -56,6 +67,7 @@ async def test_api_is_read_only_paginated_and_uses_application_pool(monkeypatch)
         assert response.status_code == 200
         assert captured[0]["target_id"] == [uuid.UUID(OWNER)]
         assert captured[0]["limit"] == 5 and captured[0]["offset"] == 10
+        assert app.state.db_pool.conn.local_settings == ["SET LOCAL jit = off"]
         assert app.state.db_pool.conn.transaction_options == {"isolation": "repeatable_read", "readonly": True}
         assert (await client.post('/exposure/services', json={"active_testing": True})).status_code == 405
         for query in ['limit=100000', 'offset=-1', 'target_kind=admin', 'target_id=other', 'root_domain=%25', 'search=' + 'x' * 201]:

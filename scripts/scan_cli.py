@@ -541,6 +541,14 @@ def _payload(args: argparse.Namespace) -> dict[str, Any]:
     if args.force_single_worker:
         advanced["force_single_worker"] = True
     args._advanced = advanced
+    # Keep --include-family additive even when the API would interpret a
+    # single passive selection as exact. --only-family is always exact.
+    only = list(getattr(args, "only_family", None) or ())
+    preset = {}
+    if only:
+        preset["preset"] = "custom"
+    elif args.include_family and not args.active_testing:
+        preset["preset"] = "passive"
     return {
         "target": args.target,
         "target_kind": args.target_kind,
@@ -550,11 +558,8 @@ def _payload(args: argparse.Namespace) -> dict[str, Any]:
             "allow_state_changing_http": args.allow_state_changing_http,
             "network_discovery": args.network_discovery,
             "subdomain_discovery": args.subdomain_discovery,
-            # --only-family is the custom preset: exactly these families. Without a preset the
-            # server adds include_families to the preset active_testing implies.
-            **({"preset": "custom", "include_families": only}
-               if (only := list(getattr(args, "only_family", None) or ())) else
-               {"include_families": args.include_family}),
+            "include_families": only or args.include_family,
+            **preset,
             "exclude_families": args.exclude_family,
         },
         "credential_profile_ids": args.credential_profile,

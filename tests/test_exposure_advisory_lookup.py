@@ -244,11 +244,22 @@ class Conn:
     def __init__(self, observations=(), scan_target=None, settings=None):
         self.observations, self.scan_target, self.settings = list(observations), scan_target, settings or {}
         self.transaction_options = None
+        self.local_settings = []
 
     @asynccontextmanager
     async def transaction(self, **options):
         self.transaction_options = options
-        yield self
+        self.in_transaction = True
+        try:
+            yield self
+        finally:
+            self.in_transaction = False
+
+    async def execute(self, sql):
+        assert self.in_transaction
+        assert sql == "SET LOCAL jit = off"
+        self.local_settings.append(sql)
+        return "SET"
 
     async def fetch(self, sql, *args):
         if "FROM device_services" in sql:
@@ -372,6 +383,7 @@ async def test_services_route_passes_advisory_and_scan_scope(monkeypatch):
     async with client(app_with(monkeypatch, conn, snapshot(BOUNDED))) as http:
         ok = await http.get(f"/exposure/services?advisory_id=CVE-2026-1000&scan_id={SCAN_ID}&limit=25")
         assert ok.status_code == 200
+        assert conn.local_settings == ["SET LOCAL jit = off"]
         assert captured[-1]["advisory_id"] == "CVE-2026-1000" and captured[-1]["scan_id"] == SCAN_ID
         assert captured[-1]["target_kind"] == "device" and captured[-1]["target_id"] == [uuid.UUID(DEVICE_ID)]
         assert captured[-1]["limit"] == 25
@@ -400,8 +412,10 @@ async def test_services_page_states_what_was_evaluated():
 
 @pytest.mark.asyncio
 async def test_target_exposure_route(monkeypatch):
-    async with client(app_with(monkeypatch, Conn([(SCAN_ID, 8443, "2.4.0")]), snapshot(BOUNDED))) as http:
+    conn = Conn([(SCAN_ID, 8443, "2.4.0")])
+    async with client(app_with(monkeypatch, conn, snapshot(BOUNDED))) as http:
         body = (await http.get(f"/exposure/targets/{DEVICE_ID}")).json()
+        assert conn.local_settings == ["SET LOCAL jit = off"]
         assert body["targets"][0]["services"][0]["advisories"]["status_counts"]["affected"] == 1
         assert (await http.get(f"/exposure/targets/{uuid.uuid4()}")).status_code == 404
         assert (await http.get("/exposure/targets/not-a-uuid")).status_code == 422
