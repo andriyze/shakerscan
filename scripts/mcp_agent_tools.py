@@ -1067,6 +1067,12 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
             "discovery_get": (f"/discovery/{_seg(arguments.get('discovery_id') or '')}", {}),
         }
         path, query = paths[view]
+        if view == "exposure_services":
+            filters = {k: v for k, v in query.items() if k not in ("offset", "limit") and v is not None}
+            if arguments.get("cursor"):
+                if arguments.get("offset") is not None:
+                    raise _mcp(client).MCPError(-32602, "Use either cursor or offset")
+                query["offset"] = _mcp(client)._decode_list_cursor(view, arguments["cursor"], filters)
         answer = _get(client, path, **query)
         if view == "exposure_target":
             answer = _exposure_target_view(answer, arguments)
@@ -1074,6 +1080,12 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
             if arguments.get("advisory_id"):
                 answer = _advisory_page_view(answer)
             answer = _bounded_services_page(answer)
+            if (isinstance(answer, dict) and answer.get("has_more") and answer.get("targets")
+                    and (answer.get("ranking") or {}).get("state") != "warming"):
+                following = int(answer.get("offset") or query.get("offset") or 0) + len(answer["targets"])
+                if following <= 100_000:
+                    answer["next_offset"] = following
+                    answer["next_cursor"] = _mcp(client)._encode_list_cursor(view, following, filters)
         return {"view": view, **(_ranking_status(answer) if view == "exposure_services" else {}),
                 "untrusted_data": {"note": UNTRUSTED_NOTE, view: answer}}
     return read
@@ -1110,6 +1122,11 @@ def _bounded_services_page(page: Any) -> Any:
         return page
     budget = 42_000
     base = {**page, "targets": []}
+    if len(json.dumps(base)) > budget // 2:
+        base = {key: page[key] for key in ("offset", "limit", "has_more", "total_targets") if key in page}
+        base.update(targets=[], metadata_omitted=True)
+        if "ranking" in page:
+            base["ranking"] = _ranking_status(page).get("ranking", {})
     remaining = budget - len(json.dumps(base))
     for row in page["targets"]:
         size = len(json.dumps(row)) + 2
@@ -1121,6 +1138,9 @@ def _bounded_services_page(page: Any) -> Any:
                                              "severity_counts", "status_counts") if key in row}
             row["details_omitted"] = "Read exposure_target for this target."
             size = len(json.dumps(row)) + 2
+            if size > remaining:
+                row = {key: str(row[key])[:128] for key in ("id", "kind", "details_omitted") if key in row}
+                size = len(json.dumps(row)) + 2
         base["targets"].append(row)
         remaining -= size
     if len(base["targets"]) < len(page["targets"]):
@@ -1244,12 +1264,12 @@ ASM = Tool(
      "endpoint_filter": {"type": "string", "minLength": 1, "maxLength": 64},
      "search": {"type": "string", "maxLength": 200},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough"]},
-     "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
+     "limit": LIMIT, "cursor": CURSOR, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
     {**{view: (("target_id", "limit", *(("offset",) if view == "endpoints" else ())), _asm_read(view))
         for view in _ASM_TARGET_VIEWS},
      "exposure_assets": (("root_domain", "limit"), _asm_read("exposure_assets")),
      "exposure_services": (("target_id", "root_domain", "advisory_id", "advisory_status", "intel", "sort",
-                            "include_candidates", "target_kind", "search", "scan_id", "limit", "offset"),
+                            "include_candidates", "target_kind", "search", "scan_id", "limit", "offset", "cursor"),
                            _asm_read("exposure_services")),
      "exposure_briefings": (("include_catalog",), _asm_read("exposure_briefings")),
      "exposure_intel_status": ((), _asm_read("exposure_intel_status")),
@@ -1298,10 +1318,13 @@ def _cred_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
             if kind != "saved_logins" or exc.http_status != 404:
                 raise
             try:
-                detail = json.loads(exc.data or "{}")
+                detail = exc.data if isinstance(exc.data, dict) else json.loads(exc.data or "{}")
             except (ValueError, TypeError):
                 raise exc
-            if not isinstance(detail, dict) or detail.get("detail") != "authenticated_assurance_disabled":
+            reason = detail.get("detail") if isinstance(detail, dict) else None
+            if isinstance(reason, dict):
+                reason = reason.get("code")
+            if reason != "authenticated_assurance_disabled":
                 raise
             return {"view": kind, kind: [], "enabled": False, "secret_values_visible": False}
         return {"view": kind, kind: result, "secret_values_visible": False}

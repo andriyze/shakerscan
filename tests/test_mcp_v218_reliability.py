@@ -179,3 +179,26 @@ def test_standalone_status_fallbacks_preserve_unrelated_errors():
     client.reason = "target not found"
     with pytest.raises(mcp.MCPError):
         read(client, {"target_id": "missing"})
+
+
+def test_service_cursor_keeps_filters_and_advances_by_rows_delivered():
+    class Client(mcp.ArsenalClient):
+        def request_json(self, method, path, payload=None):
+            assert "include_candidates=false" in path
+            if "offset=1" in path:
+                return {"offset": 1, "targets": [{"id": "two"}], "has_more": False}
+            return {"offset": 0, "intelligence": "x" * 90000,
+                    "targets": [{"id": "one", "label": "x" * 70000},
+                                {"id": "two", "services": ["y" * 60000]}]}
+
+    client = Client.__new__(Client)
+    read = agent_tools._asm_read("exposure_services")
+    answer = read(client, {"target_kind": "web"})
+    assert len(json.dumps(answer)) < mcp.MCP_ANSWER_BYTES
+    page = answer["untrusted_data"]["exposure_services"]
+    assert page["targets"][0]["id"] == "one"
+    cursor = page["next_cursor"]
+    following = read(client, {"cursor": cursor, "target_kind": "web"})
+    assert following["untrusted_data"]["exposure_services"]["targets"] == [{"id": "two"}]
+    with pytest.raises(mcp.MCPError):
+        read(client, {"cursor": cursor, "target_kind": "device"})
