@@ -835,3 +835,30 @@ def test_abandoned_heavy_reads_free_their_slots_on_a_real_server():
         thread.join(10)
     assert state["cancelled"] == SETTINGS.heavy_concurrency
     assert response.status_code == 200
+
+
+def test_heavy_read_backpressures_unconsumed_body_and_preserves_order():
+    async def run():
+        reads = 0
+        second = asyncio.Event()
+
+        async def receive():
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                second.set()
+            if reads > 8:
+                await asyncio.Future()
+            return {"type": "http.request", "body": bytes([reads]), "more_body": reads < 8}
+
+        async def app(scope, receive, send):
+            await second.wait()
+            await asyncio.sleep(0)
+            assert reads == 2  # one queued, one waiting for space
+            assert [(await receive())["body"] for _ in range(8)] == [bytes([n]) for n in range(1, 9)]
+
+        middleware = rg.RequestGuardMiddleware(app, settings=SETTINGS)
+        await asyncio.wait_for(middleware(_scope("/dashboard"), receive, None), 2)
+        assert middleware.gate.active("dashboard") == 0
+
+    asyncio.run(run())

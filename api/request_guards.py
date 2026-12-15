@@ -545,7 +545,9 @@ class RequestGuardMiddleware:
         app, and a disconnect before the response has started cancels the request, which cancels
         its running statement and returns the slot. A response already started is left to finish.
         """
-        inbox: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue()
+        # Read ahead by one message so a bodyless GET can still be cancelled
+        # when its handler never calls receive. Backpressure bounds streamed bodies.
+        inbox: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue(maxsize=1)
         abandoned = False
         work = asyncio.ensure_future(self.app(scope, inbox.get, send))
 
@@ -553,12 +555,14 @@ class RequestGuardMiddleware:
             nonlocal abandoned
             while True:
                 message = await receive()
-                inbox.put_nowait(message)
                 if message.get("type") == "http.disconnect":
                     if not held["started"] and not work.done():
                         abandoned = True
                         work.cancel()
+                        return
+                    await inbox.put(message)
                     return
+                await inbox.put(message)
 
         watcher = asyncio.ensure_future(watch())
         try:
