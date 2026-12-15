@@ -169,6 +169,40 @@ _NEVER_REQUESTED_PATH_SUFFIXES: tuple[str, ...] = ("/heapdump",)
 SOFT_404_CONTROL_COUNT = 2
 # A directory listing may lead to at most this many follow-up reads per batch.
 DIRECTORY_FOLLOW_UP_FLOOR = 10
+# Operational endpoints an edge rule commonly denies by exact spelling while the application
+# behind it routes without regard to case or a trailing slash. Only a 403 on one of these is
+# re-read in its other spellings; a 401 or 404 is the application's own answer.
+ACCESS_DENIED_VARIANT_SEEDS: frozenset[str] = frozenset({
+    "/metrics", "/server-status", "/actuator", "/actuator/env", "/actuator/configprops",
+    "/debug/pprof/", "/swagger.json", "/openapi.json", "/v2/api-docs", "/v3/api-docs",
+    "/swagger/v1/swagger.json",
+})
+# Re-reads of denied seeds a batch may send in all: a host that denies every path costs this
+# much and no more. Like the thorough seeds, they are read only on the profiles that plan their
+# work to completion: fast and balanced plans, and what they send, are unchanged.
+ACCESS_DENIED_VARIANT_LIMIT = 6
+
+
+def access_denied_variant_limit(profile: Any = None) -> int:
+    """Re-reads of denied seeds a Scan of ``profile`` may send (none below thorough)."""
+    if str(profile or "").strip().lower().split("_batch", 1)[0] in _THOROUGH_SEED_PROFILES:
+        return ACCESS_DENIED_VARIANT_LIMIT
+    return 0
+
+
+def access_denied_path_variants(path: str) -> tuple[str, ...]:
+    """Other spellings of a denied seed path that a case-insensitive or slash-tolerant router
+    serves as the same resource: the first segment capitalised, and the trailing slash toggled
+    (never added after a file name). Empty for a path outside ``ACCESS_DENIED_VARIANT_SEEDS``."""
+    if path not in ACCESS_DENIED_VARIANT_SEEDS:
+        return ()
+    head, _, rest = path[1:].partition("/")
+    variants = ["/" + head[:1].upper() + head[1:] + ("/" + rest if _ else "")]
+    if path.endswith("/"):
+        variants.append(path.rstrip("/"))
+    elif "." not in path.rsplit("/", 1)[-1]:
+        variants.append(path + "/")
+    return tuple(item for item in dict.fromkeys(variants) if item and item != path)
 
 
 def exposure_first_slice_hold(slice_count: int, profile: Any = None) -> dict[str, int]:
@@ -180,7 +214,8 @@ def exposure_first_slice_hold(slice_count: int, profile: Any = None) -> dict[str
     One request and one wall second per seed, the soft-404 controls and the
     directory follow-up floor are held explicitly.
     """
-    seeds = len(seed_paths(profile)) + GRAPHQL_SEED_PROBE_COUNT + SOFT_404_CONTROL_COUNT
+    seeds = (len(seed_paths(profile)) + GRAPHQL_SEED_PROBE_COUNT + SOFT_404_CONTROL_COUNT
+             + access_denied_variant_limit(profile))
     endpoints = max(0, int(slice_count))
     return {
         "http_requests": seeds + endpoints + DIRECTORY_FOLLOW_UP_FLOOR,

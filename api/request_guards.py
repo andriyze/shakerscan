@@ -31,7 +31,8 @@ statement timeouts.
   the last body chunk is written), so a slow client does not hold it. Instead, every body write
   of a heavy response must complete within ``SHAKERSCAN_API_HEAVY_SEND_TIMEOUT_SECONDS`` (30 s)
   or the connection is aborted, so rendered bodies parked behind clients that do not read are
-  bounded too.
+  bounded too. An admission-controlled GET whose client disconnects before the response has
+  started is cancelled (its statement with it), so an abandoned read returns its slot at once.
 
 * **In-flight request ceiling.** At most ``SHAKERSCAN_API_MAX_IN_FLIGHT_REQUESTS`` (256)
   requests may be producing a response at once; beyond that a request gets 503 with
@@ -524,12 +525,54 @@ class RequestGuardMiddleware:
                     await release_slot()  # produced: never wait on a slow client with the slot
                 await budgeted(message)
 
-            await self.app(scope, receiving, releasing)
+            if group and callable(receive) and str(scope.get("method") or "GET").upper() in {"GET", "HEAD"}:
+                await self._abandonable(scope, receive, releasing, held, path)
+            else:
+                await self.app(scope, receiving, releasing)
         finally:
             if token is not None:
                 _statement_timeout_ms.reset(token)
             leave_in_flight()
             await release_slot()
+
+    async def _abandonable(self, scope: Mapping[str, Any], receive: Any, send: Send,
+                           held: dict[str, bool], path: str) -> None:
+        """Run an admission-controlled read and stop its work when the client goes away.
+
+        A client that gave up (a page that navigated, a search superseded by the next keystroke)
+        used to keep its slot until the query finished on its own: two abandoned exposure reads
+        answered every following one 429. The client's messages are read here and handed to the
+        app, and a disconnect before the response has started cancels the request, which cancels
+        its running statement and returns the slot. A response already started is left to finish.
+        """
+        inbox: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue()
+        abandoned = False
+        work = asyncio.ensure_future(self.app(scope, inbox.get, send))
+
+        async def watch() -> None:
+            nonlocal abandoned
+            while True:
+                message = await receive()
+                inbox.put_nowait(message)
+                if message.get("type") == "http.disconnect":
+                    if not held["started"] and not work.done():
+                        abandoned = True
+                        work.cancel()
+                    return
+
+        watcher = asyncio.ensure_future(watch())
+        try:
+            await work
+        except asyncio.CancelledError:
+            if not abandoned:
+                raise
+            logger.info("stopped %s: the client disconnected before the response", path)
+        finally:
+            watcher.cancel()
+            try:
+                await watcher
+            except (asyncio.CancelledError, Exception):  # the client side is already gone
+                pass
 
     @staticmethod
     def _deadlined(send: Send, seconds: float, path: str) -> Send:

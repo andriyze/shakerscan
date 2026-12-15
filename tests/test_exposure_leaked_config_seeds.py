@@ -2,7 +2,8 @@
 import pytest
 
 from capabilities.exposure_probe import (
-    SENSITIVE_SEED_PATHS, classify_exposure, exposure_first_slice_hold, seed_paths,
+    ACCESS_DENIED_VARIANT_LIMIT, SENSITIVE_SEED_PATHS, classify_exposure, exposure_first_slice_hold,
+    seed_paths,
 )
 
 SEEDS = ("/secrets.env", "/kubeconfig.yaml", "/.claude/mcp.json", "/config/config.inc.php.dist")
@@ -25,9 +26,10 @@ SAMPLES = {
 def test_the_leaked_deployment_files_are_seeds_of_the_thorough_and_deep_profiles():
     for profile in ("thorough", "deep", "thorough_batch_v1", "deep_batch_v1"):
         assert set(SEEDS) <= set(seed_paths(profile))
-        # The first slice holds a request and a second for each of them.
+        # The first slice holds a request and a second for each of them, and for the re-reads
+        # of denied operational paths these profiles also send.
         assert exposure_first_slice_hold(3, profile)["http_requests"] == (
-            exposure_first_slice_hold(3)["http_requests"] + len(SEEDS)
+            exposure_first_slice_hold(3)["http_requests"] + len(SEEDS) + ACCESS_DENIED_VARIANT_LIMIT
         )
     # Fast and balanced plans, and what they send, are unchanged.
     for profile in ("fast", "balanced", "balanced_batch_v1", None):
