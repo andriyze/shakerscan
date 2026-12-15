@@ -862,3 +862,39 @@ def test_heavy_read_backpressures_unconsumed_body_and_preserves_order():
         assert middleware.gate.active("dashboard") == 0
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("chunks,size,status", [(3, 1, None), (65, 1, 413), (2, 600000, 413)])
+def test_ignored_heavy_read_body_stops_at_disconnect_or_buffer_limit(chunks, size, status):
+    async def run():
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        sent = []
+        reads = 0
+
+        async def app(scope, receive, send):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        async def receive():
+            nonlocal reads
+            await started.wait()
+            reads += 1
+            if reads > chunks:
+                return {"type": "http.disconnect"}
+            return {"type": "http.request", "body": b"x" * size, "more_body": reads < chunks}
+
+        async def send(message):
+            sent.append(message)
+
+        middleware = rg.RequestGuardMiddleware(app, settings=SETTINGS)
+        await asyncio.wait_for(middleware(_scope("/dashboard"), receive, send), 2)
+        assert cancelled.is_set()
+        assert middleware.gate.active("dashboard") == 0
+        assert reads == chunks + (status is None)
+        assert [m["status"] for m in sent if "status" in m] == ([] if status is None else [status])
+
+    asyncio.run(run())

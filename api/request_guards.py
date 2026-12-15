@@ -545,14 +545,25 @@ class RequestGuardMiddleware:
         app, and a disconnect before the response has started cancels the request, which cancels
         its running statement and returns the slot. A response already started is left to finish.
         """
-        # Read ahead by one message so a bodyless GET can still be cancelled
-        # when its handler never calls receive. Backpressure bounds streamed bodies.
-        inbox: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue(maxsize=1)
-        abandoned = False
-        work = asyncio.ensure_future(self.app(scope, inbox.get, send))
+        # Prefer one message of read-ahead. If the handler ignores its body,
+        # keep looking for disconnects within a fixed GET/HEAD buffer budget.
+        inbox: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue(maxsize=64)
+        consumed = asyncio.Event()
+        buffered = 0
+        abandoned = oversized = False
+
+        async def receiving() -> Mapping[str, Any]:
+            nonlocal buffered
+            message = await inbox.get()
+            buffered -= len(message.get("body") or b"")
+            consumed.set()
+            return message
+
+        work = asyncio.ensure_future(self.app(scope, receiving, send))
 
         async def watch() -> None:
-            nonlocal abandoned
+            nonlocal abandoned, oversized, buffered
+            ignored = False
             while True:
                 message = await receive()
                 if message.get("type") == "http.disconnect":
@@ -562,12 +573,30 @@ class RequestGuardMiddleware:
                         return
                     await inbox.put(message)
                     return
+                if not inbox.empty() and not ignored and not held["started"]:
+                    consumed.clear()
+                    try:
+                        await asyncio.wait_for(consumed.wait(), 0.05)
+                    except TimeoutError:
+                        ignored = True
+                if held["started"] and not inbox.empty():
+                    consumed.clear()
+                    await consumed.wait()
+                size = len(message.get("body") or b"")
+                if not held["started"] and (inbox.full() or buffered + size > 1024 * 1024):
+                    oversized = True
+                    work.cancel()
+                    return
+                buffered += size
                 await inbox.put(message)
 
         watcher = asyncio.ensure_future(watch())
         try:
             await work
         except asyncio.CancelledError:
+            if oversized:
+                await _send_json(send, 413, {"error": "read_body_too_large"})
+                return
             if not abandoned:
                 raise
             logger.info("stopped %s: the client disconnected before the response", path)
