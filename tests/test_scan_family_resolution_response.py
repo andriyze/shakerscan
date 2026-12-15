@@ -80,3 +80,12 @@ def test_the_schema_says_include_families_adds_to_the_preset_and_custom_is_exact
     assert "added to the preset" in submit and 'set policy.preset to "custom"' in submit
     assert "families_added_by_preset" in submit
     assert "added to the preset" in preview and 'set preset to "custom"' in preview
+
+
+def test_passive_recon_alone_is_exact_for_preview_and_advanced_submission():
+    preview = _preview(budget_profile="fast", include_families=["recon"])
+    contract = resolve_scan_contract(budget_profile="fast", advanced={"include_families": ["recon"]})
+    assert preview["resolved_families"] == ["recon"]
+    assert preview["include_families_mode"] == "exact"
+    assert contract.execution_plan.resolved_families == ("recon",)
+    assert "nuclei_passive" in _preview(preset="passive", include_families=["recon"])["resolved_families"]

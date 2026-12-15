@@ -80,9 +80,18 @@ def runtime_destination_records(
         if source:
             record["source"] = source
         if isinstance(redirect_urls, (list, tuple)):
-            record["redirect_urls"] = [
-                str(item) for item in redirect_urls if str(item or "").strip()
-            ]
+            # Structured HTTP hops name both the contacted URL and a proposed
+            # Location. Only an explicitly stopped Location is observation-only.
+            redirects = []
+            for hop in redirect_urls:
+                if isinstance(hop, dict):
+                    values = [hop.get("url"), hop.get("final_url")]
+                    if hop.get("followed") is not False:
+                        values.append(hop.get("location") or hop)
+                else:
+                    values = [hop]
+                redirects.extend(str(value) for value in values if str(value or "").strip())
+            record["redirect_urls"] = redirects
         if isinstance(resolved_ips, (list, tuple)):
             record["resolved_ips"] = [
                 str(item) for item in resolved_ips if str(item or "").strip()

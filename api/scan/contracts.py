@@ -649,6 +649,10 @@ def resolve_scan_contract(
     preset = str(
         policy_data.get("preset") or ("standard_active" if active_testing else "passive")
     ).strip().lower()
+    # A passive recon-only request must not implicitly opt into additional
+    # HTTP checks. An explicitly named preset still has additive semantics.
+    if not active_testing and not policy_data.get("preset") and set(include) == {"recon"}:
+        preset = "custom"
     if preset not in SCAN_FAMILY_PRESETS:
         raise ValueError("scan family preset must be passive, standard_active, or custom")
     if preset == "standard_active" and not active_testing:
