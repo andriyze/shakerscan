@@ -159,6 +159,7 @@ async def exposure_services(
     v1 = wants_list_v1(cursor=cursor, count=count, fields=None, since=None)
     async with pool.acquire() as conn:
         async with conn.transaction(isolation="repeatable_read", readonly=True):
+            await conn.execute("SET LOCAL jit = off")
             if scan is not None:
                 target_kind, target_ids = await _scan_scope(conn, scan, target_kind, target_ids)
             scoped: dict = {"advisory_id": advisory, "scan_id": str(scan) if scan else None}
@@ -271,6 +272,7 @@ async def exposure_target(
     registry = canonical_registry()
     async with pool.acquire() as conn:
         async with conn.transaction(isolation="repeatable_read", readonly=True):
+            await conn.execute("SET LOCAL jit = off")
             body = await target_exposure(conn, target_id=target_id, target_kind=target_kind,
                                          snapshot=snapshot, matcher=matcher, registry=registry)
     if body is None:

@@ -24,6 +24,7 @@ import weakref
 from fastapi import APIRouter, HTTPException, Query, Response
 
 try:
+    from operations.dashboard_data import KeyedSingleFlightCache
     from ai_assurance import build_agent_blast_radius
     from api_utils import (
         SEVERITY_ORDER, extract_root_domain, _graph_get, _graph_list, _parse_graph_json, _scan_completion_flags,
@@ -35,6 +36,7 @@ try:
     from list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from list_contract import CURSOR_MAX_LENGTH, EXACT_COUNT_CAP, SqlParams, snapshot_time
 except ModuleNotFoundError:  # package import in host-side tests
+    from ..operations.dashboard_data import KeyedSingleFlightCache
     from ..ai_assurance import build_agent_blast_radius
     from ..api_utils import (
         SEVERITY_ORDER, extract_root_domain, _graph_get, _graph_list, _parse_graph_json, _scan_completion_flags,
@@ -59,12 +61,14 @@ from .proof_rollup import undetermined_adjustments
 router = APIRouter()
 router.include_router(services_router)
 
+_overview = KeyedSingleFlightCache(max_keys=24, cancel_on_disconnect=True)
 _pool_provider: Callable[[], Any] | None = None
 
 
 def configure_exposure_router(pool_provider: Callable[[], Any]) -> None:
     """Bind the application database pool without importing the app module."""
     global _pool_provider
+    _overview.clear()
     _pool_provider = pool_provider
 
 
@@ -1041,10 +1045,20 @@ async def exposure_assets(
         raise HTTPException(400, "sort is list/v1 only; add count=none (or a cursor) to use it")
     limit = LEGACY_ASSETS_LIMIT if limit is None else min(int(limit), LEGACY_ASSETS_LIMIT)
     mark_deprecated(response)
-    async with _pool().acquire() as conn:
-        rows, pending = await _ranked_rows(conn, lambda params, adjustments: offset_page_sql(
-            params, root_domain=root_domain, kind=kind, cohort=selected_cohort, now=now,
-            adjustments=adjustments, limit=limit, offset=offset, action_reason=action_reason), kind=kind)
+    pool = _pool()
+
+    async def read_assets():
+        async with pool.acquire() as conn:
+            return await _ranked_rows(conn, lambda params, adjustments: offset_page_sql(
+                params, root_domain=root_domain, kind=kind, cohort=selected_cohort, now=now,
+                adjustments=adjustments, limit=limit, offset=offset, action_reason=action_reason), kind=kind)
+
+    # Only short unfiltered overview pages. Never reuse a cursor or a filtered search.
+    if root_domain is None and not kind and not action_reason and not offset and limit <= 10:
+        key = f"assets:{id(pool)}:{selected_cohort}:{limit}"
+        rows, pending = await _overview.get(key, read_assets)
+    else:
+        rows, pending = await read_assets()
     head = rows[0]
     metrics, new_count = metrics_from(head)
     assets = [_asset_from_row(row) for row in rows if row["id"] is not None]
@@ -1122,6 +1136,8 @@ async def exposure_changes(
     scans, and assets whose coverage crossed the 30-day stale threshold inside the window. Each
     category carries an ``href`` to the exposure/findings view that shows that slice.
     """
+    days = days if isinstance(days, int) else 7
+    examples = examples if isinstance(examples, int) else 5
     anchor = _exposure_datetime(since) if since else None
     if since and anchor is None:
         raise HTTPException(status_code=400, detail="Invalid 'since' timestamp")
@@ -1134,6 +1150,17 @@ async def exposure_changes(
     if target_ids and len(target_ids) > MAX_TARGET_FILTER:
         raise HTTPException(status_code=422, detail=f"target_id: at most {MAX_TARGET_FILTER} values")
 
+    pool = _pool()
+
+    async def read_changes():
+        return await _read_changes(pool, anchor, root_domain, target_ids, examples, since, days)
+
+    if since is None and root_domain is None and not target_ids:
+        return await _overview.get(f"changes:{id(pool)}:{days}:{examples}", read_changes)
+    return await read_changes()
+
+
+async def _read_changes(pool, anchor, root_domain, target_ids, examples, since, days):
     # $1 anchor, $2 root domain, $3 target ids (NULL: every target), $4 the examples limit.
     async def counted(conn: Any, from_where: str, columns: str, order: str) -> tuple[int, list[Any]]:
         total = int(await conn.fetchval(f"SELECT count(*) {from_where}", anchor, root_domain, target_ids) or 0)
@@ -1156,7 +1183,7 @@ async def exposure_changes(
     finding_columns = """f.title, f.severity, f.first_seen_at, f.resolved_at,
                    COALESCE((SELECT root_domain FROM targets WHERE id = f.target_id),
                             (SELECT name FROM ai_targets WHERE id = f.ai_target_id), f.url) AS subject"""
-    async with _pool().acquire() as conn:
+    async with pool.acquire() as conn, without_jit(conn):
         new_targets_count, new_targets = await counted(
             conn,
             """FROM targets

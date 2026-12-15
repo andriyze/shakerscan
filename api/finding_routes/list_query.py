@@ -233,7 +233,11 @@ class FindingFilters:
                     where.append(f"f.severity_rank = {params.add(ranks[0])}::smallint")
                 else:
                     where.append(f"f.severity_rank = ANY({params.add(ranks)}::smallint[])")
-        if self.status:
+        # A generic prepared plan cannot prove that a status parameter
+        # implies the partial active priority index predicate.
+        if self.status == "active":
+            where.append("f.status = 'active'")
+        elif self.status:
             where.append(f"f.status = {params.add(self.status)}")
         source = _source_type_clause(self.source_type)
         if source:

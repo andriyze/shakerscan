@@ -282,6 +282,7 @@ class SingleFlightCache:
     """One value, recomputed at most once per ``ttl`` however many callers ask at once."""
 
     ttl: Callable[[], float] = cache_seconds
+    cancel_on_disconnect: bool = False
     _value: Any = None
     _stored_at: float = 0.0
     _task: "asyncio.Future[Any] | None" = None
@@ -299,6 +300,15 @@ class SingleFlightCache:
         ttl = self.ttl()
         if self._value is not None and ttl > 0 and time.monotonic() - self._stored_at < ttl:
             return self._value
+        if self.cancel_on_disconnect:
+            # Admission-controlled reads must stop with their caller. A waiter
+            # takes over on cancellation, without leaving an orphan DB task.
+            if self._lock is None:
+                self._lock = asyncio.Lock()
+            async with self._lock:
+                if self._value is not None and ttl > 0 and time.monotonic() - self._stored_at < ttl:
+                    return self._value
+                return await self._refresh(compute)
         if self._task is None or self._task.done():
             self._task = asyncio.ensure_future(self._refresh(compute))
         # A caller that disconnects must not cancel the computation the others are waiting for.
@@ -316,6 +326,7 @@ class KeyedSingleFlightCache:
 
     ttl: Callable[[], float] = cache_seconds
     max_keys: int = 32
+    cancel_on_disconnect: bool = False
     _entries: dict[str, SingleFlightCache] = field(default_factory=dict)
 
     def clear(self) -> None:
@@ -331,7 +342,7 @@ class KeyedSingleFlightCache:
                 pool = settled or list(self._entries)
                 oldest = min(pool, key=lambda k: self._entries[k]._stored_at)
                 self._entries.pop(oldest, None)
-            entry = SingleFlightCache(ttl=self.ttl)
+            entry = SingleFlightCache(ttl=self.ttl, cancel_on_disconnect=self.cancel_on_disconnect)
             self._entries[key] = entry
         return await entry.get(compute)
 
