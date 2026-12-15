@@ -3964,3 +3964,24 @@ def test_asm_active_scans_lists_the_visible_scan_first():
 
     rows = asyncio.run(targets_router._asm_active_scans(Conn(), str(uuid.UUID(int=9))))
     assert rows == [{"id": str(uuid.UUID(int=1)), "scan_role": "parent"}]
+
+
+def test_traffic_attribution_is_read_only_and_does_not_expose_run_or_custom_token(monkeypatch):
+    monkeypatch.setattr(api_module, "get_redis", lambda: _AutomationSettingsRedis())
+    monkeypatch.delenv("SHAKERSCAN_TRAFFIC_ATTRIBUTION", raising=False)
+    monkeypatch.delenv("SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN", raising=False)
+    monkeypatch.setenv("SHAKERSCAN_TRAFFIC_RUN", f"scan:{uuid.uuid4()}")
+    status = settings_router_module._sanitize_automation_settings_response()["traffic_attribution"]
+    assert status == {
+        "enabled": True, "header": "X-ShakerScan-Run", "user_agent": "default",
+        "external_tools": ["dalfox", "ffuf", "httpx", "katana", "katana_headless", "nuclei", "sqlmap"],
+    }
+    monkeypatch.setenv("SHAKERSCAN_TRAFFIC_ATTRIBUTION", "off")
+    monkeypatch.setenv("SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN", "PrivateName")
+    assert settings_router_module._traffic_attribution_status() == {
+        **status, "enabled": False, "user_agent": "custom",
+    }
+    monkeypatch.setenv("SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN", "")
+    assert settings_router_module._traffic_attribution_status()["user_agent"] == "none"
+    with pytest.raises(ValidationError):
+        api_module.AutomationSettingsUpdate(traffic_attribution=False)

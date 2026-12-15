@@ -2655,6 +2655,12 @@ export interface AsmAutomationConfig {
 }
 
 export interface AutomationSettings {
+  traffic_attribution?: {
+    enabled: boolean
+    header: string
+    user_agent: 'default' | 'custom' | 'none'
+    external_tools: string[]
+  }
   scan_execution: ScanExecutionSettings
   default_continuous_asm: {
     enabled_for_new_web_targets: boolean

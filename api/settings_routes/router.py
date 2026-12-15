@@ -526,6 +526,24 @@ def _sanitize_scan_execution_settings_response(settings: dict[str, Any]) -> dict
     }
 
 
+def _traffic_attribution_status() -> dict[str, Any]:
+    """API process defaults, independent of any bound run or worker environment."""
+    try:
+        from scanner_tools import traffic_attribution as attribution
+    except ModuleNotFoundError:
+        from scanner.scanner_tools import traffic_attribution as attribution
+
+    token = attribution.user_agent_token()
+    return {
+        "enabled": attribution.install_enabled(),
+        "header": attribution.HEADER,
+        # Do not expose operator-supplied environment values.
+        "user_agent": "default" if token == attribution.DEFAULT_USER_AGENT_TOKEN else "custom" if token else "none",
+        # sqlmap merges the header separately in agent_tools._with_attribution.
+        "external_tools": sorted({*attribution.TOOL_HEADER_FLAGS, "sqlmap"}),
+    }
+
+
 def _sanitize_automation_settings_response(
     automation: dict[str, Any] | None = None,
     scan_execution: dict[str, Any] | None = None,
@@ -535,6 +553,7 @@ def _sanitize_automation_settings_response(
     default_asm_config = _safe_default_asm_config(automation.get("default_asm_config"))
     return {
         "scan_execution": _sanitize_scan_execution_settings_response(scan_execution),
+        "traffic_attribution": _traffic_attribution_status(),
         "default_continuous_asm": {
             "enabled_for_new_web_targets": bool(automation.get("default_asm_enabled")),
             "config": default_asm_config,

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import TrafficAttributionPanel from './TrafficAttributionPanel'
 import Link from '@/components/WorkspaceLink'
 import {
   getAutomationSettings,
@@ -184,6 +185,8 @@ export default function ScanExecutionSettingsPanel() {
           )}
         </ToggleField>
       </div>
+
+      <TrafficAttributionPanel status={error ? undefined : settings?.traffic_attribution} loading={loading} />
 
       <details className="group mt-4 rounded-lg border border-gray-800 bg-gray-950/30">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-3 py-3 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 [&::-webkit-details-marker]:hidden">
