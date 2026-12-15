@@ -1246,11 +1246,11 @@ def _asm_domains(client: Any, arguments: dict[str, Any]) -> Any:
 _ASM_TARGET_VIEWS = ("coverage", "endpoints", "diff", "activity", "policy")
 ASM = Tool(
     "shakerscan_asm",
-    "ASM, exposure & discovery. Reads: coverage, endpoints, diff, activity, policy; exposure_assets, "
-    "exposure_services (25/page; candidate CVEs need advisory_id or include_candidates), "
+    "ASM and exposure. "
+    "exposure_services (25/page; cursor; CVEs need advisory_id or include_candidates), "
     "exposure_briefings, exposure_intel_status (Engine 2.18+ only: "
     "advisory_status/intel/sort/include_candidates are silently ignored on older engines), "
-    "exposure_target, advisory, exposure_changes; discovery_list, discovery_get, gungnir_status, domains. "
+    "See action enum. "
     "Actions: discovery_start, recon, improve (active needs auth).",
     {"target_id": UUID, "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
      "discovery_id": UUID, "scan_id": UUID,
@@ -1470,6 +1470,10 @@ def _system_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
                 if exc.http_status != 403:
                     raise
                 fleet = _get(client, "/health").get("fleet")
+                if fleet is None:
+                    fleet = _get(client, "/workers").get("fleet")
+                if fleet is None:
+                    raise
             return {"view": "fleet", "untrusted_data": {"note": UNTRUSTED_NOTE, "fleet": fleet}}
         if kind == "dashboard":
             res = _get(client, "/dashboard")

@@ -202,3 +202,23 @@ def test_service_cursor_keeps_filters_and_advances_by_rows_delivered():
     assert following["untrusted_data"]["exposure_services"]["targets"] == [{"id": "two"}]
     with pytest.raises(mcp.MCPError):
         read(client, {"cursor": cursor, "target_kind": "device"})
+
+
+def test_standalone_fleet_uses_workers_when_health_omits_status():
+    class Client(mcp.ArsenalClient):
+        def request_json(self, method, path, payload=None):
+            if path == "/fleet/nodes":
+                raise mcp.MCPError(-32000, "disabled", http_status=403)
+            if path == "/health":
+                return {}
+            if path == "/workers":
+                return {"fleet": {"enabled": False}, "workers": ["private"]}
+            raise mcp.MCPError(-32000, "missing", {
+                "detail": {"code": "authenticated_assurance_disabled"},
+            }, http_status=404)
+
+    client = Client.__new__(Client)
+    answer = agent_tools._system_read("fleet")(client, {})
+    assert answer["untrusted_data"]["fleet"] == {"enabled": False}
+    assert "private" not in json.dumps(answer)
+    assert agent_tools._cred_read("saved_logins")(client, {"target_id": "one"})["enabled"] is False
