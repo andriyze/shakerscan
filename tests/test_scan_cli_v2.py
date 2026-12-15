@@ -492,7 +492,7 @@ def test_only_family_runs_exactly_the_listed_families(monkeypatch):
         "https://example.com", "--budget-profile", "fast", "--include-family", "recon", "--json",
     ])
     additive = calls[-1][1]["policy"]
-    assert "preset" not in additive and additive["include_families"] == ["recon"]
+    assert additive["preset"] == "passive" and additive["include_families"] == ["recon"]
     assert len(resolve_scan_contract(budget_profile="fast", policy=additive).execution_plan.resolved_families) > 1
 
 
