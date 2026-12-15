@@ -86,6 +86,8 @@ try:
         seed_endpoint_urls as graphql_seed_endpoint_urls,
     )
     from capabilities.exposure_probe import (
+        access_denied_variant_limit,
+        access_denied_path_variants,
         DIRECTORY_FOLLOW_UP_FLOOR,
         EXPOSURE_PROBE_MIN_START_SECONDS,
         exposure_probe_timeout,
@@ -189,6 +191,8 @@ except (ImportError, ModuleNotFoundError):
         seed_endpoint_urls as graphql_seed_endpoint_urls,
     )
     from ..capabilities.exposure_probe import (
+        access_denied_variant_limit,
+        access_denied_path_variants,
         DIRECTORY_FOLLOW_UP_FLOOR,
         EXPOSURE_PROBE_MIN_START_SECONDS,
         exposure_probe_timeout,
@@ -3342,6 +3346,8 @@ class DatabaseNeutralScanActionDispatcher:
         # browsable directory can never starve the probe list that found it.
         follow_up_ceiling = max(DIRECTORY_FOLLOW_UP_FLOOR, http_ceiling // 10)
         follow_up_spent = 0
+        variants_spent = 0
+        variant_limit = access_denied_variant_limit(action.capability_args.get("profile"))
         actuator_followed: set[str] = set()
         # A host that answers every path with the same 200 body would make one
         # lucky body match "prove" every seed. Paths that cannot exist are read the
@@ -3396,10 +3402,29 @@ class DatabaseNeutralScanActionDispatcher:
                 return False
             return True
 
+        async def absent() -> set:
+            """Bodies the host serves for paths that cannot exist, read once per batch."""
+            nonlocal ordinal, absent_bodies
+            if absent_bodies is None:
+                absent_bodies = set()
+                for control in negative_control_entries(
+                    SOFT_404_CONTROL_COUNT, seed=action.action_id,
+                ):
+                    if (
+                        self.cancelled() or consumed["http_requests"] >= http_ceiling
+                        or not can_start()
+                    ):
+                        break
+                    ordinal += 1
+                    answer = await probe(f"{base_origin}/{control}", ordinal)
+                    if answer.status_code == 200 and answer.response_body:
+                        absent_bodies.add(bytes(answer.response_body))
+            return absent_bodies
+
         async def settle(
             probe_url: str, discovered_via: str, attempt_id: str, result: Any,
         ) -> None:
-            nonlocal ordinal, absent_bodies, indistinguishable, follow_up_spent, attempted
+            nonlocal ordinal, indistinguishable, follow_up_spent, attempted, variants_spent
             if result.error_code:
                 errors.append(str(result.error_code))
             set_aside = False
@@ -3412,25 +3437,48 @@ class DatabaseNeutralScanActionDispatcher:
                 ),
             )
             if signature is not None:
-                if absent_bodies is None:
-                    absent_bodies = set()
-                    for control in negative_control_entries(
-                        SOFT_404_CONTROL_COUNT, seed=action.action_id,
-                    ):
-                        if (
-                            self.cancelled() or consumed["http_requests"] >= http_ceiling
-                            or not can_start()
-                        ):
-                            break
-                        ordinal += 1
-                        answer = await probe(f"{base_origin}/{control}", ordinal)
-                        if answer.status_code == 200 and answer.response_body:
-                            absent_bodies.add(bytes(answer.response_body))
-                if bytes(result.response_body) in absent_bodies:
+                if bytes(result.response_body) in await absent():
                     indistinguishable += 1
                     signature = None
                     set_aside = True
             attempt_observations: list[Mapping[str, Any]] = []
+            # An edge rule that denies the exact spelling of an operational endpoint is often
+            # all that guards it: the same resource is read in its other spellings, and one
+            # that serves the content the rule was meant to withhold is the exposure.
+            if signature is None and not set_aside and discovered_via == "seed_path" \
+                    and result.status_code == 403:
+                denied = urllib.parse.urlsplit(probe_url)
+                for variant_path in access_denied_path_variants(denied.path):
+                    if (
+                        self.cancelled() or consumed["http_requests"] >= http_ceiling
+                        or not can_start() or variants_spent >= variant_limit
+                    ):
+                        break
+                    variants_spent += 1
+                    variant_url = f"{base_origin}{variant_path}"
+                    ordinal += 1
+                    variant = await probe(variant_url, ordinal)
+                    variant_signature = await asyncio.to_thread(
+                        functools.partial(
+                            classify_exposure, path=variant_url,
+                            status=variant.status_code or 0,
+                            headers=variant.response_headers, body=variant.response_body,
+                        ),
+                    )
+                    if variant_signature is None:
+                        continue
+                    if bytes(variant.response_body) in await absent():
+                        indistinguishable += 1
+                        continue
+                    attempt_observations.append({
+                        **(await asyncio.to_thread(
+                            _exposure_observation, variant_url, "path_spelling_variant",
+                            variant_signature, variant,
+                        )),
+                        "denied_request_url": probe_url,
+                        "denied_response_status": 403,
+                    })
+                    break
             if signature is not None:
                 attempt_observations.append(await asyncio.to_thread(
                     _exposure_observation, probe_url, discovered_via, signature, result,

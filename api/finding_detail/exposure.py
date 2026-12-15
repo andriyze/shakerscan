@@ -249,7 +249,13 @@ def build(finding: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, 
     if secrets:
         context.append("The values are not shown here: the scanner stores only the field name, kind and length, and keeps any reusable value in the target's discovered secrets.")
     via = text(evidence.get("discovered_via"), 80)
-    if via:
+    denied = text(evidence.get("denied_request_url"), 2048)
+    if via == "path_spelling_variant" and denied:
+        context.append(
+            f"{denied} answered 403, but this spelling of the same path is served: an access rule "
+            "matches the exact path while the application routes it regardless of case or a trailing "
+            "slash. Deny the path in the application, or normalise it before the rule is applied.")
+    elif via:
         context.append(f"The scanner reached this path via {via.replace('_', ' ')}.")
     excerpt = text(evidence.get("redacted_excerpt"), 1200)
     curl = f"curl -sS -o /dev/null -w '%{{http_code}} %{{content_type}} %{{size_download}} bytes\\n' {q(url)}"

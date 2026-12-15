@@ -719,3 +719,119 @@ def test_a_heavy_body_a_client_does_not_read_is_aborted_and_frees_its_slot():
     assert elapsed < 2
     assert active == 0
     assert plain_pending
+
+
+def test_a_heavy_read_whose_client_disconnects_is_cancelled_and_frees_its_slot():
+    """An abandoned exposure read held its slot until its query ended; two of them answered
+    every later exposure request 429."""
+    started = asyncio.Event()
+    outcome: list[str] = []
+
+    async def app(scope, receive, send):
+        assert (await receive())["type"] == "http.request"
+        started.set()
+        try:
+            await asyncio.sleep(30)  # the slow query
+        except asyncio.CancelledError:
+            outcome.append("cancelled")
+            raise
+        outcome.append("finished")
+
+    async def run():
+        gate = rg.AdmissionGate(1, 0.01)
+        middleware = rg.RequestGuardMiddleware(app, settings=SETTINGS, gate=gate)
+        gone = asyncio.Event()
+        messages = [{"type": "http.request", "body": b"", "more_body": False}]
+
+        async def receive():
+            if messages:
+                return messages.pop(0)
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        sent: list[dict] = []
+
+        async def send(message):
+            sent.append(message)
+
+        request = asyncio.create_task(middleware(_scope("/exposure/services"), receive, send))
+        await started.wait()
+        held = gate.active("exposure")
+        gone.set()
+        await asyncio.wait_for(request, 2)
+        return held, gate.active("exposure"), sent
+
+    held, after, sent = asyncio.run(run())
+    assert held == 1 and after == 0
+    assert outcome == ["cancelled"] and sent == []
+
+
+def test_a_disconnect_after_the_response_started_does_not_cancel_it():
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"application/json")]})
+        assert (await receive())["type"] == "http.request"
+        assert (await receive())["type"] == "http.disconnect"
+        await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+    async def run():
+        middleware = rg.RequestGuardMiddleware(app, settings=SETTINGS, gate=rg.AdmissionGate(1, 0.01))
+        messages = [{"type": "http.request", "body": b"", "more_body": False}, {"type": "http.disconnect"}]
+
+        async def receive():
+            return messages.pop(0) if messages else await asyncio.sleep(30)
+
+        sent: list[str] = []
+
+        async def send(message):
+            sent.append(message["type"])
+
+        await asyncio.wait_for(middleware(_scope("/exposure/services"), receive, send), 2)
+        return sent
+
+    assert asyncio.run(run()) == ["http.response.start", "http.response.body"]
+
+
+def test_abandoned_heavy_reads_free_their_slots_on_a_real_server():
+    """Two clients start a slow exposure read and close; the next one must not be answered 429."""
+    uvicorn = pytest.importorskip("uvicorn")
+    app = FastAPI()
+    state = {"cancelled": 0, "slow": True}
+
+    @app.get("/exposure/services")
+    async def services():
+        if not state["slow"]:
+            return {"ok": True}
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            state["cancelled"] += 1
+            raise
+        return {"ok": False}
+
+    rg.configure_request_guards(app, SETTINGS)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", lifespan="off"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.time() + 10
+        while not server.started and time.time() < deadline:
+            time.sleep(0.02)
+        for _ in range(SETTINGS.heavy_concurrency):
+            sock = socket.create_connection(("127.0.0.1", port))
+            sock.sendall(b"GET /exposure/services HTTP/1.1\r\nHost: x\r\n\r\n")
+            time.sleep(0.2)
+            sock.close()
+        deadline = time.time() + 5
+        while state["cancelled"] < SETTINGS.heavy_concurrency and time.time() < deadline:
+            time.sleep(0.02)
+        state["slow"] = False
+        response = httpx.get(f"http://127.0.0.1:{port}/exposure/services", timeout=10)
+    finally:
+        server.should_exit = True
+        thread.join(10)
+    assert state["cancelled"] == SETTINGS.heavy_concurrency
+    assert response.status_code == 200

@@ -1746,6 +1746,12 @@ def _findings_for_action(
                     "exposure_fingerprints": exposure_fingerprints,
                     **({"discovered_refs": secret_refs} if secret_refs else {}),
                     "discovered_via": item.get("discovered_via"),
+                    # The spelling of this path that was denied, when the content was served
+                    # under another one: the access rule is bypassed, not absent.
+                    **({"denied_request_url": str(item["denied_request_url"])[:2048],
+                        "denied_response_status": 403}
+                       if item.get("discovered_via") == "path_spelling_variant"
+                       and isinstance(item.get("denied_request_url"), str) else {}),
                     "canonical_capability": result.capability_name,
                     "capability_receipt": receipt,
                     "proof_producer": "shakerscan",
