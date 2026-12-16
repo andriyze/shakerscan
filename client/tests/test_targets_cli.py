@@ -151,3 +151,45 @@ def test_targets_list_rejects_stalled_pages(monkeypatch, capsys, second):
     captured = capsys.readouterr()
     assert not captured.out
     assert "retry" in captured.err
+
+
+@pytest.mark.parametrize("response", [[], {"targets": []}, {"targets": [], "total": 0}])
+def test_targets_list_accepts_empty_legacy_and_counted_pages(monkeypatch, capsys, response):
+    fake = _FakeClient([response])
+    monkeypatch.setattr(cli, "apply_connection", lambda args: "https://example.test")
+    monkeypatch.setattr(decisions, "_client", lambda url, timeout: (SimpleNamespace(CliError=RuntimeError), fake))
+    args = cli.build_parser().parse_args(["targets", "list", "--json"])
+    assert decisions.cmd_targets(args) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+@pytest.mark.parametrize("response", [
+    None, "unexpected", {}, {"targets": None}, {"targets": {}},
+    {"targets": [{"id": ["bad"]}]}, {"targets": [{"id": "  "}]},
+    {"targets": [], "total": -1}, {"targets": [], "total": False},
+    {"targets": [{"id": "1"}], "total": 0},
+])
+def test_targets_list_rejects_invalid_responses(monkeypatch, capsys, response):
+    fake = _FakeClient([response])
+    monkeypatch.setattr(cli, "apply_connection", lambda args: "https://example.test")
+    monkeypatch.setattr(decisions, "_client", lambda url, timeout: (SimpleNamespace(CliError=RuntimeError), fake))
+    args = cli.build_parser().parse_args(["targets", "list", "--json"])
+    assert decisions.cmd_targets(args) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert captured.err
+
+
+@pytest.mark.parametrize("second_total", [1, 2, 4, None])
+def test_targets_list_rejects_changing_totals(monkeypatch, capsys, second_total):
+    fake = _FakeClient([
+        {"targets": [{"id": "1"}], "total": 3},
+        {"targets": [{"id": "2"}], "total": second_total},
+    ])
+    monkeypatch.setattr(cli, "apply_connection", lambda args: "https://example.test")
+    monkeypatch.setattr(decisions, "_client", lambda url, timeout: (SimpleNamespace(CliError=RuntimeError), fake))
+    args = cli.build_parser().parse_args(["targets", "list", "--json"])
+    assert decisions.cmd_targets(args) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "retry" in captured.err

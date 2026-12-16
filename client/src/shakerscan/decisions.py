@@ -359,23 +359,32 @@ def cmd_targets(args: argparse.Namespace) -> int:
         try:
             rows = []
             seen = set()
+            expected_total = None
             while True:
                 listed = client.request(
                     "GET", f"/targets?limit={TARGET_PAGE}&offset={len(rows)}&include_hosts=true"
                 )
-                page = listed if isinstance(listed, list) else (listed or {}).get("targets") or []
+                page = listed.get("targets") if isinstance(listed, Mapping) else listed
+                if not isinstance(page, list):
+                    raise DecisionError("invalid target list response")
                 total = listed.get("total") if isinstance(listed, Mapping) else None
+                if total is not None and (type(total) is not int or total < 0):
+                    raise DecisionError("invalid target count in list response")
+                if rows and total != expected_total:
+                    raise DecisionError("target count changed during pagination; retry the command")
+                expected_total = total
                 for row in page:
-                    if not isinstance(row, Mapping) or not row.get("id"):
+                    target_id = row.get("id") if isinstance(row, Mapping) else None
+                    if not isinstance(target_id, str) or not target_id.strip():
                         raise DecisionError("invalid target in list response")
-                    if row["id"] in seen:
+                    if target_id in seen:
                         raise DecisionError("target list changed during pagination; retry the command")
-                    seen.add(row["id"])
+                    seen.add(target_id)
                     rows.append(row)
-                if isinstance(total, int):
-                    if len(rows) >= total:
+                if total is not None:
+                    if len(rows) == total:
                         break
-                    if not page:
+                    if not page or len(rows) > total:
                         raise DecisionError("incomplete target list; retry the command")
                 elif len(page) < TARGET_PAGE:
                     break
@@ -388,8 +397,6 @@ def cmd_targets(args: argparse.Namespace) -> int:
             print("no targets registered")
             return 0
         for row in rows:
-            if not isinstance(row, Mapping):
-                continue
             tid = str(row.get("id") or "")
             label = _named(row)
             kind = str(row.get("target_kind") or row.get("kind") or "")
