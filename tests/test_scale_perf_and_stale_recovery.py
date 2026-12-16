@@ -15,7 +15,6 @@ import asyncio
 import sys
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "api") not in sys.path:
@@ -24,7 +23,7 @@ if str(ROOT / "api") not in sys.path:
 from api import request_guards
 from api.exposure import service_rank
 from api.scan.capability_result import CapabilityResultStatus
-from api.scan.execution_backend import ActionLeaseLost, ActionRecoveredAsStale
+from api.scan.execution_backend import ActionRecoveredAsStale
 from api.scan.orchestrator import ScanOrchestrator
 from api.scan.worker_action_executor import ReceiptScanActionExecutor
 from tests.test_scan_orchestrator import FakeBackend, FakeExecutor, _plan, _raw_receipt
@@ -120,7 +119,10 @@ def test_exposure_target_and_analytics_route_classification():
 
 
 def test_service_rank_stale_while_revalidate_serves_under_watermark_churn(monkeypatch):
+    import contextlib
+
     warmer = service_rank.RankWarmer(service_rank.RankCache(1000))
+    warmer.read_seconds = 0.05
     targets = [
         {"kind": "web", "id": f"t-{i}", "locator_generation": 1, "locator_changed_at": "2026-12-01"}
         for i in range(service_rank.RANK_CHUNK + 5)
@@ -140,12 +142,21 @@ def test_service_rank_stale_while_revalidate_serves_under_watermark_churn(monkey
         watermark_calls += 1
         return (watermark_calls, watermark_calls, watermark_calls, None, None, 0)
 
+    async def slow_chunk(*_args, **_kwargs):
+        await asyncio.sleep(5)
+
+    class _StubConn:
+        @contextlib.asynccontextmanager
+        async def transaction(self):
+            yield
+
     ensured = []
     monkeypatch.setattr(service_rank, "_scope_watermark", changing_watermark)
+    monkeypatch.setattr(service_rank, "_read_chunk", slow_chunk)
     monkeypatch.setattr(warmer, "ensure", lambda *a, **kw: ensured.append((a, kw)))
 
     result = asyncio.run(service_rank.rank_or_schedule(
-        conn=object(),
+        conn=_StubConn(),
         pool=object(),
         targets=targets,
         rows_reader=lambda _c: None,
@@ -156,4 +167,4 @@ def test_service_rank_stale_while_revalidate_serves_under_watermark_churn(monkey
         warmer=warmer,
     ))
     assert result == expected
-    assert len(ensured) == 1, "Stale-while-revalidate hit should trigger background refresh"
+    assert len(ensured) == 1, "Stale-while-revalidate fallback should trigger background refresh"

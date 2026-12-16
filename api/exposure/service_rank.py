@@ -829,16 +829,6 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
                 scope_cache.move_to_end(scope_sig)
                 return [_copy(item) for item in cached_summaries]
             scope_cache.pop(scope_sig, None)
-    if base_sig is not None:
-        stale_entry = stale_cache.get(base_sig)
-        if stale_entry is not None:
-            stale_at, stale_summaries = stale_entry
-            if (time.monotonic() - stale_at) < _STALE_SCOPE_CACHE_TTL:
-                stale_cache.move_to_end(base_sig)
-                warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
-                              advisory_id=advisory_id, scan_id=scan_id, intel_sources=intel_sources)
-                return [_copy(item) for item in stale_summaries]
-            stale_cache.pop(base_sig, None)
 
     inline_remaining = max(0, int(warmer.inline_targets))
     deadline = min(read_deadline, time.monotonic() + warmer.inline_seconds)
@@ -896,6 +886,14 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     if any_missing or any_past_day:
         warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
                       advisory_id=advisory_id, scan_id=scan_id, intel_sources=intel_sources)
+        if any_missing and base_sig is not None:
+            stale_entry = stale_cache.get(base_sig)
+            if stale_entry is not None:
+                stale_at, stale_summaries = stale_entry
+                if (time.monotonic() - stale_at) < _STALE_SCOPE_CACHE_TTL and len(stale_summaries) == len(targets):
+                    stale_cache.move_to_end(base_sig)
+                    return [_copy(item) for item in stale_summaries]
+                stale_cache.pop(base_sig, None)
     elif scope_sig is not None:
         warmer._publish(scope_sig, summaries, base_sig=base_sig)
     return summaries
