@@ -584,7 +584,7 @@ class ScanOrchestrator:
         try:
             settled = await self._backend.settle(lease, result)
         except ActionRecoveredAsStale:
-            if action.action_id == "finalize.report" or cancelled is not None:
+            if action.action_id == "finalize.report":
                 raise
             print(
                 f"[scan] action {action.action_id} lost lease and was recovered as stale; "
