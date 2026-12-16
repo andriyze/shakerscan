@@ -840,8 +840,6 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     # retaining raw scan/device/Hunt/finding metadata for the entire estate at once.
     for start in range(0, len(targets), RANK_CHUNK):
         if time.monotonic() >= read_deadline:
-            summaries.extend([None] * (len(targets) - start))
-            any_missing = True
             break
         # A read still running at the read deadline is rolled back to a savepoint, so the
         # route can still read the preview in its outer transaction.
@@ -852,8 +850,6 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
                     advisory_id=advisory_id, scan_id=scan_id, serve_past_day=True,
                 )
         except TimeoutError:
-            summaries.extend([None] * (len(targets) - start))
-            any_missing = True
             break
         if chunk.past_day:
             any_past_day = True
@@ -883,17 +879,22 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
                 summaries.append(None)
             else:
                 summaries.append(_copy(summary))
-    if any_missing or any_past_day:
+    # Only the unread suffix may use the deadline fallback. Keep both validated
+    # summaries and known misses from chunks that completed before the deadline.
+    unread = len(targets) - len(summaries)
+    if unread or any_missing or any_past_day:
         warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
                       advisory_id=advisory_id, scan_id=scan_id, intel_sources=intel_sources)
-        if any_missing and base_sig is not None:
+        if unread and base_sig is not None:
             stale_entry = stale_cache.get(base_sig)
             if stale_entry is not None:
                 stale_at, stale_summaries = stale_entry
                 if (time.monotonic() - stale_at) < _STALE_SCOPE_CACHE_TTL and len(stale_summaries) == len(targets):
                     stale_cache.move_to_end(base_sig)
-                    return [_copy(item) for item in stale_summaries]
+                    summaries.extend(_copy(item) for item in stale_summaries[-unread:])
+                    return summaries
                 stale_cache.pop(base_sig, None)
+        summaries.extend([None] * unread)
     elif scope_sig is not None:
         warmer._publish(scope_sig, summaries, base_sig=base_sig)
     return summaries

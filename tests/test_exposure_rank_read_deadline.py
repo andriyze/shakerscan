@@ -5,13 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import sys
-from pathlib import Path
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
-from exposure import service_rank  # noqa: E402
+from api.exposure import service_rank
 
 
 class _Conn:
@@ -86,6 +82,37 @@ def test_a_read_running_at_the_read_deadline_is_rolled_back_and_left_unranked(mo
     assert [s["id"] for s in summaries[:first]] == [t["id"] for t in targets[:first]]
     assert summaries[first:] == [None] * (len(targets) - first)
     assert len(calls) == 2 and conn.rolled_back == 1
+    assert len(ensured) == 1
+
+
+def test_deadline_fallback_keeps_validated_prefix(monkeypatch):
+    targets = _targets(service_rank.RANK_CHUNK + 1)
+    read, _ = _cached_reader({1}, 5)
+    monkeypatch.setattr(service_rank, "_read_chunk", read)
+    warmer, ensured = _warmer(monkeypatch, read_seconds=0.2)
+    context = service_rank._context({}, {}, None, None)
+    key = service_rank._scope_base_signature(("scope",), context, targets)
+    old = [{"id": t["id"], "severity_counts": {"low": 1}} for t in targets]
+    warmer._publish_stale(key, old)
+    result = _rank(warmer, _Conn(), targets)
+    assert result[-1] == old[-1]
+    assert all(row["severity_counts"] == {} for row in result[:-1])
+    assert len(ensured) == 1
+
+
+def test_known_cache_miss_is_not_a_read_timeout(monkeypatch):
+    targets = _targets(service_rank.RANK_CHUNK + 1)
+    warmer, ensured = _warmer(monkeypatch, inline_targets=0)
+    context = service_rank._context({}, {}, None, None)
+    key = service_rank._scope_base_signature(("scope",), context, targets)
+    warmer._publish_stale(key, [{"severity_counts": {"low": 1}} for _ in targets])
+
+    async def miss(conn, rows, *args, **kwargs):
+        return service_rank._Chunk(targets=rows, ids={}, scan_meta={}, device_rows={}, hunt_meta={},
+                                   finding_rows={}, tokens={}, misses=rows.copy())
+
+    monkeypatch.setattr(service_rank, "_read_chunk", miss)
+    assert _rank(warmer, _Conn(), targets) == [None] * len(targets)
     assert len(ensured) == 1
 
 
