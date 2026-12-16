@@ -317,6 +317,26 @@ LOOP_SCALE_INDEXES: tuple[tuple[str, str, str], ...] = (
         "device_services (target_id) WHERE state = 'open'",
     ),
     (
+        "idx_device_services_target_order",
+        "device_services",
+        "device_services (target_id, transport, port)",
+    ),
+    (
+        "idx_device_services_last_seen",
+        "device_services",
+        "device_services (last_seen_at DESC)",
+    ),
+    (
+        "idx_request_collections_target_id",
+        "request_collections",
+        "request_collections (target_id)",
+    ),
+    (
+        "idx_request_collection_bindings_target_active",
+        "request_collection_bindings",
+        "request_collection_bindings (target_id, collection_id) WHERE is_active = true",
+    ),
+    (
         "idx_http_transactions_target_at",
         "http_transactions",
         "http_transactions (target_id, (COALESCE(started_at, created_at)) DESC, id DESC) "

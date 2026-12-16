@@ -530,6 +530,10 @@ class RankWarmer:
         self.cache = cache
         self.read_seconds = read_seconds
         self._scope_rank_cache: OrderedDict = OrderedDict()
+        # Stale-while-revalidate fallback keyed by (scope, context, target membership) without
+        # the estate watermark so active scans churning scans/findings cannot trap sort=risk in
+        # "warming" forever while background refreshes run.
+        self._stale_scope_cache: OrderedDict = OrderedDict()
         self._max_jobs = max_jobs
         self.inline_targets = inline_targets
         self.inline_seconds = inline_seconds
@@ -687,17 +691,35 @@ class RankWarmer:
                     logger.info("exposure rank warm-up: %d/%d targets checked, %d computed, %.1fs",
                                 min(start + RANK_CHUNK, len(targets)), len(targets), computed,
                                 time.monotonic() - started)
-            # Chunks use separate transactions. Never publish a mixed-revision pass.
-            if watermark is not None and watermark == await _scope_watermark(conn):
-                self._publish(_scope_signature(scope_key, context, targets, watermark), completed)
+            # Chunks use separate transactions. Exact-watermark hits publish to _scope_rank_cache;
+            # when an active scan changed scans/findings mid-pass, still publish to the short-TTL
+            # stale-while-revalidate cache (bound to exact target membership & context) so
+            # sort=risk serves ranked results immediately while refreshing in the background.
+            if watermark is not None:
+                base_sig = _scope_base_signature(scope_key, context, targets)
+                if watermark == await _scope_watermark(conn):
+                    self._publish(_scope_signature(scope_key, context, targets, watermark), completed, base_sig=base_sig)
+                else:
+                    self._publish_stale(base_sig, completed)
         logger.info("exposure rank warm-up done: %d targets, %d computed, %.1fs",
                     len(targets), computed, time.monotonic() - started)
         return computed
 
-    def _publish(self, signature: tuple, summaries: list) -> None:
+    def _publish(self, signature: tuple, summaries: list, *, base_sig: tuple | None = None) -> None:
         cache = self._scope_rank_cache
-        cache[signature] = (time.monotonic(), [_copy(item) for item in summaries])
+        copied = [_copy(item) for item in summaries]
+        now = time.monotonic()
+        cache[signature] = (now, copied)
         cache.move_to_end(signature)
+        while len(cache) > _SCOPE_CACHE_MAX:
+            cache.popitem(last=False)
+        if base_sig is not None:
+            self._publish_stale(base_sig, copied, now=now)
+
+    def _publish_stale(self, base_signature: tuple, summaries: list, *, now: float | None = None) -> None:
+        cache = self._stale_scope_cache
+        cache[base_signature] = (time.monotonic() if now is None else now, [_copy(item) for item in summaries])
+        cache.move_to_end(base_signature)
         while len(cache) > _SCOPE_CACHE_MAX:
             cache.popitem(last=False)
 
@@ -716,6 +738,7 @@ SELECT
 """
 _SCOPE_CACHE_MAX = 16
 _SCOPE_CACHE_TTL = 30.0
+_STALE_SCOPE_CACHE_TTL = 20.0
 
 
 def _scope_membership(targets: list[dict[str, Any]]) -> bytes:
@@ -729,12 +752,16 @@ def _scope_membership(targets: list[dict[str, Any]]) -> bytes:
     return digest.digest()
 
 
-def _scope_signature(scope_key: tuple, context: list, targets: list, watermark: tuple) -> tuple:
+def _scope_base_signature(scope_key: tuple, context: list, targets: list) -> tuple:
     return (
         json.dumps(scope_key, sort_keys=True, default=str),
         json.dumps(context, sort_keys=True, default=str),
-        len(targets), _scope_membership(targets), watermark,
+        len(targets), _scope_membership(targets),
     )
+
+
+def _scope_signature(scope_key: tuple, context: list, targets: list, watermark: tuple) -> tuple:
+    return (*_scope_base_signature(scope_key, context, targets), watermark)
 
 
 async def _scope_watermark(conn: Any) -> tuple[Any, ...] | None:
@@ -781,17 +808,20 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
     # Fast path for large estates: when all targets in this scope were already ranked under the
     # same estate watermark and context, skip re-running ~180 chunk-validation queries.
     scope_cache = warmer._scope_rank_cache
+    stale_cache = warmer._stale_scope_cache
     read_deadline = time.monotonic() + warmer.read_seconds
     scope_sig = None
+    base_sig = None
     watermark = None
     if len(targets) > RANK_CHUNK:
+        base_sig = _scope_base_signature(scope_key, context, targets)
         try:
             async with asyncio.timeout(warmer.read_seconds):
                 watermark = await _scope_watermark(conn)
         except TimeoutError:
             pass
-    if watermark is not None:
-        scope_sig = _scope_signature(scope_key, context, targets, watermark)
+    if watermark is not None and base_sig is not None:
+        scope_sig = (*base_sig, watermark)
         cached_entry = scope_cache.get(scope_sig)
         if cached_entry is not None:
             cached_at, cached_summaries = cached_entry
@@ -799,6 +829,16 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
                 scope_cache.move_to_end(scope_sig)
                 return [_copy(item) for item in cached_summaries]
             scope_cache.pop(scope_sig, None)
+    if base_sig is not None:
+        stale_entry = stale_cache.get(base_sig)
+        if stale_entry is not None:
+            stale_at, stale_summaries = stale_entry
+            if (time.monotonic() - stale_at) < _STALE_SCOPE_CACHE_TTL:
+                stale_cache.move_to_end(base_sig)
+                warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
+                              advisory_id=advisory_id, scan_id=scan_id, intel_sources=intel_sources)
+                return [_copy(item) for item in stale_summaries]
+            stale_cache.pop(base_sig, None)
 
     inline_remaining = max(0, int(warmer.inline_targets))
     deadline = min(read_deadline, time.monotonic() + warmer.inline_seconds)
@@ -857,7 +897,7 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
         warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
                       advisory_id=advisory_id, scan_id=scan_id, intel_sources=intel_sources)
     elif scope_sig is not None:
-        warmer._publish(scope_sig, summaries)
+        warmer._publish(scope_sig, summaries, base_sig=base_sig)
     return summaries
 
 

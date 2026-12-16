@@ -7876,7 +7876,18 @@ def _live_worker_build_reports(raw_reports: Any, running_local_ids: Optional[lis
     return filtered
 
 
-_HEALTH_SLOW_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "value": None}
+_HEALTH_SLOW_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "ttl": 0.0, "value": None}
+_HEALTH_SLOW_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _health_slow_lock() -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    lock = _HEALTH_SLOW_LOCKS.get(loop_id)
+    if lock is None:
+        if len(_HEALTH_SLOW_LOCKS) > 8:
+            _HEALTH_SLOW_LOCKS.clear()
+        lock = _HEALTH_SLOW_LOCKS[loop_id] = asyncio.Lock()
+    return lock
 
 
 def _health_cache_ttl() -> float:
@@ -7884,6 +7895,19 @@ def _health_cache_ttl() -> float:
         return max(0.0, float(os.getenv("HEALTH_CACHE_SECONDS", "15")))
     except (TypeError, ValueError):
         return 15.0
+
+
+def _read_health_slow_cache(cache_key: tuple[Any, ...], ttl: float) -> Optional[dict[str, Any]]:
+    if ttl <= 0:
+        return None
+    effective_ttl = min(ttl, float(_HEALTH_SLOW_CACHE.get("ttl") or ttl))
+    if (
+        _HEALTH_SLOW_CACHE["key"] == cache_key
+        and _HEALTH_SLOW_CACHE["value"] is not None
+        and (time.monotonic() - float(_HEALTH_SLOW_CACHE["at"] or 0.0)) < effective_ttl
+    ):
+        return _HEALTH_SLOW_CACHE["value"]
+    return None
 
 
 @app.get("/health")
@@ -7914,94 +7938,133 @@ async def health(fresh: bool = False):
         id(artifact_storage_health),
         str(RESULTS_DIR),
     )
-    now_mono = time.monotonic()
-    cached_slow = (
-        _HEALTH_SLOW_CACHE["value"]
-        if ttl > 0
-        and _HEALTH_SLOW_CACHE["key"] == cache_key
-        and (now_mono - float(_HEALTH_SLOW_CACHE["at"] or 0.0)) < ttl
-        else None
-    )
-
-    try:
-        async with db_pool.acquire() as conn:
-            await conn.fetchval("SELECT 1")
-            try:
-                from exposure.intel_sources import load_intel_sources as _load_intel_sources
-                health_intel_sources = await _load_intel_sources(conn)
-            except Exception:
-                pass
-            if cached_slow is not None:
-                loop_indexes = cached_slow["loop_indexes"]
-                action_budget_reconciliation = cached_slow["action_budget_reconciliation"]
-                expected_remote_workers = cached_slow["expected_remote_workers"]
-            else:
-                try:
-                    loop_indexes = await loop_index_health(conn)
-                except Exception:
-                    loop_indexes = {"status": "unavailable"}
-                try:
-                    action_budget_reconciliation = (
-                        await scan_action_budget_reconciliation(conn)
-                    )
-                except Exception:
-                    action_budget_reconciliation = {
-                        "status": "unavailable",
-                        "inconsistent_count": 0,
-                    }
-                try:
-                    expected_remote_workers = int(await conn.fetchval(
-                        """
-                        SELECT COALESCE(SUM(active_worker_count), 0)
-                        FROM nodes
-                        WHERE status <> 'disabled'
-                          AND last_heartbeat_at >= NOW() - ($1::int * INTERVAL '1 second')
-                          AND COALESCE(labels->>'transport', 'overlay') <> 'broker'
-                        """,
-                        max(60, _int_env("FLEET_HEARTBEAT_TIMEOUT_SECONDS", HEARTBEAT_TIMEOUT_MINUTES * 60)),
-                    ) or 0)
-                except Exception:
-                    expected_remote_workers = None
-        db_ok = True
-    except Exception:
-        db_ok = False
+    cached_slow = _read_health_slow_cache(cache_key, ttl)
 
     if cached_slow is not None:
+        try:
+            async with db_pool.acquire() as conn:
+                await conn.fetchval("SELECT 1")
+                try:
+                    from exposure.intel_sources import load_intel_sources as _load_intel_sources
+                    health_intel_sources = await _load_intel_sources(conn)
+                except Exception:
+                    pass
+            db_ok = True
+        except Exception:
+            db_ok = False
+        loop_indexes = cached_slow["loop_indexes"]
+        action_budget_reconciliation = cached_slow["action_budget_reconciliation"]
+        expected_remote_workers = cached_slow["expected_remote_workers"]
         running_local_worker_ids = cached_slow["running_local_worker_ids"]
         artifact_storage = cached_slow["artifact_storage"]
         capacity = cached_slow["capacity"]
     else:
-        running_local_worker_ids, artifact_storage, capacity = await asyncio.gather(
-            asyncio.to_thread(_running_scan_worker_container_ids_best_effort),
-            asyncio.to_thread(
-                artifact_storage_health,
-                results_dir=RESULTS_DIR,
-                write_probe=False,
-            ),
-            _health_capacity_snapshot(),
-        )
-        if ttl > 0 and db_ok and loop_indexes.get("status") == "ok":
-            _HEALTH_SLOW_CACHE["key"] = cache_key
-            _HEALTH_SLOW_CACHE["at"] = time.monotonic()
-            _HEALTH_SLOW_CACHE["value"] = {
-                "loop_indexes": loop_indexes,
-                "action_budget_reconciliation": action_budget_reconciliation,
-                "expected_remote_workers": expected_remote_workers,
-                "running_local_worker_ids": running_local_worker_ids,
-                "artifact_storage": artifact_storage,
-                "capacity": capacity,
-            }
+        # Single-flight recomputation prevents concurrent /health probes from stampeding DB/Docker.
+        async with _health_slow_lock():
+            cached_slow = _read_health_slow_cache(cache_key, ttl)
+            if cached_slow is not None:
+                try:
+                    async with db_pool.acquire() as conn:
+                        await conn.fetchval("SELECT 1")
+                        try:
+                            from exposure.intel_sources import load_intel_sources as _load_intel_sources
+                            health_intel_sources = await _load_intel_sources(conn)
+                        except Exception:
+                            pass
+                    db_ok = True
+                except Exception:
+                    db_ok = False
+                loop_indexes = cached_slow["loop_indexes"]
+                action_budget_reconciliation = cached_slow["action_budget_reconciliation"]
+                expected_remote_workers = cached_slow["expected_remote_workers"]
+                running_local_worker_ids = cached_slow["running_local_worker_ids"]
+                artifact_storage = cached_slow["artifact_storage"]
+                capacity = cached_slow["capacity"]
+            else:
+                try:
+                    async with db_pool.acquire() as conn:
+                        await conn.fetchval("SELECT 1")
+                        try:
+                            from exposure.intel_sources import load_intel_sources as _load_intel_sources
+                            health_intel_sources = await _load_intel_sources(conn)
+                        except Exception:
+                            pass
+                        try:
+                            loop_indexes = await loop_index_health(conn)
+                        except Exception:
+                            loop_indexes = {"status": "unavailable"}
+                        try:
+                            # Bound reconciliation so huge action tables never stall /health for 5 s.
+                            if hasattr(conn, "transaction"):
+                                async with conn.transaction(), asyncio.timeout(1.5):
+                                    action_budget_reconciliation = (
+                                        await scan_action_budget_reconciliation(conn)
+                                    )
+                            else:
+                                async with asyncio.timeout(1.5):
+                                    action_budget_reconciliation = (
+                                        await scan_action_budget_reconciliation(conn)
+                                    )
+                        except Exception:
+                            action_budget_reconciliation = {
+                                "status": "unavailable",
+                                "inconsistent_count": 0,
+                            }
+                        try:
+                            expected_remote_workers = int(await conn.fetchval(
+                                """
+                                SELECT COALESCE(SUM(active_worker_count), 0)
+                                FROM nodes
+                                WHERE status <> 'disabled'
+                                  AND last_heartbeat_at >= NOW() - ($1::int * INTERVAL '1 second')
+                                  AND COALESCE(labels->>'transport', 'overlay') <> 'broker'
+                                """,
+                                max(60, _int_env("FLEET_HEARTBEAT_TIMEOUT_SECONDS", HEARTBEAT_TIMEOUT_MINUTES * 60)),
+                            ) or 0)
+                        except Exception:
+                            expected_remote_workers = None
+                    db_ok = True
+                except Exception:
+                    db_ok = False
+
+                running_local_worker_ids, artifact_storage, capacity = await asyncio.gather(
+                    asyncio.to_thread(_running_scan_worker_container_ids_best_effort),
+                    asyncio.to_thread(
+                        artifact_storage_health,
+                        results_dir=RESULTS_DIR,
+                        write_probe=False,
+                    ),
+                    _health_capacity_snapshot(),
+                )
+                if ttl > 0 and db_ok:
+                    # Cache briefly (5 s) even while scale indexes are still building so /health
+                    # probes do not hammer PostgreSQL on every request.
+                    stored_ttl = ttl if loop_indexes.get("status") == "ok" else min(ttl, 5.0)
+                    _HEALTH_SLOW_CACHE["key"] = cache_key
+                    _HEALTH_SLOW_CACHE["at"] = time.monotonic()
+                    _HEALTH_SLOW_CACHE["ttl"] = stored_ttl
+                    _HEALTH_SLOW_CACHE["value"] = {
+                        "loop_indexes": loop_indexes,
+                        "action_budget_reconciliation": action_budget_reconciliation,
+                        "expected_remote_workers": expected_remote_workers,
+                        "running_local_worker_ids": running_local_worker_ids,
+                        "artifact_storage": artifact_storage,
+                        "capacity": capacity,
+                    }
 
     expected_worker_count = _expected_worker_count(running_local_worker_ids, expected_remote_workers)
 
-    try:
+    def _redis_health_probe():
         r = get_redis()
         r.ping()
+        return compatibility_snapshot(r), r.hgetall("shakerscan:worker_build") or {}
+
+    try:
+        legacy_compatibility, raw_worker_builds = await asyncio.to_thread(_redis_health_probe)
         redis_ok = True
-        legacy_compatibility = compatibility_snapshot(r)
         worker_build = _worker_build_report_summary(
             _live_worker_build_reports(
-                r.hgetall("shakerscan:worker_build") or {},
+                raw_worker_builds,
                 running_local_worker_ids,
             ),
             expected_fingerprint=expected_fingerprint,
@@ -8016,6 +8079,11 @@ async def health(fresh: bool = False):
             expected_version=expected_version,
             expected_count=expected_worker_count,
         )
+
+    device_worker_ready, agent_tool_worker_ready = await asyncio.gather(
+        asyncio.to_thread(_device_worker_readiness),
+        asyncio.to_thread(_agent_tool_worker_readiness),
+    )
 
     artifacts_ok = artifact_storage.get("status") != "error"
     policy_health = deployment_policy.health_report()
@@ -8042,8 +8110,8 @@ async def health(fresh: bool = False):
         "scan_action_budget_reconciliation": action_budget_reconciliation,
         "loop_indexes": loop_indexes,
         "legacy_compatibility": legacy_compatibility,
-        "device_worker": _device_worker_readiness(),
-        "agent_tool_worker": _agent_tool_worker_readiness(),
+        "device_worker": device_worker_ready,
+        "agent_tool_worker": agent_tool_worker_ready,
         "fleet": fleet_feature_state(),
         # Deployment-level facts an operator or a gateway needs without the Docker socket.
         # Offload Docker /info lookup off the event loop and compute max_workers once.
