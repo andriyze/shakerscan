@@ -432,11 +432,14 @@ async def test_unready_database_is_503():
         assert (await http.get(f"/exposure/targets/{DEVICE_ID}")).status_code == 503
 
 
-def test_target_exposure_shares_the_exposure_request_class():
-    """One target's uncapped evaluation reads its evidence and evaluates every advisory per
-    listener: the same guard class, and so the same read admission, as /exposure/services."""
+def test_target_exposure_is_heavy_with_separate_admission():
+    """A single target remains a heavy read with its own pool alongside estate-wide reads."""
     path = f"/exposure/targets/{DEVICE_ID}"
-    assert request_guards.classify_request("GET", path, "") == request_guards.classify_request("GET", "/exposure/services", "")
+    target = request_guards.classify_request("GET", path, "")
+    services = request_guards.classify_request("GET", "/exposure/services", "")
+    assert target.kind == services.kind == request_guards.HEAVY
+    assert target.admission_group == "exposure_target"
+    assert services.admission_group == "exposure"
 
 
 def test_advisory_lookup_is_an_interactive_read():
