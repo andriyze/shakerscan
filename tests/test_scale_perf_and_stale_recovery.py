@@ -110,10 +110,9 @@ def test_exposure_target_and_analytics_route_classification():
     target_cls = request_guards.classify_request("GET", "/exposure/targets/1234")
     estate_cls = request_guards.classify_request("GET", "/exposure/services")
     analytics_cls = request_guards.classify_request("GET", "/analytics/summary")
+    assert target_cls == estate_cls
     assert target_cls.kind == request_guards.HEAVY
-    assert target_cls.admission_group == "exposure_target"
     assert estate_cls.admission_group == "exposure"
-    assert target_cls.admission_group != estate_cls.admission_group
     assert analytics_cls.kind == request_guards.HEAVY
     assert analytics_cls.admission_group == "analytics"
 
