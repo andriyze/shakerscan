@@ -225,6 +225,7 @@ ALLOWED_PLAIN_DIGESTS = {
     ("api/scan/jobs.py", "payload_digest"): "canonical",
     ("api/scan/jobs.py", "scan_job_options_digest"): "canonical",
     ("api/scan/negative_control.py", "negative_control_entries"): "request",
+    ("api/scan/orchestrator.py", "_recovered_stale_result"): "canonical",
     ("api/scan/parallel_compiler.py", "_digest"): "canonical",
     ("api/scan/parallel_compiler.py", "_work_partition_digest"): "canonical",
     ("api/scan/parallel_compiler.py", "parallel_action_occurrence_id"): "canonical",
