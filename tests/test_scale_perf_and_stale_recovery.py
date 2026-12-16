@@ -4,7 +4,7 @@
   already recovered as stale by the control plane records a FAILED coverage gap so sibling stages
   and finalize.report complete instead of failing the entire Scan.
 - BUG-031: stale-while-revalidate scope rank cache serves ranked results while active scans churn
-  the estate watermark; single-target /exposure/targets/{id} has its own admission group; first-page
+  the estate watermark; single-target reads share the exposure admission group; first-page
   list/v1 /exposure/assets overview reads reuse the single-flight overview cache.
 - BUG-033: /analytics/summary runs under the heavy route class, and single-pass budget
   reconciliation SQL returns exact aggregate counts.
@@ -12,13 +12,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
-from pathlib import Path
-
-
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "api") not in sys.path:
-    sys.path.insert(0, str(ROOT / "api"))
 
 from api import request_guards
 from api.exposure import service_rank
