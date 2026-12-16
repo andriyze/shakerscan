@@ -57,9 +57,12 @@ def _warmer(monkeypatch, **kwargs):
     return warmer, ensured
 
 
-def _rank(warmer, conn, targets):
+def _rank(warmer, conn, targets, *, pool=None):
+    async def rows(_conn):
+        return targets
+
     return asyncio.run(service_rank.rank_or_schedule(
-        conn, None, targets, None, ("scope",), {}, None, {}, warmer=warmer))
+        conn, pool, targets, rows, ("scope",), {}, None, {}, warmer=warmer))
 
 
 def test_cached_chunks_are_read_after_the_inline_allowance_is_spent(monkeypatch):
@@ -81,7 +84,7 @@ def test_a_read_running_at_the_read_deadline_is_rolled_back_and_left_unranked(mo
     warmer, ensured = _warmer(monkeypatch, read_seconds=0.2)
     conn = _Conn()
     targets = _targets(service_rank.RANK_CHUNK * 3)
-    summaries = _rank(warmer, conn, targets)
+    summaries = _rank(warmer, conn, targets, pool=object())
     first = service_rank.RANK_CHUNK
     assert [s["id"] for s in summaries[:first]] == [t["id"] for t in targets[:first]]
     assert summaries[first:] == [None] * (len(targets) - first)
@@ -131,6 +134,7 @@ def test_background_pass_publishes_only_a_stable_scope(monkeypatch):
     conn.revision += 1
     _rank(warmer, conn, targets)
     assert len(calls) == 4
+    assert warmer.jobs_started == 1
 
     async def changing(*args, **kwargs):
         conn.revision += 1
@@ -156,5 +160,5 @@ def test_inline_compute_cannot_hold_the_request_past_deadline(monkeypatch):
     monkeypatch.setattr(service_rank, "_compute_chunk", stall)
     warmer, ensured = _warmer(monkeypatch, inline_seconds=0.05)
     conn = _Conn()
-    assert _rank(warmer, conn, _targets(1)) == [None]
+    assert _rank(warmer, conn, _targets(1), pool=object()) == [None]
     assert conn.rolled_back == 1 and len(ensured) == 1

@@ -829,7 +829,10 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
                 scope_cache.move_to_end(scope_sig)
                 return [_copy(item) for item in cached_summaries]
             scope_cache.pop(scope_sig, None)
-    if base_sig is not None:
+    # Serving stale data requires a way to revalidate it. Connection-only callers
+    # must fall through to the bounded chunk reads on their own connection.
+    can_refresh = pool is not None and rows_reader is not None
+    if base_sig is not None and can_refresh:
         stale_entry = stale_cache.get(base_sig)
         if stale_entry is not None:
             stale_at, stale_summaries = stale_entry
@@ -893,10 +896,10 @@ async def rank_or_schedule(conn: Any, pool: Any, targets: list[dict[str, Any]], 
                 summaries.append(None)
             else:
                 summaries.append(_copy(summary))
-    if any_missing or any_past_day:
+    if (any_missing or any_past_day) and can_refresh:
         warmer.ensure(pool, (scope_key, advisory_id, scan_id), rows_reader, snapshot, matcher,
                       advisory_id=advisory_id, scan_id=scan_id, intel_sources=intel_sources)
-    elif scope_sig is not None:
+    elif scope_sig is not None and not any_missing and not any_past_day:
         warmer._publish(scope_sig, summaries, base_sig=base_sig)
     return summaries
 
