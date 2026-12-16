@@ -5,13 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import sys
-from pathlib import Path
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
-from exposure import service_rank  # noqa: E402
+from api.exposure import service_rank
 
 
 class _Conn:
