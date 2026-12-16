@@ -12,6 +12,44 @@ WITH cutover AS (
           WHERE name='v2_scan_action_budget_link_v1'),
         'epoch'::timestamptz
     ) AS applied_at
+),
+joined_links AS (
+    -- Single pass over linked actions instead of two full scans + a third COUNT(*) scan.
+    SELECT
+        COUNT(*) FILTER (
+            WHERE a.updated_at >= c.applied_at
+              AND (r.owner_kind <> 'scan'
+                OR r.owner_id <> a.scan_id::text
+                OR r.action_id <> a.action_id
+                OR r.action_digest <> a.action_digest
+                OR r.capability_name <> a.capability_name
+                OR (
+                    a.status IN ('success','partial','failed','timed_out')
+                    AND (
+                        r.status NOT IN ('committed','released','failed')
+                        OR r.execution_receipt_hash IS DISTINCT FROM a.receipt_hash
+                    )
+                ))
+        ) AS linked_authority_mismatch,
+        COUNT(*) FILTER (
+            WHERE a.updated_at < c.applied_at
+              AND (r.owner_kind <> 'scan'
+                OR r.owner_id <> a.scan_id::text
+                OR r.action_id <> a.action_id
+                OR r.action_digest <> a.action_digest
+                OR r.capability_name <> a.capability_name
+                OR (
+                    a.status IN ('success','partial','failed','timed_out')
+                    AND (
+                        r.status NOT IN ('committed','released','failed')
+                        OR r.execution_receipt_hash IS DISTINCT FROM a.receipt_hash
+                    )
+                ))
+        ) AS legacy_historical_mismatch,
+        COUNT(*) AS linked_action_count
+      FROM scan_capability_actions a
+      JOIN budget_reservations r ON r.id=a.reservation_id
+     CROSS JOIN cutover c
 )
 SELECT
     (
@@ -22,44 +60,8 @@ SELECT
            AND a.receipt_json->>'budget_reservation_id' IS NOT NULL
            AND a.updated_at >= c.applied_at
     ) AS receipt_link_missing,
-    (
-        SELECT COUNT(*)
-          FROM scan_capability_actions a
-          JOIN budget_reservations r ON r.id=a.reservation_id
-         CROSS JOIN cutover c
-         WHERE a.updated_at >= c.applied_at
-           AND (r.owner_kind <> 'scan'
-            OR r.owner_id <> a.scan_id::text
-            OR r.action_id <> a.action_id
-            OR r.action_digest <> a.action_digest
-            OR r.capability_name <> a.capability_name
-            OR (
-                a.status IN ('success','partial','failed','timed_out')
-                AND (
-                    r.status NOT IN ('committed','released','failed')
-                    OR r.execution_receipt_hash IS DISTINCT FROM a.receipt_hash
-                )
-            ))
-    ) AS linked_authority_mismatch,
-    (
-        SELECT COUNT(*)
-          FROM scan_capability_actions a
-          JOIN budget_reservations r ON r.id=a.reservation_id
-         CROSS JOIN cutover c
-         WHERE a.updated_at < c.applied_at
-           AND (r.owner_kind <> 'scan'
-            OR r.owner_id <> a.scan_id::text
-            OR r.action_id <> a.action_id
-            OR r.action_digest <> a.action_digest
-            OR r.capability_name <> a.capability_name
-            OR (
-                a.status IN ('success','partial','failed','timed_out')
-                AND (
-                    r.status NOT IN ('committed','released','failed')
-                    OR r.execution_receipt_hash IS DISTINCT FROM a.receipt_hash
-                )
-            ))
-    ) AS legacy_historical_mismatch,
+    jl.linked_authority_mismatch,
+    jl.legacy_historical_mismatch,
     (
         SELECT COUNT(*)
           FROM scan_capability_actions a
@@ -83,11 +85,8 @@ SELECT
            AND r.status IN ('committed','released','failed')
            AND r.updated_at < now() - INTERVAL '5 minutes'
     ) AS stale_terminal_reservation_without_action,
-    (
-        SELECT COUNT(*)
-          FROM scan_capability_actions a
-         WHERE a.reservation_id IS NOT NULL
-    ) AS linked_action_count
+    jl.linked_action_count
+FROM joined_links jl
 """
 
 

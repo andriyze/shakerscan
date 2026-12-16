@@ -18,7 +18,7 @@ except ModuleNotFoundError:  # package imports in host-side tests
 
 from .action_plan import ScanAction
 from .capability_result import CapabilityResultReference, CapabilityResultReason
-from .execution_backend import ActionAuthorityWithdrawn, ActionHeartbeat, ActionLease
+from .execution_backend import ActionAuthorityWithdrawn, ActionHeartbeat, ActionLease, ActionLeaseLost
 from .action_interruption import ActionInterruption, interruption_scope
 from .scan_deadline import SCAN_TIME_LIMIT, ScanDeadline
 from .action_authority_guard import authority_exempt
@@ -196,6 +196,8 @@ class ReceiptScanActionExecutor:
                 except asyncio.TimeoutError:
                     pass
 
+        lease_lost_error: ActionLeaseLost | None = None
+
         async def guarded_heartbeat() -> bool:
             """Heartbeat the lease; ``False`` once the action's authorization was withdrawn.
 
@@ -204,7 +206,7 @@ class ReceiptScanActionExecutor:
             never raised into the adapter, which would turn it into an adapter failure, and
             after it the control plane is not asked again.
             """
-            if authority_interruption is not None:
+            if authority_interruption is not None or lease_lost_error is not None:
                 return False
             try:
                 await heartbeat()
@@ -219,13 +221,30 @@ class ReceiptScanActionExecutor:
             await guarded_heartbeat()
 
         async def keep_lease_alive() -> None:
-            interval = max(1.0, min(30.0, float(lease.lease_seconds) / 3.0))
+            nonlocal lease_lost_error
+            interval = max(1.0, min(15.0, float(lease.lease_seconds) / 6.0))
+            retry_interval = min(5.0, interval)
+            next_wait = interval
             while not stop_heartbeats.is_set():
                 try:
-                    await asyncio.wait_for(stop_heartbeats.wait(), timeout=interval)
+                    await asyncio.wait_for(stop_heartbeats.wait(), timeout=next_wait)
+                    return
                 except asyncio.TimeoutError:
-                    if not await guarded_heartbeat():
+                    try:
+                        if not await guarded_heartbeat():
+                            return
+                        next_wait = interval
+                    except ActionLeaseLost as exc:
+                        lease_lost_error = exc
+                        if signal.reason is None:
+                            signal.record("action_lease_lost")
+                        if dispatch_open and not dispatch_done and hard_stop is not None:
+                            hard_stop.reschedule(asyncio.get_running_loop().time())
                         return
+                    except Exception:
+                        # Transient DB/pool hiccup under heavy parallel load: retry quickly
+                        # instead of terminating the heartbeat loop and letting the lease expire.
+                        next_wait = retry_interval
 
         heartbeat_task = asyncio.create_task(keep_lease_alive())
         monitor = None
@@ -296,6 +315,8 @@ class ReceiptScanActionExecutor:
                     except TimeoutError:
                         if hard_stop is None or not hard_stop.expired():
                             raise  # the adapter's own timeout, not this stop
+                        if lease_lost_error is not None:
+                            raise lease_lost_error
                         # The adapter ignored the stop: what it did is unknown, so the action
                         # fails with the stop's reason and keeps its full reservation.
                         hard_stopped = True

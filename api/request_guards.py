@@ -213,12 +213,16 @@ def _rule(pattern: str, kind: str, group: str | None = None, when=None) -> Route
 #: contract, summary tables), delete its row here so it returns to the 5 s interactive budget.
 ROUTE_CLASSES: tuple[RouteRule, ...] = (
     _rule(r"^/dashboard$", HEAVY, "dashboard"),
+    _rule(r"^/analytics/summary$", HEAVY, "analytics"),
     # Every shape of the asset list, list/v1 pages included: a page returns at most 200 rows, but
     # the same statement ranks every asset and computes the headline summary (metrics, cohort
     # counts) by projecting proof over every active finding, so its cost grows with the findings,
     # not the page. Under the 5 s interactive budget the dashboard's first read was cancelled
     # (504 statement_timeout) on a large or busy install and its posture cards stayed unavailable.
-    _rule(r"^/exposure/(?:graph|assets|services|changes|targets/.+)$", HEAVY, "exposure"),
+    _rule(r"^/exposure/(?:graph|assets|services|changes)$", HEAVY, "exposure"),
+    # Single-target exposure reads are bounded to one asset and must not be locked out with 429
+    # while estate-wide asset/service/change queries hold the two-slot estate pool.
+    _rule(r"^/exposure/targets/.+$", HEAVY, "exposure_target"),
     _rule(r"^/targets/grouped$", HEAVY, "inventory"),
     _rule(r"^/targets/inventory$", HEAVY, "inventory", _inventory_is_heavy),
     # Unbounded today, measured or suspected over 5 s at scale. Interim rows until each

@@ -1022,11 +1022,27 @@ async def exposure_assets(
             "root_domain": root_domain, "kind": kind, "cohort": selected_cohort,
             **({"action_reason": action_reason} if action_reason else {}),
         })
-        async with _pool().acquire() as conn:
-            generated_at = await snapshot_time(conn)
-            rows, pending = await _ranked_rows(conn, lambda params, adjustments: keyset_page_sql(
-                params, plan, root_domain=root_domain, kind=kind, cohort=selected_cohort, now=now,
-                adjustments=adjustments, action_reason=action_reason), kind=kind)
+        pool = _pool()
+
+        async def read_v1_assets():
+            async with pool.acquire() as conn:
+                gen_at = await snapshot_time(conn)
+                ranked, pend = await _ranked_rows(conn, lambda params, adjustments: keyset_page_sql(
+                    params, plan, root_domain=root_domain, kind=kind, cohort=selected_cohort, now=now,
+                    adjustments=adjustments, action_reason=action_reason), kind=kind)
+                return gen_at, ranked, pend
+
+        # Cache unfiltered first-page overview reads (including the main dashboard's posture call:
+        # limit=200&count=none&cohort=operational) so concurrent/repeated dashboard mounts do not
+        # saturate the two-slot exposure pool on large estates.
+        if (
+            root_domain is None and not kind and not action_reason
+            and cursor is None and since is None and sort is None
+        ):
+            v1_key = f"assets_v1:{id(pool)}:{selected_cohort}:{page.limit}:{page.count}:{page.fields}"
+            generated_at, rows, pending = await _overview.get(v1_key, read_v1_assets)
+        else:
+            generated_at, rows, pending = await read_v1_assets()
         head = rows[0]
         metrics, new_count = metrics_from(head)
         empty = dict.fromkeys(ASSETS_LIST.fields)

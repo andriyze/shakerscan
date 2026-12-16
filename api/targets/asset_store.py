@@ -181,11 +181,23 @@ async def asset_history(conn: Any, target_id: Any, *, kind: str = 'scans', limit
             ORDER BY picked.created_at DESC, picked.id DESC
         """, owner, limit, offset)
     elif kind == 'findings':
+        # Slice newest IDs per origin via LATERAL before projecting proof state so high-history
+        # multi-origin assets never project proof over thousands of older findings.
         async with without_jit(conn):
-            records = await conn.fetch(
-                f'SELECT {columns} FROM {table} r WHERE {where} ORDER BY r.created_at DESC,r.id DESC LIMIT $2 OFFSET $3',
-                owner, limit, offset,
-            )
+            records = await conn.fetch(f"""
+                WITH picked AS MATERIALIZED (
+                    SELECT recent.id, recent.created_at
+                    FROM targets member CROSS JOIN LATERAL (
+                        SELECT r.id, r.created_at FROM findings r
+                        WHERE r.target_id = member.id {extra}
+                        ORDER BY r.created_at DESC, r.id DESC LIMIT ($2::bigint + $3::bigint)
+                    ) recent
+                    WHERE member.id=$1 OR member.asset_owner_id=$1
+                    ORDER BY recent.created_at DESC, recent.id DESC LIMIT $2 OFFSET $3
+                )
+                SELECT {columns} FROM picked JOIN findings r ON r.id = picked.id
+                ORDER BY picked.created_at DESC, picked.id DESC
+            """, owner, limit, offset)
     else:
         records = await conn.fetch(
             f'SELECT {columns} FROM {table} r WHERE {where} ORDER BY r.created_at DESC,r.id DESC LIMIT $2 OFFSET $3',
@@ -223,10 +235,22 @@ async def asset_detail(conn: Any, target_id: Any) -> dict[str, Any]:
     profiles = await PostgresCredentialProfileStore().list_profiles(
         conn, target_kind='network', target_id=owner, include_inactive=True,
     )
-    collections = await conn.fetch("""SELECT id,name,format,target_id AS home_target_id,
-        request_count,safe_request_count,potentially_mutating_request_count,is_active,updated_at
-        FROM request_collections WHERE target_collection_visible(id,$1)
-          OR target_asset_access_owner(target_id)=$1 ORDER BY lower(name),id""", owner)
+    collections = await conn.fetch("""
+        WITH candidate_collections AS (
+            SELECT rc.id FROM request_collections rc
+            WHERE rc.target_id IN (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1)
+            UNION
+            SELECT b.collection_id FROM request_collection_bindings b
+            WHERE b.target_id=$1 AND b.is_active = true
+        )
+        SELECT rc.id, rc.name, rc.format, rc.target_id AS home_target_id,
+            rc.request_count, rc.safe_request_count, rc.potentially_mutating_request_count,
+            rc.is_active, rc.updated_at
+        FROM request_collections rc
+        JOIN candidate_collections cc ON cc.id = rc.id
+        WHERE target_collection_visible(rc.id,$1)
+          OR target_asset_access_owner(rc.target_id)=$1
+        ORDER BY lower(rc.name), rc.id""", owner)
     # Use the same transactional counters as inventory, including pending deltas.
     finding_counts = await conn.fetch("""
         WITH members AS MATERIALIZED (

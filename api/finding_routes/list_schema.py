@@ -191,6 +191,10 @@ FINDINGS_LIST_INDEXES: tuple[tuple[str, str], ...] = (
      f"findings (severity_rank DESC, ((COALESCE(resurfaced_count, 0) > 0)) DESC, "
      f"(COALESCE(last_seen_at, {EPOCH})) DESC, id DESC) "
      f"WHERE status = 'active' AND {PROOF_CANDIDATE_PREDICATE}"),
+    # Exposure changes "newly proven" window walks active proof candidates by proof timestamp.
+    ("idx_findings_active_proven_at",
+     f"findings ((COALESCE(last_verified_at, first_seen_at)) DESC) "
+     f"WHERE status = 'active' AND {PROOF_CANDIDATE_PREDICATE}"),
     # Rows that could be proven (proof_sql.verified_candidate_sql): the verified filter and the
     # per-asset verified counts read these instead of projecting proof on every row.
     ("idx_findings_proof_candidates", f"findings (target_id) WHERE {PROOF_CANDIDATE_PREDICATE}"),

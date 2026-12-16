@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import sys
+import uuid
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable, Mapping
 
 from .action_plan import SCAN_ACTION_PLAN_SCHEMA, ScanAction, ScanActionPlan
 from .capability_result import (
+    CapabilityReceiptReference,
     CapabilityResultReason,
     CapabilityResultReference,
     CapabilityResultStatus,
@@ -20,6 +23,7 @@ from .execution_backend import (
     ActionAlreadyTerminal,
     ActionAuthorityWithdrawn,
     ActionLeaseLost,
+    ActionRecoveredAsStale,
     ScanActionExecutor,
     ScanExecutionBackend,
     ScanExecutionBackendError,
@@ -500,12 +504,50 @@ class ScanOrchestrator:
                 f"result reservation differs from action {action.action_id}"
             )
 
+    @staticmethod
+    def _recovered_stale_result(action: ScanAction) -> CapabilityResultReference:
+        """Build a settled FAILED coverage-gap reference for an action already recovered by the
+        control-plane stale-reservation reaper so downstream stages and finalization continue."""
+        digest = hashlib.sha256(
+            f"stale-recovered:{action.action_id}:{action.action_digest}".encode("utf-8")
+        ).hexdigest()
+        receipt_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"shakerscan:stale:{action.action_digest}"))
+        return CapabilityResultReference(
+            action_id=action.action_id,
+            action_digest=str(action.action_digest),
+            capability_name=action.capability_name,
+            adapter_name=str(action.placement.get("adapter_name") or ""),
+            adapter_version=str(action.placement.get("adapter_version") or ""),
+            output_schema=str(action.output_schema),
+            status=CapabilityResultStatus.FAILED,
+            partial=False,
+            timed_out=False,
+            reason_code=CapabilityResultReason.ADAPTER_FAILED,
+            receipt_ref=CapabilityReceiptReference(
+                receipt_id=receipt_id,
+                receipt_hash=digest,
+            ),
+            observation_manifest_ref=None,
+            budget_reserved=dict(action.requested_budget),
+            budget_consumed=dict(action.requested_budget),
+        )
+
     async def _load_terminal_results(
         self, plan: ScanActionPlan,
     ) -> dict[str, CapabilityResultReference]:
         results: dict[str, CapabilityResultReference] = {}
         for action in plan.actions:
-            result = await self._backend.load_result(action.action_id)
+            try:
+                result = await self._backend.load_result(action.action_id)
+            except ActionRecoveredAsStale:
+                if action.action_id == "finalize.report":
+                    raise
+                print(
+                    f"[scan] action {action.action_id} was recovered as stale; "
+                    "recording coverage gap and continuing scan",
+                    file=sys.stderr, flush=True,
+                )
+                result = self._recovered_stale_result(action)
             if result is None:
                 continue
             self._validate_result(action, result)
@@ -539,7 +581,17 @@ class ScanOrchestrator:
             reason_code=reason.value,
             charge_full_reservation=charge_full,
         )
-        settled = await self._backend.settle(lease, result)
+        try:
+            settled = await self._backend.settle(lease, result)
+        except ActionRecoveredAsStale:
+            if action.action_id == "finalize.report":
+                raise
+            print(
+                f"[scan] action {action.action_id} lost lease and was recovered as stale; "
+                "recording coverage gap and continuing scan",
+                file=sys.stderr, flush=True,
+            )
+            settled = self._recovered_stale_result(action)
         self._validate_result(action, settled)
         return settled
 
@@ -639,7 +691,17 @@ class ScanOrchestrator:
                 reason_code=CapabilityResultReason.ADAPTER_FAILED.value,
                 charge_full_reservation=True,
             )
-        settled = await self._backend.settle(lease, result)
+        try:
+            settled = await self._backend.settle(lease, result)
+        except ActionRecoveredAsStale:
+            if action.action_id == "finalize.report" or cancelled is not None:
+                raise
+            print(
+                f"[scan] action {action.action_id} lost lease and was recovered as stale; "
+                "recording coverage gap and continuing scan",
+                file=sys.stderr, flush=True,
+            )
+            settled = self._recovered_stale_result(action)
         self._validate_result(action, settled)
         if cancelled is not None:
             # The wave that cancelled this action never sees its result: say so here.
