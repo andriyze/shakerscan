@@ -883,7 +883,11 @@ class RequestVerifier:
 
         def upload(label: str) -> tuple[ReplayRequest, str, bytes]:
             filename = _marker(self.seed, f"upload:{label}") + secrets.token_hex(4) + ".html"
-            boundary = "----shakerscan" + secrets.token_hex(12)
+            try:
+                from scanner_tools import traffic_attribution as _ta
+            except ModuleNotFoundError:
+                from scanner.scanner_tools import traffic_attribution as _ta
+            boundary = _ta.multipart_boundary(secrets.token_hex(12))
             # What proves the file is served is its own markup: an element whose id and text are
             # random and are no part of the file name, so a page that prints the name it was asked
             # for (a landing page, a soft 404) does not have it, and one that prints the stored

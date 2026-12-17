@@ -953,6 +953,14 @@ async def _execute_browser_action_in_context(
                 "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
             ],
         )
+        try:
+            from scanner_tools import traffic_attribution as _ta
+        except ModuleNotFoundError:
+            from scanner.scanner_tools import traffic_attribution as _ta
+        stealth_context_kwargs: dict[str, Any] = (
+            {"user_agent": _ta.browser_user_agent(), "locale": "en-US"}
+            if _ta.is_stealth() else {}
+        )
         context = await browser.new_context(
             accept_downloads=False,
             ignore_https_errors=True,
@@ -960,6 +968,7 @@ async def _execute_browser_action_in_context(
             # Every connection goes through the pinned proxy, so Local Network Access can be
             # granted without widening where the page can reach.
             **_credential_redirects.local_network_access(True),
+            **stealth_context_kwargs,
         )
         # Cookie headers cannot be overridden by Playwright routing. Bind them
         # to the exact target URL; do not serialize or return browser storage.

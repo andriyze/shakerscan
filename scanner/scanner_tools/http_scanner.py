@@ -526,11 +526,14 @@ async def browser_fetch(
             if browser is None:
                 return await curl_fallback("browser launch returned None")
             print(f"[browser_fetch] Using Playwright browser for {url} - network capture enabled", file=sys.stderr)
+            from . import traffic_attribution as _ta
             ctx_kwargs: dict[str, Any] = {
                 "ignore_https_errors": True,
-                "user_agent": "Mozilla/5.0",
+                "user_agent": _ta.browser_user_agent() if _ta.is_stealth() else "Mozilla/5.0",
                 "service_workers": "block",
             }
+            if _ta.is_stealth():
+                ctx_kwargs["locale"] = "en-US"
             auth_cookies: list[dict[str, Any]] = []
             session_headers: dict[str, Any] = {}
             if auth_session:
@@ -1660,7 +1663,8 @@ async def test_verb_tampering(
 
     async def test_trace_echo() -> dict:
         """Test TRACE with header echo verification (XST check)."""
-        trace_header = "X-ShakerScan-Trace-Test"
+        from . import traffic_attribution as _ta
+        trace_header = _ta.trace_test_header()
         trace_value = f"xst-probe-{secrets.token_hex(4)}"
         trace_headers = request_headers.copy()
         trace_headers[trace_header] = trace_value
@@ -1919,11 +1923,14 @@ async def interactive_browser_crawl(
                 return {"error": "Browser launch failed", **results}
 
             # Set up browser context
+            from . import traffic_attribution as _ta
             ctx_kwargs = {
                 "ignore_https_errors": True,
-                "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "user_agent": _ta.browser_user_agent() if _ta.is_stealth() else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                 "service_workers": "block",
             }
+            if _ta.is_stealth():
+                ctx_kwargs["locale"] = "en-US"
 
             auth_cookies = []
             session_headers: dict[str, Any] = {}

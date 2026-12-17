@@ -933,12 +933,14 @@ async def _probe_api_candidates(
     if not candidates:
         return []
 
+    from . import traffic_attribution as _ta
+    probe_ua = _ta.browser_user_agent() if _ta.is_stealth() else "Mozilla/5.0 (compatible; SecurityScanner/1.0)"
     async with httpx.AsyncClient(
         timeout=timeout,
         follow_redirects=True,
         verify=False,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; SecurityScanner/1.0)",
+            "User-Agent": probe_ua,
             "Accept": "application/json, */*;q=0.1",
         }
     ) as client:
@@ -1141,10 +1143,13 @@ async def browser_crawl_fallback(url: str) -> list[str]:
     allowed_origin = _browser_origin(url)
     try:
         async with _pw() as browser:
+            from . import traffic_attribution as _ta
+            ctx_ua = _ta.browser_user_agent() if _ta.is_stealth() else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
             ctx = await browser.new_context(
                 ignore_https_errors=True,
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                user_agent=ctx_ua,
                 service_workers="block",
+                **({"locale": "en-US"} if _ta.is_stealth() else {}),
             )
             page = await ctx.new_page()
             interaction_guard: dict[str, Any] = {
@@ -1456,14 +1461,19 @@ async def run_katana_stream(
 ) -> Any:
     """Run the canonical crawler with partial-output and cancellation semantics."""
     deadlines = DiscoveryDeadlines()
-    return await run_streaming([
+    from . import traffic_attribution as _ta
+    katana_cmd = [
         katana_binary, "-u", url, "-jsonl", "-silent",
         "-depth", str(depth), "-aff", "-fx", "-kf",
         "-ef", "jpg,png,svg,gif,ico,css,woff,woff2,ttf,eot",
-        "-H", "User-Agent: Mozilla/5.0 (compatible; SecurityScanner/1.0)",
+        "-H", f"User-Agent: {_ta.browser_user_agent() if _ta.is_stealth() else 'Mozilla/5.0 (compatible; SecurityScanner/1.0)'}",
         "-timeout", "30", "-concurrency", "10", "-delay", "200", "-form-extraction",
         "-parallelism", "1", "-max-response-size", str(_LEGACY_KATANA_MAX_RESPONSE_BYTES),
-    ], soft_timeout=deadlines.soft_seconds, flush_grace=deadlines.flush_grace_seconds,
+    ]
+    if _ta.is_stealth():
+        for h_name, h_val in _ta.STEALTH_BROWSER_HEADERS.items():
+            katana_cmd.extend(["-H", f"{h_name}: {h_val}"])
+    return await run_streaming(katana_cmd, soft_timeout=deadlines.soft_seconds, flush_grace=deadlines.flush_grace_seconds,
        hard_timeout=deadlines.hard_seconds, on_stdout_line=on_stdout_line,
        memory_limit_bytes=_crawler_memory_ceiling_bytes(),
        cancel_check=lambda: bool(
