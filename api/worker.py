@@ -15746,13 +15746,6 @@ def _worker_json_array(value: Any) -> list[Any]:
     return json_array_field(value)
 
 
-def _hunt_traffic_attribution(run: Mapping[str, Any] | None) -> bool:
-    if not isinstance(run, Mapping):
-        return True
-    policy = _worker_json_object(run.get("policy_json"))
-    return policy.get("traffic_attribution") is not False
-
-
 async def _dispatch_registered_hunt_adapter(
     *,
     hunt_id: str,
@@ -16445,7 +16438,7 @@ async def process_request_collection_replay_job(job_data: dict[str, Any]) -> Non
                 heartbeat=lambda: asyncio.sleep(0),
                 cancelled=lambda: bool(redis_client.exists(cancel_key)),
                 adapter_managed_cancellation=True,
-                traffic_attribution=_hunt_traffic_attribution(run),
+                traffic_attribution=(_worker_json_object(run.get("policy_json")).get("traffic_attribution") is not False),
             )
         finally:
             async with db_pool.acquire() as archive_conn:
@@ -17200,7 +17193,7 @@ async def process_canonical_scanner_capability_job(
             heartbeat=heartbeat_reservation,
             cancelled=lambda: bool(redis_client.exists(cancel_key)),
             adapter_managed_cancellation=browser_proof_adapter is not None,
-            traffic_attribution=_hunt_traffic_attribution(run),
+            traffic_attribution=(_worker_json_object(run.get("policy_json")).get("traffic_attribution") is not False),
         )
         process_result = getattr(active_adapter, "process_result", {}) or {}
         typed_output = (
@@ -17749,7 +17742,7 @@ async def process_canonical_browser_capability_job(job_data: dict[str, Any]) -> 
             action_digest=queued_action_digest,
             heartbeat=heartbeat_reservation,
             cancelled=lambda: bool(redis_client.exists(cancel_key)),
-            traffic_attribution=_hunt_traffic_attribution(run),
+            traffic_attribution=(_worker_json_object(run.get("policy_json")).get("traffic_attribution") is not False),
         )
         started_at = persisted.record.started_at or datetime.now(timezone.utc)
         finished_at = datetime.now(timezone.utc)
@@ -18212,7 +18205,7 @@ async def process_canonical_network_capability_job(job_data: dict[str, Any]) -> 
             action_digest=queued_action_digest,
             heartbeat=heartbeat_reservation,
             cancelled=lambda: bool(redis_client.exists(cancel_key)),
-            traffic_attribution=_hunt_traffic_attribution(run),
+            traffic_attribution=(_worker_json_object(run.get("policy_json")).get("traffic_attribution") is not False),
         )
         status = execution.status
         observations = [dict(item) for item in execution.observations]
@@ -19102,7 +19095,7 @@ async def process_canonical_http_capability_job(job_data: dict[str, Any]) -> Non
             action_digest=queued_action_digest,
             heartbeat=heartbeat_reservation,
             cancelled=lambda: bool(redis_client.exists(cancel_key)),
-            traffic_attribution=_hunt_traffic_attribution(run),
+            traffic_attribution=(_worker_json_object(run.get("policy_json")).get("traffic_attribution") is not False),
         )
         status = execution.status
         observations = [dict(item) for item in execution.observations]
