@@ -483,7 +483,8 @@ export const HUNT_START_CONTRACT = {
     "approval_receipt_id",
     "authorization_confirmed",
     "network_discovery",
-    "scope_receipt_id"
+    "scope_receipt_id",
+    "traffic_attribution"
   ],
   "saved_logins": {
     "field": "saved_logins",
