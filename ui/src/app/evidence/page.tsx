@@ -96,7 +96,7 @@ function EvidenceContent() {
   const findingFilter = (filters.finding_id || '').trim()
   const toolReceiptFilter = (filters.tool_receipt_id || '').trim()
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const [instRes, objRes] = await Promise.all([
         // /evidence/instances only accepts UUID finding_ids (it 400s on fingerprint
@@ -115,20 +115,23 @@ function EvidenceContent() {
           ? getFindingEvidence(findingFilter)
           : Promise.resolve({ evidence_objects: [] as EvidenceObject[] }),
       ])
+      if (signal?.aborted) return
       setInstances(instRes.evidence_instances || [])
       setFindingObjects(objRes.evidence_objects || [])
       setLoadError(false)
       setLastUpdated(new Date())
     } catch {
-      setLoadError(true)
+      if (!signal?.aborted) setLoadError(true)
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }, [findingFilter, toolReceiptFilter])
 
   useEffect(() => {
+    const controller = new AbortController()
     setLoading(true)
-    load()
+    void load(controller.signal)
+    return () => controller.abort()
   }, [load])
 
   const visible = useMemo(() => {

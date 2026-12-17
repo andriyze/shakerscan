@@ -302,7 +302,7 @@ async def asm_summary(conn: Any, where: Sequence[str], values: Sequence[Any]) ->
     each row's ``asm_coverage`` (``tested`` is the ledger's completed count once attempts exist)."""
     per_target = f"""
         WITH filtered AS MATERIALIZED (
-            SELECT t.id, LEFT(t.url, 2049) AS url, LEFT(t.root_domain, 253) AS root_domain
+            SELECT t.id, REGEXP_REPLACE(LEFT(t.url, 2049), '#retired=[^#]+$', '') AS url, LEFT(t.root_domain, 253) AS root_domain
             FROM targets t WHERE {' AND '.join(where)}
         ),
         p AS MATERIALIZED (

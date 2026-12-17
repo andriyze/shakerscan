@@ -7936,6 +7936,8 @@ async def health(fresh: bool = False):
         id(loop_index_health),
         id(scan_action_budget_reconciliation),
         id(artifact_storage_health),
+        id(_device_worker_readiness),
+        id(_agent_tool_worker_readiness),
         str(RESULTS_DIR),
     )
     cached_slow = _read_health_slow_cache(cache_key, ttl)
@@ -7944,20 +7946,18 @@ async def health(fresh: bool = False):
         try:
             async with db_pool.acquire() as conn:
                 await conn.fetchval("SELECT 1")
-                try:
-                    from exposure.intel_sources import load_intel_sources as _load_intel_sources
-                    health_intel_sources = await _load_intel_sources(conn)
-                except Exception:
-                    pass
             db_ok = True
         except Exception:
             db_ok = False
+        health_intel_sources = cached_slow.get("health_intel_sources")
         loop_indexes = cached_slow["loop_indexes"]
         action_budget_reconciliation = cached_slow["action_budget_reconciliation"]
         expected_remote_workers = cached_slow["expected_remote_workers"]
         running_local_worker_ids = cached_slow["running_local_worker_ids"]
         artifact_storage = cached_slow["artifact_storage"]
         capacity = cached_slow["capacity"]
+        device_worker_ready = cached_slow.get("device_worker_ready")
+        agent_tool_worker_ready = cached_slow.get("agent_tool_worker_ready")
     else:
         # Single-flight recomputation prevents concurrent /health probes from stampeding DB/Docker.
         async with _health_slow_lock():
@@ -7966,20 +7966,18 @@ async def health(fresh: bool = False):
                 try:
                     async with db_pool.acquire() as conn:
                         await conn.fetchval("SELECT 1")
-                        try:
-                            from exposure.intel_sources import load_intel_sources as _load_intel_sources
-                            health_intel_sources = await _load_intel_sources(conn)
-                        except Exception:
-                            pass
                     db_ok = True
                 except Exception:
                     db_ok = False
+                health_intel_sources = cached_slow.get("health_intel_sources")
                 loop_indexes = cached_slow["loop_indexes"]
                 action_budget_reconciliation = cached_slow["action_budget_reconciliation"]
                 expected_remote_workers = cached_slow["expected_remote_workers"]
                 running_local_worker_ids = cached_slow["running_local_worker_ids"]
                 artifact_storage = cached_slow["artifact_storage"]
                 capacity = cached_slow["capacity"]
+                device_worker_ready = cached_slow.get("device_worker_ready")
+                agent_tool_worker_ready = cached_slow.get("agent_tool_worker_ready")
             else:
                 try:
                     async with db_pool.acquire() as conn:
@@ -8027,7 +8025,13 @@ async def health(fresh: bool = False):
                 except Exception:
                     db_ok = False
 
-                running_local_worker_ids, artifact_storage, capacity = await asyncio.gather(
+                (
+                    running_local_worker_ids,
+                    artifact_storage,
+                    capacity,
+                    device_worker_ready,
+                    agent_tool_worker_ready,
+                ) = await asyncio.gather(
                     asyncio.to_thread(_running_scan_worker_container_ids_best_effort),
                     asyncio.to_thread(
                         artifact_storage_health,
@@ -8035,6 +8039,8 @@ async def health(fresh: bool = False):
                         write_probe=False,
                     ),
                     _health_capacity_snapshot(),
+                    asyncio.to_thread(_device_worker_readiness),
+                    asyncio.to_thread(_agent_tool_worker_readiness),
                 )
                 if ttl > 0 and db_ok:
                     # Cache briefly (5 s) even while scale indexes are still building so /health
@@ -8044,12 +8050,15 @@ async def health(fresh: bool = False):
                     _HEALTH_SLOW_CACHE["at"] = time.monotonic()
                     _HEALTH_SLOW_CACHE["ttl"] = stored_ttl
                     _HEALTH_SLOW_CACHE["value"] = {
+                        "health_intel_sources": health_intel_sources,
                         "loop_indexes": loop_indexes,
                         "action_budget_reconciliation": action_budget_reconciliation,
                         "expected_remote_workers": expected_remote_workers,
                         "running_local_worker_ids": running_local_worker_ids,
                         "artifact_storage": artifact_storage,
                         "capacity": capacity,
+                        "device_worker_ready": device_worker_ready,
+                        "agent_tool_worker_ready": agent_tool_worker_ready,
                     }
 
     expected_worker_count = _expected_worker_count(running_local_worker_ids, expected_remote_workers)
@@ -8080,10 +8089,11 @@ async def health(fresh: bool = False):
             expected_count=expected_worker_count,
         )
 
-    device_worker_ready, agent_tool_worker_ready = await asyncio.gather(
-        asyncio.to_thread(_device_worker_readiness),
-        asyncio.to_thread(_agent_tool_worker_readiness),
-    )
+    if device_worker_ready is None or agent_tool_worker_ready is None:
+        device_worker_ready, agent_tool_worker_ready = await asyncio.gather(
+            asyncio.to_thread(_device_worker_readiness),
+            asyncio.to_thread(_agent_tool_worker_readiness),
+        )
 
     artifacts_ok = artifact_storage.get("status") != "error"
     policy_health = deployment_policy.health_report()

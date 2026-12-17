@@ -77,23 +77,17 @@ function BoundaryWorkflow() {
   const [notice, setNotice] = useState<string | null>(null)
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
     async function loadTargets() {
       try {
         const first = await getAITargets({ limit: 500 })
-        const rows = [...first.targets]
-        for (let offset = rows.length; offset < first.total; offset += 500) {
-          const page = await getAITargets({ limit: 500, offset })
-          rows.push(...page.targets)
-          if (page.targets.length === 0) break
-        }
-        if (!cancelled) setTargets(rows)
+        if (!controller.signal.aborted) setTargets(first.targets)
       } catch (cause) {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : 'Failed to load AI targets')
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Failed to load AI targets')
       }
     }
     loadTargets()
-    return () => { cancelled = true }
+    return () => controller.abort()
   }, [])
 
   const target = targets.find((item) => item.id === targetId)

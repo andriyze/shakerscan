@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from '@/components/WorkspaceLink'
 import { History } from 'lucide-react'
 import { getExposureChanges, type ExposureChangeCategory, type ExposureChangesResponse } from '@/lib/api'
@@ -81,7 +81,14 @@ export function ChangesStrip({ rootDomain, storageKey = 'exposure' }: { rootDoma
   const [error, setError] = useState<string | null>(null)
 
   const [reloadTick, setReloadTick] = useState(0)
-  const visitSince = mode === 'visit' ? lastVisit : null
+  // Round visit-mode timestamps to 60s UTC boundaries so concurrent Dashboard / Exposure
+  // loads hit the server's short-TTL delta cache instead of running uncached scans.
+  const visitSince = useMemo(() => {
+    if (mode !== 'visit' || !lastVisit) return null
+    const parsed = Date.parse(lastVisit)
+    if (Number.isNaN(parsed)) return lastVisit
+    return new Date(Math.floor(parsed / 60_000) * 60_000).toISOString()
+  }, [mode, lastVisit])
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     try {
