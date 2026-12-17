@@ -125,7 +125,7 @@ def test_release_images_remove_fixable_runtime_vulnerabilities():
         "github.com/go-git/go-git/v5@v5.19.2",
         "github.com/klauspost/compress@v1.20.2",
         "github.com/labstack/echo/v4@v4.16.1",
-        "golang.org/x/mod@v0.41.0",
+        "golang.org/x/mod@v0.42.0",
     ):
         assert dependency in shared_lifts
     # A per-tool lift: nuclei 3.11.1 is built with go-jose v4.1.4 (CVE-2026-116587, fixed in 4.1.6).
