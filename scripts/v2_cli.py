@@ -681,6 +681,8 @@ def _hunt_start_payload_body(args: argparse.Namespace, contract: Mapping[str, An
             "authorization_confirmed": bool(args.authorized),
             "approval_receipt_id": args.approval_receipt_id,
             "scope_receipt_id": args.scope_receipt_id,
+            **({"traffic_attribution": bool(args.traffic_attribution)}
+               if getattr(args, "traffic_attribution", None) is not None else {}),
         },
         "budgets": budgets,
         "credential_refs": _credential_refs(args.credential_ref),
@@ -1720,6 +1722,17 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_start.add_argument("--no-auto-discovery", action="store_true",
                             help="skip automatic background crawl/sweep so the Hunt stays strictly focused")
     hunt_start.add_argument("--authorized", action="store_true")
+    hunt_ta_group = hunt_start.add_mutually_exclusive_group()
+    hunt_ta_group.add_argument(
+        "--stealth", "--no-traffic-attribution", dest="traffic_attribution",
+        action="store_false", default=None,
+        help="Stealth mode: omit X-ShakerScan-* headers and use a standard browser User-Agent",
+    )
+    hunt_ta_group.add_argument(
+        "--traffic-attribution", dest="traffic_attribution",
+        action="store_true",
+        help="Send X-ShakerScan-Run identification header on Hunt requests (default: install setting)",
+    )
     hunt_start.add_argument("--approval-receipt-id")
     hunt_start.add_argument("--scope-receipt-id")
     hunt_start.add_argument("--budget", action="append", default=[], metavar="NAME=VALUE")

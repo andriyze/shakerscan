@@ -436,6 +436,8 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
             "Scan (policy.active_testing false) needs none.", target_id=target_id, target=target_url)
     body = {"target": target_url, "policy": policy,
             **{key: arguments[key] for key in ("budget_profile", "name", "credential_profile_ids") if key in arguments}}
+    if "traffic_attribution" in arguments:
+        body["options"] = {"traffic_attribution": bool(arguments["traffic_attribution"])}
     key = arguments.get("idempotency_key")
     token = mcp._IDEMPOTENCY_KEY.set(mcp.server_idempotency_key(key)) if key else None
     try:
@@ -480,6 +482,8 @@ def _scan_batch_start(client: Any, arguments: dict[str, Any]) -> Any:
         "policy": policy,
         **{key: arguments[key] for key in ("budget_profile", "target_kind", "credential_profile_ids") if key in arguments},
     }
+    if "traffic_attribution" in arguments:
+        body["options"] = {"traffic_attribution": bool(arguments["traffic_attribution"])}
     key = arguments.get("idempotency_key")
     token = mcp._IDEMPOTENCY_KEY.set(mcp.server_idempotency_key(key)) if key else None
     try:
@@ -558,6 +562,10 @@ SCANS = Tool(
      "safety_profile": {"type": "string", "enum": ["observe_only", "safe_remote", "authenticated_active"]},
      "policy": {"type": "object", "maxProperties": 32},
      "credential_profile_ids": {"type": "array", "items": UUID, "maxItems": 2, "uniqueItems": True},
+     "traffic_attribution": {
+         "type": "boolean",
+         "description": "Send X-ShakerScan-Run header (default: install setting, true). Set false for stealth browser-header mode.",
+     },
      "port_hints": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "maxItems": 128},
      "include_web_dast": {"type": "boolean"},
      "server_name": {"type": "string", "minLength": 1, "maxLength": 253},
@@ -568,9 +576,9 @@ SCANS = Tool(
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
      "limit": LIMIT, "cursor": CURSOR},
     {"start": (("target", "target_id", "budget_profile", "policy", "credential_profile_ids", "name",
-                "idempotency_key"), _scan_start),
+                "traffic_attribution", "idempotency_key"), _scan_start),
      "batch_start": (("targets", "target_kind", "budget_profile", "policy", "credential_profile_ids",
-                      "idempotency_key"), _scan_batch_start),
+                      "traffic_attribution", "idempotency_key"), _scan_batch_start),
      "network_start": (("target_id", "profile", "safety_profile", "port_hints", "include_web_dast", "server_name"),
                        _scan_network_start),
      "list": (("status", "target_id", "updated_after", "limit", "cursor"), _scan_list),

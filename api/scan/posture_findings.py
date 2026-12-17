@@ -23,9 +23,16 @@ except ModuleNotFoundError:  # package import in host-side tests
 
 from .severity_calibration import SEVERITY_BASIS_SCHEMA, SEVERITY_ORDER
 
+try:
+    from scanner_tools.traffic_attribution import is_stealth as _traffic_attribution_is_stealth
+except ModuleNotFoundError:  # host-side tests without scanner on sys.path
+    def _traffic_attribution_is_stealth() -> bool:
+        return False
+
 # Origins the CORS probes send. ``.invalid`` is reserved (RFC 6761): it never resolves, so a
 # reflected value can only have come from the request.
 CORS_PROBE_ORIGIN = "https://shakerscan-cors-probe.invalid"
+STEALTH_CORS_PROBE_ORIGIN = "https://cors-probe.invalid"
 CORS_PROBE_ACTIONS: Mapping[str, str] = {
     "baseline.cors": CORS_PROBE_ORIGIN,
     "baseline.cors_null": "null",
@@ -33,7 +40,26 @@ CORS_PROBE_ACTIONS: Mapping[str, str] = {
 # The destination the open-redirect probe puts into a redirect parameter. Out of scope by
 # construction and non-resolving: the probe never follows it, it only reads the Location header.
 REDIRECT_CANARY_HOST = "shakerscan-redirect-probe.invalid"
+STEALTH_REDIRECT_CANARY_HOST = "redirect-probe.invalid"
 REDIRECT_CANARY_URL = f"https://{REDIRECT_CANARY_HOST}/"
+
+
+def cors_probe_origin_for(action_id: str) -> str | None:
+    """Return the CORS probe Origin for ``action_id``, neutralizing scanner names in stealth mode."""
+    origin = CORS_PROBE_ACTIONS.get(action_id)
+    if origin == CORS_PROBE_ORIGIN and _traffic_attribution_is_stealth():
+        return STEALTH_CORS_PROBE_ORIGIN
+    return origin
+
+
+def redirect_canary_host() -> str:
+    """Return the active open-redirect canary hostname (neutralized in stealth mode)."""
+    return STEALTH_REDIRECT_CANARY_HOST if _traffic_attribution_is_stealth() else REDIRECT_CANARY_HOST
+
+
+def redirect_canary_url() -> str:
+    """Return the active open-redirect canary URL (neutralized in stealth mode)."""
+    return f"https://{redirect_canary_host()}/"
 
 # Missing-header presence checks reported by the passive header template that are not findings:
 #  * Cross-Origin-Embedder/Opener/Resource-Policy are opt-in isolation features a site needs only
@@ -307,7 +333,10 @@ def cors_probe_verdict(
     values (a bare origin gains a "/" path): the stored header no longer spells the Origin sent.
     """
     allowed = str(headers.get("access-control-allow-origin") or "").strip()
-    verdict: dict[str, Any] = {"sent_origin_granted": bool(allowed) and allowed.lower() == sent.lower()}
+    verdict: dict[str, Any] = {
+        "sent_origin": sent,
+        "sent_origin_granted": bool(allowed) and allowed.lower() == sent.lower(),
+    }
     if response is not None:
         verdict["unreadable_reason"] = cors_unreadable_reason(response)
     return verdict
@@ -319,7 +348,14 @@ def _grants_sent_origin(sent: str, allowed: str, response: Mapping[str, Any]) ->
         return verdict["sent_origin_granted"]
     # Recorded without the verdict: the stored header is the redactor's rendering, which adds a
     # "/" path to the echoed probe origin (it has none of its own).
-    return allowed.lower() == sent.lower() or (sent != "null" and allowed.lower() == sent.lower() + "/")
+    candidates = [sent]
+    if sent == CORS_PROBE_ORIGIN:
+        candidates.append(STEALTH_CORS_PROBE_ORIGIN)
+    lowered = allowed.lower()
+    return any(
+        lowered == item.lower() or (item != "null" and lowered == item.lower() + "/")
+        for item in candidates
+    )
 
 
 def cors_findings(
@@ -327,6 +363,9 @@ def cors_findings(
 ) -> list[dict[str, Any]]:
     """Judge one CORS probe response: did the server grant the probe's Origin?"""
     sent = CORS_PROBE_ACTIONS.get(action_id)
+    verdict = response.get("cors_probe")
+    if isinstance(verdict, Mapping) and isinstance(verdict.get("sent_origin"), str) and verdict.get("sent_origin"):
+        sent = verdict["sent_origin"]
     status = response.get("status")
     headers = response.get("security_headers") if isinstance(response.get("security_headers"), Mapping) else {}
     if sent is None or not isinstance(status, int) or not 100 <= status < 500:
@@ -419,7 +458,7 @@ def redirects_to_canary(location: Any) -> bool:
         host = urllib.parse.urlsplit(value).hostname
     except ValueError:
         return False
-    return str(host or "").lower().rstrip(".") == REDIRECT_CANARY_HOST
+    return str(host or "").lower().rstrip(".") in {REDIRECT_CANARY_HOST, STEALTH_REDIRECT_CANARY_HOST}
 
 
 def open_redirect_finding(item: Mapping[str, Any], *, make: FindingFactory) -> dict[str, Any] | None:
@@ -557,6 +596,8 @@ def dns_posture_findings(
 
 __all__ = [
     "CORS_PROBE_ACTIONS", "CORS_PROBE_ORIGIN", "OPT_IN_HEADERS", "REDIRECT_CANARY_HOST", "REDIRECT_CANARY_URL",
+    "STEALTH_CORS_PROBE_ORIGIN", "STEALTH_REDIRECT_CANARY_HOST", "cors_probe_origin_for",
+    "redirect_canary_host", "redirect_canary_url",
     "cors_findings", "cors_probe_verdict", "cors_unreadable_reason", "dns_posture_findings", "header_value_issues", "is_redirect_parameter",
     "open_redirect_finding", "redact_url_queries", "redirects_to_canary", "severity_basis",
     "weak_header_findings",

@@ -101,6 +101,7 @@ class HuntActionRequest:
     requested_budget: Mapping[str, int] = field(default_factory=dict)
     reservation_id: str | None = None
     action_digest: str | None = None
+    traffic_attribution: bool = True
 
     def __post_init__(self) -> None:
         if not str(self.hunt_id).strip() or not str(self.action_id).strip():
@@ -251,8 +252,8 @@ class HuntActionDispatcher:
     ) -> HuntActionResult:
         spec, _validated = self.validate(request)
         adapter = factory.create(spec, request)
-        # Everything this action sends names its Hunt (traffic_attribution).
-        with traffic_attribution.bound_run("hunt", request.hunt_id):
+        # Everything this action sends names its Hunt unless traffic_attribution is disabled (stealth mode).
+        with traffic_attribution.bound_run("hunt", request.hunt_id, enabled=request.traffic_attribution):
             execution = await self.executor.execute(
                 CapabilityExecutionContext(
                     specification=spec,

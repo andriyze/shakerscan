@@ -22,13 +22,15 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping
 try:
     from runtime.auth_refusal import refusal
     from scan.posture_findings import (
-        REDIRECT_CANARY_HOST, REDIRECT_CANARY_URL, is_redirect_parameter, redirects_to_canary,
+        REDIRECT_CANARY_HOST, REDIRECT_CANARY_URL, is_redirect_parameter,
+        redirect_canary_host, redirect_canary_url, redirects_to_canary,
     )
     from scan.work_manifests import ScanWorkManifestError, execution_url_for_endpoint
 except ModuleNotFoundError:  # package import in host-side tests
     from ..runtime.auth_refusal import refusal
     from ..scan.posture_findings import (
-        REDIRECT_CANARY_HOST, REDIRECT_CANARY_URL, is_redirect_parameter, redirects_to_canary,
+        REDIRECT_CANARY_HOST, REDIRECT_CANARY_URL, is_redirect_parameter,
+        redirect_canary_host, redirect_canary_url, redirects_to_canary,
     )
     from ..scan.work_manifests import ScanWorkManifestError, execution_url_for_endpoint
 
@@ -40,7 +42,7 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 def probe_url(url: str, parameter: str) -> str:
     """``url`` with its query replaced by the one redirect parameter set to the canary."""
     parts = urllib.parse.urlsplit(url)
-    query = urllib.parse.urlencode([(parameter, REDIRECT_CANARY_URL)])
+    query = urllib.parse.urlencode([(parameter, redirect_canary_url())])
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path or "/", query, ""))
 
 
@@ -59,10 +61,12 @@ def bypass_candidates(candidate: Mapping[str, str]) -> list[dict[str, str]]:
     """
     parts = urllib.parse.urlsplit(candidate["url"])
     own = f"{parts.scheme}://{parts.netloc}"
+    canary_host = redirect_canary_host()
+    canary_url = redirect_canary_url()
     destinations = (
-        ("own_origin_in_query", f"{REDIRECT_CANARY_URL}?next={own}/"),
-        ("own_host_as_userinfo", f"{parts.scheme}://{parts.netloc}@{REDIRECT_CANARY_HOST}/"),
-        ("scheme_relative", f"//{REDIRECT_CANARY_HOST}/"),
+        ("own_origin_in_query", f"{canary_url}?next={own}/"),
+        ("own_host_as_userinfo", f"{parts.scheme}://{parts.netloc}@{canary_host}/"),
+        ("scheme_relative", f"//{canary_host}/"),
     )
     out = []
     for name, destination in destinations:

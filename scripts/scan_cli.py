@@ -72,6 +72,17 @@ def _parser(prog: str | None = None) -> argparse.ArgumentParser:
     )
     parser.add_argument("--network-discovery", action="store_true")
     parser.add_argument("--subdomain-discovery", action="store_true")
+    ta_group = parser.add_mutually_exclusive_group()
+    ta_group.add_argument(
+        "--stealth", "--no-traffic-attribution", dest="traffic_attribution",
+        action="store_false", default=None,
+        help="Stealth mode: omit X-ShakerScan-* headers and use a standard browser User-Agent",
+    )
+    ta_group.add_argument(
+        "--traffic-attribution", dest="traffic_attribution",
+        action="store_true",
+        help="Send X-ShakerScan-Run identification header on scan requests (default: install setting)",
+    )
     parser.add_argument(
         "--include-family", action="append", default=[], metavar="NAME[,NAME]",
         help=(
@@ -520,6 +531,8 @@ def _payload(args: argparse.Namespace) -> dict[str, Any]:
         options["custom_endpoints"] = list(dict.fromkeys(args.endpoint))
     if args.require_current_workers:
         options["require_current_workers"] = True
+    if getattr(args, "traffic_attribution", None) is not None:
+        options["traffic_attribution"] = bool(args.traffic_attribution)
     if placement:
         options["placement"] = placement
     if args.auth_state_shards:
