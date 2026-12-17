@@ -2391,6 +2391,20 @@
     "name": "update_scan_execution_settings"
   },
   {
+    "path": "/settings/traffic-identity",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_traffic_identity"
+  },
+  {
+    "path": "/settings/traffic-identity",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_traffic_identity"
+  },
+  {
     "path": "/system/resources",
     "methods": [
       "GET"

@@ -366,6 +366,9 @@ async def run(
     if is_http_request and request_url:
         # Declared identification on the target's side (traffic_attribution).
         cmd = _traffic_attribution.curl_arguments(cmd)
+    elif tool_basename in _traffic_attribution.STEALTH_TOOLS:
+        # Stealth: the tool sends a browser's User-Agent, never its own or ShakerScan's.
+        cmd = _traffic_attribution.stealth_arguments(tool_basename, cmd)
     if is_http_request and request_url and any(value in {"-L", "--location"} for value in cmd):
         # Read (and cache) the curl release once, off the event loop.
         await asyncio.to_thread(_credential_redirects.curl_version, str(cmd[0]))
@@ -628,6 +631,11 @@ async def run_streaming(
     """
     if not cmd:
         raise ValueError("cmd must not be empty")
+    tool_name = os.path.basename(str(cmd[0]))
+    if tool_name == "curl":
+        cmd = _traffic_attribution.curl_arguments(list(cmd))
+    elif tool_name in _traffic_attribution.STEALTH_TOOLS:
+        cmd = _traffic_attribution.stealth_arguments(tool_name, list(cmd))
     soft_timeout = float(soft_timeout)
     flush_grace = float(flush_grace)
     hard_timeout = float(hard_timeout if hard_timeout is not None else soft_timeout + flush_grace)

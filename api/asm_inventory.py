@@ -23,6 +23,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 try:
+    from scanner_tools import traffic_attribution as _traffic_identity
+except ModuleNotFoundError:  # package import layout
+    from scanner.scanner_tools import traffic_attribution as _traffic_identity
+
+try:
     from scanner_tools.attempt_telemetry import ENDPOINT_ATTEMPT_SCHEMA_V1
 except ModuleNotFoundError:
     from scanner.scanner_tools.attempt_telemetry import ENDPOINT_ATTEMPT_SCHEMA_V1
@@ -714,7 +719,8 @@ async def _probe_path_status(base_url: str, path: str, auth_config: str, timeout
     cmd = [
         "curl", "-sS", "-k", "-o", "/dev/null", "-w", "%{http_code} %{size_download}",
         "--max-time", str(max(2, timeout - 1)),
-        "-X", "GET", "-H", "User-Agent: Mozilla/5.0 (ShakerScan ASM reachability)",
+        "-X", "GET", "-H",
+        f"User-Agent: {_traffic_identity.identify('Mozilla/5.0 (ShakerScan ASM reachability)')}",
     ]
     stdin_bytes: bytes | None = None
     if auth_config:

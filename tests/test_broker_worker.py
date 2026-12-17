@@ -911,7 +911,7 @@ def test_a_fleet_node_records_the_round_the_control_plane_refused_at_the_time_li
     assert report["scan_metadata"]["time_limit_stop"]["continuation_rounds_not_run"] == 1
 
 
-@pytest.mark.parametrize(("option", "expected"), [(False, False), (True, True), (None, True)])
+@pytest.mark.parametrize(("option", "expected"), [(False, False), (True, True), (None, None)])
 def test_a_fleet_node_honors_the_scans_traffic_attribution_switch_in_every_round(
     monkeypatch, option, expected,
 ):

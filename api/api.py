@@ -395,6 +395,7 @@ import target_authorization
 from targets import skill as target_skill
 import target_resolution
 import target_dns_alias
+import traffic_identity
 import deployment_policy
 try:
     from scan.contracts import (
@@ -3830,12 +3831,18 @@ def _set_database_pool(pool: Any) -> None:
     db_pool = pool
 
 
+async def _ensure_schema_and_publish(pool) -> None:
+    await ensure_verification_schema(pool)
+    # Workers read the traffic identity from Redis: put the durable choice back after a restart.
+    await traffic_identity.publish(pool, get_redis)
+
+
 lifespan = create_api_lifespan(ApiLifecycleDependencies(
     database_url=DATABASE_URL,
     create_pool=lambda *args, **kwargs: asyncpg.create_pool(*args, **kwargs),
     int_env=lambda name, default: _int_env(name, default),
     set_pool=_set_database_pool,
-    ensure_schema=lambda pool: ensure_verification_schema(pool),
+    ensure_schema=lambda pool: _ensure_schema_and_publish(pool),
     publish_max_active_scans=lambda: _publish_max_active_scans(),
     publish_scanner_version=lambda: _publish_scanner_version(),
     fleet_edge_mode=lambda: os.environ.get("FLEET_EDGE_MODE", "").strip().lower()
@@ -9422,6 +9429,9 @@ async def _submit_scan(
 ):
     """Canonical V2 admission; legacy identities and inline secrets are rejected."""
     execution_options = _scan_execution_options(request.options)
+    if execution_options.traffic_attribution is None:
+        # The install's traffic identity, recorded so every worker (Fleet included) sends it.
+        execution_options.traffic_attribution = await traffic_identity.scan_attribution(db_pool)
     scheme_inferred = stored_scheme_inferred or "://" not in (request.target or "")
     try:
         normalized_target, target_note = normalize_target_url(request.target)

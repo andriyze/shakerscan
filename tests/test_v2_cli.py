@@ -680,3 +680,24 @@ def test_hunt_start_help_lists_the_credential_slots(capsys):
         _parse("hunt", "start", "--help")
     out = capsys.readouterr().out
     assert "primary" in out and "secondary" in out
+
+
+@pytest.mark.parametrize(("words", "expected"), [
+    ([], ("GET", "/settings/traffic-identity", None)),
+    (["status"], ("GET", "/settings/traffic-identity", None)),
+    (["stealth"], ("PUT", "/settings/traffic-identity", {"mode": "stealth"})),
+    (["off"], ("PUT", "/settings/traffic-identity", {"mode": "stealth"})),
+    (["attributed"], ("PUT", "/settings/traffic-identity", {"mode": "attributed"})),
+    (["on"], ("PUT", "/settings/traffic-identity", {"mode": "attributed"})),
+])
+def test_traffic_reads_or_switches_the_traffic_identity(monkeypatch, capsys, words, expected):
+    sent = []
+
+    def request(self, method, path, *, payload=None, **_kwargs):
+        sent.append((method, path, payload))
+        return {"mode": (payload or {}).get("mode", "attributed")}
+
+    monkeypatch.setattr(v2_cli.ApiClient, "request", request)
+    assert v2_cli.main(["--api-url", "http://localhost:8080", "traffic", *words]) == 0
+    assert sent == [expected]
+    assert json.loads(capsys.readouterr().out)["mode"] in {"attributed", "stealth"}

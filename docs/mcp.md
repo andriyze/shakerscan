@@ -105,7 +105,10 @@ What ShakerScan can do, and work outside a Hunt (grouped tools: each takes an `a
 - `shakerscan_access_control`: principals, matrix, contracts, verification plan, and `draft` (compiles a
   rule into draft contracts and saves nothing); read-only
 - `shakerscan_devices`: `list`, `get`, `capabilities`, `readiness`; read-only
-- `shakerscan_system`: `health`, `dashboard`, `analytics` (estate priority summary), `workers`, `queue`, `fleet`; read-only
+- `shakerscan_system`: `health`, `dashboard`, `analytics` (estate priority summary), `workers`, `queue`, `fleet`
+  (read-only), and `traffic`: how ShakerScan identifies itself to targets; with `mode` (`attributed` or
+  `stealth`) it switches it ([traffic attribution and stealth mode](traffic-attribution-and-pacing.md#stealth-mode)),
+  an operator setting agents may change
 
 They call the engine's existing REST routes with the server's own bounds. None makes a person's
 decision: every write goes through the same list of person-decision routes `shakerscan api` refuses

@@ -34,6 +34,11 @@ import warnings
 from typing import Any, Awaitable, Callable, Mapping
 
 try:
+    from . import traffic_attribution as _traffic_identity
+except ImportError:  # imported as a top-level module
+    import traffic_attribution as _traffic_identity  # type: ignore[no-redef]
+
+try:
     from . import service_identity as si
 except ImportError:  # flat scanner runtime
     import service_identity as si  # type: ignore[no-redef]
@@ -1015,7 +1020,7 @@ async def _http_exchange(
         default = 443 if tls else 80
         host_header = host if port == default else f"{host}:{port}"
         await connection.send(
-            f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: {USER_AGENT}\r\n"
+            f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: {_traffic_identity.identify(USER_AGENT)}\r\n"
             "Accept: application/json\r\nConnection: close\r\n\r\n".encode("ascii")
         )
         raw = await connection.read(limit=MAX_READ_BYTES)

@@ -277,6 +277,8 @@ class PinnedSocksProxy:
         self._run_label = (
             _traffic_attribution.current_label() if _traffic_attribution is not None else None
         )
+        # A stealth run's tunnel stays stealthy when the probe runs outside the run's task.
+        self._stealth = _traffic_attribution is not None and _traffic_attribution.run_stealth()
         self._prober_token: int | None = None
         self.ban_probes = 0
 
@@ -304,7 +306,9 @@ class PinnedSocksProxy:
             host = f"[{self.hostname}]" if self.port == 80 else f"[{self.hostname}]:{self.port}"
         user_agent = "Mozilla/5.0 (compatible)"
         extra = ""
-        if _traffic_attribution is not None and self._run_label:
+        if _traffic_attribution is not None and self._stealth:
+            user_agent = _traffic_attribution.browser_user_agent()
+        elif _traffic_attribution is not None and self._run_label:
             # Labelled exactly as the run that opened the tunnel; a run that sends no label
             # (attribution off) sends none here either.
             user_agent = _traffic_attribution.with_user_agent(user_agent) or user_agent

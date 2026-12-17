@@ -256,8 +256,9 @@ def test_a_scan_stored_with_traffic_attribution_false_sends_no_run_header(monkey
 def test_the_run_header_stays_on_by_default(monkeypatch):
     from api.request_models import ScanOptions
 
+    # Left out, the option is the install's mode (frozen at submission); attributed by default.
     stored = ScanOptions().model_dump()
-    assert stored["traffic_attribution"] is True
+    assert stored["traffic_attribution"] is None
     for option in (stored["traffic_attribution"], None):
         seen, header = _headers_seen_during_dispatch(option)
         assert seen and all(h.get(header) == f"scan:{SCAN_ID}" for h in seen)

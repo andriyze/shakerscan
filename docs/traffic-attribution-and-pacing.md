@@ -22,13 +22,50 @@ ask the engine's operator for that run. The operator looks it up with `GET /scan
 `GET /targets/<target id>/traffic` (each run's first and last request, request count, answers that
 were 5xx, 429 or errors, and the target addresses connected to; `?since=` limits the period).
 
-**Turning it off.** `SHAKERSCAN_TRAFFIC_ATTRIBUTION=off` on the API and workers sends no header
-for the whole install. One Scan sends none with `options.traffic_attribution: false` (an
-authorized engagement that must not announce itself). `SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN`
-replaces the User-Agent token; set it empty for none.
+## Stealth mode
+
+Attribution is on by default. **Stealth mode** turns it off for an authorized engagement that must
+not announce itself (a red-team exercise, a WAF or bot-defence evaluation): no `X-ShakerScan-*`
+header at all, and every User-Agent that names a bot, a scanner, a tool or an HTTP library
+(`ShakerScan`, `SecurityScanner`, `nuclei`, `sqlmap`, `python-httpx`, `curl`, `HeadlessChrome`...)
+is replaced with a current desktop Chrome's. In stealth:
+
+| Sender | What it sends |
+|---|---|
+| curl (the Scan's in-process checks) | a browser User-Agent and `Accept-Language`, no run header |
+| Nuclei, katana (crawl and headless), httpx, ffuf, Dalfox | `User-Agent:` header of a browser instead of the tool's own |
+| sqlmap | `--user-agent` of a browser (never `--random-agent`, whose list includes crawlers); trusted `--headers` kept, the run header dropped |
+| Python clients inside a run (httpx, aiohttp, urllib) | a browser User-Agent when theirs is revealing; a real browser User-Agent a request sets itself is kept |
+| Playwright (browser sign-in, DOM XSS proof, Hunt browser) | the browser User-Agent instead of `HeadlessChrome`, `navigator.webdriver` not announced |
+| Engine probes with fixed agents (liveness, service, device, ASM reachability, AI Gate connectivity) | a browser User-Agent |
+
+It is best effort, not invisibility: request rate and ordering, TLS fingerprints, out-of-band
+callback domains and attack payloads still differ from a person's browsing. Stealth changes how
+ShakerScan identifies itself, never what a run is authorized to test.
+
+**Switching it.** The mode is one install-wide setting, attributed by default:
+
+| Where | How |
+|---|---|
+| UI | Settings → Automation → Traffic attribution → **Stealth mode** |
+| API | `GET /settings/traffic-identity`; `PUT /settings/traffic-identity {"mode": "stealth"}` (or `"attributed"`) |
+| CLI | `shakerscan traffic` (status), `shakerscan traffic stealth`, `shakerscan traffic attributed` (`off`/`on` are aliases) |
+| MCP | `shakerscan_system` with `action=traffic` (status), or `action=traffic mode=stealth` / `mode=attributed` |
+
+The choice is durable (Postgres `app_settings`) and cached in Redis for the workers. A Scan records
+the mode when it is submitted (`options.traffic_attribution`: `true` attributed, `false` stealth;
+set it on one Scan to differ from the install), so a Scan already queued keeps its mode and a Fleet
+worker without Redis sends what was chosen. A Hunt reads the install's mode when each action
+starts. Agents may switch it: it is an operator setting, not a person-only decision.
+
+`SHAKERSCAN_TRAFFIC_ATTRIBUTION=off` on the API and workers makes the whole install stealth
+whatever the setting says (the UI shows the switch locked). `SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN`
+replaces the attributed User-Agent token; set it empty for none. `SHAKERSCAN_STEALTH_USER_AGENT`
+replaces the stealth browser User-Agent (only a value that reads as a browser's is used).
 
 Known limits: browser-driven checks (Playwright: browser sign-in, DOM XSS proof) do not add the
-header yet; the headless crawl does (katana passes it to its browser). Port and TLS posture tools
+run header yet (in stealth they do hide their automation); the headless crawl does (katana passes
+it to its browser). Port and TLS posture tools
 (nmap, naabu, tlsx) send no HTTP and carry nothing.
 
 ## Adaptive pacing

@@ -33,6 +33,7 @@ try:
     from redaction import mask_secret
     from retest_contract import AUTO_FP_MIN_CONFIDENCE_FLOOR
     from serialization import _decode_json_value, _json_object, _str_list, row_to_dict
+    import traffic_identity
 except ModuleNotFoundError:  # package import in host-side tests
     from ..api_utils import _clean_string_list, _int_or_none, _optional_uuid, _uuid_or_400, utc_now_iso
     from .. import asm_inventory, parallel_scan
@@ -40,6 +41,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..exposure.intel_sources import SETTING_KEYS as INTEL_SOURCE_KEYS, load_intel_sources
     from ..retest_contract import AUTO_FP_MIN_CONFIDENCE_FLOOR
     from ..serialization import _decode_json_value, _json_object, _str_list, row_to_dict
+    from .. import traffic_identity
     from scanner.redaction import mask_secret
 
 
@@ -218,6 +220,52 @@ async def update_automation_settings(request: AutomationSettingsUpdate):
             await _automation_settings_with_durable_flags()
         ),
     }
+
+
+class TrafficIdentityUpdate(BaseModel):
+    """Attributed (the default) names every run in an X-ShakerScan-Run header and a ShakerScan
+    User-Agent token; stealth sends no X-ShakerScan-* header and a browser's User-Agent."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["attributed", "stealth"]
+
+
+async def _traffic_identity_status() -> dict[str, Any]:
+    try:
+        redis_client = get_redis()
+    except Exception:
+        redis_client = None
+    try:
+        async with _pool().acquire() as conn:
+            mode, source = await traffic_identity.effective_mode(conn, redis_client)
+    except HTTPException:
+        raise
+    except Exception:
+        mode, source = (traffic_identity.DEFAULT_MODE, "default") if traffic_identity.attribution.install_enabled() \
+            else (traffic_identity.attribution.MODE_STEALTH, "environment")
+    return traffic_identity.status(mode, source)
+
+
+@router.get("/settings/traffic-identity")
+async def get_traffic_identity():
+    """How ShakerScan identifies itself to targets: attributed (X-ShakerScan-Run header and a
+    ShakerScan User-Agent token, the default) or stealth (no X-ShakerScan-* header, a browser's
+    User-Agent). Applies to every Scan submitted, and every Hunt action started, afterwards."""
+    return await _traffic_identity_status()
+
+
+@router.put("/settings/traffic-identity")
+async def update_traffic_identity(request: TrafficIdentityUpdate):
+    """Switch the install between attributed and stealth. A Scan already submitted keeps the
+    mode it recorded; a running Hunt's next action uses the new one."""
+    try:
+        redis_client = get_redis()
+    except Exception:
+        redis_client = None
+    async with _pool().acquire() as conn:
+        await traffic_identity.write_mode(conn, redis_client, request.mode)
+    status = await _traffic_identity_status()
+    return {"status": "updated", "settings": status}
 
 
 @router.put("/settings/ai")
@@ -526,22 +574,14 @@ def _sanitize_scan_execution_settings_response(settings: dict[str, Any]) -> dict
     }
 
 
-def _traffic_attribution_status() -> dict[str, Any]:
-    """API process defaults, independent of any bound run or worker environment."""
-    try:
-        from scanner_tools import traffic_attribution as attribution
-    except ModuleNotFoundError:
-        from scanner.scanner_tools import traffic_attribution as attribution
-
-    token = attribution.user_agent_token()
-    return {
-        "enabled": attribution.install_enabled(),
-        "header": attribution.HEADER,
-        # Do not expose operator-supplied environment values.
-        "user_agent": "default" if token == attribution.DEFAULT_USER_AGENT_TOKEN else "custom" if token else "none",
-        # sqlmap merges the header separately in agent_tools._with_attribution.
-        "external_tools": sorted({*attribution.TOOL_HEADER_FLAGS, "sqlmap"}),
-    }
+def _traffic_attribution_status(saved: Any = None) -> dict[str, Any]:
+    """The install's traffic identity (``/settings/traffic-identity`` has the same fields)."""
+    if isinstance(saved, Mapping):
+        return dict(saved)
+    attribution = traffic_identity.attribution
+    if not attribution.install_enabled():
+        return traffic_identity.status(attribution.MODE_STEALTH, "environment")
+    return traffic_identity.status(traffic_identity.DEFAULT_MODE, "default")
 
 
 def _sanitize_automation_settings_response(
@@ -553,7 +593,7 @@ def _sanitize_automation_settings_response(
     default_asm_config = _safe_default_asm_config(automation.get("default_asm_config"))
     return {
         "scan_execution": _sanitize_scan_execution_settings_response(scan_execution),
-        "traffic_attribution": _traffic_attribution_status(),
+        "traffic_attribution": _traffic_attribution_status(automation.get("_traffic_identity")),
         "default_continuous_asm": {
             "enabled_for_new_web_targets": bool(automation.get("default_asm_enabled")),
             "config": default_asm_config,
@@ -646,6 +686,10 @@ async def _automation_settings_with_durable_flags() -> dict[str, Any]:
             automation["intelligence_sources"] = await load_intel_sources(conn)
     except Exception:
         automation["intelligence_sources"] = {}
+    try:
+        automation["_traffic_identity"] = await _traffic_identity_status()
+    except Exception:
+        automation["_traffic_identity"] = None
     return automation
 
 

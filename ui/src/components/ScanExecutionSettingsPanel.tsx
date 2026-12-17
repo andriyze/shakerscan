@@ -6,9 +6,11 @@ import Link from '@/components/WorkspaceLink'
 import {
   getAutomationSettings,
   updateAutomationSettings,
+  updateTrafficIdentity,
   type AsmAutomationConfig,
   type AutomationSettings,
   type AutomationSettingsUpdate,
+  type TrafficIdentityMode,
 } from '@/lib/api'
 import { Button, Card, ToggleField, useToast } from '@/components/ui'
 
@@ -118,6 +120,20 @@ export default function ScanExecutionSettingsPanel() {
     }
   }
 
+  async function saveTrafficMode(mode: TrafficIdentityMode) {
+    if (saving) return
+    setSaving(true)
+    try {
+      const result = await updateTrafficIdentity(mode)
+      setSettings(current => current ? { ...current, traffic_attribution: result.settings } : current)
+      toast.success(mode === 'stealth' ? 'Stealth mode on: X-ShakerScan headers off' : 'Attributed: X-ShakerScan headers on')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update traffic identity')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const scan = settings?.scan_execution
   const asm = settings?.default_continuous_asm
   const safety = settings?.safety_boundaries
@@ -186,7 +202,12 @@ export default function ScanExecutionSettingsPanel() {
         </ToggleField>
       </div>
 
-      <TrafficAttributionPanel status={error ? undefined : settings?.traffic_attribution} loading={loading} />
+      <TrafficAttributionPanel
+        status={error ? undefined : settings?.traffic_attribution}
+        loading={loading}
+        saving={saving}
+        onModeChange={saveTrafficMode}
+      />
 
       <details className="group mt-4 rounded-lg border border-gray-800 bg-gray-950/30">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-3 py-3 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 [&::-webkit-details-marker]:hidden">

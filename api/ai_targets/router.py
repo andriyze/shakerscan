@@ -31,6 +31,11 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 try:
+    from scanner_tools import traffic_attribution as _traffic_identity
+except ModuleNotFoundError:  # package import layout
+    from scanner.scanner_tools import traffic_attribution as _traffic_identity
+
+try:
     from api_utils import (
         SEVERITY_ORDER, _clean_string_list, _content_free_hash, _direct_query_value,
         _int_or_none, _iso_or_none, _json_safe_row, _optional_uuid, _parse_iso_datetime,
@@ -3247,7 +3252,7 @@ def _run_ai_target_connectivity_probe(target: dict[str, Any], *, prompt: str, ti
         "session_id": f"connectivity-{uuid.uuid4().hex[:12]}",
     }
     headers = ai_build_headers(target)
-    headers.setdefault("User-Agent", "ShakerScan AI Gate connectivity check")
+    headers.setdefault("User-Agent", _traffic_identity.identify("ShakerScan AI Gate connectivity check"))
     endpoint_url = ai_build_url(str(target.get("endpoint_url") or ""), target)
     body = ai_replace_placeholders(_reveal_template(target.get("request_template")), replacements)
     request_url = ai_append_query_params(endpoint_url, body) if method == "GET" else endpoint_url

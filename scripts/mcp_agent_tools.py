@@ -1483,19 +1483,29 @@ def _system_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
     return read
 
 
+def _system_traffic(client: Any, arguments: dict[str, Any]) -> Any:
+    """The install's traffic identity; with ``mode``, switch it (an operator setting agents may change)."""
+    if "mode" not in arguments:
+        return _get(client, "/settings/traffic-identity")
+    updated = _send(client, "PUT", "/settings/traffic-identity", {"mode": arguments["mode"]})
+    return updated.get("settings") or updated
+
+
 SYSTEM = Tool(
     "shakerscan_system",
-    "Estate & runtime (read-only): health, dashboard, analytics, workers, queue, fleet.",
+    "Estate & runtime: health, dashboard, analytics, workers, queue, fleet, traffic.",
     {"cohort": {"type": "string", "enum": ["operational", "non_operational", "all", "production", "staging",
                                            "lab", "demo", "calibration", "internal", "unclassified"]},
-     "window_days": {"type": "integer", "minimum": 7, "maximum": 90}},
+     "window_days": {"type": "integer", "minimum": 7, "maximum": 90},
+     "mode": {"type": "string", "enum": ["attributed", "stealth"], "description": "traffic"}},
     {"health": ((), _system_read("health")),
      "dashboard": ((), _system_read("dashboard")),
      "analytics": (("cohort", "window_days"), _system_read("analytics")),
      "workers": ((), _system_read("workers")),
      "queue": ((), _system_read("queue")),
-     "fleet": ((), _system_read("fleet"))},
-    _annotations(read_only=True, idempotent=True), "/analytics/summary",
+     "fleet": ((), _system_read("fleet")),
+     "traffic": (("mode",), _system_traffic)},
+    _annotations(read_only=False, idempotent=True), "/analytics/summary",
 )
 
 

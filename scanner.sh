@@ -4748,6 +4748,10 @@ case $COMMAND in
     evidence)
         run_v2_product_cli "evidence" "${ARGS[@]}"
         ;;
+    traffic)
+        # Attributed (X-ShakerScan-Run header, the default) or stealth (no header, a browser's User-Agent).
+        run_v2_product_cli "traffic" "${ARGS[@]}"
+        ;;
     report-rebuild)
         if [ ! -f "$SCRIPT_DIR/scripts/rebuild_scan_report.py" ]; then
             echo -e "${RED}Error: the offline report builder is missing from this runtime.${NC}" >&2

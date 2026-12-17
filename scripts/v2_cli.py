@@ -1591,6 +1591,17 @@ def _write_export(path: str, value: bytes, *, force: bool) -> Path:
     return output.resolve()
 
 
+TRAFFIC_MODES = {"attributed": "attributed", "on": "attributed", "stealth": "stealth", "off": "stealth"}
+
+
+def _run_traffic(args: argparse.Namespace, client: ApiClient) -> Any:
+    """``traffic``: read or switch the install's traffic identity (``/settings/traffic-identity``)."""
+    mode = TRAFFIC_MODES.get(args.traffic_command)
+    if mode is None:
+        return client.get("/settings/traffic-identity")
+    return client.request("PUT", "/settings/traffic-identity", payload={"mode": mode})
+
+
 def _run_evidence(args: argparse.Namespace, client: ApiClient) -> Any:
     if args.evidence_command != "export":
         raise CliError("unknown evidence command")
@@ -2202,6 +2213,18 @@ def build_parser() -> argparse.ArgumentParser:
     evidence_export.add_argument("--record-event", action="store_true")
     evidence_export.add_argument("--output")
     evidence_export.add_argument("--force", action="store_true")
+
+    traffic = products.add_parser(
+        "traffic",
+        help="How ShakerScan identifies itself to targets: status, attributed (X-ShakerScan-Run header "
+             "and ShakerScan User-Agent token, the default) or stealth (no X-ShakerScan-* header, a "
+             "browser's User-Agent)",
+    )
+    traffic.add_argument(
+        "traffic_command", nargs="?", default="status",
+        choices=("status", "attributed", "stealth", "on", "off"),
+        help="status (default); attributed or on: headers on; stealth or off: headers off",
+    )
     return parser
 
 
@@ -2260,6 +2283,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = _run_collections(args, client)
         elif args.product == "evidence":
             result = _run_evidence(args, client)
+        elif args.product == "traffic":
+            result = _run_traffic(args, client)
         else:
             raise CliError("unknown command")
         print(json.dumps(result, indent=2, sort_keys=True))

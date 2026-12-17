@@ -90,9 +90,11 @@ def with_time_limit_interruption(receipt: CapabilityReceipt, observed_at: str | 
         redacted_execution={**dict(receipt.redacted_execution), "scan_time_limit": stopped})
 
 
-def scan_traffic_attribution(options: Mapping[str, Any]) -> bool:
-    """The Scan's own switch for the declared run header: on unless its options say false."""
-    return options.get("traffic_attribution") is not False
+def scan_traffic_attribution(options: Mapping[str, Any]) -> bool | None:
+    """The Scan's own choice: True attributed (the declared run header), False stealth, None
+    (an older Scan that recorded neither) the install's mode when each action starts."""
+    value = options.get("traffic_attribution")
+    return value if isinstance(value, bool) else None
 
 
 class ReceiptScanActionExecutor:
@@ -115,11 +117,12 @@ class ReceiptScanActionExecutor:
         user_cancelled: Callable[[], bool] = lambda: False,
         authority: ActionAuthority | None = None,
         deadline: ScanDeadline | None = None,
-        traffic_attribution: bool = True,
+        traffic_attribution: bool | None = None,
     ) -> None:
         self._scan_id = str(scan_id)
-        # The Scan's own switch for the declared run header (options.traffic_attribution).
-        self._traffic_attribution = traffic_attribution is not False
+        # The Scan's own choice (options.traffic_attribution): attributed, stealth, or None for
+        # the install's mode.
+        self._traffic_attribution = traffic_attribution if isinstance(traffic_attribution, bool) else None
         self._target_id = str(target_id)
         self._worker_id = str(worker_id)
         self._dispatcher = dispatcher

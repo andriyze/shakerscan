@@ -2654,13 +2654,26 @@ export interface AsmAutomationConfig {
   max_requests_per_hour_per_domain: number
 }
 
+export type TrafficIdentityMode = 'attributed' | 'stealth'
+
+/** How ShakerScan identifies itself to targets (GET /settings/traffic-identity). */
+export interface TrafficIdentityStatus {
+  /** Absent on engines older than the stealth switch. */
+  mode?: TrafficIdentityMode
+  stealth?: boolean
+  /** The run header is sent (attributed). */
+  enabled: boolean
+  source?: 'setting' | 'default' | 'environment'
+  /** SHAKERSCAN_TRAFFIC_ATTRIBUTION=off on the engine: stealth whatever the setting says. */
+  locked_by_environment?: boolean
+  header: string
+  user_agent: 'default' | 'custom' | 'none' | 'browser'
+  stealth_user_agent?: string
+  external_tools: string[]
+}
+
 export interface AutomationSettings {
-  traffic_attribution?: {
-    enabled: boolean
-    header: string
-    user_agent: 'default' | 'custom' | 'none'
-    external_tools: string[]
-  }
+  traffic_attribution?: TrafficIdentityStatus
   scan_execution: ScanExecutionSettings
   default_continuous_asm: {
     enabled_for_new_web_targets: boolean
@@ -6163,6 +6176,21 @@ export async function updateAutomationSettings(data: AutomationSettingsUpdate): 
   })
   if (!res.ok) {
     throw new Error(await getApiErrorMessage(res, 'Failed to update automation settings'))
+  }
+  return res.json()
+}
+
+export async function updateTrafficIdentity(mode: TrafficIdentityMode): Promise<{
+  status: string
+  settings: TrafficIdentityStatus
+}> {
+  const res = await fetch(`${API_URL}/settings/traffic-identity`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  })
+  if (!res.ok) {
+    throw new Error(await getApiErrorMessage(res, 'Failed to update traffic identity'))
   }
   return res.json()
 }

@@ -40,7 +40,7 @@ from ._vendored import helper, kit_sources, load
 INSTALL_ONE_LINER = "curl -fsSL https://install.shakerscan.com | sh"
 CLIENT_COMMANDS = (
     "connect", "disconnect", "agent", "catalog", "api", "scan", "evidence", "check", "mcp", "hunt", "approve",
-    "deny", "knowledge", "secrets", "credentials", "targets", "record", "doctor", "version",
+    "deny", "knowledge", "secrets", "credentials", "traffic", "targets", "record", "doctor", "version",
 )
 AGENTS = ("codex", "claude", "opencode", "pi")
 CONNECT_PATH = "/_enterprise/connect/"
@@ -1487,6 +1487,16 @@ def cmd_approval(args: argparse.Namespace) -> int:
     return int(load("_v2_cli").main(["--api-url", url, *timeout, args.command, *rest]))
 
 
+def cmd_traffic(args: argparse.Namespace) -> int:
+    """``traffic``: read or switch how the connected instance identifies itself to targets."""
+    url = apply_connection(args)
+    rest = list(args.args)
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    timeout = ["--timeout", str(args.timeout)] if args.timeout is not None else []
+    return int(load("_v2_cli").main(["--api-url", url, *timeout, "traffic", *rest]))
+
+
 def _with_reason(exc: Exception) -> str:
     """The adapter's error message plus the transport reason it carries (a timeout, a refused
     connection, a certificate failure), so `doctor` says why and not only that."""
@@ -1579,6 +1589,7 @@ COMMANDS = {
     "knowledge": cmd_approval,
     "secrets": cmd_approval,
     "credentials": cmd_approval,
+    "traffic": cmd_traffic,
     "doctor": cmd_doctor,
     "connect": cmd_connect,
     "disconnect": cmd_disconnect,
@@ -1592,7 +1603,8 @@ COMMANDS = {
 }
 
 # Commands that forward their arguments to a runtime CLI after the connection options.
-FORWARDING_COMMANDS = ("api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials")
+FORWARDING_COMMANDS = ("api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials",
+                       "traffic")
 _CONNECTION_OPTIONS = ("--url", "--token-file", "--timeout")
 
 
@@ -1826,6 +1838,14 @@ def build_parser() -> argparse.ArgumentParser:
     connection(credentials)
     credentials.add_argument("args", nargs=argparse.REMAINDER,
                              help="list | create | edit | rotate | share | unshare | test ...")
+    traffic = commands.add_parser(
+        "traffic",
+        help="how ShakerScan identifies itself to targets: traffic [status | attributed | stealth] "
+             "(attributed: X-ShakerScan-Run header and ShakerScan User-Agent token, the default; "
+             "stealth: no X-ShakerScan-* header and a browser's User-Agent)",
+    )
+    connection(traffic)
+    traffic.add_argument("args", nargs=argparse.REMAINDER, help="status | attributed | stealth (on | off)")
     from .decisions import add_parser as add_targets_parser
     from .record import add_parser as add_record_parser
 
@@ -1867,13 +1887,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         # `shakerscan scan --budget-profile fast URL` failed unless `--` came first.
         # Only the leading connection options are the client's; the rest is forwarded as is.
         own, forwarded = split_connection_options(argv[1:])
-        if argv[0] in {"api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials"}:
+        if argv[0] in {"api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials",
+                       "traffic"}:
             # The runtime CLI's own options and subcommands are what `scan --help` and
             # `hunt --help` should list; the wrapper's usage named none of them.
             if any(token in ("-h", "--help") for token in own):
                 own = [token for token in own if token not in ("-h", "--help")]
                 forwarded = ["--help", *forwarded]
-        if argv[0] in {"catalog", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials"}:
+        if argv[0] in {"catalog", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials",
+                       "traffic"}:
             extra, forwarded = extract_connection_options(forwarded)
             own += extra
         args = parser.parse_args([argv[0], *own])

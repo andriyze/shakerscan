@@ -1680,6 +1680,16 @@
     "operation_id": "update_scan_execution_settings_settings_scan_execution_put"
   },
   {
+    "path": "/settings/traffic-identity",
+    "method": "get",
+    "operation_id": "get_traffic_identity_settings_traffic_identity_get"
+  },
+  {
+    "path": "/settings/traffic-identity",
+    "method": "put",
+    "operation_id": "update_traffic_identity_settings_traffic_identity_put"
+  },
+  {
     "path": "/system/resources",
     "method": "get",
     "operation_id": "get_system_resources_system_resources_get"

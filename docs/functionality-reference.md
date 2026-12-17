@@ -2078,14 +2078,14 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 442 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 369 | `api/**/*.py` |
+| Public REST operations | 444 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 370 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
 | Local-agent adapters | 4 | `api/command_arsenal.py` |
 | Internal compatibility scanner flags | 0 | `scanner/scanner.py` |
-| Canonical scanner wrapper commands | 42 | `scanner.sh` |
+| Canonical scanner wrapper commands | 43 | `scanner.sh` |
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
@@ -2439,6 +2439,8 @@ for the profile contract, invocation, limits and acceptance gates.
 | `PUT` | `/settings/automation` | `update_automation_settings` |
 | `GET` | `/settings/scan-execution` | `get_scan_execution_settings` |
 | `PUT` | `/settings/scan-execution` | `update_scan_execution_settings` |
+| `GET` | `/settings/traffic-identity` | `get_traffic_identity` |
+| `PUT` | `/settings/traffic-identity` | `update_traffic_identity` |
 | `GET` | `/system/resources` | `get_system_resources` |
 | `GET` | `/targets` | `list_targets` |
 | `POST` | `/targets` | `create_target` |
@@ -2684,7 +2686,7 @@ opaque profile, and collection-reference fields.
 
 | Surface | Names |
 |---|---|
-| Canonical `scanner.sh` commands | `agent`, `ai`, `api`, `approve`, `backup`, `build`, `catalog`, `collections`, `credentials`, `deny`, `devices`, `doctor`, `env`, `evidence`, `fleet`, `gungnir`, `help`, `hunt`, `images`, `install-deps`, `intel`, `join`, `knowledge`, `logs`, `mcp`, `model-intake`, `model-intake-runner`, `rebuild`, `record`, `redis`, `reload`, `report-rebuild`, `reset`, `restart`, `scale`, `scan`, `secrets`, `shell`, `start`, `status`, `stop`, `version` |
+| Canonical `scanner.sh` commands | `agent`, `ai`, `api`, `approve`, `backup`, `build`, `catalog`, `collections`, `credentials`, `deny`, `devices`, `doctor`, `env`, `evidence`, `fleet`, `gungnir`, `help`, `hunt`, `images`, `install-deps`, `intel`, `join`, `knowledge`, `logs`, `mcp`, `model-intake`, `model-intake-runner`, `rebuild`, `record`, `redis`, `reload`, `report-rebuild`, `reset`, `restart`, `scale`, `scan`, `secrets`, `shell`, `start`, `status`, `stop`, `traffic`, `version` |
 | Make targets | `check`, `dependency-audit`, `dependency-lock`, `e2e`, `e2e-ai-gate`, `e2e-api-overlay`, `e2e-dast`, `e2e-hunt`, `e2e-hunt-ssh`, `e2e-platform`, `e2e-scan-parity`, `e2e-wire`, `fleet-acceptance`, `installed-stack-smoke`, `installer-smoke`, `installer-upgrade-smoke`, `regen`, `release-gates`, `test`, `upgrade-smoke` |
 | Release gates | `test:evidence-provenance`, `test:fleet-current`, `test:hypothesis-proof-promotion`, `test:mcp-read-only`, `test:no-ai-verified`, `test:no-benchmark-fitting`, `test:no-phantom-tools`, `test:planner-no-shell`, `test:planner-risk`, `test:planner-scope`, `test:scanner-auth-quality`, `test:scanner-bounds`, `test:scanner-proof-truth`, `test:scanner-registry-coverage`, `test:v2-detection-parity`, `test:v2-fault-injection`, `test:v2-security-invariants` |
 
@@ -2870,7 +2872,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `REDIS_IMAGE` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `REDIS_PASSWORD` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `REDIS_PORT` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `REDIS_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/operations/router.py`, `api/runtime/target_backoff.py`, `api/worker.py`, `scanner/gungnir_worker.py` |
+| `REDIS_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/operations/router.py`, `api/runtime/target_backoff.py`, `api/worker.py`, `scanner/gungnir_worker.py`, `scanner/scanner_tools/traffic_attribution.py` |
 | `RESULTS_DIR` | `api/api.py`, `api/data_lifecycle/erasure.py`, `api/hunt/default_credential_proof.py`, `api/hunt/injection_proof.py`, `api/hunt/traffic_search.py`, `api/runtime/archive_blob_secrets.py`, `api/runtime/http_archive_reader.py`, `api/runtime/http_archive_router.py`, `api/secret_store.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
 | `RETEST_AI_BUDGET_SECONDS` | `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `RETEST_AI_CIRCUIT_COOLDOWN_SECONDS` | `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |

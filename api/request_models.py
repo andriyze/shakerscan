@@ -230,9 +230,10 @@ class ScanOptions(BaseModel):
     exploit_depth: bool = False                      # Raise exploitation caps + no early stop on shards
     require_current_workers: bool = False            # Reject active scans if any worker is build-stale (§2)
     auth_state_shards: bool = False                  # Fan shards out per auth identity (anon/user1/user2)
-    # The Scan's declared run header (X-ShakerScan-Run); the public option of the same name. Without
-    # this field the stored options dropped an explicit false and the Scan announced itself anyway.
-    traffic_attribution: bool = True
+    # The Scan's traffic identity; the public option of the same name. Without this field the stored
+    # options dropped an explicit false and the Scan announced itself anyway. None: the install's
+    # mode, frozen at submission (api/traffic_identity.py).
+    traffic_attribution: Optional[bool] = None
     coverage_per_shard_cap: Optional[int] = None     # Endpoints per coverage shard (smaller -> more shards)
     coverage_max_shards: Optional[int] = Field(
         default=None,
@@ -298,12 +299,15 @@ class ScanPublicCompatibilityOptions(BaseModel):
     ] = None
     shard_strategy: Optional[Literal["auto", "scope", "family", "coverage", "coverage_family"]] = None
     auth_state_shards: bool = False
-    traffic_attribution: bool = Field(
-        default=True,
+    traffic_attribution: Optional[bool] = Field(
+        default=None,
         description=(
-            "Send the declared X-ShakerScan-Run header (scan:<id>) on this Scan's requests so the "
-            "target's security team can recognise authorized ShakerScan traffic. false: send "
-            "none, for an authorized engagement that must not announce itself."
+            "true: send the declared X-ShakerScan-Run header (scan:<id>) and a ShakerScan "
+            "User-Agent token so the target's security team can recognise authorized ShakerScan "
+            "traffic. false: stealth, for an authorized engagement that must not announce itself "
+            "(no X-ShakerScan-* header, a browser's User-Agent instead of any naming a bot, "
+            "scanner or tool). Left out: the install's mode (GET /settings/traffic-identity), "
+            "recorded with the Scan when it is submitted."
         ),
     )
 

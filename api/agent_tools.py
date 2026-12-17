@@ -1426,7 +1426,10 @@ def build_scanner_argv(
 
 def _with_attribution(name: str, argv: list[str], label: str | None) -> list[str]:
     """``argv`` plus the run's identification header; sqlmap takes it inside its one
-    ``--headers`` value, every other HTTP tool as an extra header flag."""
+    ``--headers`` value, every other HTTP tool as an extra header flag. In stealth there is no
+    header, and the tool sends a browser's User-Agent instead of its own."""
+    if traffic_attribution.stealth_active():
+        return traffic_attribution.stealth_arguments(name, argv)
     headers = traffic_attribution.headers(label)
     if not headers:
         return argv

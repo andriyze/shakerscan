@@ -23,6 +23,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from . import traffic_attribution as _traffic_identity
 from .device_postman import (
     SAFE_METHODS,
     STATE_CHANGING_METHODS,
@@ -419,7 +420,7 @@ async def _request(
         }
     request_headers = {
         "Host": _host_header(hostname, port, scheme),
-        "User-Agent": "ShakerScan-Device/1",
+        "User-Agent": _traffic_identity.identify("ShakerScan-Device/1"),
         "Accept": "*/*",
         "Connection": "close",
         **headers,

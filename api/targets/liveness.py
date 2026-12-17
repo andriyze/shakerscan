@@ -38,6 +38,11 @@ except ModuleNotFoundError:  # package-native import layout
     from .. import target_authorization, target_resolution
     from ..target_address_policy import normalize_frozen_addresses
 
+try:
+    from scanner_tools import traffic_attribution as _traffic_identity
+except ModuleNotFoundError:  # package import layout
+    from scanner.scanner_tools import traffic_attribution as _traffic_identity
+
 SCHEMA_VERSION = "target-liveness/v1"
 
 LIVE = "live"
@@ -371,7 +376,7 @@ async def _ask_service(result: _Port, plan: PortPlan, host: str,
             result.note = "tls_failed"
             return
     request = (f"GET / HTTP/1.1\r\nHost: {_host_header(host, plan.port, plan.mode)}\r\n"
-               f"User-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n")
+               f"User-Agent: {_traffic_identity.identify(USER_AGENT)}\r\nAccept: */*\r\nConnection: close\r\n\r\n")
     try:
         writer.write(request.encode("ascii", "ignore"))
         await asyncio.wait_for(writer.drain(), ANSWER_TIMEOUT_SECONDS)

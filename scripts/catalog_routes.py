@@ -339,6 +339,8 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("PUT", "/settings/automation", "Update Automation Settings"),
     ("GET", "/settings/scan-execution", "Get Scan Execution Settings"),
     ("PUT", "/settings/scan-execution", "Update Scan Execution Settings"),
+    ("GET", "/settings/traffic-identity", "Get Traffic Identity"),
+    ("PUT", "/settings/traffic-identity", "Update Traffic Identity"),
     ("GET", "/system/resources", "Get System Resources"),
     ("GET", "/targets", "List Targets"),
     ("POST", "/targets", "Create Target"),

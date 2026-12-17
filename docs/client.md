@@ -812,6 +812,23 @@ none or it does not cover the request: authorize the target once (New Scan, or
 `POST /arsenal/approvals`, passed as `--approval-receipt`; an instance may reserve creating one
 to administrators. `--active-testing` off a terminal also needs `--confirm-active`.
 
+## Traffic identity and stealth mode: `shakerscan traffic`
+
+By default every request a Scan or Hunt sends names its run in an `X-ShakerScan-Run` header and
+carries a `ShakerScan` User-Agent token, so the target's security team can recognise authorized
+testing. Stealth mode sends no `X-ShakerScan-*` header and a browser's User-Agent instead of any
+that names a bot, a scanner or a tool:
+
+```bash
+shakerscan traffic            # status
+shakerscan traffic stealth    # headers off, browser User-Agent
+shakerscan traffic attributed # headers on (the default)
+```
+
+It changes the install's setting (`PUT /settings/traffic-identity`; the UI and the MCP
+`shakerscan_system` tool's `traffic` action change the same one). Scans record the mode when they are submitted;
+Hunts read it when each action starts. Details: [traffic attribution](traffic-attribution-and-pacing.md#stealth-mode).
+
 ## Versioning and release
 
 A client built from a repository checkout (a release, or `pipx install

@@ -26,6 +26,11 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 try:
+    from . import traffic_attribution as _traffic_identity
+except ImportError:  # imported as a top-level module
+    import traffic_attribution as _traffic_identity  # type: ignore[no-redef]
+
+try:
     from ..score_bands import grade_for
 except ImportError:  # flat scanner runtime
     from score_bands import grade_for
@@ -1369,7 +1374,8 @@ async def _probe_http(
         host_header = _format_origin_host(
             normalize_device_locator(origin_locator or connect_address)
         )
-        request = f"HEAD / HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: ShakerScan-Device/1\r\nConnection: close\r\n\r\n"
+        request = (f"HEAD / HTTP/1.1\r\nHost: {host_header}\r\n"
+                   f"User-Agent: {_traffic_identity.identify('ShakerScan-Device/1')}\r\nConnection: close\r\n\r\n")
         writer.write(request.encode("ascii", "ignore"))
         await writer.drain()
         data = await asyncio.wait_for(reader.read(4096), timeout=timeout)
