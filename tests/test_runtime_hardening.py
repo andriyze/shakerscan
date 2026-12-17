@@ -1257,10 +1257,10 @@ def test_scanner_image_builds_network_tools_above_reviewed_security_floors():
 
     assert "build_tool()" in dockerfile
     assert "go build -mod=mod -trimpath" in dockerfile
-    assert "golang.org/x/crypto@v0.58.0" in dockerfile
+    assert "golang.org/x/crypto@v0.60.0" in dockerfile
     assert "golang.org/x/mod@v0.41.0" in dockerfile
-    assert "golang.org/x/net@v0.62.0" in dockerfile
-    assert "golang.org/x/text@v0.43.0" in dockerfile
+    assert "golang.org/x/net@v0.64.0" in dockerfile
+    assert "golang.org/x/text@v0.44.0" in dockerfile
     assert "github.com/jackc/pgx/v5@v5.9.0" in dockerfile
     assert "apt-get purge -y --auto-remove" in dockerfile
     assert "playwright==1.65.2" in requirements

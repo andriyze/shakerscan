@@ -9,7 +9,7 @@
 # results into one multi-arch manifest, so there is no QEMU emulation (which is
 # what blew past GitHub's 6h job limit on the v0.5.4 build) and katana's CGO
 # dependency (go-tree-sitter) compiles cleanly.
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS go-builder
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS go-builder
 
 # Naabu supports both SYN and CONNECT discovery, and its Go packet-capture
 # dependency is compiled even though ShakerScan deliberately invokes CONNECT
@@ -61,10 +61,10 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
         github.com/go-git/go-git/v5@v5.19.2 \
         github.com/klauspost/compress@v1.20.2 \
         github.com/labstack/echo/v4@v4.16.1 \
-        golang.org/x/crypto@v0.58.0 \
+        golang.org/x/crypto@v0.60.0 \
         golang.org/x/mod@v0.41.0 \
-        golang.org/x/net@v0.62.0 \
-        golang.org/x/text@v0.43.0 \
+        golang.org/x/net@v0.64.0 \
+        golang.org/x/text@v0.44.0 \
         github.com/jackc/pgx/v5@v5.9.0 \
         google.golang.org/grpc@v1.83.2 || return 1; \
       if [ "$#" -gt 0 ]; then go get "$@" || return 1; fi; \
