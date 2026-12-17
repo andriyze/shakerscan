@@ -819,6 +819,7 @@ class HuntStartContract:
             "allow_account_creation": bool(self.policy.allow_account_creation and earned),
             "allow_identity_headers": bool(self.policy.allow_identity_headers and earned),
             "allow_direct_origin": bool(self.policy.allow_direct_origin and earned),
+            "traffic_attribution": bool(self.policy.traffic_attribution),
             "direct_origin_addresses": (
                 list(self.direct_origin_addresses) if earned else []
             ),
