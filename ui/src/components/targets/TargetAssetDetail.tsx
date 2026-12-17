@@ -89,9 +89,9 @@ export function TargetAssetDetail({ id }: {id: string}) {
   const documentTargetId = reviewScope?.id
   useEffect(() => {
     if (!assetId) return
-    // Reuse the initial history embedded in GET /targets/{id}/asset to avoid a redundant
-    // second waterfall request on page mount.
-    if (historyKind === 'all' && historyOffset === 0 && data?.history) {
+    // Reuse non-empty initial history embedded in GET /targets/{id}/asset to avoid a redundant
+    // second waterfall request on page mount while still fetching when embedded history is empty.
+    if (historyKind === 'all' && historyOffset === 0 && Array.isArray(data?.history?.items) && data.history.items.length > 0) {
       setHistory(data.history)
       setHistoryError(null)
       return

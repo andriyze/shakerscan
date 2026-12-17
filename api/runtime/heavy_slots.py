@@ -67,7 +67,8 @@ class HeavyScannerSlot:
         slots: int | None = None,
         host_id: str | None = None,
     ) -> None:
-        self._redis = redis_client if str(tool or "").lower() in HEAVY_SCANNER_TOOLS else None
+        has_redis = redis_client is not None and callable(getattr(redis_client, "set", None))
+        self._redis = redis_client if (has_redis and str(tool or "").lower() in HEAVY_SCANNER_TOOLS) else None
         self._slots = slots or host_slots()
         resolved_host = (
             str(host_id).strip()
@@ -140,6 +141,7 @@ class HeavyScannerSlot:
             return
         key, self._key = self._key, None
         try:
-            self._redis.eval(_RELEASE_IF_OWNED, 1, key, self._token)
+            if callable(getattr(self._redis, "eval", None)):
+                self._redis.eval(_RELEASE_IF_OWNED, 1, key, self._token)
         except Exception:  # noqa: BLE001 - an unreleased slot expires on its own
             pass
