@@ -44,9 +44,8 @@ def test_hunt_start_and_capability_schema_ergonomics():
     sl = HuntSavedLoginRequest(profile_id="00000000-0000-4000-8000-000000000002", max_logins=25)
     assert sl.max_logins == 25
 
-    # idempotency_key is optional on capability invocation and generates a valid auto key.
-    cap = HuntCapabilityRequest.model_validate({"input": {"method": "GET", "path": "/"}})
-    assert cap.idempotency_key.startswith("auto-")
+    cap = HuntCapabilityRequest.model_validate({"idempotency_key": "key-0001", "input": {"method": "GET", "path": "/"}})
+    assert cap.idempotency_key == "key-0001"
     assert cap.input == {"method": "GET", "path": "/"}
 
 

@@ -206,7 +206,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "fb982c629bf2c7212f8a013b638e15e46ac043f3f6070edc4ba01bd93708d23f",
+  "contract_sha256": "f4b397ca35c613552ff50d4e24f2fac3392a0bf45dc3b1b59e61ca8678892f0c",
   "openapi": "3.1.0",
   "operation_count": 441,
   "operations": {
@@ -4695,7 +4695,7 @@
       "deprecated": false,
       "operation_id": "start_hunt_hunts_post",
       "parameters_sha256": "ddaf7d03a5e33d1d0116950a13b7b4a7fd3db89282553bec193c97867ef72115",
-      "request_schema_sha256": "c52ed8a73302fc5ccd4386287a073152e8d7bf488aa653b8548865689d6d53b9",
+      "request_schema_sha256": "adf54067cb71264082e2ddede79f400bfeb0e477cba62e187f6ad3fc2c312e87",
       "response_schema_sha256": {
         "200": "87f160d6eeb2c1bfa78deaf517c99df762cf0fc7ce99a07a44df48383dcf9421"
       },
