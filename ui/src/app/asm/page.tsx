@@ -226,7 +226,7 @@ function RollupView({
     limit: ROLLUP_GROUPS,
     member_limit: ROLLUP_MEMBERS,
     sort: '-active_findings_count',
-    count: 'exact',
+    count: domainFilter ? 'none' : 'exact',
     cursor,
     // The server narrows by text; the exact root-domain match is applied below.
     search: domainFilter || undefined,

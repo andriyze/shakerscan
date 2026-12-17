@@ -39,6 +39,11 @@ function GraphContent() {
   const [targetMissing, setTargetMissing] = useState(false)
   const [targetName, setTargetName] = useState('')
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 200)
+    return () => window.clearTimeout(timer)
+  }, [search])
   const [nodeType, setNodeType] = useState('all')
   const [edgeType, setEdgeType] = useState('all')
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null)
@@ -46,7 +51,7 @@ function GraphContent() {
   const [leadLoading, setLeadLoading] = useState(false)
   const [leadError, setLeadError] = useState<string | null>(null)
 
-  const fetchGraph = useCallback(async () => {
+  const fetchGraph = useCallback(async (signal?: AbortSignal) => {
     try {
       const [data, target] = await Promise.all([
         getApplicationGraph(targetId),
@@ -55,19 +60,22 @@ function GraphContent() {
           return null
         }),
       ])
+      if (signal?.aborted) return
       setTargetMissing(target === 'missing')
       setTargetName(target && target !== 'missing' ? target.name || target.url || '' : '')
       setGraph(data)
       setError(null)
     } catch {
-      setError('Failed to load application graph')
+      if (!signal?.aborted) setError('Failed to load application graph')
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }, [targetId])
 
   useEffect(() => {
-    fetchGraph()
+    const controller = new AbortController()
+    void fetchGraph(controller.signal)
+    return () => controller.abort()
   }, [fetchGraph])
 
   const generateLeads = useCallback(async () => {
@@ -83,36 +91,31 @@ function GraphContent() {
     }
   }, [targetId])
 
+  const indexedNodes = useMemo(() => (graph?.nodes || []).map((node) => ({
+    node,
+    haystack: [node.node_type, node.node_key, node.label, JSON.stringify(node.attributes || {})].join(' ').toLowerCase(),
+  })), [graph])
+  const indexedEdges = useMemo(() => (graph?.edges || []).map((edge) => ({
+    edge,
+    haystack: [edge.edge_type, edge.src_key, edge.dst_key, JSON.stringify(edge.attributes || {})].join(' ').toLowerCase(),
+  })), [graph])
   const visibleNodes = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return (graph?.nodes || []).filter((node) => {
+    const q = debouncedSearch.trim().toLowerCase()
+    return indexedNodes.filter(({ node, haystack }) => {
       if (nodeType !== 'all' && node.node_type !== nodeType) return false
-      if (!q) return true
-      const haystack = [
-        node.node_type,
-        node.node_key,
-        node.label,
-        JSON.stringify(node.attributes || {}),
-      ].join(' ').toLowerCase()
-      return haystack.includes(q)
-    })
-  }, [graph, nodeType, search])
+      return !q || haystack.includes(q)
+    }).map(({ node }) => node)
+  }, [indexedNodes, nodeType, debouncedSearch])
   const visibleNodeKeys = useMemo(() => new Set(visibleNodes.map((node) => node.node_key)), [visibleNodes])
   const visibleEdges = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return (graph?.edges || []).filter((edge) => {
+    const q = debouncedSearch.trim().toLowerCase()
+    return indexedEdges.filter(({ edge, haystack }) => {
       if (edgeType !== 'all' && edge.edge_type !== edgeType) return false
       if (!visibleNodeKeys.has(edge.src_key) && !visibleNodeKeys.has(edge.dst_key)) return false
       if (!q) return true
-      const haystack = [
-        edge.edge_type,
-        edge.src_key,
-        edge.dst_key,
-        JSON.stringify(edge.attributes || {}),
-      ].join(' ').toLowerCase()
       return haystack.includes(q) || visibleNodeKeys.has(edge.src_key) || visibleNodeKeys.has(edge.dst_key)
-    })
-  }, [edgeType, graph, search, visibleNodeKeys])
+    }).map(({ edge }) => edge)
+  }, [edgeType, indexedEdges, debouncedSearch, visibleNodeKeys])
   const routes = useMemo(
     () => visibleNodes.filter((n) => n.node_type === 'route'),
     [visibleNodes]

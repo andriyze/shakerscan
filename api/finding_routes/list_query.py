@@ -89,7 +89,7 @@ LATEST_RETEST_MODE_SQL = "CASE WHEN latest_retest.verdict IS NOT NULL THEN lates
 
 #: Columns a row adds beyond findings: its target and its latest retest.
 ROW_EXTRA_COLUMNS: dict[str, str] = {
-    "target_url": "COALESCE(t.url, ait.endpoint_url, dt.primary_locator)",
+    "target_url": "COALESCE(REGEXP_REPLACE(t.url, '#retired=[^#]+$', ''), ait.endpoint_url, dt.primary_locator)",
     "target_name": "COALESCE(t.name, ait.name, dt.name)",
     "root_domain": "t.root_domain",
     "ai_target_url": "ait.endpoint_url",

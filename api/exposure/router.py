@@ -33,6 +33,7 @@ try:
     from serialization import row_to_dict
     from finding_routes.list_query import VERIFIED_FILTER_SQL, host_in_domain_sql, without_jit
     from finding_routes.retirement import not_retired_sql
+    from targets.archive import public_target_url
     from list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from list_contract import CURSOR_MAX_LENGTH, EXACT_COUNT_CAP, SqlParams, snapshot_time
 except ModuleNotFoundError:  # package import in host-side tests
@@ -45,6 +46,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..serialization import row_to_dict
     from ..finding_routes.list_query import VERIFIED_FILTER_SQL, host_in_domain_sql, without_jit
     from ..finding_routes.retirement import not_retired_sql
+    from ..targets.archive import public_target_url
     from ..list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from ..list_contract import CURSOR_MAX_LENGTH, EXACT_COUNT_CAP, SqlParams, snapshot_time
 
@@ -61,7 +63,7 @@ from .proof_rollup import undetermined_adjustments
 router = APIRouter()
 router.include_router(services_router)
 
-_overview = KeyedSingleFlightCache(max_keys=24, cancel_on_disconnect=True)
+_overview = KeyedSingleFlightCache(max_keys=64, cancel_on_disconnect=True)
 _pool_provider: Callable[[], Any] | None = None
 
 
@@ -651,141 +653,188 @@ async def exposure_graph(
     include_endpoints: bool = False,
 ):
     """Return a derived exposure graph across web targets, AI targets, scans, findings, vendors, and chains."""
-    async with _pool().acquire() as conn:
-        target_query = """
-            SELECT
-                id, url, name, root_domain, is_root, discovery_source, is_active,
-                last_score, last_grade, last_scanned_at, total_scans,
-                active_findings_count, created_at, updated_at
-            FROM targets
-            WHERE ($1::boolean = true OR is_active = true)
-              AND ($2::text IS NULL OR root_domain = $2::text)
-            ORDER BY active_findings_count DESC, updated_at DESC
-            LIMIT 500
-        """
-        targets = [row_to_dict(row) for row in await conn.fetch(target_query, include_inactive, root_domain)]
+    pool = _pool()
 
-        ai_query = """
-            SELECT
-                id, name, target_type, endpoint_url, method, streaming_mode,
-                production_mode, rate_limit_rps, token_budget, request_budget,
-                last_scanned_at, last_scan_id, metadata_json, is_active,
-                created_at, updated_at
-            FROM ai_targets
-            WHERE ($1::boolean = true OR is_active = true)
-              AND ($2::text IS NULL OR LOWER(endpoint_url) LIKE '%' || LOWER($2::text) || '%')
-            ORDER BY production_mode DESC, updated_at DESC
-            LIMIT 250
-        """
-        ai_targets = [row_to_dict(row) for row in await conn.fetch(ai_query, include_inactive, root_domain)]
-
-        scans_query = """
-            SELECT
-                s.id, s.target_id, s.ai_target_id, s.target_url, s.status, s.scan_type,
-                s.run_kind, s.result, s.score, s.grade, s.findings_count,
-                s.created_at, s.completed_at,
-                t.root_domain,
-                ait.endpoint_url as ai_endpoint_url
-            FROM scans s
-            LEFT JOIN targets t ON s.target_id = t.id
-            LEFT JOIN ai_targets ait ON s.ai_target_id = ait.id
-            WHERE (s.scan_role IS NULL OR s.scan_role <> 'shard')
-              AND (
-                $1::text IS NULL
-                OR t.root_domain = $1::text
-                OR LOWER(ait.endpoint_url) LIKE '%' || LOWER($1::text) || '%'
-            )
-            ORDER BY s.created_at DESC
-            LIMIT $2
-        """
-        scans = [row_to_dict(row) for row in await conn.fetch(scans_query, root_domain, limit_scans)]
-
-        findings_query = """
-            SELECT
-                f.id, f.scan_id, f.target_id, f.ai_target_id, f.title, f.severity,
-                f.status, f.tool, f.source, f.cvss_score, f.url, f.last_seen_at,
-                f.last_verification_verdict,
-                t.root_domain,
-                t.url as target_url,
-                ait.endpoint_url as ai_target_url
-            FROM findings f
-            LEFT JOIN targets t ON f.target_id = t.id
-            LEFT JOIN ai_targets ait ON f.ai_target_id = ait.id
-            WHERE ($1::boolean = true OR f.status = 'active')
-              AND (
-                $2::text IS NULL
-                OR t.root_domain = $2::text
-                OR LOWER(ait.endpoint_url) LIKE '%' || LOWER($2::text) || '%'
-              )
-            ORDER BY
-                CASE f.severity
-                    WHEN 'critical' THEN 1
-                    WHEN 'high' THEN 2
-                    WHEN 'medium' THEN 3
-                    WHEN 'low' THEN 4
-                    ELSE 5
-                END,
-                f.last_seen_at DESC NULLS LAST
-            LIMIT $3
-        """
-        findings = [
-            row_to_dict(row)
-            for row in await conn.fetch(findings_query, include_resolved, root_domain, limit_findings)
-        ]
-
-        # Real, uncapped security counts for the headline metrics — the graph's
-        # own node counts are limited by the fetch caps above and would
-        # under-report on large datasets.
-        metrics_row = await conn.fetchrow(
+    async def _read_exposure_graph() -> dict[str, Any]:
+        async with pool.acquire() as conn, without_jit(conn):
+            target_query = """
+                SELECT
+                    id, url, name, root_domain, is_root, discovery_source, is_active,
+                    last_score, last_grade, last_scanned_at, total_scans,
+                    active_findings_count, created_at, updated_at
+                FROM targets
+                WHERE ($1::boolean = true OR is_active = true)
+                  AND ($2::text IS NULL OR root_domain = $2::text)
+                ORDER BY active_findings_count DESC, updated_at DESC
+                LIMIT 500
             """
-            SELECT
-                (SELECT COUNT(*) FROM targets t
-                   WHERE ($1::boolean = true OR t.is_active = true)
-                     AND ($2::text IS NULL OR t.root_domain = $2::text)) AS web_targets,
-                (SELECT COUNT(*) FROM ai_targets a
-                   WHERE ($1::boolean = true OR a.is_active = true)
-                     AND ($2::text IS NULL OR LOWER(a.endpoint_url) LIKE '%' || LOWER($2::text) || '%')) AS ai_surfaces,
-                (SELECT COUNT(*) FROM findings f
-                   LEFT JOIN targets t ON f.target_id = t.id
-                   LEFT JOIN ai_targets a ON f.ai_target_id = a.id
-                   WHERE f.status = 'active' AND f.severity = 'critical'
-                     AND ($2::text IS NULL OR t.root_domain = $2::text
-                          OR LOWER(a.endpoint_url) LIKE '%' || LOWER($2::text) || '%')) AS active_critical,
-                (SELECT COUNT(*) FROM findings f
-                   LEFT JOIN targets t ON f.target_id = t.id
-                   LEFT JOIN ai_targets a ON f.ai_target_id = a.id
-                   WHERE f.status = 'active' AND f.severity = 'high'
-                     AND ($2::text IS NULL OR t.root_domain = $2::text
-                          OR LOWER(a.endpoint_url) LIKE '%' || LOWER($2::text) || '%')) AS active_high
-            """,
-            include_inactive,
-            root_domain,
+            targets = []
+            for row in await conn.fetch(target_query, include_inactive, root_domain):
+                item = row_to_dict(row)
+                if item.get("url"):
+                    item["url"] = public_target_url(item["url"])
+                targets.append(item)
+
+            ai_query = """
+                SELECT
+                    id, name, target_type, endpoint_url, method, streaming_mode,
+                    production_mode, rate_limit_rps, token_budget, request_budget,
+                    last_scanned_at, last_scan_id, metadata_json, is_active,
+                    created_at, updated_at
+                FROM ai_targets
+                WHERE ($1::boolean = true OR is_active = true)
+                  AND ($2::text IS NULL OR LOWER(endpoint_url) LIKE '%' || LOWER($2::text) || '%')
+                ORDER BY production_mode DESC, updated_at DESC
+                LIMIT 250
+            """
+            ai_targets = [row_to_dict(row) for row in await conn.fetch(ai_query, include_inactive, root_domain)]
+
+            # Project only the JSONB keys _build_exposure_graph consumes so multi-MB raw scan
+            # telemetry blobs do not cross the database wire on large estates.
+            scans_query = """
+                SELECT
+                    s.id, s.target_id, s.ai_target_id, s.target_url, s.status, s.scan_type,
+                    s.run_kind,
+                    CASE WHEN s.result IS NULL THEN NULL ELSE jsonb_strip_nulls(jsonb_build_object(
+                        'discovery', s.result->'discovery',
+                        'api_security', s.result->'api_security',
+                        'openapi', s.result->'openapi',
+                        'cloud_services', s.result->'cloud_services',
+                        'smart_coverage', s.result->'smart_coverage',
+                        'auth', s.result->'auth',
+                        'identity', s.result->'identity',
+                        'ai_gate', s.result->'ai_gate',
+                        'model_intake', s.result->'model_intake',
+                        'vendor_risk', s.result->'vendor_risk',
+                        'attack_chains', s.result->'attack_chains',
+                        'findings', CASE WHEN s.ai_target_id IS NOT NULL THEN s.result->'findings' ELSE NULL END
+                    )) END AS result,
+                    s.score, s.grade, s.findings_count,
+                    s.created_at, s.completed_at,
+                    t.root_domain,
+                    ait.endpoint_url as ai_endpoint_url
+                FROM scans s
+                LEFT JOIN targets t ON s.target_id = t.id
+                LEFT JOIN ai_targets ait ON s.ai_target_id = ait.id
+                WHERE (s.scan_role IS NULL OR s.scan_role <> 'shard')
+                  AND (
+                    $1::text IS NULL
+                    OR t.root_domain = $1::text
+                    OR LOWER(ait.endpoint_url) LIKE '%' || LOWER($1::text) || '%'
+                  )
+                ORDER BY s.created_at DESC
+                LIMIT $2
+            """
+            scans = [row_to_dict(row) for row in await conn.fetch(scans_query, root_domain, limit_scans)]
+
+            findings_query = """
+                SELECT
+                    f.id, f.scan_id, f.target_id, f.ai_target_id, f.title, f.severity,
+                    f.status, f.tool, f.source, f.cvss_score, f.url, f.last_seen_at,
+                    f.last_verification_verdict,
+                    t.root_domain,
+                    t.url as target_url,
+                    ait.endpoint_url as ai_target_url
+                FROM findings f
+                LEFT JOIN targets t ON f.target_id = t.id
+                LEFT JOIN ai_targets ait ON f.ai_target_id = ait.id
+                WHERE ($1::boolean = true OR f.status = 'active')
+                  AND (
+                    $2::text IS NULL
+                    OR t.root_domain = $2::text
+                    OR LOWER(ait.endpoint_url) LIKE '%' || LOWER($2::text) || '%'
+                  )
+                ORDER BY f.severity_rank ASC, f.last_seen_at DESC NULLS LAST
+                LIMIT $3
+            """
+            findings = []
+            for row in await conn.fetch(findings_query, include_resolved, root_domain, limit_findings):
+                item = row_to_dict(row)
+                if item.get("target_url"):
+                    item["target_url"] = public_target_url(item["target_url"])
+                findings.append(item)
+
+            if root_domain is None:
+                metrics_row = await conn.fetchrow(
+                    """
+                    WITH active_counts AS (
+                        SELECT severity, SUM(n)::bigint AS total
+                        FROM (
+                            SELECT severity, n FROM finding_summary_counts WHERE status = 'active'
+                            UNION ALL
+                            SELECT severity, n FROM finding_summary_deltas WHERE status = 'active'
+                        ) c
+                        GROUP BY severity
+                    )
+                    SELECT
+                        (SELECT COUNT(*) FROM targets t
+                           WHERE ($1::boolean = true OR t.is_active = true)) AS web_targets,
+                        (SELECT COUNT(*) FROM ai_targets a
+                           WHERE ($1::boolean = true OR a.is_active = true)) AS ai_surfaces,
+                        COALESCE((SELECT total FROM active_counts WHERE severity = 'critical'), 0) AS active_critical,
+                        COALESCE((SELECT total FROM active_counts WHERE severity = 'high'), 0) AS active_high
+                    """,
+                    include_inactive,
+                )
+            else:
+                metrics_row = await conn.fetchrow(
+                    """
+                    SELECT
+                        (SELECT COUNT(*) FROM targets t
+                           WHERE ($1::boolean = true OR t.is_active = true)
+                             AND t.root_domain = $2::text) AS web_targets,
+                        (SELECT COUNT(*) FROM ai_targets a
+                           WHERE ($1::boolean = true OR a.is_active = true)
+                             AND LOWER(a.endpoint_url) LIKE '%' || LOWER($2::text) || '%') AS ai_surfaces,
+                        (SELECT COUNT(*) FROM findings f
+                           LEFT JOIN targets t ON f.target_id = t.id
+                           LEFT JOIN ai_targets a ON f.ai_target_id = a.id
+                           WHERE f.status = 'active' AND f.severity = 'critical'
+                             AND (t.root_domain = $2::text
+                                  OR LOWER(a.endpoint_url) LIKE '%' || LOWER($2::text) || '%')) AS active_critical,
+                        (SELECT COUNT(*) FROM findings f
+                           LEFT JOIN targets t ON f.target_id = t.id
+                           LEFT JOIN ai_targets a ON f.ai_target_id = a.id
+                           WHERE f.status = 'active' AND f.severity = 'high'
+                             AND (t.root_domain = $2::text
+                                  OR LOWER(a.endpoint_url) LIKE '%' || LOWER($2::text) || '%')) AS active_high
+                    """,
+                    include_inactive,
+                    root_domain,
+                )
+
+        graph = _build_exposure_graph(
+            targets=targets,
+            ai_targets=ai_targets,
+            scans=scans,
+            findings=findings,
         )
 
-    graph = _build_exposure_graph(
-        targets=targets,
-        ai_targets=ai_targets,
-        scans=scans,
-        findings=findings,
-    )
+        web_targets = int(metrics_row["web_targets"] or 0)
+        ai_surfaces = int(metrics_row["ai_surfaces"] or 0)
+        graph["summary"]["metrics"] = {
+            "asset_count": web_targets + ai_surfaces,
+            "web_targets": web_targets,
+            "ai_surfaces": ai_surfaces,
+            "active_critical": int(metrics_row["active_critical"] or 0),
+            "active_high": int(metrics_row["active_high"] or 0),
+            "attack_chains": int(graph["summary"]["node_type_counts"].get("attack_chain", 0)),
+        }
 
-    web_targets = int(metrics_row["web_targets"] or 0)
-    ai_surfaces = int(metrics_row["ai_surfaces"] or 0)
-    graph["summary"]["metrics"] = {
-        "asset_count": web_targets + ai_surfaces,
-        "web_targets": web_targets,
-        "ai_surfaces": ai_surfaces,
-        "active_critical": int(metrics_row["active_critical"] or 0),
-        "active_high": int(metrics_row["active_high"] or 0),
-        "attack_chains": int(graph["summary"]["node_type_counts"].get("attack_chain", 0)),
-    }
+        return _focus_exposure_subgraph(
+            graph,
+            focus=focus,
+            depth=depth,
+            include_endpoints=include_endpoints,
+        )
 
-    return _focus_exposure_subgraph(
-        graph,
-        focus=focus,
-        depth=depth,
-        include_endpoints=include_endpoints,
-    )
+    if (
+        root_domain is None and not include_inactive and not include_resolved
+        and focus is None and not include_endpoints
+    ):
+        graph_key = f"graph:{id(pool)}:{limit_findings}:{limit_scans}:{depth}"
+        return await _overview.get(graph_key, _read_exposure_graph)
+    return await _read_exposure_graph()
 
 
 
@@ -1032,14 +1081,13 @@ async def exposure_assets(
                     adjustments=adjustments, action_reason=action_reason), kind=kind)
                 return gen_at, ranked, pend
 
-        # Cache unfiltered first-page overview reads (including the main dashboard's posture call:
-        # limit=200&count=none&cohort=operational) so concurrent/repeated dashboard mounts do not
-        # saturate the two-slot exposure pool on large estates.
-        if (
-            root_domain is None and not kind and not action_reason
-            and cursor is None and since is None and sort is None
-        ):
-            v1_key = f"assets_v1:{id(pool)}:{selected_cohort}:{page.limit}:{page.count}:{page.fields}"
+        # Cache first-page v1 overview and filtered reads (never cursors or since streams)
+        # so concurrent dashboard/exposure loads share in-flight queries on large estates.
+        if cursor is None and since is None:
+            v1_key = (
+                f"assets_v1:{id(pool)}:{selected_cohort}:{root_domain or ''}:{kind or ''}:"
+                f"{action_reason or ''}:{sort or ''}:{page.limit}:{page.count}:{page.fields}"
+            )
             generated_at, rows, pending = await _overview.get(v1_key, read_v1_assets)
         else:
             generated_at, rows, pending = await read_v1_assets()
@@ -1171,8 +1219,15 @@ async def exposure_changes(
     async def read_changes():
         return await _read_changes(pool, anchor, root_domain, target_ids, examples, since, days)
 
-    if since is None and root_domain is None and not target_ids:
-        return await _overview.get(f"changes:{id(pool)}:{days}:{examples}", read_changes)
+    if root_domain is None and not target_ids:
+        if since is None:
+            cache_key = f"changes:{id(pool)}:{days}:{examples}"
+        else:
+            # Bucket visit-mode `since` timestamps to 60-second windows so concurrent
+            # Dashboard / Exposure loads share one cached delta calculation.
+            anchor_bucket = int(anchor.timestamp()) // 60
+            cache_key = f"changes_since:{id(pool)}:{anchor_bucket}:{examples}"
+        return await _overview.get(cache_key, read_changes)
     return await read_changes()
 
 

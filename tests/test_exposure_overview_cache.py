@@ -61,3 +61,33 @@ def test_active_priority_predicate_is_visible_to_generic_plans():
     assert params.values == []
     assert "f.status = $1" in FindingFilters(status="resolved").clauses(params)
     assert params.values == ["resolved"]
+
+
+@pytest.mark.asyncio
+async def test_changes_since_shares_same_minute_bucket(monkeypatch):
+    calls = []
+    pool = object()
+    monkeypatch.setattr(router, "_pool", lambda: pool)
+    monkeypatch.setattr(router, "_overview", KeyedSingleFlightCache(ttl=lambda: 15, cancel_on_disconnect=True))
+
+    async def read(*args):
+        calls.append(args)
+        await asyncio.sleep(0)
+        return {"total_changes": len(calls)}
+
+    monkeypatch.setattr(router, "_read_changes", read)
+    a, b = await asyncio.gather(
+        router.exposure_changes(since="2026-12-17T01:28:10Z"),
+        router.exposure_changes(since="2026-12-17T01:28:45Z"),
+    )
+    assert a == b and len(calls) == 1
+    await router.exposure_changes(since="2026-12-17T01:29:05Z")
+    assert len(calls) == 2
+
+
+def test_finding_list_strips_retired_suffix_and_heavy_slots_cover_fuzzers():
+    from api.finding_routes.list_query import ROW_EXTRA_COLUMNS
+    from api.runtime.heavy_slots import HEAVY_SCANNER_TOOLS
+
+    assert "#retired=" in ROW_EXTRA_COLUMNS["target_url"]
+    assert {"nuclei", "dalfox", "sqlmap"}.issubset(HEAVY_SCANNER_TOOLS)

@@ -105,8 +105,8 @@ class GuardSettings:
     interactive_timeout_ms: int = 5_000
     heavy_timeout_ms: int = 30_000
     export_timeout_ms: int = 120_000
-    heavy_concurrency: int = 2
-    admission_wait_seconds: float = 1.0
+    heavy_concurrency: int = 4
+    admission_wait_seconds: float = 2.5
     retry_after_seconds: int = 5
     response_max_bytes: int = 50 * MIB
     export_response_max_bytes: int = 512 * MIB
@@ -120,8 +120,8 @@ class GuardSettings:
             interactive_timeout_ms=_env_int("SHAKERSCAN_API_READ_STATEMENT_TIMEOUT_MS", 5_000),
             heavy_timeout_ms=_env_int("SHAKERSCAN_API_HEAVY_STATEMENT_TIMEOUT_MS", 30_000),
             export_timeout_ms=_env_int("SHAKERSCAN_API_EXPORT_STATEMENT_TIMEOUT_MS", 120_000),
-            heavy_concurrency=_env_int("SHAKERSCAN_API_HEAVY_CONCURRENCY", 2),
-            admission_wait_seconds=_env_float("SHAKERSCAN_API_HEAVY_ADMISSION_WAIT_SECONDS", 1.0),
+            heavy_concurrency=_env_int("SHAKERSCAN_API_HEAVY_CONCURRENCY", 4),
+            admission_wait_seconds=_env_float("SHAKERSCAN_API_HEAVY_ADMISSION_WAIT_SECONDS", 2.5),
             retry_after_seconds=max(1, _env_int("SHAKERSCAN_API_HEAVY_RETRY_AFTER_SECONDS", 5)),
             response_max_bytes=_env_int("SHAKERSCAN_API_RESPONSE_MAX_BYTES", 50 * MIB),
             export_response_max_bytes=_env_int("SHAKERSCAN_API_EXPORT_RESPONSE_MAX_BYTES", 512 * MIB),
@@ -222,6 +222,7 @@ ROUTE_CLASSES: tuple[RouteRule, ...] = (
     _rule(r"^/exposure/(?:graph|assets|services|changes|targets/.+)$", HEAVY, "exposure"),
     _rule(r"^/targets/grouped$", HEAVY, "inventory"),
     _rule(r"^/targets/inventory$", HEAVY, "inventory", _inventory_is_heavy),
+    _rule(r"^/targets/[^/]+/asset(?:/history)?$", HEAVY, "inventory"),
     # Unbounded today, measured or suspected over 5 s at scale. Interim rows until each
     # endpoint's rework lands; then delete the row.
     # The findings list is bounded (2.11) except its grouped read and the legacy shape's exact

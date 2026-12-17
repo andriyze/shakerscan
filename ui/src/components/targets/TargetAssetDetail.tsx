@@ -66,6 +66,8 @@ export function TargetAssetDetail({ id }: {id: string}) {
   const [history,setHistory] = useState<AssetHistory | null>(null)
   const [historyError,setHistoryError] = useState<string | null>(null)
   const [originSecretCounts,setOriginSecretCounts] = useState<Record<string, number>>({})
+  const [expandedOriginSkills,setExpandedOriginSkills] = useState<Record<string, boolean>>({})
+  const [showAllOriginSecrets,setShowAllOriginSecrets] = useState(false)
   // Proposals waiting for review on this target, and a counter that tells the instruction and
   // saved-action cards to read again after a decision applied one.
   const [proposals,setProposals] = useState<InstructionProposal[] | null>(null)
@@ -87,12 +89,19 @@ export function TargetAssetDetail({ id }: {id: string}) {
   const documentTargetId = reviewScope?.id
   useEffect(() => {
     if (!assetId) return
+    // Reuse the initial history embedded in GET /targets/{id}/asset to avoid a redundant
+    // second waterfall request on page mount.
+    if (historyKind === 'all' && historyOffset === 0 && data?.history) {
+      setHistory(data.history)
+      setHistoryError(null)
+      return
+    }
     const controller = new AbortController(); setHistory(null);setHistoryError(null)
     getTargetAssetHistory(assetId,historyKind,historyOffset,controller.signal)
       .then((result) => {if (!controller.signal.aborted) setHistory(result)})
       .catch((cause) => {if (!controller.signal.aborted) setHistoryError(cause instanceof Error ? cause.message : 'Could not load history')})
     return () => controller.abort()
-  },[assetId,historyKind,historyOffset,refresh])
+  },[assetId,historyKind,historyOffset,refresh,data?.history])
 
   useEffect(() => {
     if (!documentTargetId) return
@@ -193,7 +202,7 @@ export function TargetAssetDetail({ id }: {id: string}) {
     {proposalError && <p role="alert" className="mb-4 text-sm text-red-300">Could not load the proposals waiting for review: {proposalError}</p>}
     <Card className="mb-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm text-gray-300">Asset ID <span className="font-mono text-xs text-gray-500">{target.id}</span></p><p className="mt-2 text-sm text-gray-400">{target.connected_device ? [target.device_class,target.manufacturer,target.model,target.firmware_version].filter(Boolean).join(' · ') : 'No device-specific profile yet. Enabling the network view reuses this target.'}</p><p className="mt-2 text-xs text-gray-500">Credentials, collections, findings, and execution history are shared. Each application origin keeps its exact scope.</p></div><div className="text-sm">{data.authorization ? <span className="text-emerald-300">Authorized{authorizedByPhrase(data.authorization.approved_by)}</span> : <>{authorizedOrigins > 0 && <p className="mb-2 max-w-xs text-xs text-teal-300">{authorizedOrigins === 1 ? 'One web address is' : `${authorizedOrigins} web addresses are`} authorized on {authorizedOrigins === 1 ? 'its' : 'their'} own; scans of {authorizedOrigins === 1 ? 'it' : 'them'} run under that authority. Authorizing the asset also covers the host and its other services.</p>}{canEdit && target.is_active && <Button variant="secondary" onClick={() => {setEdit('authority');setValue('operator');setConfirmed(false)}}>Authorize asset</Button>}</>}{target.connected_device && <div className="mt-3"><Link href={`/devices/${target.id}`} className="text-blue-300">Connected Devices view →</Link></div>}</div></div></Card>
     <TargetLivenessCard targetId={target.id} liveness={target.liveness} />
-    <section className="mb-6"><h2 className="mb-3 text-lg font-semibold text-white">Application origins</h2>{data.origins.length === 0 ? <EmptyState message="No application origins recorded" hint="A network scan can discover HTTP services. Adding a URL on this host attaches it to this same asset." /> : <Card className="overflow-hidden p-0"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-gray-900 text-xs uppercase text-gray-500"><tr><th className="px-4 py-3">Origin</th><th className="px-4 py-3">Last assessment</th><th className="px-4 py-3">Scope / actions</th></tr></thead><tbody className="divide-y divide-gray-800">{data.origins.map((origin) => <tr key={origin.id}><td className="px-4 py-3"><Link href={`/targets/${origin.id}/asset`} className="break-all text-blue-300">{origin.url}</Link><p className="mt-1 text-xs text-gray-500">{origin.name || 'Application service'}</p></td><td className="px-4 py-3 text-gray-400">{origin.last_scanned_at ? formatDate(origin.last_scanned_at) : 'Not scanned'}{origin.last_grade && <span className="ml-2">{origin.last_grade}</span>}</td><td className="px-4 py-3">{!origin.current_membership ? <span className="text-xs text-amber-200">Historical address; no inherited credentials or authority</span> : origin.is_active ? <>{canScan && <Link href={`/scan/new?${new URLSearchParams({target:origin.url})}`} className="text-blue-300">Configure web scan</Link>}<span className={`ml-2 text-xs ${origin.authorized ? 'text-emerald-300' : 'text-gray-500'}`}>{origin.authorized ? 'Authorized' : 'Not authorized'}</span></> : <span className="text-gray-500">Inactive service</span>}<div className="mt-2"><TargetSkillEditor compact targetId={origin.id} targetName={origin.name || origin.url} /></div></td></tr>)}</tbody></table></div></Card>}</section>
+    <section className="mb-6"><h2 className="mb-3 text-lg font-semibold text-white">Application origins</h2>{data.origins.length === 0 ? <EmptyState message="No application origins recorded" hint="A network scan can discover HTTP services. Adding a URL on this host attaches it to this same asset." /> : <Card className="overflow-hidden p-0"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-gray-900 text-xs uppercase text-gray-500"><tr><th className="px-4 py-3">Origin</th><th className="px-4 py-3">Last assessment</th><th className="px-4 py-3">Scope / actions</th></tr></thead><tbody className="divide-y divide-gray-800">{data.origins.map((origin) => <tr key={origin.id}><td className="px-4 py-3"><Link href={`/targets/${origin.id}/asset`} className="break-all text-blue-300">{origin.url}</Link><p className="mt-1 text-xs text-gray-500">{origin.name || 'Application service'}</p></td><td className="px-4 py-3 text-gray-400">{origin.last_scanned_at ? formatDate(origin.last_scanned_at) : 'Not scanned'}{origin.last_grade && <span className="ml-2">{origin.last_grade}</span>}</td><td className="px-4 py-3">{!origin.current_membership ? <span className="text-xs text-amber-200">Historical address; no inherited credentials or authority</span> : origin.is_active ? <>{canScan && <Link href={`/scan/new?${new URLSearchParams({target:origin.url})}`} className="text-blue-300">Configure web scan</Link>}<span className={`ml-2 text-xs ${origin.authorized ? 'text-emerald-300' : 'text-gray-500'}`}>{origin.authorized ? 'Authorized' : 'Not authorized'}</span></> : <span className="text-gray-500">Inactive service</span>}<div className="mt-2">{(data.origins.length <= 2 || expandedOriginSkills[origin.id]) ? <TargetSkillEditor compact targetId={origin.id} targetName={origin.name || origin.url} /> : <button type="button" onClick={() => setExpandedOriginSkills((cur) => ({...cur, [origin.id]: true}))} className="text-xs text-gray-400 hover:text-blue-300">Load origin instructions…</button>}</div></td></tr>)}</tbody></table></div></Card>}</section>
     <SharedServicePorts knowledge={data.service_intelligence} targetId={target.id} />
     <section className="mb-6"><div className="mb-3 flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold text-white">Asset history</h2><Select fullWidth={false} aria-label="History kind" value={historyKind} onChange={(event) => {setHistoryKind(event.target.value as AssetHistoryKind);setHistoryOffset(0)}}><option value="all">All activity</option><option value="scans">Scans</option><option value="hunts">Hunts</option><option value="findings">Findings</option></Select></div>{historyError ? <ErrorState message={historyError} /> : !history ? <CardSkeleton count={1} /> : history.items.length === 0 ? <EmptyState message="No history for this selection" /> : <Card className="overflow-hidden p-0"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-gray-900 text-xs uppercase text-gray-500"><tr><th className="px-4 py-3">Record / service</th><th className="px-4 py-3">Status &amp; outcome</th><th className="px-4 py-3">When</th></tr></thead><tbody className="divide-y divide-gray-800">{history.items.map((item) => {
       const rowKind = item.record_kind || (historyKind === 'all' ? 'scans' : historyKind)
@@ -216,8 +225,15 @@ export function TargetAssetDetail({ id }: {id: string}) {
     <TargetKnowledgeChanges targetId={target.id} />
     {/* The host's own card says "None found yet" only when no origin card below lists secrets. */}
     {canReadSecrets && <TargetDiscoveredSecrets targetId={target.id} hideWhenEmpty={originSecretsListed} />}
-    {canReadSecrets && secretOrigins.map(origin =>
+    {canReadSecrets && (secretOrigins.length <= 3 || showAllOriginSecrets) && secretOrigins.map(origin =>
       <TargetDiscoveredSecrets key={origin.id} targetId={origin.id} origin={origin.url} hideWhenEmpty onLoaded={(count) => recordOriginSecrets(origin.id, count)} />)}
+    {canReadSecrets && secretOrigins.length > 3 && !showAllOriginSecrets && (
+      <div className="mb-6">
+        <Button size="sm" variant="secondary" onClick={() => setShowAllOriginSecrets(true)}>
+          Check discovered secrets across {secretOrigins.length} application origins
+        </Button>
+      </div>
+    )}
     <Modal open={edit !== null} title={edit === 'name' ? 'Rename asset' : 'Authorize asset and services'} onClose={() => {if (!busy) setEdit(null)}}><div className="space-y-4"><Field label={edit === 'name' ? 'Name' : 'Approved by'}><Input value={value} onChange={(event) => setValue(event.target.value)} /></Field>{edit === 'authority' && <label className="flex items-start gap-2 text-sm text-gray-300"><input type="checkbox" className="mt-1" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I am authorized to test this host and its linked services. Reuse this authority until revoked; explicit service restrictions still apply. It covers the credentials attached to this target.</span></label>}<Button disabled={!value.trim() || (edit === 'authority' && !confirmed)} loading={busy} onClick={() => void save()}>Save</Button></div></Modal>
     <Modal open={details !== null} title="Edit target details" onClose={() => {if (!busy) setDetails(null)}}>{details && <div className="space-y-4">
       <Field label="Owner"><Input value={details.owner} placeholder="team or person" onChange={(event) => setDetails({...details, owner: event.target.value})} /></Field>

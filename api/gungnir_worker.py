@@ -48,7 +48,7 @@ except ModuleNotFoundError:  # package import (api.gungnir_worker)
 REDIS_URL = os.environ.get('REDIS_URL', 'redis://localhost:6379')
 DATABASE_URL = os.environ.get('DATABASE_URL', 'postgresql://scanner:scanner@localhost:5432/scanner')
 GUNGNIR_BIN = '/opt/tools/gungnir'
-DOMAIN_RELOAD_INTERVAL = 300  # Reload domains every 5 minutes
+DOMAIN_RELOAD_INTERVAL = 60   # Reload domains every 60 seconds so archived roots drop promptly
 STATUS_UPDATE_INTERVAL = 10   # Update Redis status every 10 seconds
 DEFAULT_DAILY_CAP = 100       # new targets per apex per UTC day, as DISCOVERY_TARGET_LIMIT
 SUPPRESSED_KEY = "gungnir:suppressed"  # field "<YYYY-MM-DD>:<apex>" -> names over the cap

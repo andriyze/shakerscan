@@ -18,8 +18,8 @@ import secrets
 import time
 from typing import Any, Awaitable, Callable
 
-#: Scanner tools whose processes are CPU-heavy (template engines loading thousands of templates).
-HEAVY_SCANNER_TOOLS = frozenset({"nuclei"})
+#: Scanner tools whose processes are CPU-heavy (template engines and active fuzzers).
+HEAVY_SCANNER_TOOLS = frozenset({"nuclei", "dalfox", "sqlmap"})
 SLOTS_ENV = "SHAKERSCAN_HEAVY_SCANNER_SLOTS"
 HOST_ID_ENV = "SHAKERSCAN_HOST_ID"
 SLOT_KEY = "heavy_scanner_slot:{index}"

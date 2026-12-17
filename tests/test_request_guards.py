@@ -52,6 +52,8 @@ SETTINGS = rg.GuardSettings(
     ("GET", "/exposure/intel/status", "", "interactive", None),
     ("GET", "/exposure/advisories/CVE-2026-2002", "", "interactive", None),
     ("GET", "/targets/grouped", "", "heavy", "inventory"),
+    ("GET", "/targets/abc/asset", "", "heavy", "inventory"),
+    ("GET", "/targets/abc/asset/history", "kind=all", "heavy", "inventory"),
     ("GET", "/targets/inventory", "include_facets=true", "heavy", "inventory"),
     ("GET", "/targets/inventory", "group_by=domain&limit=40", "heavy", "inventory"),
     ("GET", "/targets/inventory", "sort=risk", "heavy", "inventory"),
@@ -142,7 +144,7 @@ def test_settings_from_environment(monkeypatch):
     assert settings.default_timeout_ms == 0
     assert rg.GuardSettings() == rg.GuardSettings(
         default_timeout_ms=30_000, interactive_timeout_ms=5_000, heavy_timeout_ms=30_000,
-        export_timeout_ms=120_000, heavy_concurrency=2, admission_wait_seconds=1.0,
+        export_timeout_ms=120_000, heavy_concurrency=4, admission_wait_seconds=2.5,
         retry_after_seconds=5, response_max_bytes=50 * 1024 * 1024,
         export_response_max_bytes=512 * 1024 * 1024, max_in_flight=256,
         heavy_send_timeout_seconds=30.0,
