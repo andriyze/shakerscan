@@ -85,7 +85,7 @@ export default async function SettingsPage({
           <IntroBanner
             icon={<Radio className="h-5 w-5 text-sky-400" />}
             title="Verified offline advisory intelligence"
-            text="Inspect every Cloudflare Radar Zero Wire briefing and CVE in the loaded snapshot, toggle matching sources, or install a newer Ed25519-signed bundle without restarting."
+            text="Browse the offline CVE database, review Hunt sources and manage signed updates."
           />
           <ThreatIntelligencePanel />
         </section>

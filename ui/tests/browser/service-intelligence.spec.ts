@@ -1,6 +1,38 @@
 import { expect, test, type Page } from '@playwright/test'
 import fixture from './fixtures/service-intelligence.json'
 import { MOCK_API_ORIGIN, pinMockApiOrigin } from './mock-api-origin'
+import { mockPageApi } from './mock-page-api'
+
+test('Settings separates the advisory database from disabled Zero Wire briefings', async ({ page }) => {
+  const sources = { curated_briefings: false, vendor_declared_ranges: true }
+  const snapshot = { status: 'available', source: 'builtin', record_count: 23198, snapshot_sha256: 'abc' }
+  const id = 'CVE-2026-1234'
+  const api = await mockPageApi(page, {
+    '/exposure/intel/status': () => ({ in_force: snapshot, sources }),
+    '/exposure/briefings': () => ({ snapshot, sources, briefings_available: 4, briefings: [] }),
+    '/exposure/advisories': url => {
+      const filtered = url.searchParams.get('product') === 'Example'
+      const next = url.searchParams.get('offset') === '25'
+      return { ...snapshot, unique_cves: 10242, kev_count: 139, total: filtered ? 1 : 26,
+        items: Array.from({length: filtered || next ? 1 : 25}, (_, i) => ({
+          id: filtered || next ? id : 'CVE-2026-' + (2000+i), severity: 'high', records: 1,
+          products: ['Example'], product_count: 1, withheld: 0,
+        })) }
+    },
+    ['/exposure/advisories/' + id]: () => ({snapshot, records: [{range_source:'nvd', versions:['1.1','1.3']}]}),
+  })
+  await page.goto('/settings?section=intelligence')
+  await expect(page.getByText('23,198')).toBeVisible()
+  await expect(page.getByText('10,242 unique CVEs')).toBeVisible()
+  await expect(page.getByText('4 briefings available')).toBeVisible()
+  await expect(page.getByText(/Matching off\./)).toBeVisible()
+  expect(api.requests.some(path => path.includes('include_catalog'))).toBe(false)
+  await page.getByRole('button', {name:'Next', exact:true}).click()
+  await page.getByRole('button', {name: new RegExp(id)}).click()
+  await expect(page.getByText('1.1, 1.3')).toBeVisible()
+  await page.getByPlaceholder('All products').fill('Example')
+  await expect(page.getByText(/Showing 1–1 of 1 CVEs/)).toBeVisible()
+})
 
 async function mockServices(page: Page, fail = false) {
   const writes: string[] = []

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from '@/components/WorkspaceLink'
+import { HuntAdvisoryRecords } from '@/components/AdvisoryRecords'
 import { Button, Card } from '@/components/ui'
 import type { DeviceAgentShellPlan } from '@/lib/api'
 import { HUNT_BUDGET_DIMENSIONS } from '@/lib/huntContract.generated'
@@ -339,6 +340,7 @@ export function HuntDetails({ hunt, shellPlans, confirmingPlanId, onConfirmPlan,
             <dd><Link href={`/targets/${encodeURIComponent(hunt.target_id)}/asset`} className="text-blue-300">View and edit actions</Link></dd>
           </div>}
         </dl>
+        <HuntAdvisoryRecords section={hunt.context_pack?.seed_advisories} />
         <details className="mt-4 text-xs">
           <summary className="cursor-pointer text-gray-400 hover:text-gray-200">{capabilities.length} capabilities allowed</summary>
           <ul className="mt-2 grid gap-1 sm:grid-cols-2">

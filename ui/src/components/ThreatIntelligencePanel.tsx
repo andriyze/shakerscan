@@ -15,6 +15,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { updateAutomationSettings } from '@/lib/api'
+import { AdvisoryCatalog } from './AdvisoryCatalog'
 import { copyText } from '@/lib/copyText'
 import {
   getExposureBriefings,
@@ -46,6 +47,13 @@ const SEVERITY_BADGE: Record<string, string> = {
 function severityBadgeClass(severity: string | null | undefined): string {
   const key = String(severity || '').toLowerCase()
   return SEVERITY_BADGE[key] || 'border-gray-700 bg-gray-800/70 text-gray-300'
+}
+
+function snapshotAge(generated?: string | null) {
+  const elapsed = Date.now() - Date.parse(generated || '')
+  if (!Number.isFinite(elapsed) || elapsed < 0) return ''
+  const days = Math.floor(elapsed / 86400000)
+  return days ? ` · ${days} day${days === 1 ? '' : 's'} ago` : ' · under 24 hours old'
 }
 
 function sourceLabel(source: string | null | undefined): string {
@@ -91,6 +99,7 @@ export default function ThreatIntelligencePanel() {
 
   const [statusData, setStatusData] = useState<ExposureIntelStatus | null>(null)
   const [briefingsData, setBriefingsData] = useState<ExposureBriefingsResponse | null>(null)
+  const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [savingToggle, setSavingToggle] = useState(false)
@@ -117,13 +126,19 @@ export default function ThreatIntelligencePanel() {
     try {
       const [statusRes, briefingsRes] = await Promise.all([
         getExposureIntelStatus(controller.signal),
-        getExposureBriefings({ includeCatalog: true, signal: controller.signal }),
+        getExposureBriefings({ signal: controller.signal }).catch(() => null),
       ])
       if (controller.signal.aborted) return
       setStatusData(statusRes)
-      setBriefingsData(briefingsRes)
+      setRevision(value => value + 1)
+      const consistent = briefingsRes && briefingsRes.snapshot?.snapshot_sha256 === statusRes.in_force.snapshot_sha256
+        && briefingsRes.sources.curated_briefings === statusRes.sources.curated_briefings
+        && briefingsRes.sources.vendor_declared_ranges === statusRes.sources.vendor_declared_ranges
+      setBriefingsData(consistent ? briefingsRes : null)
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return
+      setStatusData(null)
+      setBriefingsData(null)
       setError(err instanceof Error ? err.message : 'Failed to load threat intelligence data')
     } finally {
       if (!controller.signal.aborted) {
@@ -139,8 +154,8 @@ export default function ThreatIntelligencePanel() {
   }, [loadData])
 
   const allBriefings = useMemo<ExposureBriefing[]>(
-    () => briefingsData?.briefings || [],
-    [briefingsData],
+    () => statusData?.sources.curated_briefings && briefingsData?.sources.curated_briefings ? briefingsData.briefings : [],
+    [briefingsData, statusData],
   )
   const totalCvesByBriefing = useMemo(
     () => new Map(allBriefings.map((item) => [item.id, item.cves.length])),
@@ -190,7 +205,7 @@ export default function ThreatIntelligencePanel() {
     setInstallMessage(null)
     try {
       const res = await installExposureIntelBundle(file)
-      const msg = `Installed signed bundle v${res.bundle_version ?? '?'} (${(res.record_count ?? 0).toLocaleString()} advisories, signer ${res.key_id || 'verified'}). Reloaded live with no restart.`
+      const msg = `Installed signed bundle v${res.bundle_version ?? '?'} (${(res.record_count ?? 0).toLocaleString()} advisory records, signer ${res.key_id || 'verified'}). Reloaded live with no restart.`
       setInstallMessage(msg)
       toast.success(msg)
       await loadData(true)
@@ -209,7 +224,7 @@ export default function ThreatIntelligencePanel() {
     setInstallMessage(null)
     try {
       const res = await syncExposureIntelBundle()
-      const msg = `Synced signed bundle v${res.bundle_version ?? '?'} (${(res.record_count ?? 0).toLocaleString()} advisories, signer ${res.key_id || 'verified'}). Reloaded live with no restart.`
+      const msg = `Synced signed bundle v${res.bundle_version ?? '?'} (${(res.record_count ?? 0).toLocaleString()} advisory records, signer ${res.key_id || 'verified'}). Reloaded live with no restart.`
       setInstallMessage(msg)
       toast.success(msg)
       await loadData(true)
@@ -245,10 +260,10 @@ export default function ThreatIntelligencePanel() {
           <div>
             <div className="flex items-center gap-2">
               <Radio className="h-4 w-4 text-sky-400" />
-              <h2 className="text-base font-semibold text-gray-100">Offline intelligence snapshot &amp; sync</h2>
+              <h2 className="text-base font-semibold text-gray-100">Intelligence overview</h2>
             </div>
             <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-400">
-              Signed bundles package NVD advisories alongside CISA KEV, FIRST EPSS, and Cloudflare Radar Zero Wire briefings, refreshed daily at 06:00 UTC.
+              Each CVE can have several advisory records for different products or versions. Zero Wire covers a curated subset.
               Click <span className="font-medium text-gray-200">Sync latest bundle</span> to pull and Ed25519-verify the latest signed release from GitHub on demand, or upload a <span className="font-mono text-gray-300">.tar.gz</span> bundle manually for air-gapped hosts — nothing fetches automatically in the background.
             </p>
           </div>
@@ -338,11 +353,12 @@ export default function ThreatIntelligencePanel() {
             <div className="mt-1 flex items-center gap-2">
               <span className={`inline-block h-2 w-2 rounded-full ${statusData?.in_force?.status === 'available' ? 'bg-emerald-400' : 'bg-amber-400'}`} />
               <span className="text-sm font-semibold text-gray-100">
-                {loading ? 'Loading…' : sourceLabel(statusData?.in_force?.source)}
+                {loading ? 'Loading…' : statusData?.in_force.status === 'available' ? sourceLabel(statusData.in_force.source) : 'Unavailable'}
               </span>
             </div>
             <div className="mt-1 text-xs text-gray-400">
-              Generated: {loading ? '—' : formatTimestamp(statusData?.in_force?.generated_at)}
+              Generated {loading ? '—' : formatTimestamp(statusData?.in_force?.generated_at)}
+              {!loading && snapshotAge(statusData?.in_force.generated_at)}
             </div>
           </div>
 
@@ -359,14 +375,14 @@ export default function ThreatIntelligencePanel() {
           </div>
 
           <div className="rounded-md border border-gray-800 bg-gray-950/60 p-3">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-gray-500">Curated briefings</div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-gray-500">Zero Wire subset</div>
             <div className="mt-1 text-sm font-semibold text-gray-100">
-              {loading
-                ? '—'
-                : `${summary.briefingsCount} briefing${summary.briefingsCount === 1 ? '' : 's'} · ${summary.cvesCount} CVE${summary.cvesCount === 1 ? '' : 's'}`}
+              {loading || !briefingsData ? '—' : !curatedEnabled
+                ? `${briefingsData.briefings_available} briefings available`
+                : `${summary.briefingsCount} briefings · ${summary.cvesCount} CVEs`}
             </div>
             <div className="mt-1 text-xs text-gray-400">
-              {loading ? '—' : `${summary.kevCount} KEV · ${summary.withChecksCount} with bundled checks`}
+              {loading || !briefingsData ? '—' : !curatedEnabled ? 'Matching off' : `${summary.kevCount} KEV · ${summary.withChecksCount} with bundled checks`}
             </div>
           </div>
 
@@ -409,8 +425,13 @@ export default function ThreatIntelligencePanel() {
       <Card>
         <div className="mb-3 flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 text-emerald-400" />
-          <h3 className="text-sm font-semibold text-gray-100">Advisory matching controls</h3>
+          <h3 className="text-sm font-semibold text-gray-100">Hunt and Exposure sources</h3>
         </div>
+        <p className="mb-4 text-xs text-gray-400">
+          {statusData?.in_force.status === 'available'
+            ? `Offline database available · Vendor ranges ${statusData.sources.vendor_declared_ranges ? 'on' : 'off'} · Zero Wire ${curatedEnabled ? 'on' : 'off'}`
+            : loading ? 'Checking snapshot…' : 'Offline database unavailable'}
+        </p>
         <div className="space-y-3">
           <ToggleField
             label="External intelligence bundle downloads & uploads"
@@ -454,29 +475,31 @@ export default function ThreatIntelligencePanel() {
         </div>
       </Card>
 
-      {/* Synced Cloudflare Radar Zero Wire briefings & CVEs */}
+      {statusData?.in_force.status === 'available' && (
+        <AdvisoryCatalog key={revision} digest={statusData.in_force.snapshot_sha256 ?? null} />
+      )}
       <Card>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h3 className="text-base font-semibold text-gray-100">
-              Synced Cloudflare Radar Zero Wire briefings &amp; CVEs
+              Cloudflare Radar Zero Wire briefings
             </h3>
             <p className="mt-1 text-xs text-gray-400">
-              Every Zero Wire briefing and CVE currently loaded in the verified snapshot, with CVSS, CISA KEV, EPSS, affected products, and bundled checks.
+              Only CVEs featured in curated briefings appear here. Search the advisory database above for other CVEs.
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs text-gray-400">
+          {curatedEnabled && briefingsData && <div className="flex items-center gap-2 text-xs text-gray-400">
             <span className="rounded-full border border-gray-800 bg-gray-950 px-2.5 py-1">
               Showing <strong className="text-gray-200">{visibleCveCount}</strong> of {summary.cvesCount} CVEs across{' '}
               <strong className="text-gray-200">{filteredBriefings.length}</strong> briefing{filteredBriefings.length === 1 ? '' : 's'}
             </span>
-          </div>
+          </div>}
         </div>
 
         {!loading && statusData !== null && !curatedEnabled && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
             <span>
-              <strong>Previewing snapshot catalog:</strong> Curated vulnerability briefings matching is currently turned off. Enable the toggle above to rank these CVEs early in Exposure and Hunts.
+              <strong>Matching off.</strong> Briefings are hidden and excluded from Hunt and Exposure matching.
             </span>
             <Button
               type="button"
@@ -490,7 +513,10 @@ export default function ThreatIntelligencePanel() {
           </div>
         )}
 
-        {/* Filter bar */}
+        {curatedEnabled && !briefingsData && <p role="alert" className="mt-3 text-sm text-amber-300">
+          Briefings unavailable for the active snapshot and source settings. Refresh to retry.
+        </p>}
+        {curatedEnabled && briefingsData && <>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <div className="relative min-w-[220px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-500" />
@@ -726,6 +752,7 @@ export default function ThreatIntelligencePanel() {
             })}
           </div>
         )}
+        </>}
       </Card>
     </div>
   )

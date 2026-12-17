@@ -29,7 +29,8 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
           budget: { max_http_requests: 1000 },
           budget_used: { http_requests: 0 },
           context_pack: {
-            seed_advisories: { present: true, items: [{ cve_id: 'CVE-2025-55182' }] },
+            seed_advisories: { present: true, items: [{ cve_id: 'CVE-2025-55182' }],
+              intelligence: { snapshot: { snapshot_sha256: 'original' } } },
           },
           actions: [],
           actions_omitted: true,
@@ -50,7 +51,8 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
           budget: { max_http_requests: 1000 },
           budget_used: { http_requests: 0 },
           context_pack: {
-            seed_advisories: { present: true, items: [{ cve_id: 'CVE-2025-55182' }] },
+            seed_advisories: { present: true, items: [{ cve_id: 'CVE-2025-55182' }],
+              intelligence: { snapshot: { snapshot_sha256: 'original' } } },
           },
           actions: [],
           actions_omitted: true,
@@ -91,6 +93,12 @@ test('HUNT-SEED-001 advisory link pre-fills seeded CVE, shows CLI builder, and s
   await expect(page.getByText(/CVE-2025-55182/).first()).toBeVisible()
   await page.reload()
   await expect(page.getByText('Terminal handoff')).toBeVisible()
+  await page.route(`${MOCK_API_ORIGIN}/exposure/advisories/CVE-2025-55182`, route =>
+    route.fulfill({ json: { snapshot: {snapshot_sha256: 'changed'}, records: [{versions:['9.9.9']}] } }))
+  await page.getByText('Details', {exact:true}).first().click()
+  await page.getByRole('button', {name:/View versions/}).click()
+  await expect(page.getByText(/active snapshot has changed/)).toBeVisible()
+  await expect(page.getByText('9.9.9')).toHaveCount(0)
   expect(posted).toHaveLength(1)
 })
 

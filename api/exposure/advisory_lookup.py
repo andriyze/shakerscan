@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from typing import Any, Iterable, Mapping
 
 from .service_intel import (
@@ -218,6 +219,55 @@ def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
                 })
                 break
     return body
+
+
+_catalog_lock = threading.Lock()
+_catalog_cache = None
+
+
+def _catalog_rows(snapshot, vendor_ranges):
+    """Keep only the current verified snapshot's display index, separate from matching."""
+    global _catalog_cache
+    groups = snapshot["_advisories_by_id"]
+    with _catalog_lock:
+        if _catalog_cache and _catalog_cache[0] is groups and _catalog_cache[1] == vendor_ranges:
+            return _catalog_cache[2]
+        rows = []
+        for cid, records in groups.items():
+            visible = [r for r in records if vendor_ranges or r.get("range_source") != "cna"]
+            summary = _summary_fields(visible, {}) if visible else {}
+            products = sorted({text(r.get("product"), 120) for r in visible if text(r.get("product"), 120)})
+            rows.append({
+                "id": cid, "title": summary.get("title"), "products": products,
+                "severity": str(summary.get("severity") or "unknown").lower(),
+                "published": (summary.get("published") or "")[:10] or None,
+                "kev": bool(summary.get("known_exploited")),
+                "records": len(records), "withheld": len(records) - len(visible),
+            })
+        rows.sort(key=lambda r: (r["published"] or "", r["id"]), reverse=True)
+        _catalog_cache = (groups, vendor_ranges, rows)
+        return rows
+
+
+def catalog_page(snapshot, sources, *, search, product, severity, published_from, published_to, offset, limit):
+    """Browse the offline CVE index. Hidden vendor records contribute IDs and counts only."""
+    rows = _catalog_rows(snapshot, bool(sources.get("vendor_declared_ranges")))
+    query, product = search.strip().casefold(), product.strip().casefold()
+    matches = [
+        row for row in rows
+        if (not query or query in row["id"].casefold() or query in (row["title"] or "").casefold())
+        and (not product or any(product in name.casefold() for name in row["products"]))
+        and (not severity or row["severity"] == severity)
+        and (not published_from or (row["published"] and row["published"] >= published_from))
+        and (not published_to or (row["published"] and row["published"] <= published_to))
+    ]
+    return {
+        "snapshot_sha256": snapshot.get("snapshot_sha256"),
+        "unique_cves": len(rows), "kev_count": sum(row["kev"] for row in rows),
+        "total": len(matches), "offset": offset, "limit": limit,
+        "items": [{**row, "products": row["products"][:5], "product_count": len(row["products"])}
+                  for row in matches[offset:offset + limit]],
+    }
 
 
 def list_briefings(

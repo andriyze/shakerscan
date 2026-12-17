@@ -153,6 +153,7 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/evidence/retention/sweep", "Evidence Retention Sweep"),
     ("GET", "/evidence/{evidence_id}", "Get Evidence Object"),
     ("POST", "/experiments/workflows/{workflow_id}/cancel", "Cancel Workflow Experiment"),
+    ("GET", "/exposure/advisories", "Exposure Advisories"),
     ("GET", "/exposure/advisories/{cve_id}", "Exposure Advisory"),
     ("GET", "/exposure/assets", "Exposure Assets"),
     ("GET", "/exposure/briefings", "Exposure Briefings"),

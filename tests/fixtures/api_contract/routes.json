@@ -1066,6 +1066,13 @@
     "name": "cancel_workflow_experiment"
   },
   {
+    "path": "/exposure/advisories",
+    "methods": [
+      "GET"
+    ],
+    "name": "exposure_advisories"
+  },
+  {
     "path": "/exposure/advisories/{cve_id}",
     "methods": [
       "GET"
