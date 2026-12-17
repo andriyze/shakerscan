@@ -298,12 +298,13 @@ class ScanPublicCompatibilityOptions(BaseModel):
     ] = None
     shard_strategy: Optional[Literal["auto", "scope", "family", "coverage", "coverage_family"]] = None
     auth_state_shards: bool = False
-    traffic_attribution: bool = Field(
-        default=True,
+    traffic_attribution: Optional[bool] = Field(
+        default=None,
         description=(
             "Send the declared X-ShakerScan-Run header (scan:<id>) on this Scan's requests so the "
-            "target's security team can recognise authorized ShakerScan traffic. false: send "
-            "none, for an authorized engagement that must not announce itself."
+            "target's security team can recognise authorized ShakerScan traffic (defaults to the "
+            "install setting, on by default). false: stealth browser-header mode (omits "
+            "X-ShakerScan-* headers and uses a standard desktop browser User-Agent)."
         ),
     )
 

@@ -198,6 +198,7 @@ export interface HuntStartV2Request {
     allowStateChangingHttp: boolean
     networkDiscovery: boolean
     allowOobInteractions: boolean
+    trafficAttribution?: boolean
     authorizationConfirmed: boolean
     approvalReceiptId?: string
     scopeReceiptId?: string
@@ -225,6 +226,7 @@ export async function startHuntV2Native(request: HuntStartV2Request): Promise<Hu
       allow_state_changing_http: request.policy.allowStateChangingHttp,
       network_discovery: request.policy.networkDiscovery,
       allow_oob_interactions: request.policy.allowOobInteractions,
+      ...(request.policy.trafficAttribution !== undefined ? { traffic_attribution: request.policy.trafficAttribution } : {}),
       authorization_confirmed: request.policy.authorizationConfirmed,
       approval_receipt_id: request.policy.approvalReceiptId || undefined,
       scope_receipt_id: request.policy.scopeReceiptId || undefined,

@@ -302,7 +302,11 @@ class PinnedSocksProxy:
         host = self.hostname if self.port == 80 else f"{self.hostname}:{self.port}"
         if ":" in self.hostname and not self.hostname.startswith("["):
             host = f"[{self.hostname}]" if self.port == 80 else f"[{self.hostname}]:{self.port}"
-        user_agent = "Mozilla/5.0 (compatible)"
+        user_agent = (
+            _traffic_attribution.browser_user_agent()
+            if (_traffic_attribution is not None and not self._run_label and _traffic_attribution.is_stealth())
+            else "Mozilla/5.0 (compatible)"
+        )
         extra = ""
         if _traffic_attribution is not None and self._run_label:
             # Labelled exactly as the run that opened the tunnel; a run that sends no label

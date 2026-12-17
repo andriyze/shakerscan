@@ -671,7 +671,10 @@ async def execute_bound_http_request(
     for name, value in agent_tools.traffic_attribution.headers().items():
         if name.lower() not in present:
             headers[name] = value
-    if "user-agent" not in present:
+    if agent_tools.traffic_attribution.is_stealth():
+        for name, value in agent_tools.traffic_attribution.stealth_headers(present).items():
+            headers[name] = value
+    elif "user-agent" not in present:
         headers["User-Agent"] = agent_tools.traffic_attribution.with_user_agent(
             f"python-httpx/{httpx.__version__}")
     query = args.get("query") if isinstance(args.get("query"), dict) else None

@@ -142,7 +142,11 @@ def _probe_key(path: str) -> str:
 
 def control_path(hunt_id: str) -> str:
     """A path that cannot exist, fixed per Hunt so a replayed control sends the same request."""
-    return "/.shakerscan-absent-" + uuid.uuid5(uuid.NAMESPACE_URL, f"control:{hunt_id}").hex[:12]
+    try:
+        from scanner_tools import traffic_attribution as _ta
+    except ModuleNotFoundError:
+        from scanner.scanner_tools import traffic_attribution as _ta
+    return "/" + _ta.control_path_prefix() + uuid.uuid5(uuid.NAMESPACE_URL, f"control:{hunt_id}").hex[:12]
 
 
 def probe_paths() -> tuple[str, ...]:

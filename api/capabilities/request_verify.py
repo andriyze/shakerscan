@@ -146,6 +146,22 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # say where a client is, so they are sent only when the Hunt allows identity headers.
 _HOST_OVERRIDE_HEADERS = ("X-Host", "X-Forwarded-Server", "X-HTTP-Host-Override", "X-Original-Host")
 _HOST_IDENTITY_HEADERS = ("X-Forwarded-Host", "Forwarded")
+def _probe_domain(kind: str) -> str:
+    try:
+        from scanner_tools import traffic_attribution as _ta
+    except ModuleNotFoundError:
+        from scanner.scanner_tools import traffic_attribution as _ta
+    return _ta.probe_domain(kind)
+
+
+def _host_control_header() -> str:
+    try:
+        from scanner_tools import traffic_attribution as _ta
+    except ModuleNotFoundError:
+        from scanner.scanner_tools import traffic_attribution as _ta
+    return _ta.probe_control_header()
+
+
 _HOST_CONTROL_HEADER = "X-Shakerscan-Control"
 # A run of wrong passwords this long, none of them throttled, is what the rate-limit check states.
 RATE_LIMIT_ATTEMPTS = 12
@@ -488,8 +504,9 @@ class RequestVerifier:
                 ("own_origin_in_query", f"https://{host}/?next={own}/"),
             )
 
-        first = f"{_marker(self.seed, 'redirect:1')}.{_REDIRECT_PROBE_DOMAIN}"
-        second = f"{_marker(self.seed, 'redirect:2')}.{_REDIRECT_PROBE_DOMAIN}"
+        redirect_domain = _probe_domain("redirect")
+        first = f"{_marker(self.seed, 'redirect:1')}.{redirect_domain}"
+        second = f"{_marker(self.seed, 'redirect:2')}.{redirect_domain}"
         for (name, value), (_same, repeat_value) in zip(destinations(first), destinations(second)):
             if self.left() < 3:
                 break
@@ -504,7 +521,7 @@ class RequestVerifier:
                 return self.observation(
                     proof_contract=PROOF_CONTRACTS["open_redirect"],
                     technique=f"location_{name}_repeated",
-                    payload_shape=value.replace(first, "<random>." + _REDIRECT_PROBE_DOMAIN),
+                    payload_shape=value.replace(first, "<random>." + redirect_domain),
                     response_pairs=[_pair(control, probe), _pair(control, repeat)],
                 )
         return self.observation()
@@ -552,8 +569,9 @@ class RequestVerifier:
         for header in headers:
             if self.left() < 3:
                 break
-            first = f"{_marker(self.seed, 'host:' + header + ':1')}.{_HOST_PROBE_DOMAIN}"
-            second = f"{_marker(self.seed, 'host:' + header + ':2')}.{_HOST_PROBE_DOMAIN}"
+            host_domain = _probe_domain("host")
+            first = f"{_marker(self.seed, 'host:' + header + ':1')}.{host_domain}"
+            second = f"{_marker(self.seed, 'host:' + header + ':2')}.{host_domain}"
 
             def value(host: str) -> str:
                 return f"host={host}" if header == "Forwarded" else host
@@ -570,8 +588,8 @@ class RequestVerifier:
             repeat = await self.send(_with_header(self.request, header, value(second)))
             # The same host in a header no application reads: one that echoes every request
             # header (a debugging endpoint) is not trusting the host it names.
-            control_host = f"{_marker(self.seed, 'host:control')}.{_HOST_PROBE_DOMAIN}"
-            control = await self.send(_with_header(self.request, _HOST_CONTROL_HEADER, control_host))
+            control_host = f"{_marker(self.seed, 'host:control')}.{host_domain}"
+            control = await self.send(_with_header(self.request, _host_control_header(), control_host))
             if (
                 not repeat.error_code and not control.error_code
                 and _reflected(repeat, second) and not _reflected(control, control_host)
@@ -596,8 +614,9 @@ class RequestVerifier:
             ).strip().lower() == "true"
             return allowed.lower() == origin.lower(), credentials
 
-        first = f"https://{_marker(self.seed, 'cors:1')}.{_CORS_PROBE_DOMAIN}"
-        second = f"https://{_marker(self.seed, 'cors:2')}.{_CORS_PROBE_DOMAIN}"
+        cors_domain = _probe_domain("cors")
+        first = f"https://{_marker(self.seed, 'cors:1')}.{cors_domain}"
+        second = f"https://{_marker(self.seed, 'cors:2')}.{cors_domain}"
         probe = await self.send(_with_header(self.request, "Origin", first))
         hit, credentials = granted(probe, first)
         if hit and self.left() >= 2:
@@ -992,7 +1011,7 @@ class RequestVerifier:
         if content_type and not content_type.startswith(_SIMPLE_CONTENT_TYPES):
             # A cross-site form can send a JSON document only as text/plain.
             forged = _with_header(forged, "Content-Type", "text/plain")
-        site = f"https://{_marker(self.seed, 'csrf')}.{_CSRF_PROBE_DOMAIN}"
+        site = f"https://{_marker(self.seed, 'csrf')}.{_probe_domain('csrf')}"
         forged = _with_header(_with_header(_with_header(forged, "Origin", site), "Referer", site + "/"),
                               "Sec-Fetch-Site", "cross-site")
         fields = {"anti_csrf_fields_removed": sorted(set(removed))[:10],

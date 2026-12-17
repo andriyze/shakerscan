@@ -2906,6 +2906,7 @@ async def _execute_hunt_capability_lifecycle(
                 else None
             ),
             action_digest=durable_action_digest,
+            traffic_attribution=(policy.get("traffic_attribution") is not False),
         )
         factory = RegisteredHuntAdapterFactory({
             spec.adapter: lambda _spec, _request: adapter,

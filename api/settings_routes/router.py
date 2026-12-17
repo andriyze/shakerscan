@@ -50,6 +50,7 @@ _deps: dict[str, Callable[..., Any]] = {}
 
 
 APPROVAL_POLICY_SETTING_KEY = "approval_receipts_required_for_state_changing_actions"
+TRAFFIC_ATTRIBUTION_SETTING_KEY = "traffic_attribution_enabled"
 
 
 def configure_settings_router(
@@ -183,6 +184,10 @@ async def update_automation_settings(request: AutomationSettingsUpdate):
         automation_updates[APPROVAL_POLICY_SETTING_KEY] = (
             "true" if request.approval_receipts_required_for_state_changing_actions else "false"
         )
+    if request.traffic_attribution_enabled is not None:
+        automation_updates[TRAFFIC_ATTRIBUTION_SETTING_KEY] = (
+            "true" if request.traffic_attribution_enabled else "false"
+        )
     if automation_updates:
         r.hset(AUTOMATION_SETTINGS_KEY, mapping=automation_updates)
 
@@ -210,6 +215,13 @@ async def update_automation_settings(request: AutomationSettingsUpdate):
                 conn,
                 APPROVAL_POLICY_SETTING_KEY,
                 "true" if request.approval_receipts_required_for_state_changing_actions else "false",
+            )
+    if request.traffic_attribution_enabled is not None:
+        async with _pool().acquire() as conn:
+            await _write_durable_setting(
+                conn,
+                TRAFFIC_ATTRIBUTION_SETTING_KEY,
+                "true" if request.traffic_attribution_enabled else "false",
             )
 
     return {
@@ -526,17 +538,42 @@ def _sanitize_scan_execution_settings_response(settings: dict[str, Any]) -> dict
     }
 
 
-def _traffic_attribution_status() -> dict[str, Any]:
-    """API process defaults, independent of any bound run or worker environment."""
+def default_traffic_attribution_enabled(automation: dict[str, Any] | None = None) -> bool:
+    """Resolve the effective default traffic_attribution setting (on by default; off = stealth mode)."""
+    try:
+        from scanner_tools import traffic_attribution as attribution
+    except ModuleNotFoundError:
+        from scanner.scanner_tools import traffic_attribution as attribution
+    if not attribution.install_enabled():
+        return False
+    source = automation
+    if source is None:
+        try:
+            source = _load_effective_automation_settings()
+        except Exception:
+            source = {}
+    if isinstance(source, dict) and TRAFFIC_ATTRIBUTION_SETTING_KEY in source and source[TRAFFIC_ATTRIBUTION_SETTING_KEY] is not None:
+        raw = source[TRAFFIC_ATTRIBUTION_SETTING_KEY]
+        if isinstance(raw, bool):
+            return raw
+        return str(raw).strip().lower() not in {"0", "false", "off", "no", "disabled"}
+    return True
+
+
+def _traffic_attribution_status(automation: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Effective default traffic attribution & stealth mode status."""
     try:
         from scanner_tools import traffic_attribution as attribution
     except ModuleNotFoundError:
         from scanner.scanner_tools import traffic_attribution as attribution
 
     token = attribution.user_agent_token()
+    enabled = default_traffic_attribution_enabled(automation)
     return {
-        "enabled": attribution.install_enabled(),
+        "enabled": enabled,
+        "stealth_mode": not enabled,
         "header": attribution.HEADER,
+        "stealth_user_agent": attribution.STEALTH_BROWSER_USER_AGENT,
         # Do not expose operator-supplied environment values.
         "user_agent": "default" if token == attribution.DEFAULT_USER_AGENT_TOKEN else "custom" if token else "none",
         # sqlmap merges the header separately in agent_tools._with_attribution.
@@ -553,7 +590,7 @@ def _sanitize_automation_settings_response(
     default_asm_config = _safe_default_asm_config(automation.get("default_asm_config"))
     return {
         "scan_execution": _sanitize_scan_execution_settings_response(scan_execution),
-        "traffic_attribution": _traffic_attribution_status(),
+        "traffic_attribution": _traffic_attribution_status(automation),
         "default_continuous_asm": {
             "enabled_for_new_web_targets": bool(automation.get("default_asm_enabled")),
             "config": default_asm_config,
@@ -637,10 +674,14 @@ async def _automation_settings_with_durable_flags() -> dict[str, Any]:
     try:
         async with _pool().acquire() as conn:
             durable = await _read_durable_setting(conn, APPROVAL_POLICY_SETTING_KEY)
+            durable_ta = await _read_durable_setting(conn, TRAFFIC_ATTRIBUTION_SETTING_KEY)
     except Exception:
         durable = None
+        durable_ta = None
     if durable is not None:
         automation[APPROVAL_POLICY_SETTING_KEY] = _is_truthy(durable, default=False)
+    if durable_ta is not None:
+        automation[TRAFFIC_ATTRIBUTION_SETTING_KEY] = _is_truthy(durable_ta, default=True)
     try:
         async with _pool().acquire() as conn:
             automation["intelligence_sources"] = await load_intel_sources(conn)
@@ -1016,6 +1057,7 @@ class AutomationSettingsUpdate(ScanExecutionSettingsUpdate):
     default_asm_enabled: Optional[bool] = None
     default_asm_config: Optional[dict[str, Any]] = None
     approval_receipts_required_for_state_changing_actions: Optional[bool] = None
+    traffic_attribution_enabled: Optional[bool] = None
     intel_curated_briefings: Optional[bool] = None
     intel_vendor_declared_ranges: Optional[bool] = None
     intel_external_bundle_updates: Optional[bool] = None

@@ -1,5 +1,6 @@
 import type { AutomationSettings } from '@/lib/api'
 import { CopyButton } from '@/components/CopyButton'
+import { ToggleField } from '@/components/ui'
 
 const toolNames: Record<string, string> = {
   nuclei: 'Nuclei', katana: 'Katana', katana_headless: 'Katana (headless)', dalfox: 'Dalfox',
@@ -7,9 +8,11 @@ const toolNames: Record<string, string> = {
 
 const agentLabels = { default: 'ShakerScan', custom: 'Custom token', none: 'No token' }
 
-export default function TrafficAttributionPanel({ status, loading }: {
+export default function TrafficAttributionPanel({ status, loading, saving = false, onToggle }: {
   status: AutomationSettings['traffic_attribution']
   loading: boolean
+  saving?: boolean
+  onToggle?: (enabled: boolean) => void
 }) {
   const known = typeof status?.enabled === 'boolean'
   const state = loading ? 'Loading…' : !known ? 'Unavailable' : status?.enabled ? 'Enabled' : 'Disabled'
@@ -24,8 +27,24 @@ export default function TrafficAttributionPanel({ status, loading }: {
       </div>
       <p className="mt-1 text-xs leading-5 text-gray-400">
         {loading ? 'Reading API settings…' : !known ? 'The API did not report traffic attribution settings.'
-          : 'This read-only view shows the API default. Individual scans and workers can differ.'}
+          : status?.enabled
+            ? 'Default for new scans and hunts: send X-ShakerScan-Run for log attribution. Turn off for Stealth mode (browser headers, no X-ShakerScan-* headers). Individual scans and hunts can override this.'
+            : 'Stealth mode is active by default: X-ShakerScan-* headers are omitted and HTTP probes use standard desktop browser headers. Individual scans and hunts can still override this.'}
       </p>
+      {known && status && !loading && onToggle && (
+        <div className="mt-3">
+          <ToggleField
+            label="Send X-ShakerScan-Run header (turn off for Stealth mode)"
+            description={status.enabled
+              ? 'Identified mode: outbound requests include X-ShakerScan-Run and scanner User-Agent tokens.'
+              : 'Stealth mode: omits X-ShakerScan-* headers, uses a standard browser User-Agent and Accept headers, and neutralizes scanner probe host/path names.'}
+            checked={status.enabled}
+            disabled={loading || saving}
+            onChange={onToggle}
+            className="p-3"
+          />
+        </div>
+      )}
       {known && status && !loading && (
         <div className="mt-4 grid gap-5 text-xs md:grid-cols-2">
           <div className="min-w-0">
@@ -42,7 +61,7 @@ export default function TrafficAttributionPanel({ status, loading }: {
               ))}
             </dl>
             <p className="mt-2 leading-5 text-gray-400">
-              {status.enabled ? 'Match the run ID in server logs to a scan or hunt.' : 'Examples only. The run header is disabled by default on this API.'}
+              {status.enabled ? 'Match the run ID in server logs to a scan or hunt.' : 'Examples only. The run header is disabled by default on this API (Stealth mode).'}
             </p>
           </div>
           <div>

@@ -1425,10 +1425,30 @@ def build_scanner_argv(
 
 
 def _with_attribution(name: str, argv: list[str], label: str | None) -> list[str]:
-    """``argv`` plus the run's identification header; sqlmap takes it inside its one
-    ``--headers`` value, every other HTTP tool as an extra header flag."""
+    """``argv`` plus the run's identification header, or browser headers in stealth mode;
+    sqlmap takes headers inside its one ``--headers`` value and replaces its default UA."""
     headers = traffic_attribution.headers(label)
     if not headers:
+        if label is None and traffic_attribution.is_stealth():
+            if name == "sqlmap":
+                out = list(argv)
+                ua = traffic_attribution.browser_user_agent()
+                if "--user-agent" in out[:-1]:
+                    out[out.index("--user-agent") + 1] = ua
+                else:
+                    out.extend(["--user-agent", ua])
+                extra_lines = "\n".join(
+                    f"{k}: {v}" for k, v in traffic_attribution.STEALTH_BROWSER_HEADERS.items()
+                )
+                if extra_lines:
+                    if "--headers" in out[:-1]:
+                        index = out.index("--headers") + 1
+                        out[index] = f"{out[index]}\n{extra_lines}" if out[index] else extra_lines
+                    else:
+                        out.extend(["--headers", extra_lines])
+                return out
+            extra = traffic_attribution.tool_arguments(name)
+            return [*argv, *extra] if extra else argv
         return argv
     line = f"{traffic_attribution.HEADER}: {headers[traffic_attribution.HEADER]}"
     if name == "sqlmap":

@@ -33,6 +33,21 @@ ENABLED_ENV = "SHAKERSCAN_TRAFFIC_ATTRIBUTION"
 USER_AGENT_ENV = "SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN"
 RUN_ENV = "SHAKERSCAN_TRAFFIC_RUN"
 DEFAULT_USER_AGENT_TOKEN = "ShakerScan"
+# Standard modern desktop browser User-Agent and headers used when traffic attribution is
+# turned off (stealth / unattributed browser mode) so authorized tests do not send scanner
+# tokens or library UAs (python-httpx, shakerscan-sqlmap, curl ShakerScan, etc.).
+STEALTH_BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+STEALTH_BROWSER_HEADERS: Mapping[str, str] = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+_SCANNER_UA_MARKERS = (
+    "shakerscan", "python-httpx", "python-urllib", "aiohttp", "curl",
+    "sqlmap", "nuclei", "katana", "httpx", "ffuf", "dalfox",
+)
 RUN_KINDS = frozenset({"scan", "hunt"})
 
 _LABEL = re.compile(r"^(scan|hunt):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -91,8 +106,62 @@ def headers(label: str | None = None) -> dict[str, str]:
     return {HEADER: value} if value and _LABEL.fullmatch(value) else {}
 
 
+def is_stealth(environ: Mapping[str, str] | None = None) -> bool:
+    """True when traffic attribution is disabled globally or for the currently bound run."""
+    env = os.environ if environ is None else environ
+    if not install_enabled(env):
+        return True
+    bound = _current.get()
+    if bound is not None:
+        return bound == ""
+    raw = str(env.get(RUN_ENV) or "").strip().lower()
+    return raw in _OFF
+
+
+def browser_user_agent() -> str:
+    """Standard desktop browser User-Agent used in stealth (unattributed) mode."""
+    return STEALTH_BROWSER_USER_AGENT
+
+
+def stealth_headers(present_lower: set[str] | frozenset[str] | None = None) -> dict[str, str]:
+    """Browser-like baseline headers added in stealth mode for keys the caller did not set."""
+    if not is_stealth():
+        return {}
+    seen = present_lower or frozenset()
+    out: dict[str, str] = {}
+    if "user-agent" not in seen:
+        out["User-Agent"] = STEALTH_BROWSER_USER_AGENT
+    for name, value in STEALTH_BROWSER_HEADERS.items():
+        if name.lower() not in seen:
+            out[name] = value
+    return out
+
+
+def control_path_prefix() -> str:
+    """Absence-canary path prefix: neutral in stealth mode, attributed otherwise."""
+    return ".probe-absent-" if is_stealth() else ".shakerscan-absent-"
+
+
+def probe_domain(kind: str) -> str:
+    """RFC 6761 .invalid probe domain: neutral in stealth mode, attributed otherwise."""
+    slug = re.sub(r"[^a-z0-9-]+", "-", str(kind or "probe").strip().lower()).strip("-") or "probe"
+    return f"{slug}-probe.invalid" if is_stealth() else f"shakerscan-{slug}-probe.invalid"
+
+
+def probe_control_header() -> str:
+    """Control header name for host-override checks: neutral in stealth mode."""
+    return "X-Request-Control" if is_stealth() else "X-Shakerscan-Control"
+
+
 def with_user_agent(user_agent: str | None, environ: Mapping[str, str] | None = None) -> str | None:
-    """Append the token to a User-Agent the engine sets itself (once)."""
+    """Append the token to a User-Agent the engine sets itself (once), or return a clean
+    browser User-Agent when running in stealth (unattributed) mode."""
+    if is_stealth(environ):
+        base = str(user_agent or "").strip()
+        lower = base.lower()
+        if not base or any(marker in lower for marker in _SCANNER_UA_MARKERS):
+            return STEALTH_BROWSER_USER_AGENT
+        return base
     token = user_agent_token(environ)
     if not token:
         return user_agent
@@ -103,15 +172,48 @@ def with_user_agent(user_agent: str | None, environ: Mapping[str, str] | None = 
 
 
 def subprocess_environment(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The variables a child process needs to attribute its own traffic to the bound run."""
+    """The variables a child process needs to inherit run attribution or stealth mode."""
+    if is_stealth(environ):
+        return {RUN_ENV: "off"}
     label = current_label(environ)
     return {RUN_ENV: label} if label else {}
 
 
 def curl_arguments(cmd: list[str]) -> list[str]:
-    """``cmd`` with the run header added and the User-Agent token appended, for curl only."""
+    """``cmd`` with the run header added and the User-Agent token appended, for curl only.
+    In stealth mode omits ``X-ShakerScan-Run`` and sets a standard browser User-Agent."""
     if not cmd or os.path.basename(str(cmd[0])) != "curl":
         return cmd
+    if is_stealth():
+        out = list(cmd)
+        # Strip any X-ShakerScan-* header if present and ensure a clean browser User-Agent.
+        cleaned: list[str] = []
+        idx = 0
+        has_ua = False
+        while idx < len(out):
+            val = out[idx]
+            if val in {"-H", "--header"} and idx + 1 < len(out):
+                hdr = str(out[idx + 1])
+                hdr_low = hdr.lower()
+                if hdr_low.startswith("x-shakerscan-"):
+                    idx += 2
+                    continue
+                if hdr_low.startswith("user-agent:"):
+                    name, _, agent = hdr.partition(":")
+                    cleaned.extend([val, f"{name}: {with_user_agent(agent.strip())}"])
+                    has_ua = True
+                    idx += 2
+                    continue
+            if val in {"-A", "--user-agent"} and idx + 1 < len(out):
+                cleaned.extend([val, with_user_agent(str(out[idx + 1])) or STEALTH_BROWSER_USER_AGENT])
+                has_ua = True
+                idx += 2
+                continue
+            cleaned.append(val)
+            idx += 1
+        if not has_ua:
+            cleaned[1:1] = ["-A", STEALTH_BROWSER_USER_AGENT]
+        return cleaned
     label = current_label()
     out = list(cmd)
     token = user_agent_token()
@@ -139,9 +241,17 @@ TOOL_HEADER_FLAGS = {
 
 
 def tool_arguments(tool: str, label: str | None = None) -> list[str]:
-    """Header arguments for an external tool (sqlmap merges into its ``--headers``)."""
-    value = headers(label)
+    """Header arguments for an external tool (sqlmap merges into its ``--headers``).
+    In stealth mode sends browser-like headers and omits ``X-ShakerScan-Run``."""
     flag = TOOL_HEADER_FLAGS.get(str(tool or "").lower())
-    if not value or not flag:
+    if not flag:
         return []
-    return [flag, f"{HEADER}: {value[HEADER]}"]
+    value = headers(label)
+    if value:
+        return [flag, f"{HEADER}: {value[HEADER]}"]
+    if label is None and is_stealth():
+        args = [flag, f"User-Agent: {STEALTH_BROWSER_USER_AGENT}"]
+        for h_name, h_val in STEALTH_BROWSER_HEADERS.items():
+            args.extend([flag, f"{h_name}: {h_val}"])
+        return args
+    return []

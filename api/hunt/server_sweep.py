@@ -1117,7 +1117,12 @@ class Sweep(EngineLogins):
             if root in self.prefixes_tried or len(self.prefixes_tried) >= MAX_API_PREFIXES:
                 continue
             self.prefixes_tried.add(root)
-            absent = f"{root}/shakerscan-absent-{uuid.uuid5(uuid.NAMESPACE_URL, 'route-control:' + root).hex[:10]}"
+            try:
+                from scanner_tools import traffic_attribution as _ta
+            except ModuleNotFoundError:
+                from scanner.scanner_tools import traffic_attribution as _ta
+            absent_prefix = _ta.control_path_prefix().lstrip(".")
+            absent = f"{root}/{absent_prefix}{uuid.uuid5(uuid.NAMESPACE_URL, 'route-control:' + root).hex[:10]}"
             control = _response(await self._safe("http.request", {"method": "GET", "path": absent,
                                                                   "follow_redirects": False},
                                                  sweep_key("route-control", root)))

@@ -61,6 +61,7 @@ class HuntStartV2PolicyRequest(BaseModel):
     allow_account_creation: bool = False
     allow_identity_headers: bool = False
     allow_direct_origin: bool = False
+    traffic_attribution: bool | None = None
     authorization_confirmed: bool = False
     approval_receipt_id: str | None = Field(default=None, max_length=256)
     scope_receipt_id: str | None = Field(default=None, max_length=256)
@@ -131,6 +132,8 @@ class HuntStartV2Request(BaseModel):
     seed_finding_ids: list[str] | None = Field(default=None, max_length=MAX_SEED_FINDINGS)
     # Advisories (CVE ids) this Hunt starts from: briefing and lead board open with them (seed_advisories.py).
     seed_advisory_ids: list[str] | None = Field(default=None, max_length=MAX_SEED_ADVISORIES)
+    # Convenience top-level override for policy.traffic_attribution (False = stealth browser mode).
+    traffic_attribution: bool | None = Field(default=None)
 
 
 class HuntStartV2Response(BaseModel):
@@ -401,6 +404,17 @@ async def start_hunt(request: Request, response: Response):
     try:
         raw_payload = parsed.model_dump(mode="python", exclude_none=True)
         raw_payload.pop("auto_discovery", None)
+        top_ta = raw_payload.pop("traffic_attribution", None)
+        pol = dict(raw_payload.get("policy") or {})
+        if top_ta is not None and "traffic_attribution" not in pol:
+            pol["traffic_attribution"] = bool(top_ta)
+        elif "traffic_attribution" not in pol:
+            try:
+                from settings_routes.router import default_traffic_attribution_enabled
+            except ModuleNotFoundError:
+                from ..settings_routes.router import default_traffic_attribution_enabled
+            pol["traffic_attribution"] = default_traffic_attribution_enabled()
+        raw_payload["policy"] = pol
         payload = await apply_standing_authorization(
             raw_payload,
             _standing_authorization_resolver,

@@ -351,7 +351,7 @@ from .nuclei_execution import (
     active_sweep_index,
     window_position_candidate_id,
 )
-from .posture_findings import CORS_PROBE_ACTIONS, cors_probe_verdict
+from .posture_findings import CORS_PROBE_ACTIONS, cors_probe_origin_for, cors_probe_verdict
 from .negative_control import negative_control_entries
 from .nuclei_template_index import nuclei_templates_directory
 from .private_inputs import BrokerPrivateScanInputs
@@ -1729,7 +1729,7 @@ class DatabaseNeutralScanActionDispatcher:
         )
         follow = action.action_id == "baseline.http_redirect"
         args = {"method": "GET", "path": path, "follow_redirects": follow}
-        cors_probe_origin = CORS_PROBE_ACTIONS.get(action.action_id)
+        cors_probe_origin = cors_probe_origin_for(action.action_id)
         if cors_probe_origin is not None:
             # A browser-like cross-origin read: the server's CORS answer is the evidence.
             args["headers"] = {"Origin": cors_probe_origin}

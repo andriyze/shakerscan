@@ -94,6 +94,7 @@ _ALLOWED_POLICY_KEYS = frozenset({
     "allow_account_creation",
     "allow_identity_headers",
     "allow_direct_origin",
+    "traffic_attribution",
     "authorization_confirmed",
     "approval_receipt_id",
     "scope_receipt_id",
@@ -570,6 +571,9 @@ class HuntStartPolicy:
     # names, rather than only the target's resolved address. This is the difference between
     # suspecting an origin is exposed behind a CDN and demonstrating it.
     allow_direct_origin: bool = False
+    # Send X-ShakerScan-Run and ShakerScan UA token (True by default); False enables stealth
+    # browser-header mode (omits X-ShakerScan-* headers and uses a standard browser User-Agent).
+    traffic_attribution: bool = True
     authorization_confirmed: bool = False
     approval_receipt_id: str | None = None
     scope_receipt_id: str | None = None
@@ -680,6 +684,7 @@ class HuntStartPolicy:
             "allow_account_creation": self.allow_account_creation,
             "allow_identity_headers": self.allow_identity_headers,
             "allow_direct_origin": self.allow_direct_origin,
+            "traffic_attribution": self.traffic_attribution,
             "authorization_confirmed": self.authorization_confirmed,
             "approval_receipt_id": self.approval_receipt_id,
             "scope_receipt_id": self.scope_receipt_id,
@@ -986,6 +991,11 @@ def normalize_hunt_start_payload(value: Mapping[str, Any]) -> HuntStartContract:
         ),
         allow_direct_origin=_boolean(
             policy_raw.get("allow_direct_origin"), "allow_direct_origin"
+        ),
+        traffic_attribution=(
+            True
+            if policy_raw.get("traffic_attribution") is None
+            else _boolean(policy_raw.get("traffic_attribution"), "traffic_attribution")
         ),
         authorization_confirmed=_boolean(
             policy_raw.get("authorization_confirmed"), "authorization_confirmed"

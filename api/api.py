@@ -1777,6 +1777,9 @@ def _build_canonical_scan_options_payload(
 ) -> dict[str, Any]:
     """Build private worker inputs without resurrecting a legacy Scan identity."""
     options_payload = options.model_dump() if hasattr(options, "model_dump") else options.dict()
+    if options_payload.get("traffic_attribution") is None:
+        from settings_routes.router import default_traffic_attribution_enabled
+        options_payload["traffic_attribution"] = default_traffic_attribution_enabled()
     for key in ("scan_type", "quick", "thorough"):
         options_payload.pop(key, None)
     policy = contract.policy
