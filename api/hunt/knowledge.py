@@ -138,7 +138,7 @@ async def _endpoint_group_page(
 async def query_knowledge_page(
     conn: Any, *, target_id: Any, kind: str, device: bool = False,
     filters: Mapping[str, Any] | None = None, limit: int = 100,
-    cursor: str | None = None, current_hunt_id: Any = None,
+    cursor: str | None = None, current_hunt_id: Any = None, render_service_row=None,
 ) -> dict[str, Any]:
     kind = "receipts" if kind == "tool_receipts" else kind
     if kind == "service_intelligence":
@@ -147,7 +147,10 @@ async def query_knowledge_page(
         except ModuleNotFoundError:
             from ..exposure.service_knowledge import query_service_knowledge
         try:
-            return await query_service_knowledge(conn, target_id=target_id, device=device, filters=filters, limit=limit, cursor=cursor)
+            return await query_service_knowledge(
+                conn, target_id=target_id, device=device, filters=filters, limit=limit, cursor=cursor,
+                hunt_id=current_hunt_id, render_row=render_service_row or dict,
+            )
         except ValueError as exc:
             raise KnowledgeQueryError(str(exc)) from exc
     if kind == "attempts":

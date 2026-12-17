@@ -135,6 +135,104 @@ async def test_empty_out_of_range_page_keeps_total_and_filters():
     assert page["total_targets"] == 3 and page["targets"] == [] and not page["has_more"]
 
 
+def test_hunt_service_http_body_includes_redaction_and_envelope_in_budget(monkeypatch):
+    from fastapi.testclient import TestClient
+    from api import api as app_module
+    try:
+        from exposure import service_knowledge as reader
+    except ModuleNotFoundError:
+        reader = service_knowledge
+
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield object()
+
+    async def run(*args):
+        return {"target_id": OWNER, "device_target_id": None}
+
+    async def page(conn, **kwargs):
+        services = [{"id": str(i), "label": "界" * 4000, "password": "private-value"} for i in range(2)]
+        return {"targets": [{"services": services}], "intelligence": {}, "limitations": []}
+
+    monkeypatch.setattr(reader, "service_page", page)
+    monkeypatch.setattr(reader, "load_service_intelligence", lambda: ({}, None))
+    monkeypatch.setattr(reader, "canonical_registry", lambda: None)
+    routes = (nested for route in app_module.app.routes
+              for nested in getattr(getattr(route, "original_router", None), "routes", (route,)))
+    endpoint = next(r.endpoint for r in routes if getattr(r, "path", None) == "/hunts/{hunt_id}/query")
+    monkeypatch.setitem(endpoint.__globals__, "_pool", lambda: Pool())
+    monkeypatch.setitem(endpoint.__globals__, "_hunt_run_or_404", run)
+    client = TestClient(app_module.app)
+    cursor = None
+    for expected in ("0", "1"):
+        reply = client.post(f"/hunts/{SCAN}/query", json={"kind": "service_intelligence", "cursor": cursor})
+        assert reply.status_code == 200 and len(reply.content) <= 24000
+        assert b"private-value" not in reply.content
+        body = reply.json()
+        assert body["count"] == 1 and body["rows"][0]["id"] == expected
+        cursor = body["next_cursor"]
+        assert bool(cursor) == (expected == "0")
+
+
+@pytest.mark.asyncio
+async def test_service_response_budget_after_rendering_and_oversized_row_progress(monkeypatch):
+    records = [{"id": str(i), "label": "ü" * n} for i, n in enumerate([4000, 4000, 20000, 1])]
+    target = {"services": records}
+    async def page(conn, **args):
+        return {"targets": [target], "intelligence": {}, "limitations": []}
+    monkeypatch.setattr(service_knowledge, "service_page", page)
+    monkeypatch.setattr(service_knowledge, "load_service_intelligence", lambda: ({}, None))
+    monkeypatch.setattr(service_knowledge, "canonical_registry", lambda: None)
+    async def read(cursor=None):
+        result = await service_knowledge.query_service_knowledge(
+            None, target_id=OWNER, device=False, hunt_id=SCAN, cursor=cursor,
+            render_row=lambda row: {"id": row["id"], "label": row["label"] * 2})
+        body = json.dumps({"hunt_id": SCAN, **result}, ensure_ascii=False, separators=(",", ":"))
+        assert len(body.encode()) <= 24000
+        return result
+    first = await read()
+    assert first["byte_limited"] and first["count"] == 1 and first["rows"][0]["id"] == "0"
+    second = await read(first["next_cursor"])
+    assert second["rows"][0]["id"] == "1"
+    large = await read(second["next_cursor"])
+    assert large["byte_limited"] and large["rows"][0]["row_omitted"]
+    last = await read(large["next_cursor"])
+    assert last["rows"][0]["id"] == "3" and not last["has_more"]
+    target["warnings"] = ["x" * 30000]
+    assert (await read())["metadata_truncated"]
+
+
+@pytest.mark.asyncio
+async def test_candidate_pages_report_upstream_loss_and_accept_their_own_cursors(monkeypatch):
+    records = [{"id": str(uuid.UUID(int=i)), "candidates_truncated": i == 0,
+                "cve_candidates": [{"id": f"CVE-2026-{1000+j}"} for j in range(30)]}
+               for i in range(18)]
+    async def page(conn, **args):
+        return {"targets": [{"services": records}], "intelligence": {}, "limitations": []}
+    monkeypatch.setattr(service_knowledge, "service_page", page)
+    monkeypatch.setattr(service_knowledge, "load_service_intelligence", lambda: ({}, None))
+    monkeypatch.setattr(service_knowledge, "canonical_registry", lambda: None)
+    args = dict(target_id=OWNER, device=False, limit=500, filters={"view": "candidates"})
+    internal = await service_knowledge.query_service_knowledge(None, **args)
+    assert internal["count"] == 500
+    seen = []
+    cursor = None
+    while True:
+        result = await service_knowledge.query_service_knowledge(None, **args, render_row=dict, cursor=cursor)
+        assert result["candidates_truncated"] and result["services_with_truncated_candidates"] == 1
+        assert result["warnings"] and not result["sources_truncated"]
+        assert result["count"] > 0 and len(seen) < 540
+        seen.extend(result["rows"])
+        cursor = result["next_cursor"]
+        if not cursor:
+            break
+    assert seen == service_knowledge.hunt_candidate_rows(records)
+    args["filters"]["id"] = records[1]["id"]
+    filtered = await service_knowledge.query_service_knowledge(None, **args, render_row=dict)
+    assert not filtered["candidates_truncated"] and not filtered["warnings"]
+
+
 @pytest.mark.asyncio
 async def test_hunt_query_reuses_target_scoped_evidence_and_binds_cursor(monkeypatch):
     records = [{"id": SID}, {"id": "44444444-4444-4444-8444-444444444444"}]
