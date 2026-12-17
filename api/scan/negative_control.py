@@ -28,7 +28,7 @@ from .redirect_evidence import REDIRECT_STATUSES, http_origin, redirect_destinat
 CONTROL_PATH_PREFIX = ".shakerscan-absent-"
 # Match the exact shape this module generates, so a target-supplied path that
 # merely starts with the prefix cannot pose as our own measurement.
-_CONTROL_SEGMENT = re.compile(re.escape(".shakerscan-absent-") + r"[0-9a-f]{16}")
+_CONTROL_SEGMENT = re.compile(r"(?:\.shakerscan-absent-|\.probe-absent-)[0-9a-f]{16}")
 # One absent path answering unusually is not a server-wide rule.
 _MIN_AGREEING_CONTROLS = 2
 # How the scanner projection marks a value it removed, raw and percent-encoded.
@@ -42,10 +42,15 @@ MIN_CALIBRATED_REQUESTS = 20
 
 def negative_control_entries(count: int, *, seed: str) -> tuple[str, ...]:
     """Return `count` wordlist entries that no deployment can serve."""
+    try:
+        from scanner_tools import traffic_attribution as _ta
+    except ModuleNotFoundError:
+        from scanner.scanner_tools import traffic_attribution as _ta
+    prefix = _ta.control_path_prefix()
     entries: list[str] = []
     for index in range(max(0, int(count))):
         digest = hashlib.sha256(f"{seed}:{index}".encode()).hexdigest()[:16]
-        entries.append(f"{CONTROL_PATH_PREFIX}{digest}")
+        entries.append(f"{prefix}{digest}")
     return tuple(entries)
 
 

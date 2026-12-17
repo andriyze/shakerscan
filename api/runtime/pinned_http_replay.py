@@ -238,13 +238,17 @@ class PinnedAiohttpReplayTransport:
                 skip_auto_headers={"User-Agent", "Accept", "Accept-Encoding"},
             ) as client:
                 sent_names = {str(name).lower() for name, _value in request.headers}
+                extra_headers = [
+                    item for item in traffic_attribution.headers().items()
+                    if item[0].lower() not in sent_names
+                ]
+                if not extra_headers and traffic_attribution.is_stealth():
+                    extra_headers = list(traffic_attribution.stealth_headers(sent_names).items())
                 async with client.request(
                     request.method,
                     request.url,
-                    # The recorded request as it was, plus the run's declared identification.
-                    headers=[*request.headers, *(
-                        item for item in traffic_attribution.headers().items()
-                        if item[0].lower() not in sent_names)],
+                    # The recorded request as it was, plus declared identification or stealth browser headers.
+                    headers=[*request.headers, *extra_headers],
                     data=request.body or None,
                     allow_redirects=False,
                 ) as response:
