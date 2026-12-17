@@ -23,10 +23,10 @@ import shakerscan_mcp as mcp  # noqa: E402
 
 def test_hunt_budget_profiles_have_generous_ceilings():
     assert HUNT_BUDGET_PROFILES["fast"].max_duration_seconds >= 7_200
-    assert HUNT_BUDGET_PROFILES["fast"].max_state_changing_requests >= 500
+    assert HUNT_BUDGET_PROFILES["fast"].max_http_requests >= 921_600
     assert HUNT_BUDGET_PROFILES["balanced"].max_duration_seconds >= 28_800
-    assert HUNT_BUDGET_PROFILES["balanced"].max_state_changing_requests >= 3_000
-    assert HUNT_BUDGET_PROFILES["thorough"].max_state_changing_requests >= 15_000
+    assert HUNT_BUDGET_PROFILES["balanced"].max_http_requests >= 3_686_400
+    assert HUNT_BUDGET_PROFILES["thorough"].max_duration_seconds >= 86_400
 
 
 def test_hunt_start_and_capability_schema_ergonomics():
