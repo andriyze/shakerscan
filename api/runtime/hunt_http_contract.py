@@ -13,7 +13,7 @@ READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 BODY_FIELDS = ("json_body", "form_body", "raw_body")
 _BODY_KINDS = {"json_body": "json", "form_body": "form", "raw_body": "raw"}
-MAX_RAW_BODY_BYTES = 65_536
+MAX_RAW_BODY_BYTES = 262_144
 
 
 class HttpAuthorityWithdrawn(ValueError):

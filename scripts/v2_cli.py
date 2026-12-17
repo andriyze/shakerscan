@@ -438,19 +438,35 @@ def _content_idempotency_key(*values: Any) -> str:
     return "cli-" + hashlib.sha256(material).hexdigest()
 
 
+def _bounded_int(minimum: int, maximum: int):
+    def _parse(raw: str) -> int:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"must be an integer between {minimum} and {maximum}") from exc
+        if value < minimum or value > maximum:
+            raise argparse.ArgumentTypeError(f"must be between {minimum} and {maximum}")
+        return value
+    return _parse
+
+
 def _read_json(path: str | None, *, default: Any) -> Any:
     if path is None:
         return default
     if path == "-":
         raw = sys.stdin.buffer.read(MAX_JSON_BYTES + 1)
     else:
-        file_path = Path(path).expanduser()
-        try:
-            if file_path.stat().st_size > MAX_JSON_BYTES:
-                raise CliError("input JSON exceeds the 4 MiB CLI limit")
-            raw = file_path.read_bytes()
-        except OSError as exc:
-            raise CliError(f"cannot read JSON input: {exc}") from exc
+        stripped = path.strip()
+        if stripped.startswith(("{", "[")):
+            raw = stripped.encode("utf-8")
+        else:
+            file_path = Path(path).expanduser()
+            try:
+                if file_path.stat().st_size > MAX_JSON_BYTES:
+                    raise CliError("input JSON exceeds the 4 MiB CLI limit")
+                raw = file_path.read_bytes()
+            except OSError as exc:
+                raise CliError(f"cannot read JSON input: {exc}") from exc
     if len(raw) > MAX_JSON_BYTES:
         raise CliError("input JSON exceeds the 4 MiB CLI limit")
     try:
@@ -660,6 +676,8 @@ def _hunt_start_payload_body(args: argparse.Namespace, contract: Mapping[str, An
             "network_discovery": bool(args.network_discovery),
             "allow_oob_interactions": bool(args.allow_oob_interactions),
             "allow_account_creation": bool(getattr(args, "allow_account_creation", False)),
+            **({"allow_identity_headers": True} if getattr(args, "allow_identity_headers", False) else {}),
+            **({"allow_direct_origin": True} if getattr(args, "allow_direct_origin", False) else {}),
             "authorization_confirmed": bool(args.authorized),
             "approval_receipt_id": args.approval_receipt_id,
             "scope_receipt_id": args.scope_receipt_id,
@@ -669,6 +687,9 @@ def _hunt_start_payload_body(args: argparse.Namespace, contract: Mapping[str, An
         "capabilities": list(dict.fromkeys(args.capability)),
         "request_collection_ids": list(dict.fromkeys(args.collection_id)),
         "skill_ids": list(dict.fromkeys(args.skill_id)),
+        **({"direct_origin_addresses": list(dict.fromkeys(args.direct_origin_address))}
+           if getattr(args, "direct_origin_address", None) else {}),
+        **({"auto_discovery": False} if getattr(args, "no_auto_discovery", False) else {}),
         **({"saved_logins": _saved_logins(getattr(args, "saved_login", None) or ())}
            if getattr(args, "saved_login", None) else {}),
         **({"seed_finding_ids": seed_findings} if seed_findings else {}),
@@ -852,6 +873,16 @@ def _run_hunt(args: argparse.Namespace, client: ApiClient) -> Any:
             },
         )
     if args.hunt_command == "start":
+        if not args.request and not args.target_id and getattr(args, "target", None):
+            resolved_id, resolved_locator = _resolve_credential_target_id(client, args.target)
+            args.target_id = resolved_id
+            if not args.target_kind:
+                if resolved_locator.startswith("host://"):
+                    args.target_kind = "network"
+                elif resolved_locator.startswith("device://"):
+                    args.target_kind = "device"
+                else:
+                    args.target_kind = "web"
         contract = client.get("/hunts/contract")
         if not isinstance(contract, Mapping):
             raise CliError("running server returned an invalid Hunt contract")
@@ -981,10 +1012,13 @@ def _run_hunt(args: argparse.Namespace, client: ApiClient) -> Any:
             ),
         )
     if args.hunt_command == "verify":
+        attempt = int(getattr(args, "attempt", 1) or 1)
+        query = f"?attempt={attempt}" if attempt > 1 else ""
         return client.post(
-            "/hunts/{}/candidates/{}/verify".format(
+            "/hunts/{}/candidates/{}/verify{}".format(
                 urllib.parse.quote(args.hunt_id, safe=""),
                 urllib.parse.quote(args.candidate_id, safe=""),
+                query,
             ),
         )
     if args.hunt_command == "finish":
@@ -1663,6 +1697,7 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_start.add_argument("--request", metavar="FILE", help="Complete JSON contract; use - for stdin")
     hunt_start.add_argument("--idempotency-key")
     hunt_start.add_argument("--target-id")
+    hunt_start.add_argument("--target", help="Target URL, host:// locator, or UUID (resolved automatically)")
     hunt_start.add_argument("--target-kind")
     hunt_start.add_argument(
         "--goal", default=None,
@@ -1676,6 +1711,14 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_start.add_argument("--allow-account-creation", action="store_true",
                             help="let the engine register two accounts where anyone can sign up and use the "
                                  "application as them (listed in the debrief for clean-up)")
+    hunt_start.add_argument("--allow-identity-headers", action="store_true",
+                            help="allow testing spoofed forwarding/identity headers (X-Forwarded-For, etc.)")
+    hunt_start.add_argument("--allow-direct-origin", action="store_true",
+                            help="allow direct-origin requests to operator-confirmed origin addresses")
+    hunt_start.add_argument("--direct-origin-address", action="append", default=[], metavar="IP",
+                            help="operator-confirmed origin IP address for --allow-direct-origin (repeatable)")
+    hunt_start.add_argument("--no-auto-discovery", action="store_true",
+                            help="skip automatic background crawl/sweep so the Hunt stays strictly focused")
     hunt_start.add_argument("--authorized", action="store_true")
     hunt_start.add_argument("--approval-receipt-id")
     hunt_start.add_argument("--scope-receipt-id")
@@ -1735,7 +1778,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     hunt_start.add_argument("--preauthorization", help="Enterprise: a pre-authorization id from an earlier step-up")
     hunt_start.add_argument("--account", help="Enterprise step-up: your sign-in name")
-    hunt_start.add_argument("--method", choices=("totp", "security_key", "sso"), help="Enterprise step-up method")
+    hunt_start.add_argument("--method", choices=("totp", "security-key", "security_key", "sso"), help="Enterprise step-up method")
     hunt_start.add_argument(
         "--skill-id", action="append", default=[],
         help=(
@@ -1758,7 +1801,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=("Return hunts created or updated at or after this ISO-8601 timestamp (engine 2.18 or "
               "later; an older engine ignores it and lists without this filter)"),
     )
-    hunt_list.add_argument("--limit", type=int, choices=range(1, 201), default=50, metavar="N", help="1-200 (default: 50)")
+    hunt_list.add_argument("--limit", type=_bounded_int(1, 200), default=50, metavar="N", help="1-200 (default: 50)")
 
     hunt_query = hunt_commands.add_parser("query", help="Query bounded Hunt context")
     hunt_query.add_argument("hunt_id")
@@ -1771,8 +1814,8 @@ def build_parser() -> argparse.ArgumentParser:
             "continue", "attempts", "activity", "traffic", "traffic_body", "coverage_gaps", "coverage",
         ),
     )
-    hunt_query.add_argument("--filter", metavar="FILE", help="JSON object; use - for stdin")
-    hunt_query.add_argument("--limit", type=int, choices=range(1, 501), default=100, metavar="N", help="1-500 (default: 100)")
+    hunt_query.add_argument("--filter", metavar="JSON_OR_FILE", help="Inline JSON object, path to JSON file, or - for stdin")
+    hunt_query.add_argument("--limit", type=_bounded_int(1, 500), default=100, metavar="N", help="1-500 (default: 100)")
     hunt_query.add_argument(
         "--cursor", help="next_cursor from the previous page; keep kind and filter unchanged",
     )
@@ -1799,14 +1842,14 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_call = hunt_commands.add_parser("call", help="Call one server-returned capability")
     hunt_call.add_argument("hunt_id")
     hunt_call.add_argument("capability_name")
-    hunt_call.add_argument("--input", metavar="FILE", help="JSON object; use - for stdin")
+    hunt_call.add_argument("--input", metavar="JSON_OR_FILE", help="Inline JSON object, path to JSON file, or - for stdin")
     hunt_call.add_argument("--idempotency-key")
 
     hunt_candidate = hunt_commands.add_parser("candidate", help="Record a bounded investigation candidate")
     hunt_candidate.add_argument("hunt_id")
     hunt_candidate.add_argument("--request", metavar="FILE", help="Complete JSON request; use - for stdin")
     hunt_candidate.add_argument("--family")
-    hunt_candidate.add_argument("--locus", metavar="FILE", help="JSON locus object; use - for stdin")
+    hunt_candidate.add_argument("--locus", metavar="JSON_OR_FILE", help="Inline JSON locus object, path to JSON file, or - for stdin")
     hunt_candidate.add_argument("--title")
     hunt_candidate.add_argument("--claim")
     hunt_candidate.add_argument("--severity", choices=("critical", "high", "medium", "low", "info"), default="info")
@@ -1835,6 +1878,7 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_verify = hunt_commands.add_parser("verify", help="Run canonical deterministic candidate verification")
     hunt_verify.add_argument("hunt_id")
     hunt_verify.add_argument("candidate_id")
+    hunt_verify.add_argument("--attempt", type=_bounded_int(1, 20), default=1, help="Verification attempt number (default: 1)")
 
     hunt_finish = hunt_commands.add_parser("finish", help="Finish a Hunt with its debrief")
     hunt_finish.add_argument("hunt_id")

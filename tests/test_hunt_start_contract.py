@@ -151,7 +151,7 @@ def test_budget_overrides_can_lower_but_not_raise_profile_limits():
         budgets={"max_http_requests": 250},
     ))
     assert contract.resolved_budget["max_http_requests"] == 250
-    assert contract.resolved_budget["max_duration_seconds"] == 3_600
+    assert contract.resolved_budget["max_duration_seconds"] == HUNT_BUDGET_PROFILES["fast"].max_duration_seconds
 
 
 def test_zeroable_hunt_dimensions_accept_zero_but_mandatory_dimensions_do_not():

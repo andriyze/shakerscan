@@ -1678,6 +1678,7 @@ async def verify_hunt_candidate(
 class HuntCapabilityRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     idempotency_key: str = Field(
+        default_factory=lambda: f"auto-{uuid.uuid4().hex}",
         min_length=HUNT_CAPABILITY_IDEMPOTENCY_MIN_LENGTH,
         max_length=HUNT_CAPABILITY_IDEMPOTENCY_MAX_LENGTH,
         pattern=HUNT_CAPABILITY_IDEMPOTENCY_PATTERN,

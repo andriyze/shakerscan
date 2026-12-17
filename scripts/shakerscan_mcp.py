@@ -2279,8 +2279,19 @@ def _hunt_start_tool(contract: dict[str, Any]) -> HuntMCPTool:
                 "type": "string", "minLength": 1, "maxLength": 160,
                 "pattern": skill_pattern,
             },
-            "maxItems": _positive_int(limits.get("skill_ids"), 4),
+            "maxItems": _positive_int(limits.get("skill_ids"), 12),
             "uniqueItems": True,
+        },
+        "direct_origin_addresses": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1, "maxLength": 128},
+            "maxItems": _positive_int(limits.get("direct_origin_addresses"), 32),
+            "uniqueItems": True,
+            "description": "Operator-confirmed origin IP addresses when policy.allow_direct_origin is true.",
+        },
+        "auto_discovery": {
+            "type": "boolean",
+            "description": "Set false to skip automatic background crawl/sweep on focused active web/API Hunts.",
         },
         "idempotency_key": dict(START_IDEMPOTENCY_KEY_PROPERTY),
         "view": VIEW_PROPERTY,
@@ -2330,7 +2341,7 @@ def _hunt_start_tool(contract: dict[str, Any]) -> HuntMCPTool:
         "default budgets; the answer's budget_warnings names any limit too small for a capability, "
         "and verification lists the families candidate.verify can prove.",
         properties,
-        ("schema_version", "target_id", "target_kind", "goal", "budget_profile", "policy"),
+        ("target_id", "target_kind"),
     )
 
 
@@ -3491,8 +3502,13 @@ class ArsenalClient:
             if name == "shakerscan_hunt_query":
                 payload.setdefault("limit", DEFAULT_QUERY_LIMIT)
             if name == "shakerscan_hunt_start":
-                # MCP exposes only the canonical V2 names. Populate optional containers and
-                # explicit policy booleans so the REST request is complete and audit-friendly.
+                # MCP exposes only the canonical V2 names. Populate defaults and optional containers
+                # so callers can omit boilerplate (schema_version, budget_profile, passive policy, or
+                # goal on seeded Hunts) without hitting 422.
+                payload.setdefault("schema_version", "hunt-start/v2")
+                payload.setdefault("budget_profile", "balanced")
+                if not payload.get("goal") and not payload.get("seed_finding_ids") and not payload.get("seed_advisory_ids"):
+                    payload["goal"] = "Investigate the authorized target."
                 raw_policy = dict(payload.get("policy") or {})
                 payload["policy"] = {
                     "active_testing": False,
