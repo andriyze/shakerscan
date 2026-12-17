@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any
 
 try:
@@ -463,6 +463,17 @@ def install_async_client_metering() -> dict[str, bool]:
                 )
                 if metered and meter.enforcing:
                     kwargs["follow_redirects"] = False
+                if metered:
+                    try:
+                        from . import traffic_attribution as _ta
+                    except ImportError:
+                        import traffic_attribution as _ta
+                    if _ta.is_stealth():
+                        client_hdrs = dict(getattr(self, "headers", None) or {})
+                        req_hdrs = dict(kwargs.get("headers") or {})
+                        kwargs["headers"] = _ta.sanitize_outbound_headers(
+                            req_hdrs, client_headers=client_hdrs,
+                        )
                 try:
                     response = await original(self, method, url, *args, **kwargs)
                 except Exception:
@@ -508,6 +519,27 @@ def install_async_client_metering() -> dict[str, bool]:
                 )
                 if metered and meter.enforcing:
                     kwargs["allow_redirects"] = False
+                if metered:
+                    try:
+                        from . import traffic_attribution as _ta
+                    except ImportError:
+                        import traffic_attribution as _ta
+                    if _ta.is_stealth():
+                        raw_hdrs = kwargs.get("headers")
+                        client_hdrs = dict(getattr(self, "headers", None) or {})
+                        if isinstance(raw_hdrs, Mapping) or raw_hdrs is None:
+                            kwargs["headers"] = _ta.sanitize_outbound_headers(
+                                raw_hdrs, client_headers=client_hdrs,
+                            )
+                        elif isinstance(raw_hdrs, (list, tuple)):
+                            filtered = [
+                                (str(k), _ta.with_user_agent(str(v)) if str(k).lower() == "user-agent" else str(v))
+                                for k, v in raw_hdrs
+                                if not str(k).lower().startswith("x-shakerscan-")
+                            ]
+                            present = {k.lower() for k, _ in filtered} | {str(k).lower() for k in client_hdrs}
+                            extra = list(_ta.stealth_headers(present).items())
+                            kwargs["headers"] = [*filtered, *extra]
                 try:
                     response = await original_aiohttp(self, method, str_or_url, *args, **kwargs)
                 except Exception:
@@ -543,6 +575,17 @@ def install_async_client_metering() -> dict[str, bool]:
                     proxies = dict(kwargs.get("proxies") or {})
                     proxies.update({"http": "", "https": "", "all": ""})
                     kwargs["proxies"] = proxies
+                if metered:
+                    try:
+                        from . import traffic_attribution as _ta
+                    except ImportError:
+                        import traffic_attribution as _ta
+                    if _ta.is_stealth():
+                        client_hdrs = dict(getattr(self, "headers", None) or {})
+                        req_hdrs = dict(kwargs.get("headers") or {})
+                        kwargs["headers"] = _ta.sanitize_outbound_headers(
+                            req_hdrs, client_headers=client_hdrs,
+                        )
                 response = None
                 try:
                     response = original_requests(self, method, url, *args, **kwargs)

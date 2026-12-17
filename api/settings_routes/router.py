@@ -560,6 +560,42 @@ def default_traffic_attribution_enabled(automation: dict[str, Any] | None = None
     return True
 
 
+async def default_traffic_attribution_enabled_durable(conn: Any = None) -> bool:
+    """Authoritative async read of default traffic_attribution (env -> Postgres -> Redis -> True).
+
+    Ensures Stealth mode survives Redis flushes and always matches what Admin Settings displays.
+    """
+    try:
+        from scanner_tools import traffic_attribution as attribution
+    except ModuleNotFoundError:
+        from scanner.scanner_tools import traffic_attribution as attribution
+    if not attribution.install_enabled():
+        return False
+    durable_ta = None
+    try:
+        if conn is not None:
+            durable_ta = await _read_durable_setting(conn, TRAFFIC_ATTRIBUTION_SETTING_KEY)
+        else:
+            pool = _pool()
+            if pool is not None:
+                async with pool.acquire() as acquired:
+                    durable_ta = await _read_durable_setting(acquired, TRAFFIC_ATTRIBUTION_SETTING_KEY)
+    except Exception:
+        durable_ta = None
+    if durable_ta is not None:
+        enabled = _is_truthy(durable_ta, default=True)
+        try:
+            get_redis().hset(
+                AUTOMATION_SETTINGS_KEY,
+                TRAFFIC_ATTRIBUTION_SETTING_KEY,
+                "true" if enabled else "false",
+            )
+        except Exception:
+            pass
+        return enabled
+    return default_traffic_attribution_enabled()
+
+
 def _traffic_attribution_status(automation: dict[str, Any] | None = None) -> dict[str, Any]:
     """Effective default traffic attribution & stealth mode status."""
     try:

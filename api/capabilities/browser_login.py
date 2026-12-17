@@ -406,7 +406,17 @@ async def authenticated_browser_page(
 
     try:
         async with asyncio.timeout(workflow.timeout_ms / 1000):
-            context = await browser.new_context(service_workers="block", accept_downloads=False)
+            try:
+                from scanner_tools import traffic_attribution as _ta
+            except ModuleNotFoundError:
+                from scanner.scanner_tools import traffic_attribution as _ta
+            stealth_ctx = (
+                {"user_agent": _ta.browser_user_agent(), "locale": "en-US"}
+                if _ta.is_stealth() else {}
+            )
+            context = await browser.new_context(
+                service_workers="block", accept_downloads=False, **stealth_ctx,
+            )
             await context.route("**/*", route_request)
             await context.route_web_socket("**/*", deny_websocket)
             context.set_default_timeout(workflow.timeout_ms)

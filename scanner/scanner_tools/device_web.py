@@ -417,13 +417,18 @@ async def _request(
             "cipher": cipher[0] if cipher else None,
             "peer_certificate_sha256": hashlib.sha256(peer_der).hexdigest() if peer_der else None,
         }
+    from . import traffic_attribution as _ta
+    stealth = _ta.is_stealth()
+    device_ua = _ta.browser_user_agent() if stealth else "ShakerScan-Device/1"
     request_headers = {
         "Host": _host_header(hostname, port, scheme),
-        "User-Agent": "ShakerScan-Device/1",
-        "Accept": "*/*",
+        "User-Agent": device_ua,
+        **({} if stealth else {"Accept": "*/*"}),
         "Connection": "close",
         **headers,
     }
+    if stealth:
+        request_headers = _ta.sanitize_outbound_headers(request_headers)
     if body:
         request_headers["Content-Length"] = str(len(body))
         request_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")

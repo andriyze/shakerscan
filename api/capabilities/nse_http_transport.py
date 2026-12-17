@@ -132,8 +132,13 @@ class NseHttpTransport:
 
         origin = urlunsplit((*urlsplit(url)[:2], "", "", ""))
         target = replace(self.target, allowed_origins=(origin,))
+        try:
+            from scanner_tools import traffic_attribution as _ta
+        except ModuleNotFoundError:
+            from scanner.scanner_tools import traffic_attribution as _ta
+        nse_ua = _ta.browser_user_agent() if _ta.is_stealth() else "ShakerScan-NSE"
         request = ReplayRequest("nse", 0, "NSE service check", "", method, url,
-                                (("User-Agent", "ShakerScan-NSE"),), b"", "none", "none", False)
+                                (("User-Agent", nse_ua),), b"", "none", "none", False)
         transport = PinnedAiohttpReplayTransport(
             verify_tls=False, tolerate_incomplete_body=True, before_request_headers=before_headers,
         )

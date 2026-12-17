@@ -536,7 +536,8 @@ def _request_body(
         rendered = urllib.parse.urlencode(pairs).encode()
         content_type = "application/x-www-form-urlencoded"
     elif mode == "formdata":
-        boundary = "----ShakerScanPostmanBoundary"
+        from . import traffic_attribution as _ta
+        boundary = _ta.multipart_boundary("PostmanBoundary") if _ta.is_stealth() else "----ShakerScanPostmanBoundary"
         parts: list[bytes] = []
         for item in body.get("formdata") or []:
             if not isinstance(item, dict) or item.get("disabled") is True or not item.get("key"):

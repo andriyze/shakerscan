@@ -41,13 +41,38 @@ STEALTH_BROWSER_USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 STEALTH_BROWSER_HEADERS: Mapping[str, str] = {
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
+    "Sec-Ch-Ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    "Sec-Ch-Ua-Mobile": "?0",
+    "Sec-Ch-Ua-Platform": '"Windows"',
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
 }
 _SCANNER_UA_MARKERS = (
-    "shakerscan", "python-httpx", "python-urllib", "aiohttp", "curl",
-    "sqlmap", "nuclei", "katana", "httpx", "ffuf", "dalfox",
+    "shakerscan", "securityscanner", "security scanner", "headlesschrome",
+    "python-httpx", "python-urllib", "python-requests", "aiohttp", "curl",
+    "go-http-client", "sqlmap", "nuclei", "katana", "httpx", "ffuf", "dalfox",
+    "wget", "scrapy",
 )
+_REAL_BROWSER_TOKENS = ("chrome/", "firefox/", "safari/", "edg/", "opr/")
+
+
+def _is_scanner_or_truncated_ua(user_agent: str | None) -> bool:
+    base = str(user_agent or "").strip()
+    if not base:
+        return True
+    lower = base.lower()
+    if any(marker in lower for marker in _SCANNER_UA_MARKERS):
+        return True
+    # Bare "Mozilla/5.0" or truncated AppleWebKit UAs without a real browser engine token
+    # are flagged by modern WAF/bot protection rules.
+    if lower.startswith("mozilla/") and not any(tok in lower for tok in _REAL_BROWSER_TOKENS):
+        return True
+    return False
 RUN_KINDS = frozenset({"scan", "hunt"})
 
 _LABEL = re.compile(r"^(scan|hunt):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -153,13 +178,67 @@ def probe_control_header() -> str:
     return "X-Request-Control" if is_stealth() else "X-Shakerscan-Control"
 
 
+def trace_test_header() -> str:
+    """Header name for HTTP TRACE echo checks: neutral in stealth mode."""
+    return "X-Request-Trace" if is_stealth() else "X-ShakerScan-Trace-Test"
+
+
+def multipart_boundary(suffix: str = "") -> str:
+    """Multipart form boundary: standard WebKit prefix in stealth mode."""
+    clean = str(suffix or "").strip()
+    return f"----WebKitFormBoundary{clean}" if is_stealth() else f"----shakerscan{clean}"
+
+
+def sanitize_outbound_headers(
+    headers: Mapping[str, str] | None = None,
+    *,
+    client_headers: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Normalize outbound request headers in stealth mode:
+    - removes any X-ShakerScan-* headers,
+    - replaces scanner, library, or truncated User-Agent strings with the desktop browser UA,
+    - adds missing browser-baseline headers without overriding caller-supplied values.
+    """
+    out: dict[str, str] = {}
+    client_seen: set[str] = set()
+    client_ua: str | None = None
+    for k, v in (client_headers or {}).items():
+        kl = str(k).strip().lower()
+        if kl.startswith("x-shakerscan-"):
+            continue
+        if kl == "user-agent":
+            client_ua = str(v)
+        else:
+            client_seen.add(kl)
+    req_ua_key: str | None = None
+    req_ua_val: str | None = None
+    for k, v in (headers or {}).items():
+        ks = str(k).strip()
+        kl = ks.lower()
+        if kl.startswith("x-shakerscan-"):
+            continue
+        if kl == "user-agent":
+            req_ua_key = ks
+            req_ua_val = str(v)
+        out[ks] = str(v)
+    present = client_seen | {k.lower() for k in out}
+    if req_ua_key is not None:
+        if _is_scanner_or_truncated_ua(req_ua_val):
+            out[req_ua_key] = STEALTH_BROWSER_USER_AGENT
+    elif _is_scanner_or_truncated_ua(client_ua):
+        out["User-Agent"] = STEALTH_BROWSER_USER_AGENT
+    for name, value in STEALTH_BROWSER_HEADERS.items():
+        if name.lower() not in present:
+            out[name] = value
+    return out
+
+
 def with_user_agent(user_agent: str | None, environ: Mapping[str, str] | None = None) -> str | None:
     """Append the token to a User-Agent the engine sets itself (once), or return a clean
     browser User-Agent when running in stealth (unattributed) mode."""
     if is_stealth(environ):
         base = str(user_agent or "").strip()
-        lower = base.lower()
-        if not base or any(marker in lower for marker in _SCANNER_UA_MARKERS):
+        if _is_scanner_or_truncated_ua(base):
             return STEALTH_BROWSER_USER_AGENT
         return base
     token = user_agent_token(environ)
@@ -186,33 +265,44 @@ def curl_arguments(cmd: list[str]) -> list[str]:
         return cmd
     if is_stealth():
         out = list(cmd)
-        # Strip any X-ShakerScan-* header if present and ensure a clean browser User-Agent.
+        # Strip any X-ShakerScan-* header if present, normalize User-Agent, and add missing browser headers.
         cleaned: list[str] = []
         idx = 0
         has_ua = False
+        present_headers: set[str] = set()
         while idx < len(out):
             val = out[idx]
             if val in {"-H", "--header"} and idx + 1 < len(out):
                 hdr = str(out[idx + 1])
-                hdr_low = hdr.lower()
-                if hdr_low.startswith("x-shakerscan-"):
+                name, _, agent = hdr.partition(":")
+                name_low = name.strip().lower()
+                if name_low.startswith("x-shakerscan-"):
                     idx += 2
                     continue
-                if hdr_low.startswith("user-agent:"):
-                    name, _, agent = hdr.partition(":")
+                if name_low == "user-agent":
                     cleaned.extend([val, f"{name}: {with_user_agent(agent.strip())}"])
                     has_ua = True
+                    present_headers.add("user-agent")
                     idx += 2
                     continue
+                if name_low:
+                    present_headers.add(name_low)
             if val in {"-A", "--user-agent"} and idx + 1 < len(out):
                 cleaned.extend([val, with_user_agent(str(out[idx + 1])) or STEALTH_BROWSER_USER_AGENT])
                 has_ua = True
+                present_headers.add("user-agent")
                 idx += 2
                 continue
             cleaned.append(val)
             idx += 1
+        insert_args: list[str] = []
         if not has_ua:
-            cleaned[1:1] = ["-A", STEALTH_BROWSER_USER_AGENT]
+            insert_args.extend(["-A", STEALTH_BROWSER_USER_AGENT])
+        for h_name, h_val in STEALTH_BROWSER_HEADERS.items():
+            if h_name.lower() not in present_headers:
+                insert_args.extend(["-H", f"{h_name}: {h_val}"])
+        if insert_args:
+            cleaned[1:1] = insert_args
         return cleaned
     label = current_label()
     out = list(cmd)

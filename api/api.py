@@ -1692,6 +1692,11 @@ def _load_effective_automation_settings() -> dict[str, Any]:
             overrides.get("approval_receipts_required_for_state_changing_actions"),
             default=settings["approval_receipts_required_for_state_changing_actions"],
         )
+    if "traffic_attribution_enabled" in overrides:
+        settings["traffic_attribution_enabled"] = _is_truthy(
+            overrides.get("traffic_attribution_enabled"),
+            default=True,
+        )
     return settings
 
 
@@ -3126,10 +3131,14 @@ async def run_due_schedules(pool: asyncpg.Pool):
                 )
                 continue
             schedule_advanced_limits = scan_options.get("advanced")
+            schedule_explicit_ta = scan_options.get("traffic_attribution")
             try:
                 scan_contract, scan_options_model = (
                     _resolve_normal_schedule_options(scan_options)
                 )
+                if schedule_explicit_ta is None:
+                    from settings_routes.router import default_traffic_attribution_enabled_durable
+                    scan_options_model.traffic_attribution = await default_traffic_attribution_enabled_durable(conn)
                 scan_options["budget_profile"] = scan_contract.budget_profile
                 scan_options["active"] = scan_contract.policy.active_testing
                 scan_options["subfinder"] = scan_contract.policy.subdomain_discovery
@@ -9401,7 +9410,11 @@ def _scan_execution_options(
     """
     if isinstance(options, ScanOptions):
         return options.model_copy(deep=True)
-    return ScanOptions(**options.model_dump(mode="python", exclude_none=True))
+    dumped = options.model_dump(mode="python", exclude_none=True)
+    if "traffic_attribution" not in dumped:
+        from settings_routes.router import default_traffic_attribution_enabled
+        dumped["traffic_attribution"] = default_traffic_attribution_enabled()
+    return ScanOptions(**dumped)
 
 
 def _scan_requires_durable_approval(
@@ -9425,6 +9438,9 @@ async def _submit_scan(
 ):
     """Canonical V2 admission; legacy identities and inline secrets are rejected."""
     execution_options = _scan_execution_options(request.options)
+    if getattr(request.options, "traffic_attribution", None) is None:
+        from settings_routes.router import default_traffic_attribution_enabled_durable
+        execution_options.traffic_attribution = await default_traffic_attribution_enabled_durable()
     scheme_inferred = stored_scheme_inferred or "://" not in (request.target or "")
     try:
         normalized_target, target_note = normalize_target_url(request.target)

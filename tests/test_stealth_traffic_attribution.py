@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-for candidate in (ROOT / "api", ROOT / "scanner", ROOT):
+for candidate in (ROOT, ROOT / "scanner", ROOT / "api"):
     if str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
 
@@ -185,6 +185,99 @@ class StealthTrafficAttributionTests(unittest.TestCase):
             allowed_capabilities=["http.request"],
         )
         self.assertIs(persisted_default["traffic_attribution"], True)
+
+    def test_stealth_browser_headers_and_sanitization_neutralize_scanners(self) -> None:
+        with traffic_attribution.bound_run("hunt", "55555555-5555-5555-5555-555555555555", enabled=False):
+            # Coherent Chrome client hints & fetch metadata present
+            for required_hdr in (
+                "Accept", "Accept-Language", "Sec-Ch-Ua", "Sec-Ch-Ua-Mobile",
+                "Sec-Ch-Ua-Platform", "Sec-Fetch-Dest", "Sec-Fetch-Mode",
+                "Sec-Fetch-Site", "Sec-Fetch-User", "Upgrade-Insecure-Requests",
+            ):
+                self.assertIn(required_hdr, traffic_attribution.STEALTH_BROWSER_HEADERS)
+            # All scanner / truncated UAs normalize to desktop Chrome
+            for bad_ua in (
+                "Mozilla/5.0",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Mozilla/5.0 (compatible; SecurityScanner/1.0)",
+                "ShakerScan-NSE",
+                "ShakerScan-Device/1",
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/131.0.0.0 Safari/537.36",
+                "python-httpx/0.28.1",
+            ):
+                self.assertEqual(
+                    traffic_attribution.with_user_agent(bad_ua),
+                    traffic_attribution.STEALTH_BROWSER_USER_AGENT,
+                    f"expected {bad_ua!r} to be normalized in stealth mode",
+                )
+            # Sanitizer strips X-ShakerScan-* and preserves caller headers
+            cleaned = traffic_attribution.sanitize_outbound_headers(
+                {
+                    "X-ShakerScan-Run": "hunt:55555555-5555-5555-5555-555555555555",
+                    "X-ShakerScan-Trace-Test": "abc",
+                    "User-Agent": "Mozilla/5.0 (compatible; SecurityScanner/1.0)",
+                    "Accept": "application/json",
+                    "Authorization": "Bearer red",
+                }
+            )
+            self.assertFalse(any(k.lower().startswith("x-shakerscan-") for k in cleaned))
+            self.assertEqual(cleaned["User-Agent"], traffic_attribution.STEALTH_BROWSER_USER_AGENT)
+            self.assertEqual(cleaned["Accept"], "application/json")
+            self.assertEqual(cleaned["Authorization"], "Bearer red")
+            self.assertEqual(cleaned["Sec-Ch-Ua-Mobile"], "?0")
+            # Trace test header & multipart boundary are neutralized in stealth mode
+            self.assertEqual(traffic_attribution.trace_test_header(), "X-Request-Trace")
+            self.assertNotIn("shakerscan", traffic_attribution.trace_test_header().lower())
+            self.assertTrue(traffic_attribution.multipart_boundary("abc").startswith("----WebKitFormBoundary"))
+        # Outside stealth mode, trace header stays attributed
+        with traffic_attribution.bound_run("scan", "66666666-6666-6666-6666-666666666666", enabled=True):
+            self.assertEqual(traffic_attribution.trace_test_header(), "X-ShakerScan-Trace-Test")
+
+    def test_admin_stealth_setting_propagates_to_redis_loader_and_scan_options(self) -> None:
+        import importlib
+        api_module = importlib.import_module("api")
+        if not hasattr(api_module, "_load_effective_automation_settings"):
+            api_module = importlib.import_module("api.api")
+        from request_models import ScanPublicCompatibilityOptions
+
+        fake_redis = MagicMock()
+        fake_redis.hgetall.return_value = {"traffic_attribution_enabled": "false"}
+        with patch.object(api_module, "get_redis", return_value=fake_redis):
+            loaded = api_module._load_effective_automation_settings()
+            self.assertIs(loaded.get("traffic_attribution_enabled"), False)
+            self.assertFalse(default_traffic_attribution_enabled(loaded))
+            # ScanPublicCompatibilityOptions with omitted traffic_attribution must inherit False (not default True)
+            exec_opts = api_module._scan_execution_options(ScanPublicCompatibilityOptions())
+            self.assertIs(exec_opts.traffic_attribution, False)
+            # Explicit True still overrides instance stealth default
+            explicit_on = api_module._scan_execution_options(
+                ScanPublicCompatibilityOptions(traffic_attribution=True)
+            )
+            self.assertIs(explicit_on.traffic_attribution, True)
+
+    def test_durable_traffic_attribution_reads_postgres_when_redis_empty(self) -> None:
+        import asyncio
+        import settings_routes.router as settings_router
+
+        fake_redis = MagicMock()
+        fake_redis.hgetall.return_value = {}
+
+        async def _fake_read_durable(_conn, key):
+            return "false" if key == "traffic_attribution_enabled" else None
+
+        with (
+            patch.object(settings_router, "get_redis", return_value=fake_redis),
+            patch.object(settings_router, "_read_durable_setting", side_effect=_fake_read_durable),
+        ):
+            enabled = asyncio.run(
+                settings_router.default_traffic_attribution_enabled_durable(conn=object())
+            )
+            self.assertIs(enabled, False)
+            fake_redis.hset.assert_called_once_with(
+                settings_router.AUTOMATION_SETTINGS_KEY,
+                "traffic_attribution_enabled",
+                "false",
+            )
 
 
 if __name__ == "__main__":

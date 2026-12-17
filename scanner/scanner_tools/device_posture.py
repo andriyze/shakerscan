@@ -1369,7 +1369,9 @@ async def _probe_http(
         host_header = _format_origin_host(
             normalize_device_locator(origin_locator or connect_address)
         )
-        request = f"HEAD / HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: ShakerScan-Device/1\r\nConnection: close\r\n\r\n"
+        from . import traffic_attribution as _ta
+        head_ua = _ta.browser_user_agent() if _ta.is_stealth() else "ShakerScan-Device/1"
+        request = f"HEAD / HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: {head_ua}\r\nConnection: close\r\n\r\n"
         writer.write(request.encode("ascii", "ignore"))
         await writer.drain()
         data = await asyncio.wait_for(reader.read(4096), timeout=timeout)

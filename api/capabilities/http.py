@@ -672,8 +672,7 @@ async def execute_bound_http_request(
         if name.lower() not in present:
             headers[name] = value
     if agent_tools.traffic_attribution.is_stealth():
-        for name, value in agent_tools.traffic_attribution.stealth_headers(present).items():
-            headers[name] = value
+        headers = agent_tools.traffic_attribution.sanitize_outbound_headers(headers)
     elif "user-agent" not in present:
         headers["User-Agent"] = agent_tools.traffic_attribution.with_user_agent(
             f"python-httpx/{httpx.__version__}")

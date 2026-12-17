@@ -410,10 +410,10 @@ async def start_hunt(request: Request, response: Response):
             pol["traffic_attribution"] = bool(top_ta)
         elif "traffic_attribution" not in pol:
             try:
-                from settings_routes.router import default_traffic_attribution_enabled
+                from settings_routes.router import default_traffic_attribution_enabled_durable
             except ModuleNotFoundError:
-                from ..settings_routes.router import default_traffic_attribution_enabled
-            pol["traffic_attribution"] = default_traffic_attribution_enabled()
+                from ..settings_routes.router import default_traffic_attribution_enabled_durable
+            pol["traffic_attribution"] = await default_traffic_attribution_enabled_durable()
         raw_payload["policy"] = pol
         payload = await apply_standing_authorization(
             raw_payload,
