@@ -80,7 +80,7 @@ class HuntSavedLoginRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     profile_id: str = Field(min_length=36, max_length=36)
-    max_logins: int = Field(default=3, ge=1, le=10)
+    max_logins: int = Field(default=3, ge=1, le=50)
 
 
 class HuntStartV2Request(BaseModel):
@@ -99,7 +99,7 @@ class HuntStartV2Request(BaseModel):
     budget_profile: Literal["fast", "balanced", "thorough"] | None = None
     policy_profile: Literal["fast", "balanced", "thorough"] | None = None
     budgets: dict[str, int] = Field(default_factory=dict, max_length=32)
-    policy: HuntStartV2PolicyRequest
+    policy: HuntStartV2PolicyRequest = Field(default_factory=HuntStartV2PolicyRequest)
     credential_refs: dict[str, str] = Field(
         default_factory=dict, max_length=MAX_CREDENTIAL_REFS,
     )
@@ -124,7 +124,9 @@ class HuntStartV2Request(BaseModel):
     # The sender's id for this start, kept with the Hunt (``GET /hunts?handoff_id=``).
     handoff_id: str | None = Field(default=None, max_length=36)
     # Saved logins a person attaches for this Hunt: the planner signs in with them by reference.
-    saved_logins: list[HuntSavedLoginRequest] | None = Field(default=None, max_length=4)
+    saved_logins: list[HuntSavedLoginRequest] | None = Field(default=None, max_length=10)
+    # Optional per-Hunt opt-out of background auto-discovery/sweep (defaults to True for active web/API Hunts).
+    auto_discovery: bool | None = Field(default=None)
     # Findings of the target this Hunt starts from: the briefing opens with them (seed_findings.py).
     seed_finding_ids: list[str] | None = Field(default=None, max_length=MAX_SEED_FINDINGS)
     # Advisories (CVE ids) this Hunt starts from: briefing and lead board open with them (seed_advisories.py).
@@ -395,9 +397,12 @@ async def start_hunt(request: Request, response: Response):
     if _start_handler is None:
         raise HTTPException(status_code=503, detail="Hunt start service is not ready")
     parsed = await parse_hunt_start_body(request)
+    auto_discovery_requested = parsed.auto_discovery
     try:
+        raw_payload = parsed.model_dump(mode="python", exclude_none=True)
+        raw_payload.pop("auto_discovery", None)
         payload = await apply_standing_authorization(
-            parsed.model_dump(mode="python", exclude_none=True),
+            raw_payload,
             _standing_authorization_resolver,
         )
         await refuse_blocked_target_scope(payload, _target_scope_refusal_resolver)
@@ -427,7 +432,12 @@ async def start_hunt(request: Request, response: Response):
         # own capability calls. A passive Hunt keeps its zero authority: the engine adds nothing.
         from .auto_discovery import start as start_auto_discovery, testing_authority
         from .coverage_map import COVERAGE_TARGET_KINDS
-        if (str(result.get("target_kind") or "") in COVERAGE_TARGET_KINDS and isinstance(result, dict)
+        if auto_discovery_requested is False and isinstance(result, dict):
+            result["auto_discovery"] = {
+                "started": False,
+                "reason": "disabled_by_request",
+            }
+        elif (str(result.get("target_kind") or "") in COVERAGE_TARGET_KINDS and isinstance(result, dict)
                 and testing_authority(result)
                 and start_auto_discovery(str(result["hunt_id"])) is not None):
             result["auto_discovery"] = {
@@ -684,9 +694,10 @@ async def finish_hunt(hunt_id: str, request: HuntFinishRequest):
     """Finish with a debrief. A web Hunt with open coverage and time and budget left is refused
     (409, naming what is open) unless ``force`` with a ``force_reason``; the debrief records the
     coverage at finish."""
+    effective_force = bool(request.force or (request.force_reason and request.force_reason.strip()))
     return await _service().finish(
         hunt_id, summary=request.summary, next_actions=request.next_actions,
-        force=request.force, force_reason=request.force_reason,
+        force=effective_force, force_reason=request.force_reason,
     )
 
 

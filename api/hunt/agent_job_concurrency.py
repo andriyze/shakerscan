@@ -31,11 +31,20 @@ import asyncio
 import contextlib
 import functools
 import math
+import os
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-MAX_CONCURRENT_AGENT_JOBS = 3
-MAX_CONCURRENT_LONG_AGENT_JOBS = MAX_CONCURRENT_AGENT_JOBS - 1
+
+def _env_agent_concurrency(default: int = 3) -> int:
+    raw = str(os.environ.get("SHAKERSCAN_MAX_CONCURRENT_AGENT_JOBS") or "").strip()
+    if raw.isdigit() and int(raw) >= 2:
+        return min(int(raw), 32)
+    return default
+
+
+MAX_CONCURRENT_AGENT_JOBS = _env_agent_concurrency(3)
+MAX_CONCURRENT_LONG_AGENT_JOBS = max(1, MAX_CONCURRENT_AGENT_JOBS - 1)
 # A worker action whose wall may exceed this is long. Short work shares the slot left to it, so a
 # short call queued behind one short action starts within this; its reservation lease is at least
 # 90 s from admission (hunt/capability_reservations.py), which leaves 30 s to spare, and the

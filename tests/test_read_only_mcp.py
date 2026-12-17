@@ -230,9 +230,7 @@ def test_mcp_exposes_only_fixed_read_only_arsenal_commands():
 
     start = next(item for item in descriptors if item["name"] == "shakerscan_hunt_start")
     schema = start["inputSchema"]
-    assert schema["required"] == [
-        "schema_version", "target_id", "target_kind", "goal", "budget_profile", "policy",
-    ]
+    assert schema["required"] == ["target_id", "target_kind"]
     assert schema["properties"]["target_kind"]["enum"] == ["api", "device", "network", "web"]
     assert "max_http_requests" in schema["properties"]["budgets"]["properties"]
     assert "primary_credential_profile_id" in schema["properties"]["credential_refs"]["properties"]

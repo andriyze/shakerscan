@@ -162,16 +162,16 @@ class HuntBudget:
 VERIFIER_WRITE_HOLD = 1_800
 HUNT_BUDGET_PROFILES: Mapping[str, HuntBudget] = {
     "fast": HuntBudget(
-        max_duration_seconds=3_600, max_capability_calls=3_600, max_http_requests=460_800,
-        max_active_actions=3_600, max_candidates=3_600, max_verifications=3_600, max_tcp_ports=2_000,
-        max_browser_actions=115_200, max_state_changing_requests=200, max_device_fragility_points=2_000,
+        max_duration_seconds=7_200, max_capability_calls=7_200, max_http_requests=921_600,
+        max_active_actions=7_200, max_candidates=7_200, max_verifications=7_200, max_tcp_ports=2_000,
+        max_browser_actions=230_400, max_state_changing_requests=200, max_device_fragility_points=2_000,
         max_hosts=100, max_udp_ports=1_000, max_oob_interactions=50,
         max_verifier_write_requests=16 * VERIFIER_WRITE_HOLD,
     ),
     "balanced": HuntBudget(
-        max_duration_seconds=14_400, max_capability_calls=14_400, max_http_requests=1_843_200,
-        max_active_actions=14_400, max_candidates=14_400, max_verifications=14_400, max_tcp_ports=20_000,
-        max_browser_actions=460_800, max_state_changing_requests=1_000, max_device_fragility_points=8_000,
+        max_duration_seconds=28_800, max_capability_calls=28_800, max_http_requests=3_686_400,
+        max_active_actions=28_800, max_candidates=28_800, max_verifications=28_800, max_tcp_ports=20_000,
+        max_browser_actions=921_600, max_state_changing_requests=1_000, max_device_fragility_points=8_000,
         max_hosts=500, max_udp_ports=5_000, max_oob_interactions=200,
         max_verifier_write_requests=64 * VERIFIER_WRITE_HOLD,
     ),
