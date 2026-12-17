@@ -286,6 +286,28 @@ for (const width of [390, 1440]) {
   })
 }
 
+test('all activity requests mixed history despite embedded scans', async ({page}) => {
+  await mock(page)
+  await page.route(`${MOCK_API_ORIGIN}/targets/${assetId}/asset`, route => route.fulfill({json:{
+    target, origins, services:[], credentials:[], request_collections:[], active_findings:{},
+    history:{...history,limit:50,total:1,items:[{id:originId,target_id:assetId,status:'completed'}]},
+  }}))
+  await page.route(`${MOCK_API_ORIGIN}/targets/${assetId}/history*`, route => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get('kind')).toBe('all')
+    expect(params.get('limit')).toBe('25')
+    const offset = Number(params.get('offset'))
+    return route.fulfill({json:{...history,kind:'all',offset,total:26,items:[
+      {id:collectionId,target_id:assetId,record_kind:'findings',title:`Activity ${offset}`,status:'active',created_at:target.created_at},
+    ]}})
+  })
+  await page.goto(`/targets/${assetId}/asset`)
+  const section = page.locator('section', {has:page.getByRole('heading', {name:'Asset history',exact:true})})
+  await expect(section.getByText('Activity 0')).toBeVisible()
+  await section.getByRole('button', {name:'Next',exact:true}).click()
+  await expect(section.getByText('Activity 25')).toBeVisible()
+})
+
 test('ASSET-HISTORY-001 the history names what each record is in words', async ({page}) => {
   await mock(page)
   await page.route(`${MOCK_API_ORIGIN}/targets/${assetId}/history*`, route => route.fulfill({json:{asset_id:assetId,kind:'scans',total:2,offset:0,limit:25,items:[
