@@ -3966,22 +3966,29 @@ def test_asm_active_scans_lists_the_visible_scan_first():
     assert rows == [{"id": str(uuid.UUID(int=1)), "scan_role": "parent"}]
 
 
-def test_traffic_attribution_is_read_only_and_does_not_expose_run_or_custom_token(monkeypatch):
+def test_traffic_attribution_does_not_expose_run_or_custom_token_and_supports_stealth_toggle(monkeypatch):
     monkeypatch.setattr(api_module, "get_redis", lambda: _AutomationSettingsRedis())
     monkeypatch.delenv("SHAKERSCAN_TRAFFIC_ATTRIBUTION", raising=False)
     monkeypatch.delenv("SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN", raising=False)
-    monkeypatch.setenv("SHAKERSCAN_TRAFFIC_RUN", f"scan:{uuid.uuid4()}")
+    run_id = f"scan:{uuid.uuid4()}"
+    monkeypatch.setenv("SHAKERSCAN_TRAFFIC_RUN", run_id)
     status = settings_router_module._sanitize_automation_settings_response()["traffic_attribution"]
-    assert status == {
-        "enabled": True, "header": "X-ShakerScan-Run", "user_agent": "default",
-        "external_tools": ["dalfox", "ffuf", "httpx", "katana", "katana_headless", "nuclei", "sqlmap"],
-    }
+    assert status["enabled"] is True
+    assert status["stealth_mode"] is False
+    assert status["header"] == "X-ShakerScan-Run"
+    assert status["user_agent"] == "default"
+    assert status["external_tools"] == ["dalfox", "ffuf", "httpx", "katana", "katana_headless", "nuclei", "sqlmap"]
+    assert run_id not in str(status)
     monkeypatch.setenv("SHAKERSCAN_TRAFFIC_ATTRIBUTION", "off")
     monkeypatch.setenv("SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN", "PrivateName")
-    assert settings_router_module._traffic_attribution_status() == {
-        **status, "enabled": False, "user_agent": "custom",
-    }
+    stealth = settings_router_module._traffic_attribution_status()
+    assert stealth["enabled"] is False
+    assert stealth["stealth_mode"] is True
+    assert stealth["user_agent"] == "custom"
+    assert "PrivateName" not in str(stealth)
     monkeypatch.setenv("SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN", "")
     assert settings_router_module._traffic_attribution_status()["user_agent"] == "none"
     with pytest.raises(ValidationError):
         api_module.AutomationSettingsUpdate(traffic_attribution=False)
+    update = api_module.AutomationSettingsUpdate(traffic_attribution_enabled=False)
+    assert update.traffic_attribution_enabled is False
