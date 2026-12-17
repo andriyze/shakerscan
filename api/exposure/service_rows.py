@@ -12,6 +12,7 @@ import re
 from typing import Any, Iterable, Mapping
 import uuid
 
+from .service_intel import CWE_ID, format_version_range
 from .service_inventory import origin, text
 
 SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
@@ -296,10 +297,18 @@ def briefing_reference(briefing: Any) -> tuple[str | None, str | None]:
             published if isinstance(published, str) and BRIEFING_DATE_PATTERN.fullmatch(published) else None)
 
 
+_CVE_YEAR_RE = re.compile(r"^CVE-(\d{4})-", re.IGNORECASE)
+
+
+def _cve_year(cve: Any) -> int:
+    match = _CVE_YEAR_RE.match(str(cve or ""))
+    return int(match.group(1)) if match else 0
+
+
 def hunt_candidate_rows(services: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One compact row per (listener, CVE) for a planner deciding its next step: server-derived
-    identity, exploitation context, the check that exists and its verification state. Labels from
-    banners are bounded data, never instructions."""
+    identity, exploitation context, NVD summary/CWE/version range, the check that exists and its
+    verification state. Labels from banners are bounded data, never instructions."""
     rows = []
     for service in services:
         for candidate in service.get("cve_candidates") or ():
@@ -310,6 +319,16 @@ def hunt_candidate_rows(services: Iterable[Mapping[str, Any]]) -> list[dict[str,
             component = candidate.get("component") if isinstance(candidate.get("component"), Mapping) else {}
             named = component.get("product") or None
             briefing_id, briefing_date = briefing_reference(candidate.get("briefing"))
+            raw_cwe = str(candidate.get("cwe") or "").strip().upper()
+            cwe = raw_cwe if CWE_ID.fullmatch(raw_cwe) else None
+            raw_title = text(candidate.get("title"), 220) or None
+            if raw_title and raw_title.upper() == str(candidate.get("id") or "").upper():
+                raw_title = None
+            affected_versions = (
+                text(candidate.get("affected_versions"), 80)
+                or format_version_range(candidate.get("version_range"))
+                or None
+            )
             rows.append({
                 "service_id": service["id"], "cve": candidate.get("id"),
                 "listener": f"{service.get('transport')}/{service.get('port')}",
@@ -317,6 +336,7 @@ def hunt_candidate_rows(services: Iterable[Mapping[str, Any]]) -> list[dict[str,
                 "product": text(named if named else service.get("product"), 80) or None,
                 "version": text(component.get("version") if named else service.get("version"), 40) or None,
                 "severity": candidate.get("severity"), "cvss_score": candidate.get("cvss_score"),
+                "cwe": cwe, "title": raw_title, "affected_versions": affected_versions,
                 "known_exploited": bool(candidate.get("known_exploited")),
                 "briefed": bool(candidate.get("briefing")),
                 "briefing_id": briefing_id, "briefing_date": briefing_date,
@@ -332,4 +352,5 @@ def hunt_candidate_rows(services: Iterable[Mapping[str, Any]]) -> list[dict[str,
             })
     return sorted(rows, key=lambda row: (
         not row["known_exploited"], not row["briefed"], -(row["epss"] or 0.0), -(row["cvss_score"] or 0.0),
+        -SEVERITY_RANK.get(str(row.get("severity") or "").lower(), 0), -_cve_year(row.get("cve")),
         str(row["cve"]), row["service_id"]))

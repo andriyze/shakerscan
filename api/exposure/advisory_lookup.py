@@ -17,7 +17,7 @@ from typing import Any, Iterable, Mapping
 
 from .service_intel import (
     CVE_ID, _briefing, _component_queries, _exploitation_context, _versionless, applicability, candidate_priority,
-    derived_cpes, snapshot_summary,
+    derived_cpes, snapshot_summary, versionless_derived_cpes,
 )
 from .service_inventory import text
 
@@ -80,6 +80,7 @@ def _summary_fields(records: list[Mapping[str, Any]], sources: Mapping[str, bool
             title, (records[0].get("advisory_id") or records[0].get("cve")) if records else "") or None,
         "severity": severities[0] if severities else "unknown",
         "published": published[0] if published else None,
+        "cwe": context.get("cwe"),
         **{key: context[key] for key in ("cvss_score", "known_exploited", "epss", "briefing", "checks")},
     }
 
@@ -128,6 +129,22 @@ def _catalog_cve_fields(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+_BRIEFING_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def _briefing_tags(raw_entry: Any) -> list[str]:
+    if not isinstance(raw_entry, Mapping):
+        return []
+    raw_tags = raw_entry.get("tags")
+    if not isinstance(raw_tags, list):
+        return []
+    return sorted({
+        str(tag).strip().lower()
+        for tag in raw_tags[:16]
+        if isinstance(tag, str) and _BRIEFING_TAG_RE.fullmatch(tag.strip().lower())
+    })[:10]
+
+
 def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
                     sources: Mapping[str, bool] | None) -> dict[str, Any]:
     """``GET /exposure/advisories/{cve_id}``: what the loaded snapshot holds for one CVE."""
@@ -138,8 +155,8 @@ def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
                                                    "record_count")},
         "in_snapshot": False, "records": [], "records_truncated": False,
         "withheld": {"vendor_declared_ranges": 0},
-        "title": None, "severity": None, "published": None, "cvss_score": None, "known_exploited": None,
-        "epss": None, "briefing": None, "checks": [],
+        "title": None, "severity": None, "published": None, "cwe": None, "cvss_score": None, "known_exploited": None,
+        "epss": None, "briefing": None, "products": [], "checks": [],
         "limitations": [
             "Absence from this curated offline snapshot is not evidence that a CVE does not exist or does not apply.",
             "A version range is the advisory's claim; it does not establish configuration or backport applicability.",
@@ -154,13 +171,26 @@ def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
     body["withheld"]["vendor_declared_ranges"] = len(records) - len(shown)
     body["records"] = [_record(row) for row in shown[:MAX_RECORDS]]
     body["records_truncated"] = len(shown) > MAX_RECORDS
+    use_briefings = bool(sources and sources.get("curated_briefings"))
     if shown:
         body.update(_summary_fields(shown, sources))
+        body["products"] = sorted({
+            str(text(row.get("product"), 120))
+            for row in shown
+            if text(row.get("product"), 120)
+        })[:20]
+        if use_briefings and isinstance(body.get("briefing"), Mapping):
+            bid = body["briefing"].get("id")
+            for raw_entry in snapshot.get("briefings") or ():
+                if isinstance(raw_entry, Mapping) and raw_entry.get("id") == bid:
+                    tags = _briefing_tags(raw_entry)
+                    if tags:
+                        body["briefing"] = {**body["briefing"], "tags": tags}
+                    break
     else:
         # Day-0 curated briefing CVEs (e.g. a brand-new Zero Wire advisory before NVD publishes
         # bounded CPE ranges) still carry trusted NVD/KEV/EPSS + briefing metadata when curated
         # briefings are enabled and no withheld-only CNA record exists.
-        use_briefings = bool(sources and sources.get("curated_briefings"))
         if use_briefings and not records:
             for raw_entry in snapshot.get("briefings") or ():
                 valid = _briefing(raw_entry)
@@ -176,11 +206,14 @@ def lookup_advisory(snapshot: Mapping[str, Any], advisory_id: str,
                 if match is None:
                     continue
                 fields = _catalog_cve_fields(match)
+                tags = _briefing_tags(raw_entry)
+                briefing_with_tags = {**valid, "tags": tags} if tags else valid
                 body.update({
                     "title": fields["title"], "severity": fields["severity"],
                     "published": fields["published"] or valid.get("published"),
                     "cvss_score": fields["cvss_score"], "known_exploited": fields["known_exploited"],
-                    "epss": fields["epss"], "briefing": valid,
+                    "epss": fields["epss"], "briefing": briefing_with_tags,
+                    "products": fields["products"],
                     "checks": fields["checks"],
                 })
                 break
@@ -333,7 +366,11 @@ def evaluate_component(component: Mapping[str, Any], records: list[Mapping[str, 
     advisory does not name this component's product at all."""
     product = component.get("advisory_product") or component.get("product")
     version = component.get("version")
-    cpes = list(component.get("cpes") or []) or derived_cpes(component.get("product"), version)
+    cpes = (
+        list(component.get("cpes") or [])
+        or derived_cpes(component.get("product"), version)
+        or (versionless_derived_cpes(component.get("product")) if not version else [])
+    )
     chosen: dict[str, Any] | None = None
     for cpe in cpes or [None]:
         for match in _matches(records, cpe=cpe, product=product, version=version):
@@ -469,7 +506,13 @@ def related_advisory_ids(snapshot: Mapping[str, Any], service: Mapping[str, Any]
     for component in _component_queries(service):
         product = str(component.get("advisory_product") or component.get("product") or "").strip().lower()
         found.update(index["products"].get(product, ()))
-        for cpe in list(component.get("cpes") or []) or derived_cpes(component.get("product"), component.get("version")):
+        version = component.get("version")
+        cpes = (
+            list(component.get("cpes") or [])
+            or derived_cpes(component.get("product"), version)
+            or (versionless_derived_cpes(component.get("product")) if not version else [])
+        )
+        for cpe in cpes:
             identity = device_advisories._cpe_identity(cpe)
             if identity:
                 found.update(index["identities"].get(tuple(part.value for part in identity[:3]), ()))

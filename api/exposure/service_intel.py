@@ -104,6 +104,11 @@ def load_service_intelligence() -> tuple[dict[str, Any], Callable[..., Any]]:
             if CVE_ID.fullmatch(aid):
                 references.setdefault(aid, []).append(row)
         snapshot["_advisories_by_id"] = references
+        # KEV and curated-briefing records (a tiny fraction of the snapshot) so enrich_service
+        # never loses a high-priority CVE behind >200 older records for a high-volume product.
+        snapshot["_priority_advisories"] = [
+            row for row in records if row.get("known_exploited") or row.get("briefing")
+        ]
         # The same selection by advisory id, for the uncapped per-advisory evaluation (advisory_lookup).
         snapshot["_advisory_index"] = {
             "products": {key: {str(records[i].get("advisory_id") or records[i].get("cve") or "").upper() for i in rows}
@@ -168,12 +173,42 @@ def _number(value: Any, low: float, high: float) -> float | None:
     return float(value) if low <= value <= high else None
 
 
+CWE_ID = re.compile(r"CWE-[0-9]{1,6}\Z")
+_VERSION_RANGE_TOKEN = re.compile(r"^[0-9A-Za-z._+~-]{1,48}$")
+
+
+def format_version_range(version_range: Any) -> str | None:
+    """Compact human/planner-readable affected version range from a snapshot record."""
+    if not isinstance(version_range, Mapping):
+        return None
+
+    def _tok(key: str) -> str | None:
+        raw = str(version_range.get(key) or "").strip()
+        if not raw or raw in {"*", "-"} or not _VERSION_RANGE_TOKEN.fullmatch(raw):
+            return None
+        return raw
+
+    exact = _tok("version")
+    if exact:
+        return f"={exact}"
+    parts: list[str] = []
+    if val := _tok("version_start_including"):
+        parts.append(f">={val}")
+    elif val := _tok("version_start_excluding"):
+        parts.append(f">{val}")
+    if val := _tok("version_end_excluding"):
+        parts.append(f"<{val}")
+    elif val := _tok("version_end_including"):
+        parts.append(f"<={val}")
+    return ", ".join(parts) if parts else None
+
+
 def _exploitation_context(records: list[Mapping[str, Any]]) -> dict[str, Any]:
     """Exploitation context from the pinned snapshot: CVSS base score, CISA KEV membership, the
-    EPSS likelihood, the curated briefing naming the CVE, and the checks the image's own templates
-    carry. Metadata, never executed."""
+    EPSS likelihood, CWE id, the curated briefing naming the CVE, and the checks the image's own
+    templates carry. Metadata, never executed."""
     context: dict[str, Any] = {"cvss_score": None, "known_exploited": None, "epss": None,
-                               "briefing": None, "checks": [],
+                               "briefing": None, "checks": [], "cwe": None,
                                # Whose affected range matched: NVD's analysis, or the CVE publisher's
                                # own declaration while NVD has not analysed the CVE yet.
                                "range_source": "cna" if any(r.get("range_source") == "cna" for r in records) else "nvd"}
@@ -181,6 +216,10 @@ def _exploitation_context(records: list[Mapping[str, Any]]) -> dict[str, Any]:
         score = _number(record.get("cvss_score"), 0, 10)
         if score is not None and (context["cvss_score"] is None or score > context["cvss_score"]):
             context["cvss_score"] = score
+        if context["cwe"] is None:
+            raw_cwe = str(record.get("cwe") or "").strip().upper()
+            if CWE_ID.fullmatch(raw_cwe):
+                context["cwe"] = raw_cwe
         kev = record.get("known_exploited")
         if isinstance(kev, Mapping) and context["known_exploited"] is None:
             context["known_exploited"] = {"date_added": text(kev.get("date_added"), 10) or None,
@@ -271,6 +310,18 @@ PRODUCT_CPE_ALIASES: dict[str, tuple[str, ...]] = {
     "palo alto networks pan-os": ("o:paloaltonetworks:pan-os",),
     "ivanti connect secure": ("a:ivanti:connect_secure",),
     "citrix netscaler application delivery controller": ("a:citrix:netscaler_application_delivery_controller",),
+    "citrix netscaler": ("a:citrix:netscaler_application_delivery_controller",),
+    "netscaler": ("a:citrix:netscaler_application_delivery_controller",),
+    "f5 big-ip": ("a:f5:big-ip_access_policy_manager", "a:f5:big-ip_local_traffic_manager"),
+    "big-ip": ("a:f5:big-ip_access_policy_manager", "a:f5:big-ip_local_traffic_manager"),
+    "wordpress": ("a:wordpress:wordpress",),
+    "next.js": ("a:vercel:next.js",),
+    "nextjs": ("a:vercel:next.js",),
+    "node.js": ("a:nodejs:node.js",),
+    "nodejs": ("a:nodejs:node.js",),
+    "ruby": ("a:ruby-lang:ruby",),
+    "openjdk": ("a:oracle:openjdk",),
+    "envoy": ("a:envoyproxy:envoy",),
     "atlassian confluence server": ("a:atlassian:confluence_server",),
     "atlassian confluence data center": ("a:atlassian:confluence_data_center",),
     "atlassian jira server": ("a:atlassian:jira_server",),
@@ -291,6 +342,22 @@ def derived_cpes(product: Any, version: Any) -> list[str]:
     if name not in PRODUCT_CPE_ALIASES or not _VERSION_TEXT.fullmatch(version_text):
         return []
     return [f"cpe:2.3:{alias}:{version_text}:*:*:*:*:*:*:*" for alias in PRODUCT_CPE_ALIASES[name]]
+
+
+def versionless_derived_cpes(product: Any) -> list[str]:
+    """Wildcard-version CPEs for a known product whose banner/fingerprint withheld its version.
+
+    Matches remain ``unresolved`` (``version_not_reported``) so they are never treated as confirmed
+    affected versions, while still surfacing current KEV and Zero Wire briefings stored under the
+    vendor's canonical NVD CPE (for example ``nginx`` -> ``a:f5:nginx_open_source``).
+    """
+    corporate = product_for_label(product)
+    if corporate is not None and corporate.cpe_products:
+        return [f"cpe:2.3:{alias}:*:*:*:*:*:*:*:*" for alias in corporate.cpe_products]
+    name = str(product or "").strip().lower()
+    if name not in PRODUCT_CPE_ALIASES:
+        return []
+    return [f"cpe:2.3:{alias}:*:*:*:*:*:*:*:*" for alias in PRODUCT_CPE_ALIASES[name]]
 
 
 APPLICABILITY_STATUSES = ("affected", "not_affected", "unresolved")
@@ -408,15 +475,31 @@ def enrich_service(service: dict[str, Any], snapshot: Mapping[str, Any], matcher
     for component in queries:
         product = component.get("advisory_product") or component.get("product")
         version = component.get("version")
-        cpes = list(component.get("cpes") or []) or derived_cpes(component.get("product"), version)
+        cpes = (
+            list(component.get("cpes") or [])
+            or derived_cpes(component.get("product"), version)
+            or (versionless_derived_cpes(component.get("product")) if not version else [])
+        )
         component_matches: dict[str, dict[str, Any]] = {}
+        priority_records = snapshot.get("_priority_advisories")
         for cpe in cpes or [None]:
             # Even authenticated identity is not proof of affected build/configuration
             # here. Findings and their verifier contract remain a separate source.
-            for match in matcher(
+            matched_rows = list(matcher(
                 records, cpe=cpe, product=product, version=version,
-                identity_evidence_tier="network_service_fingerprint", limit=MAX_CANDIDATES + 1,
-            ):
+                identity_evidence_tier="network_service_fingerprint", limit=200,
+            ))
+            if len(matched_rows) >= 200 and isinstance(priority_records, list) and priority_records:
+                try:
+                    from scanner_tools import device_advisories as _da
+                except ModuleNotFoundError:
+                    from scanner.scanner_tools import device_advisories as _da
+                matched_rows.extend(_da.match_advisories(
+                    priority_records, cpe=cpe, product=product, version=version,
+                    identity_evidence_tier="network_service_fingerprint", limit=200,
+                    vendor_ranges=use_vendor_ranges,
+                ))
+            for match in matched_rows:
                 aid = str(match.get("advisory_id") or "").upper()
                 if not use_vendor_ranges and any(row.get("range_source") == "cna" for row in by_id.get(aid, [])):
                     continue
@@ -469,6 +552,8 @@ def enrich_service(service: dict[str, Any], snapshot: Mapping[str, Any], matcher
                               "package_version": component.get("package_version")},
                 "new_since_observation": newly,
                 "version_evaluation": text(match.get("version_evaluation"), 30) or "unknown",
+                "version_range": dict(match.get("version_range") or {}) if isinstance(match.get("version_range"), Mapping) else {},
+                "affected_versions": format_version_range(match.get("version_range")),
                 "local_validation": "no_linked_validation",
                 "exploit_references": list(references.values())[:10],
                 **context,

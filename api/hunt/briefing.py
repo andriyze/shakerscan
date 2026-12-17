@@ -35,10 +35,12 @@ short agent-written titles, labelled as advisory and cut first when the briefing
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from collections.abc import Mapping
 from typing import Any
+import uuid
 
 try:
     from targets.skill_trust import UNCONFIRMED_HEADING, reproject_snapshot
@@ -279,6 +281,34 @@ def bound_briefing(briefing: dict[str, Any], limit: int = MAX_BRIEFING_BYTES) ->
         if _size(result) > limit and interpretations.get(key):
             interpretations[key] = []
             trimmed.append(f"interpretations.{key} removed to fit the size limit; query kind=interpretations")
+    adv_briefings = result.get("advisory_briefings") if isinstance(result.get("advisory_briefings"), dict) else {}
+    if _size(result) > limit and adv_briefings.get("items"):
+        for item in adv_briefings.get("items") or []:
+            if isinstance(item, dict):
+                for cve in item.get("cves") or []:
+                    if isinstance(cve, dict):
+                        cve.pop("title", None)
+        trimmed.append("advisory_briefings.items[].cves[].title removed to fit the size limit")
+    if _size(result) > limit and adv_briefings.get("items"):
+        adv_briefings["items"] = [
+            {
+                "id": item.get("id"),
+                "published": item.get("published"),
+                "matched_products": item.get("matched_products"),
+                "known_exploited": item.get("known_exploited"),
+                "cve_count": item.get("cve_count"),
+            }
+            for item in adv_briefings.get("items") or []
+            if isinstance(item, dict)
+        ]
+        trimmed.append("advisory_briefings.items detail removed to fit the size limit; query kind=service_intelligence")
+    if _size(result) > limit and adv_briefings:
+        result["advisory_briefings"] = {
+            "enabled": bool(adv_briefings.get("enabled")),
+            "matched": int(adv_briefings.get("matched") or 0),
+            "trimmed": True,
+        }
+        trimmed.append("advisory_briefings removed to fit the size limit; query kind=service_intelligence")
     defaults = result.get("default_credentials") if isinstance(result.get("default_credentials"), dict) else {}
     if _size(result) > limit and defaults.get("pairs"):
         defaults["pairs"] = []
@@ -459,6 +489,67 @@ async def live_sections(conn: Any, row: Mapping[str, Any]) -> dict[str, Any]:
         from .knowledge_continue import briefing_continuation
         return await briefing_continuation(conn, item)
 
+    async def advisory_briefings() -> dict[str, Any]:
+        try:
+            from exposure.asset_service_page import service_page
+            from exposure.briefing_match import briefing_section_from_matches, match_target_briefings
+            from exposure.intel_sources import load_intel_sources
+            from exposure.service_actions import canonical_registry
+            from exposure.service_intel import load_service_intelligence
+        except ModuleNotFoundError:  # pragma: no cover - package import layout
+            from ..exposure.asset_service_page import service_page
+            from ..exposure.briefing_match import briefing_section_from_matches, match_target_briefings
+            from ..exposure.intel_sources import load_intel_sources
+            from ..exposure.service_actions import canonical_registry
+            from ..exposure.service_intel import load_service_intelligence
+        sources = await load_intel_sources(conn)
+        if not sources.get("curated_briefings"):
+            return briefing_section_from_matches([], sources=sources)
+        snapshot, matcher = await asyncio.to_thread(load_service_intelligence)
+        if snapshot.get("status") != "available":
+            return briefing_section_from_matches([], sources=sources, snapshot=snapshot)
+        owner = target if isinstance(target, uuid.UUID) else uuid.UUID(str(target))
+        page = await service_page(
+            conn, target_kind="device" if device else "web", target_id=owner,
+            root_domain=None, search="", limit=1, offset=0,
+            snapshot=snapshot, matcher=matcher, registry=canonical_registry(),
+        )
+        services = (page["targets"][0] if page.get("targets") else {}).get("services") or []
+        technologies: list[str] = []
+        try:
+            async def _fetch_techs():
+                return await conn.fetch(
+                    """SELECT result->'recon'->'technologies' AS techs
+                       FROM scans
+                       WHERE target_id IN (SELECT id FROM targets WHERE id=$1 OR asset_owner_id=$1)
+                         AND status='completed' AND result IS NOT NULL
+                       ORDER BY completed_at DESC NULLS LAST, created_at DESC
+                       LIMIT 3""",
+                    owner,
+                )
+
+            tx = getattr(conn, "transaction", None)
+            if tx is None:
+                tech_rows = await _fetch_techs()
+            else:
+                async with tx():
+                    tech_rows = await _fetch_techs()
+            for trow in tech_rows or ():
+                raw_techs = _decode(trow.get("techs") if isinstance(trow, Mapping) else trow["techs"], [])
+                if isinstance(raw_techs, list):
+                    for entry in raw_techs[:60]:
+                        if isinstance(entry, str) and entry.strip():
+                            technologies.append(entry.strip())
+                        elif isinstance(entry, Mapping):
+                            name = str(entry.get("name") or entry.get("product") or "").strip()
+                            ver = str(entry.get("version") or "").strip()
+                            if name:
+                                technologies.append(f"{name}:{ver}" if ver else name)
+        except Exception:  # noqa: BLE001 - optional scan recon enrichment only
+            pass
+        matches = match_target_briefings(snapshot, sources, services, technologies=technologies)
+        return briefing_section_from_matches(matches, sources=sources, snapshot=snapshot)
+
     await section("knowledge", knowledge)
     await section("changed_since_last_hunt", changes)
     await section("continue_after_release", continuation)
@@ -470,6 +561,7 @@ async def live_sections(conn: Any, row: Mapping[str, Any]) -> dict[str, Any]:
     await section("saved_logins", saved_logins)
     await section("principals", principals)
     await section("default_credentials", default_credentials)
+    await section("advisory_briefings", advisory_briefings)
     return sections
 
 
@@ -508,6 +600,9 @@ async def with_live_briefing(conn: Any, result: dict[str, Any], row: Mapping[str
     briefing["saved_logins"] = live.get("saved_logins")
     briefing["principals"] = live.get("principals")
     briefing["default_credentials"] = live.get("default_credentials")
+    adv_briefings = live.get("advisory_briefings")
+    if isinstance(adv_briefings, dict) and int(adv_briefings.get("matched") or 0) > 0:
+        briefing["advisory_briefings"] = adv_briefings
     delegation = live.get("delegation")
     if isinstance(delegation, dict) and "available" not in delegation:
         authority = dict(briefing.get("authority") or {})

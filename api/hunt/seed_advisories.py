@@ -104,22 +104,39 @@ def seed_advisories_section(
         else:
             resolution = "absent_from_enabled_sources"
         products: list[str] = []
+        affected_ranges: list[str] = []
+        try:
+            from exposure.service_intel import format_version_range
+        except ModuleNotFoundError:  # pragma: no cover - package import layout
+            from ..exposure.service_intel import format_version_range
         for rec in looked.get("records") or ():
             prod = _short(rec.get("product"), 80)
-            if prod and prod not in products:
+            if prod and prod not in products and len(products) < MAX_PRODUCTS:
                 products.append(prod)
-                if len(products) >= MAX_PRODUCTS:
-                    break
+            formatted = format_version_range(rec)
+            if formatted and formatted not in affected_ranges and len(affected_ranges) < 3:
+                affected_ranges.append(formatted)
+        for raw_prod in looked.get("products") or ():
+            prod = _short(raw_prod, 80)
+            if prod and prod not in products and len(products) < MAX_PRODUCTS:
+                products.append(prod)
         briefing = looked.get("briefing") if isinstance(looked.get("briefing"), Mapping) else None
+        briefing_tags = (
+            [str(t) for t in briefing.get("tags") or () if isinstance(t, str)][:10]
+            if briefing else []
+        )
         briefing_summary = (
             {
                 "id": briefing.get("id"),
                 "published": briefing.get("published"),
                 "action": briefing.get("action"),
+                **({"tags": briefing_tags} if briefing_tags else {}),
             }
             if briefing and briefing.get("id")
             else None
         )
+        raw_epss = looked.get("epss")
+        epss_score = raw_epss.get("score") if isinstance(raw_epss, Mapping) else None
         checks: list[str] = []
         for check in looked.get("checks") or ():
             cid = check.get("id") if isinstance(check, Mapping) else check
@@ -133,9 +150,12 @@ def seed_advisories_section(
             "withheld": withheld,
             "in_snapshot": bool(looked.get("in_snapshot")),
             "severity": looked.get("severity") or "unknown",
+            "cwe": looked.get("cwe"),
             "title": _short(looked.get("title"), TITLE_CHARACTERS),
             "known_exploited": bool(looked.get("known_exploited")),
             "cvss_score": looked.get("cvss_score"),
+            "epss": epss_score,
+            "affected_versions": " | ".join(affected_ranges) if affected_ranges else None,
             "briefed": bool(briefing_summary),
             "briefing": briefing_summary,
             "products": products,
@@ -171,6 +191,10 @@ def advisory_seed_proposals(section: Mapping[str, Any] | None) -> list[dict[str,
         briefing_id = str(briefing.get("id")) if briefing and briefing.get("id") else None
         checks = [str(c) for c in (item.get("checks") or ()) if isinstance(c, str)]
         severity = item.get("severity") if item.get("severity") in ("critical", "high", "medium", "low", "info") else None
+        cwe = item.get("cwe") if isinstance(item.get("cwe"), str) and item.get("cwe").startswith("CWE-") else None
+        products = [str(p) for p in (item.get("products") or ()) if isinstance(p, str) and p.strip()][:MAX_PRODUCTS]
+        title_summary = _short(item.get("title"), TITLE_CHARACTERS)
+        affected_versions = _short(item.get("affected_versions"), 80)
         how = (
             f"Bundled check(s): {', '.join(checks)}."
             if checks
@@ -186,14 +210,31 @@ def advisory_seed_proposals(section: Mapping[str, Any] | None) -> list[dict[str,
             endorsement["briefed"] = True
             if briefing_id:
                 endorsement["briefing_id"] = briefing_id
+        details: list[str] = []
+        if products:
+            details.append(f"Products: {', '.join(products)}.")
+        if affected_versions:
+            details.append(f"Affected versions: {affected_versions}.")
+        if cwe:
+            details.append(f"Class: {cwe}.")
+        if title_summary and title_summary.upper() != cve:
+            details.append(f"Summary: {title_summary}.")
+        detail_text = (" ".join(details) + " ") if details else ""
         proposals.append({
             "family": FAMILY,
-            "cwe": None,
+            "cwe": cwe,
             "title": f"Verify seeded advisory {cve}",
             "description": (
                 "Operator seeded this Hunt to investigate this advisory. "
                 + ("Known to be exploited (CISA KEV). " if exploited else "")
-                + ("Named in a current vulnerability briefing. " if briefed else "")
+                + (
+                    f"Named in a current vulnerability briefing ({briefing_id}). "
+                    if briefed and briefing_id
+                    else "Named in a current vulnerability briefing. "
+                    if briefed
+                    else ""
+                )
+                + detail_text
                 + how
             ),
             "severity_guess": severity,
@@ -207,7 +248,9 @@ def advisory_seed_proposals(section: Mapping[str, Any] | None) -> list[dict[str,
                     "known_exploited": exploited,
                     "briefed": briefed,
                     "briefing_id": briefing_id,
-                    "products": list(item.get("products") or ()),
+                    "cwe": cwe,
+                    "affected_versions": affected_versions,
+                    "products": products,
                     "checks": checks,
                 },
             },
