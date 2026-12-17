@@ -2089,7 +2089,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 374 | Python sources + Compose manifests |
+| Runtime environment keys | 375 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -3001,6 +3001,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_KATANA_MAX_RATE` | `api/agent_tools.py` |
 | `SHAKERSCAN_KIT_KEY_FILE` | `api/hunt/kit_identity.py` |
 | `SHAKERSCAN_MAX_ACTIVE_SCANS` | `api/api.py`, `api/worker.py` |
+| `SHAKERSCAN_MAX_CONCURRENT_AGENT_JOBS` | `api/hunt/agent_job_concurrency.py` |
 | `SHAKERSCAN_MAX_SHARDS` | `api/parallel_scan.py` |
 | `SHAKERSCAN_MAX_WORKERS` | `api/api.py`, `docker-compose.yml` |
 | `SHAKERSCAN_MCP_ACTION_WAIT_SECONDS` | `scripts/shakerscan_mcp.py` |
