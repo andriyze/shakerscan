@@ -583,16 +583,7 @@ async def default_traffic_attribution_enabled_durable(conn: Any = None) -> bool:
     except Exception:
         durable_ta = None
     if durable_ta is not None:
-        enabled = _is_truthy(durable_ta, default=True)
-        try:
-            get_redis().hset(
-                AUTOMATION_SETTINGS_KEY,
-                TRAFFIC_ATTRIBUTION_SETTING_KEY,
-                "true" if enabled else "false",
-            )
-        except Exception:
-            pass
-        return enabled
+        return _is_truthy(durable_ta, default=True)
     return default_traffic_attribution_enabled()
 
 

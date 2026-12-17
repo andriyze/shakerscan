@@ -273,11 +273,7 @@ class StealthTrafficAttributionTests(unittest.TestCase):
                 settings_router.default_traffic_attribution_enabled_durable(conn=object())
             )
             self.assertIs(enabled, False)
-            fake_redis.hset.assert_called_once_with(
-                settings_router.AUTOMATION_SETTINGS_KEY,
-                "traffic_attribution_enabled",
-                "false",
-            )
+            fake_redis.hset.assert_not_called()
 
 
 if __name__ == "__main__":
