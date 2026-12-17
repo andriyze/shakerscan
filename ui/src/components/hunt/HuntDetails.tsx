@@ -31,6 +31,7 @@ const AUTHORITIES: Array<[key: string, label: string]> = [
   ['allow_account_creation', 'Engine-made accounts'],
   ['allow_identity_headers', 'Identity headers'],
   ['allow_direct_origin', 'Direct origin'],
+  ['traffic_attribution', 'Traffic attribution headers'],
   ['credential_access', 'Stored credentials'],
 ]
 

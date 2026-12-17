@@ -1725,14 +1725,15 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_ta_group = hunt_start.add_mutually_exclusive_group()
     hunt_ta_group.add_argument(
         "--stealth", "--no-traffic-attribution", dest="traffic_attribution",
-        action="store_false", default=None,
+        action="store_false", default=argparse.SUPPRESS,
         help="Stealth mode: omit X-ShakerScan-* headers and use a standard browser User-Agent",
     )
     hunt_ta_group.add_argument(
         "--traffic-attribution", dest="traffic_attribution",
-        action="store_true",
+        action="store_true", default=argparse.SUPPRESS,
         help="Send X-ShakerScan-Run identification header on Hunt requests (default: install setting)",
     )
+    hunt_start.set_defaults(traffic_attribution=None)
     hunt_start.add_argument("--approval-receipt-id")
     hunt_start.add_argument("--scope-receipt-id")
     hunt_start.add_argument("--budget", action="append", default=[], metavar="NAME=VALUE")

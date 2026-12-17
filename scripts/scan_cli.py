@@ -75,14 +75,15 @@ def _parser(prog: str | None = None) -> argparse.ArgumentParser:
     ta_group = parser.add_mutually_exclusive_group()
     ta_group.add_argument(
         "--stealth", "--no-traffic-attribution", dest="traffic_attribution",
-        action="store_false", default=None,
+        action="store_false", default=argparse.SUPPRESS,
         help="Stealth mode: omit X-ShakerScan-* headers and use a standard browser User-Agent",
     )
     ta_group.add_argument(
         "--traffic-attribution", dest="traffic_attribution",
-        action="store_true",
+        action="store_true", default=argparse.SUPPRESS,
         help="Send X-ShakerScan-Run identification header on scan requests (default: install setting)",
     )
+    parser.set_defaults(traffic_attribution=None)
     parser.add_argument(
         "--include-family", action="append", default=[], metavar="NAME[,NAME]",
         help=(

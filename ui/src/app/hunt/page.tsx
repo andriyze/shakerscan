@@ -97,6 +97,7 @@ function HuntContent() {
   const [networkDiscovery, setNetworkDiscovery] = useState(false)
   const [allowStateChanging, setAllowStateChanging] = useState(false)
   const [allowOobInteractions, setAllowOobInteractions] = useState(false)
+  const [trafficAttributionMode, setTrafficAttributionMode] = useState<'default' | 'on' | 'off'>('default')
   const [authorizationConfirmed, setAuthorizationConfirmed] = useState(false)
   const [scopeReceipt, setScopeReceipt] = useState('')
   const [approvalReceipt, setApprovalReceipt] = useState('')
@@ -391,6 +392,7 @@ function HuntContent() {
           allowStateChangingHttp: allowStateChanging,
           networkDiscovery,
           allowOobInteractions,
+          trafficAttribution: trafficAttributionMode === 'default' ? undefined : trafficAttributionMode === 'on',
           authorizationConfirmed: effectiveAuthorization,
           approvalReceiptId: approvalReceipt.trim() || undefined,
           scopeReceiptId: scopeReceipt.trim() || undefined,
@@ -588,6 +590,22 @@ function HuntContent() {
                     onChange={(event) => { setAllowOobInteractions(event.target.checked); if (event.target.checked) setActiveTesting(true) }}
                   />
                   <span>Allow bounded out-of-band callbacks when a registered verifier requires them</span>
+                </label>
+                <label className="block text-sm text-gray-300">
+                  Traffic headers &amp; stealth mode
+                  <select
+                    aria-label="Hunt traffic headers and stealth mode"
+                    value={trafficAttributionMode}
+                    onChange={(event) => setTrafficAttributionMode(event.target.value as 'default' | 'on' | 'off')}
+                    className="mt-1 w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="default">Instance default (from Settings)</option>
+                    <option value="on">Identified — send X-ShakerScan-Run header</option>
+                    <option value="off">Stealth — omit X-ShakerScan-* headers and use browser headers</option>
+                  </select>
+                  <span className="mt-1 block text-xs text-gray-500">
+                    Stealth mode omits X-ShakerScan-* headers, uses standard browser User-Agent/Accept headers, and neutralizes scanner probe names.
+                  </span>
                 </label>
                 {privileged && !standingAuthorized && !authorizationLoading && !authorizationError && (
                   <label className="flex items-start gap-3 rounded-lg border border-amber-800/70 bg-amber-950/20 p-3 text-sm text-amber-100">

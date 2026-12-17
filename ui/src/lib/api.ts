@@ -2657,8 +2657,10 @@ export interface AsmAutomationConfig {
 export interface AutomationSettings {
   traffic_attribution?: {
     enabled: boolean
+    stealth_mode?: boolean
     header: string
     user_agent: 'default' | 'custom' | 'none'
+    stealth_user_agent?: string
     external_tools: string[]
   }
   scan_execution: ScanExecutionSettings
@@ -2683,6 +2685,7 @@ export interface AutomationSettings {
 }
 
 export interface AutomationSettingsUpdate extends ScanExecutionSettingsUpdate {
+  traffic_attribution_enabled?: boolean
   default_asm_enabled?: boolean
   default_asm_config?: Partial<AsmAutomationConfig>
   approval_receipts_required_for_state_changing_actions?: boolean

@@ -118,6 +118,7 @@ export default function NewScanPage() {
   const [workerStats, setWorkerStats] = useState<Awaited<ReturnType<typeof getWorkers>> | null>(null)
   const [workerReadinessError, setWorkerReadinessError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [trafficAttributionMode, setTrafficAttributionMode] = useState<'default' | 'on' | 'off'>('default')
   // Session capabilities: a person who may not start scans sees the form without Run Scan.
   const canStartScan = useCan('scans.start')
   const startScanRefusal = capabilityReason(useSessionCapabilities(), 'scans.start')
@@ -631,6 +632,7 @@ export default function NewScanPage() {
         approval_receipt_id: effectiveApprovalReceipt || undefined,
         options: {
           ...(endpointList.length ? { custom_endpoints: endpointList } : {}),
+          ...(trafficAttributionMode !== 'default' ? { traffic_attribution: trafficAttributionMode === 'on' } : {}),
           parallel: topology === 'parallel',
           require_current_workers: false,
         },
@@ -874,6 +876,24 @@ export default function NewScanPage() {
                 <span><span className="block text-sm font-medium text-white">Several workers — experimental</span><span className="mt-1 block text-xs text-gray-500">Splits the Scan across workers to finish sooner; compare its results with a one-worker Scan.</span></span>
               </span>
             </label>}
+          </div>
+          <div className="mt-4">
+            <label className="block text-sm text-gray-300">
+              Traffic headers &amp; stealth mode
+              <select
+                aria-label="Traffic headers and stealth mode"
+                value={trafficAttributionMode}
+                onChange={(event) => setTrafficAttributionMode(event.target.value as 'default' | 'on' | 'off')}
+                className="mt-1 w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-white"
+              >
+                <option value="default">Instance default (from Settings)</option>
+                <option value="on">Identified — send X-ShakerScan-Run header</option>
+                <option value="off">Stealth — omit X-ShakerScan-* headers and use browser headers</option>
+              </select>
+              <span className="mt-1 block text-xs text-gray-500">
+                Stealth mode omits X-ShakerScan-* headers, uses a standard desktop browser User-Agent and Accept headers, and neutralizes scanner probe names.
+              </span>
+            </label>
           </div>
           <div className="mt-3 rounded-sm border border-gray-800 bg-gray-950/50 p-3 text-xs text-gray-400">
             <p>Placement preview: {workerStats ? placementPreviewLabel(topology, runnableWorkerCount) : 'checking compatible current workers…'}.</p>

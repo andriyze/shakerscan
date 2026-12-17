@@ -186,7 +186,15 @@ export default function ScanExecutionSettingsPanel() {
         </ToggleField>
       </div>
 
-      <TrafficAttributionPanel status={error ? undefined : settings?.traffic_attribution} loading={loading} />
+      <TrafficAttributionPanel
+        status={error ? undefined : settings?.traffic_attribution}
+        loading={loading}
+        saving={saving}
+        onToggle={(next) => save(
+          { traffic_attribution_enabled: next },
+          next ? 'Traffic attribution headers enabled (X-ShakerScan-Run on)' : 'Stealth mode enabled (X-ShakerScan-* headers off)',
+        )}
+      />
 
       <details className="group mt-4 rounded-lg border border-gray-800 bg-gray-950/30">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-3 py-3 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 [&::-webkit-details-marker]:hidden">
