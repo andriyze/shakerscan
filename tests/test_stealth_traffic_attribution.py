@@ -229,6 +229,9 @@ class StealthTrafficAttributionTests(unittest.TestCase):
             self.assertEqual(traffic_attribution.trace_test_header(), "X-Request-Trace")
             self.assertNotIn("shakerscan", traffic_attribution.trace_test_header().lower())
             self.assertTrue(traffic_attribution.multipart_boundary("abc").startswith("----WebKitFormBoundary"))
+            from scanner_tools import web_identity
+            self.assertTrue(web_identity.control_path("/").startswith("/.probe-absent-"))
+            self.assertNotIn("shakerscan", web_identity.control_path("/").lower())
         # Outside stealth mode, trace header stays attributed
         with traffic_attribution.bound_run("scan", "66666666-6666-6666-6666-666666666666", enabled=True):
             self.assertEqual(traffic_attribution.trace_test_header(), "X-ShakerScan-Trace-Test")

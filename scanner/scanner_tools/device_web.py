@@ -1090,8 +1090,10 @@ async def _run_imported_requests(
                         and anonymous_body == bytes(response_body)
                         and len(anonymous_body) == len(response_body)
                     ):
+                        from . import traffic_attribution as _ta
+                        neg_prefix = "/.probe-auth-negative-" if _ta.is_stealth() else "/.shakerscan-auth-negative-"
                         negative_path = (
-                            "/.shakerscan-auth-negative-"
+                            neg_prefix
                             + hashlib.sha256(
                                 f"{collection_id}:{imported.get('id')}".encode()
                             ).hexdigest()[:16]

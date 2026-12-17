@@ -709,7 +709,12 @@ class InjectionVerifyAdapter:
                 control = await send(self._with(loopback + missing))
                 # The same path on a host that does not resolve: an application that renders its
                 # own route from the URL's path, with no request, shows the front page here too.
-                unresolved = await send(self._with(f"{scheme}://{_UNRESOLVED_HOST}:{port}/"))
+                try:
+                    from scanner_tools import traffic_attribution as _ta
+                except ModuleNotFoundError:
+                    from scanner.scanner_tools import traffic_attribution as _ta
+                unresolved_host = _ta.probe_domain("unresolved") if _ta.is_stealth() else _UNRESOLVED_HOST
+                unresolved = await send(self._with(f"{scheme}://{unresolved_host}:{port}/"))
                 if (
                     not repeat.error_code and not control.error_code and not unresolved.error_code
                     and shown(repeat) >= 3 and shown(control) == 0 and shown(unresolved) == 0

@@ -729,7 +729,11 @@ def plugin_claim(slug: str, *, base: str, readme: Response | None, control: Resp
 
 
 def control_path(base: str) -> str:
-    return f"{base}{CONTROL_PREFIX}{secrets.token_hex(8)}"
+    try:
+        from . import traffic_attribution as _ta
+    except ImportError:
+        import traffic_attribution as _ta
+    return f"{base}{_ta.control_path_prefix()}{secrets.token_hex(8)}"
 
 
 def request_ceiling() -> int:
