@@ -7,7 +7,8 @@ use `../release-process.md` plus `RELEASES.md` at the repository root.
 
 ## 2.23 line
 
-- [`2.23.0.md`](2.23.0.md) — release candidate; first release of the 2.23 line (follows 2.22.0).
+- [`2.23.1.md`](2.23.1.md) — release candidate (follows 2.23.0).
+- [`2.23.0.md`](2.23.0.md) — published 2026-12-17; first release of the 2.23 line (follows 2.22.0).
 
 ## 2.22 line
 

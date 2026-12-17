@@ -151,6 +151,41 @@ class StealthTrafficAttributionTests(unittest.TestCase):
         hunt_args_on = v2_parser.parse_args([*v2_base, "--traffic-attribution"])
         self.assertIs(hunt_args_on.traffic_attribution, True)
 
+    def test_hunt_persisted_policy_preserves_traffic_attribution_flag(self) -> None:
+        from hunt.start_contract import normalize_hunt_start_payload
+
+        base = {
+            "target_id": "11111111-1111-1111-1111-111111111111",
+            "target_kind": "web",
+            "objective": "Verify stealth policy persistence",
+            "budget_profile": "fast",
+            "policy": {"active_testing": False, "traffic_attribution": False},
+        }
+        stealth_contract = normalize_hunt_start_payload(base)
+        persisted_stealth = stealth_contract.persisted_policy(
+            approval_validated=False,
+            credential_access=False,
+            approval_receipt_id=None,
+            scope_receipt_id=None,
+            budget=stealth_contract.resolved_budget_object,
+            allowed_capabilities=["http.request"],
+        )
+        self.assertIs(persisted_stealth["traffic_attribution"], False)
+
+        default_contract = normalize_hunt_start_payload({
+            **base,
+            "policy": {"active_testing": False},
+        })
+        persisted_default = default_contract.persisted_policy(
+            approval_validated=False,
+            credential_access=False,
+            approval_receipt_id=None,
+            scope_receipt_id=None,
+            budget=default_contract.resolved_budget_object,
+            allowed_capabilities=["http.request"],
+        )
+        self.assertIs(persisted_default["traffic_attribution"], True)
+
 
 if __name__ == "__main__":
     unittest.main()
