@@ -190,7 +190,7 @@ async def _table_exists(conn: Any, table: str) -> bool:
         """SELECT EXISTS (
                SELECT 1 FROM pg_class c
                JOIN pg_namespace n ON n.oid = c.relnamespace
-               WHERE n.nspname = 'public' AND c.relname = $1 AND c.relkind IN ('r', 'p')
+               WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')
            )""",
         table,
     ))
@@ -199,7 +199,7 @@ async def _table_exists(conn: Any, table: str) -> bool:
 async def _existing_columns(conn: Any, table: str) -> set[str]:
     rows = await conn.fetch(
         """SELECT column_name FROM information_schema.columns
-           WHERE table_schema = 'public' AND table_name = $1""",
+           WHERE table_schema = current_schema() AND table_name = $1""",
         table,
     )
     return {str(r["column_name"]) for r in rows}
@@ -208,15 +208,17 @@ async def _existing_columns(conn: Any, table: str) -> set[str]:
 async def _upgrade_root_unique_constraints(conn: Any) -> None:
     """Replace global URL/canonical_key/locator uniqueness with per-tenant uniqueness."""
     if await _table_exists(conn, "targets"):
+        target_cols = await _existing_columns(conn, "targets")
         await conn.execute("ALTER TABLE targets DROP CONSTRAINT IF EXISTS targets_url_key")
         await conn.execute("DROP INDEX IF EXISTS idx_targets_canonical_key")
         await conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_tenant_url ON targets(tenant_id, url)"
         )
-        await conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_tenant_canonical_key "
-            "ON targets(tenant_id, canonical_key)"
-        )
+        if "canonical_key" in target_cols:
+            await conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_tenant_canonical_key "
+                "ON targets(tenant_id, canonical_key)"
+            )
     if await _table_exists(conn, "ai_targets"):
         await conn.execute("ALTER TABLE ai_targets DROP CONSTRAINT IF EXISTS ai_targets_endpoint_url_key")
         await conn.execute(
@@ -237,7 +239,7 @@ async def _upgrade_scan_summary_tenant_pk(conn: Any) -> None:
         pk_cols = await conn.fetch(
             """SELECT a.attname FROM pg_index i
                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
-               WHERE i.indrelid = 'public.finding_summary_counts'::regclass AND i.indisprimary"""
+               WHERE i.indrelid = 'finding_summary_counts'::regclass AND i.indisprimary"""
         )
         if "tenant_id" not in {str(r["attname"]) for r in pk_cols}:
             await conn.execute("ALTER TABLE finding_summary_counts DROP CONSTRAINT IF EXISTS finding_summary_counts_pkey")
@@ -250,7 +252,7 @@ async def _upgrade_scan_summary_tenant_pk(conn: Any) -> None:
     pk_cols = await conn.fetch(
         """SELECT a.attname FROM pg_index i
            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
-           WHERE i.indrelid = 'public.scan_summary_counts'::regclass AND i.indisprimary"""
+           WHERE i.indrelid = 'scan_summary_counts'::regclass AND i.indisprimary"""
     )
     if "tenant_id" not in {str(r["attname"]) for r in pk_cols}:
         await conn.execute("ALTER TABLE scan_summary_counts DROP CONSTRAINT IF EXISTS scan_summary_counts_pkey")
@@ -356,7 +358,7 @@ async def _enable_security_invoker_views(conn: Any) -> None:
     views = await conn.fetch(
         """SELECT c.relname FROM pg_class c
            JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE n.nspname = 'public' AND c.relkind = 'v'"""
+           WHERE n.nspname = current_schema() AND c.relkind = 'v'"""
     )
     for row in views:
         view_name = str(row["relname"])
@@ -437,16 +439,18 @@ async def _ensure_on_conn(conn: Any) -> None:
             f"FOR EACH ROW EXECUTE FUNCTION shakerscan_sync_child_tenant_id({args})"
         )
 
-    # Grant DML privileges on schema public to shakerscan_tenant_app.
-    await conn.execute(f"GRANT USAGE ON SCHEMA public TO {TENANT_ROLE}")
-    await conn.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {TENANT_ROLE}")
-    await conn.execute(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {TENANT_ROLE}")
-    await conn.execute(f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO {TENANT_ROLE}")
+    # Grant DML privileges on the active schema to shakerscan_tenant_app.
+    schema_name = str(await conn.fetchval("SELECT current_schema()") or "public")
+    q_schema = '"' + schema_name.replace('"', '""') + '"'
+    await conn.execute(f"GRANT USAGE ON SCHEMA {q_schema} TO {TENANT_ROLE}")
+    await conn.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {q_schema} TO {TENANT_ROLE}")
+    await conn.execute(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {q_schema} TO {TENANT_ROLE}")
+    await conn.execute(f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {q_schema} TO {TENANT_ROLE}")
     await conn.execute(
-        f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {TENANT_ROLE}"
+        f"ALTER DEFAULT PRIVILEGES IN SCHEMA {q_schema} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {TENANT_ROLE}"
     )
     await conn.execute(
-        f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {TENANT_ROLE}"
+        f"ALTER DEFAULT PRIVILEGES IN SCHEMA {q_schema} GRANT USAGE, SELECT ON SEQUENCES TO {TENANT_ROLE}"
     )
 
     # Enable Row-Level Security on every present tenant-owned table.
