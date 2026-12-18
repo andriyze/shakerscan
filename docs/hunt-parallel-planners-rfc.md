@@ -1,8 +1,10 @@
 # RFC: Parallel sub-planners and other lessons from agentic attack harnesses
 
-**Status:** proposal (RFC); phases 1 to 5 implemented in part (see "Implementation state");
-drafted 2026-12-17 against `main` at `9d0cff9e7`. Code, migrations, tests and the live contracts
-stay authoritative.
+**Status:** proposal (RFC); phases 1 to 5 implemented in part (see "Implementation state"),
+hardened after an architecture review on 2026-12-18 ("Review hardening"). Parallel slots stay
+off by default until phase 6 has measured them; Features 2 to 4 are the recommended next work
+(see "Recommended order"). Drafted 2026-12-17 against `main` at `9d0cff9e7`. Code, migrations,
+tests and the live contracts stay authoritative.
 
 ## Why this RFC
 
@@ -203,6 +205,42 @@ mechanism and the bounds: slot identity, claims, slices, fair share and attribut
 - One idempotency space per Hunt. The same key from two slots is the same action.
 - Idle expiry counts activity from any slot.
 
+### 1f. Review hardening
+
+An architecture review of the first implementation found five ways several planners in one Hunt
+still got in each other's way. Each fix below only narrows what a sub-planner can do or shows it
+more; none grants anything.
+
+- **Hunt-wide decisions are the lead's, enforced.** A sub-planner that finished its own lead and
+  reflexively called `finish` ended the whole Hunt: its siblings and the engine's lane with it.
+  `finish`, `cancel` and `resume` now refuse a sub-planner with 403 `planner_slot_not_lead`. A
+  sub-planner's call that needs more Hunt budget may wait on a `budget.raise` already pending, but
+  does not open one: it is refused 403 `planner_slot_not_lead`, reserving and recording nothing,
+  and the lead's own call opens the request. (A person still decides every raise.)
+- **Closing a slot.** `POST /hunts/{id}/planner-slots/{slot}/close` (lead only) returns that
+  slot's `claimed` and `testing` leads to `open` at once, instead of after their 15-minute claim
+  lease, and admits nothing more from it (409 `planner_slot_closed`, unrecorded). Closing is
+  final for the Hunt: a crashed sub-planner that comes back cannot resume under the old name, and
+  the lead starts its replacement under another slot name. Actions already in flight settle.
+- **One target, shared pressure.** The pacing itself was already Hunt-wide: a 429 with
+  `Retry-After` or a recognised WAF ban sets a hold on the origin that every worker observes,
+  whichever slot triggered it (`runtime/target_backoff`, shared through Redis). What no planner
+  could see was that the target was pushing back. `activity` and `query kind=slots` now carry
+  `target_pressure`: counts of throttled, unavailable, unanswered and refused answers over the
+  Hunt's newest archived exchanges in the last two minutes, a level (`none`, `elevated`, `high`)
+  and advice. Refusals alone are only `elevated`, because authorization tests expect them.
+- **Principal affinity.** Two sub-planners on one signed-in session rotate each other's refresh
+  and CSRF tokens. A slice may name `principals`, the signed-in principal slots that planner slot
+  may use (`[]` for anonymous only). Admission refuses a call with another identity (403
+  `planner_slot_principal_outside_affinity`, unrecorded). Anonymous requests touch no session and
+  are always allowed. The skill tells the lead to split slots along these lines.
+- **Duplicate tests across slots.** One idempotency space catches only identical keys. A call may
+  set `skip_if_attempted`: admission then refuses it (409 `attempt_already_made`, unrecorded,
+  naming the action and slot) when this Hunt has completed, or has in flight, the same capability
+  with the same input, from any slot or the engine. Failed and refused attempts do not count, and
+  the match is the exact input, not the route template, so a different parameter or payload on
+  the same route is still a new test.
+
 ### Expected effect, and how to measure it
 
 Measured Hunts were already shown to "map little, request little and finish early". The engine
@@ -337,6 +375,38 @@ Each phase is one PR, with behavioral tests that fail without it.
 7. **Independent features:** Features 2, 3, 4 and 5 can ship in any order after Phase 1. Feature
    4 does not depend on slots at all.
 
+### Recommended order
+
+Features 4 (a durable engine lane), 3 (errors that become leads) and 2 (a quiet-frontier signal)
+make every single-planner Hunt, on the CLI and in Enterprise's autonomous runs, more thorough and
+more resilient to restarts, with no coordination risk between planners. Ship them first. Keep
+parallel slots off by default until phase 6 shows that two or more slots beat one at equal Hunt
+budget on Juice Shop, crAPI and honey without more duplicate attempts or false positives.
+
+This branch carries the RFC together with phases 1 to 5 and their hardening. Before merge it
+should be split into the RFC alone and one PR per phase, each reviewed on its own.
+
+## Enterprise and multi-tenancy
+
+- **Tenancy.** `hunt_planner_slices` is a tenant-owned child of `hunt_runs`
+  (`api/tenant_schema.py`): it gets `tenant_id`, row-level security, and the tenant copied from
+  its Hunt on insert, like every other Hunt table. Slot names are scoped by the Hunt, so two
+  tenants' slots never meet.
+- **Gateway.** The engine trusts the `shakerscan.planner_slot` scope key over the header, so an
+  authenticated ingress decides the slot. The Enterprise gateway must do what the OSS planner
+  gateway does: derive the slot from its own authenticated session or lease, strip any
+  `X-ShakerScan-Planner-Slot` header the client sent, and set the scope key (or forward the header
+  only after it has replaced it). It must never forward a client-chosen slot unchecked: a
+  sub-planner that can name itself `lead` regains every lead-only decision above.
+- **Audit.** Every action already records its slot (`hunt_actions.planner_slot`, or the engine
+  marker), and a permission request records the action that raised it, so "who asked" is
+  derivable per slot. The gateway's own audit log should store actor and slot together.
+- **Autonomous runner.** Enterprise's autonomous Hunt runner drives one planner today. Spawning
+  bounded sub-planners from it means: one gateway lease per slot under the run's identity, the
+  lead's slice and principal partition set before the sub-planners start, `close` for any
+  sub-planner that ends or times out, and the same phase 6 evidence before it is on by default.
+  That work lives in the Enterprise repository and is not part of this change.
+
 ## Implementation state
 
 Implemented (`api/hunt/planner_slots.py`, tests `tests/test_hunt_planner_slots.py` and
@@ -418,15 +488,23 @@ Implemented (`api/hunt/planner_slots.py`, tests `tests/test_hunt_planner_slots.p
   - `shakerscan api` now sends the slot header from `SHAKERSCAN_PLANNER_SLOT`, as
     `shakerscan mcp` already did. Sub-agents inside one session share its MCP server, so the
     skill gives them their own slot through `shakerscan api`.
-- **Differences from phase 5.**
-  - "Sub-planners do not finish, cancel, resume, set slices or ask for budget raises" is
-    guidance. Only slices are enforced (lead-only); the server does not stop a sub-planner
-    from finishing.
+- **Differences from phase 5.** None left: "sub-planners do not finish, cancel, resume, set
+  slices or ask for budget raises" was guidance at first, and is now enforced (1f).
+
+- **Review hardening (1f).** Lead-only `finish`, `cancel` and `resume` (`require_lead` in
+  `planner_slots.py`); lead-only budget raises (`permission_admission.settle_refusal`);
+  `close` and principal affinity (`planner_slices.py`, columns `closed_at` and `principals`);
+  `target_pressure` (`api/hunt/target_pressure.py`); `skip_if_attempted` on the capability
+  request, the MCP tool and `shakerscan hunt call --skip-if-attempted`
+  (`attempts.require_not_attempted`); `hunt_planner_slices` registered as tenant-owned.
 
 Not yet implemented:
 
-- Ending a single slot. Today a slot's claims lapse with their lease or are released when the
-  Hunt ends.
+- Releasing a slot's claims when its gateway lease expires or is removed from the grant file.
+  The gateway reads leases per request and sees no revocation event; the lead's `close` releases
+  them at once, and otherwise they lapse with their claim lease or when the Hunt ends.
+- Cross-slot serialization of state-changing requests on one principal. Affinity partitions
+  identities between slots instead.
 - `slots` in the checkpoint, and a per-slot breakdown in `/record`.
 - Features 2 to 6.
 

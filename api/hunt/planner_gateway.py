@@ -43,7 +43,9 @@ _ROUTES = {
              rf'/candidates/{_UUID}/verify', rf'/candidates/{_UUID}/boundary-proposal',
              r'/boundary-discovery', rf'/boundary-discovery/{_DRAFT}/prepare',
              r'/skills/suggestions', rf'/skills/{_NAME}/(?:read|bind|usage)',
-             r'/authorization-investigations', rf'/authorization-investigations/{_UUID}/skip'),
+             r'/authorization-investigations', rf'/authorization-investigations/{_UUID}/skip',
+             # Closing a planner slot: the lead's coordination; the server refuses any other slot.
+             r'/planner-slots/[a-z][a-z0-9_-]{0,31}/close'),
     'PATCH': (rf'/candidates/{_UUID}',),
     # A planner slot's budget slice: narrowing coordination between a Hunt's planners, never authority.
     'PUT': (r'/planner-slots/[a-z][a-z0-9_-]{0,31}/slice',),

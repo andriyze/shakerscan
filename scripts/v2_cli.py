@@ -943,7 +943,8 @@ def _run_hunt(args: argparse.Namespace, client: ApiClient) -> Any:
             urllib.parse.quote(args.capability_name, safe=""),
         )
         # Exactly the engine's request body (HuntCapabilityRequest); D43.
-        body = {"idempotency_key": key, "input": inputs}
+        body = {"idempotency_key": key, "input": inputs,
+                **({"skip_if_attempted": True} if getattr(args, "skip_if_attempted", False) else {})}
         try:
             response = _settled_capability(client, path, body)
         except CliError as exc:
@@ -1831,7 +1832,7 @@ def build_parser() -> argparse.ArgumentParser:
             "summary", "endpoints", "endpoint_groups", "findings", "hypotheses", "principals",
             "graph_nodes", "graph_edges", "services", "service_intelligence", "scans", "collections",
             "candidates", "notes", "receipts", "interpretations", "negative_results", "changes",
-            "continue", "attempts", "activity", "traffic", "traffic_body", "coverage_gaps", "coverage",
+            "continue", "attempts", "activity", "slots", "traffic", "traffic_body", "coverage_gaps", "coverage",
         ),
     )
     hunt_query.add_argument("--filter", metavar="JSON_OR_FILE", help="Inline JSON object, path to JSON file, or - for stdin")
@@ -1864,6 +1865,8 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_call.add_argument("capability_name")
     hunt_call.add_argument("--input", metavar="JSON_OR_FILE", help="Inline JSON object, path to JSON file, or - for stdin")
     hunt_call.add_argument("--idempotency-key")
+    hunt_call.add_argument("--skip-if-attempted", action="store_true",
+                           help="Refuse when this Hunt already ran or runs this capability with this exact input")
 
     hunt_candidate = hunt_commands.add_parser("candidate", help="Record a bounded investigation candidate")
     hunt_candidate.add_argument("hunt_id")

@@ -165,11 +165,14 @@ async def activity_since(
                               "at": row["updated_at"].isoformat()})
             if token not in seen or row["updated_at"] > horizon:
                 reported.append(token)
+    from .target_pressure import target_pressure
+    pressure = await target_pressure(conn, hunt)
     # Keep only what lies inside the next read's overlap; older rows cannot be returned again.
     cursor_time = min([max(since, horizon), *held_back])
     changed = bool(actions or permissions or leads)
     return {"kind": "activity", "supported": True, "changed": changed, "more": bool(held_back), "actions": actions,
             "permission_requests": permissions, "leads": leads, "in_flight_actions": in_flight,
+            "target_pressure": pressure,
             "cursor": encode_cursor(cursor_time, reported), "as_of": now.astimezone(timezone.utc).isoformat(),
             "rows": [], "count": 0, "has_more": False, "next_cursor": None,
             "next": ("Pass cursor as filter.after (with wait_seconds up to "

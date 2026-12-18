@@ -423,12 +423,23 @@ most four sub-planners. A small target, or a frontier of one or two leads, stays
    example `http_requests` and `agent_actions`, with `expected_revision`). Only the lead's slot
    may set or `DELETE` a slice. All slices together stay within the Hunt's budget, and budget no
    slice covers is shared, so leave the lead room for verification and merging.
-3. Wait with query `kind=activity` and no slot filter, so you see every slot.
+   Split slots along lanes that do not share state: for example one slot for authorization
+   comparisons as `primary` and `secondary`, one for anonymous API and injection tests, one for
+   client-side code and exposure. A slice's `principals` (signed-in principal slots, `[]` for
+   anonymous only) holds a slot to its identities, so two slots never rotate one session's
+   refresh or CSRF tokens under each other.
+3. Wait with query `kind=activity` and no slot filter, so you see every slot. Its
+   `target_pressure` (also in `kind=slots`) is shared by every slot: at `high` the target is
+   throttling or failing, so queue less and leave heavy scanners until it recovers.
 4. Merge from records, not from what a sub-planner says: query `kind=slots` (actions by status,
    leads held, last activity, slice use), the candidates and the lead board. A sub-planner's
    summary is a pointer to records; a claim it does not cite is not a result.
-5. Only the lead finishes. Before `finish`, read `kind=slots` and wait until no slot has queued
-   or running actions. Finishing releases every slot's leads.
+5. When a sub-planner ends, crashes or stops answering, close its slot with
+   `POST /hunts/{hunt_id}/planner-slots/{slot_name}/close`: its leads return to the board at once
+   and the slot admits nothing more. Start a replacement under a new slot name.
+6. Only the lead finishes, cancels or resumes the Hunt, and only the lead's calls open a budget
+   raise. Before `finish`, read `kind=slots` and wait until no slot has queued or running actions.
+   Finishing releases every slot's leads.
 
 **A sub-planner.**
 - Claim a lead before testing it, and test only leads you hold. Another slot holding it answers
@@ -437,14 +448,21 @@ most four sub-planners. A small target, or a frontier of one or two leads, stays
   a single planner does. When you stop on a lead, hand it back with `open` so another slot can
   take it.
 - Wait with query `kind=activity` and `filter.planner_slot` set to your slot.
+- Before a test another slot or the engine may already have run, set `skip_if_attempted: true`
+  on the call: an identical capability and input already completed or in flight in this Hunt
+  answers 409 `attempt_already_made` with that action's id, recording nothing. Read that action's
+  result instead.
 - `planner_slot_slice_exhausted` (409) means your slice is used up, and `planner_slot_long_share`
   (429) means you hold your share of long actions while other slots run long work. Neither
   records anything. Collect what is in flight, hand back leads you will not test, and report to
   the lead; resend the same idempotency key only after the lead widens your slice or an action
   of yours settles.
-- Do not finish, cancel or resume the Hunt, set slices, or ask for a budget raise; the server does
-  not stop a sub-planner from finishing, so this rule is yours to keep. An `awaiting_permission`
-  answer belongs to the operator: include its `shakerscan approve <id>` command in your report.
+- The server refuses a sub-planner `finish`, `cancel`, `resume`, slice changes and closing slots
+  (403 `planner_slot_not_lead`). A call that needs more Hunt budget answers the same code when no
+  raise is pending: report what it needs to the lead. `planner_slot_principal_outside_affinity`
+  means the call uses an identity outside your slot's `principals`: hand that work to the lead.
+  `planner_slot_closed` means the lead closed your slot: stop. An `awaiting_permission` answer
+  belongs to the operator: include its `shakerscan approve <id>` command in your report.
 
 **Models.** The lead orders, merges and judges, so it runs the strongest planner model available.
 A sub-planner working a few bounded leads can run a cheaper model, but only one that has already

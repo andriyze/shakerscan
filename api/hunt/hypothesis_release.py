@@ -8,6 +8,9 @@ briefing list open leads). Ending a Hunt now gives its claims back, in the same 
 ``claimed`` and ``testing`` return to ``open`` (the lead was not settled), any other state keeps
 its status and only loses the claim, for every planner slot of the Hunt (``hunt:<id>`` and
 ``hunt:<id>/<slot>``). The Hunt's test records stay on the lead for the next one.
+
+Closing one planner slot (``planner_slices.close_planner_slot``) gives back that slot's claims
+only, by the same rule, so its leads are open to the other slots at once.
 Plain SQL over the ``hypotheses`` lead board.
 """
 from __future__ import annotations
@@ -36,17 +39,26 @@ async def release_hunt_claims(conn: Any, hunt_id: Any, *, reason: str) -> int:
     return len(rows)
 
 
-async def _release(conn: Any, owner: str, note: str) -> Any:
+async def release_slot_claims(conn: Any, hunt_id: Any, slot: str, *, reason: str) -> int:
+    """Give back the claims one sub-planner slot holds, in the caller's transaction; return how many."""
+    note = json.dumps({"hunt_id": str(hunt_id), "planner_slot": slot, "reason": reason,
+                       "at": datetime.now(timezone.utc).isoformat()})
+    return len(await _release(conn, f"hunt:{hunt_id}/{slot}", note, exact=True, marker="released_at_slot_close"))
+
+
+async def _release(conn: Any, owner: str, note: str, *, exact: bool = False,
+                   marker: str = "released_at_hunt_end") -> Any:
+    match = "claim_owner = $1" if exact else "claim_owner = $1 OR starts_with(claim_owner, $1 || '/')"
     return await conn.fetch(
         """UPDATE hypotheses
               SET status = CASE WHEN status IN ('claimed','testing') THEN 'open' ELSE status END,
                   claim_owner = NULL, claim_lease_expires_at = NULL,
                   metadata_json = COALESCE(metadata_json, '{}'::jsonb)
-                                  || jsonb_build_object('released_at_hunt_end', $2::jsonb),
+                                  || jsonb_build_object($3::text, $2::jsonb),
                   version = version + 1, updated_at = NOW()
-            WHERE claim_owner = $1 OR starts_with(claim_owner, $1 || '/')
+            WHERE """ + match + """
            RETURNING id""",
-        owner, note)
+        owner, note, marker)
 
 
-__all__ = ["release_hunt_claims"]
+__all__ = ["release_hunt_claims", "release_slot_claims"]

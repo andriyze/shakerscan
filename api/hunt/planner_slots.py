@@ -64,6 +64,27 @@ def current_slot() -> str:
     return _SLOT.get() or LEAD
 
 
+def is_sub_planner() -> bool:
+    """Whether the call being served is a sub-planner's (not the lead's, not the engine's own work)."""
+    return not is_engine_work() and current_slot() != LEAD
+
+
+def require_lead(what: str) -> None:
+    """Refuse a sub-planner a Hunt-wide decision that only the lead makes (403 ``planner_slot_not_lead``).
+
+    Finishing, cancelling or resuming the Hunt, and asking a person for a larger budget, act on every
+    slot and on the engine's own work at once; a sub-planner that finished its own leads would
+    otherwise end its siblings' work. A slot grants nothing either way: this only keeps such a
+    decision with the one planner that sees the whole Hunt.
+    """
+    if is_sub_planner():
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail={
+            "error": "planner_slot_not_lead", "planner_slot": current_slot(),
+            "message": (f"Only the lead planner may {what}. A sub-planner settles or releases its own "
+                        "leads, records what it found, and leaves Hunt-wide decisions to the lead.")})
+
+
 def action_slot() -> str:
     """The slot an action is recorded under: the engine's own work is always ``engine``."""
     return ENGINE if is_engine_work() else current_slot()
@@ -201,14 +222,21 @@ async def slot_report(conn: Any, run: Mapping[str, Any]) -> dict[str, Any]:
                GROUP BY claim_owner""", uuid.UUID(str(target)), base)
         for row in claims:
             entry(owner_slot(row["claim_owner"]) or LEAD)["leads_held"] = int(row["n"])
-    from .planner_slices import load_slices, slot_used
-    for slot, limits in (await load_slices(conn, run["id"])).items():
+    from .planner_slices import load_slot_rows, slot_used
+    for slot, row in (await load_slot_rows(conn, run["id"])).items():
         used = await slot_used(conn, run["id"], slot)
-        entry(slot)["slice"] = {key: {"limit": limit, "used": used.get(key, 0),
-                                      "remaining": max(0, limit - used.get(key, 0))}
-                                for key, limit in sorted(limits.items())}
+        item = entry(slot)
+        item["slice"] = {key: {"limit": limit, "used": used.get(key, 0),
+                               "remaining": max(0, limit - used.get(key, 0))}
+                         for key, limit in sorted(row["limits"].items())}
+        if row["principals"] is not None:
+            item["principals"] = row["principals"]
+        if row["closed_at"] is not None:
+            item["closed_at"] = row["closed_at"]
+    from .target_pressure import target_pressure
     ordered = sorted(slots.values(), key=lambda item: (item["slot"] != LEAD, item["slot"] != ENGINE, item["slot"]))
     return {"kind": "slots", "supported": True, "slots": ordered, "count": len(ordered),
+            "target_pressure": await target_pressure(conn, hunt),
             "rows": [], "has_more": False, "next_cursor": None,
             "note": "Attribution only: a slot grants no authority and its counts are not proof."}
 
@@ -216,6 +244,6 @@ async def slot_report(conn: Any, run: Mapping[str, Any]) -> dict[str, Any]:
 __all__ = [
     "ACTION_SLOT_SQL", "ENGINE", "LEAD", "PlannerSlotError", "PlannerSlotMiddleware", "SCOPE_KEY", "SLOT_HEADER",
     "SLOT_PATTERN", "SLOT_SQL_PATTERN", "action_slot", "claim_owner", "configure_planner_slots",
-    "current_slot", "owner_hunt", "owner_slot", "parse_slot", "planner_slot", "record_action_slot", "slot_from_scope",
-    "slot_report",
+    "current_slot", "is_sub_planner", "owner_hunt", "owner_slot", "parse_slot", "planner_slot", "record_action_slot",
+    "require_lead", "slot_from_scope", "slot_report",
 ]

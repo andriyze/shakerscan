@@ -1307,6 +1307,8 @@ CREATE TABLE hunt_planner_slices (
     limits_json JSONB NOT NULL CHECK (jsonb_typeof(limits_json) = 'object'),
     revision INTEGER NOT NULL CHECK (revision > 0),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    principals TEXT[],
+    closed_at TIMESTAMPTZ,
     PRIMARY KEY (hunt_run_id, slot)
 );
 CREATE INDEX idx_hunt_coverage_angle_events_fingerprint_seq

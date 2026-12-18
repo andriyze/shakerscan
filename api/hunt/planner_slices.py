@@ -14,6 +14,14 @@ sub-planner can use up what the others needed. Two bounds, both narrowing only:
   engine leaves free, so one slot queueing many verifiers cannot starve the others. A single
   planner is never affected.
 
+The lead also shapes a slot in two more narrowing ways. **Principal affinity** (a slice's
+``principals``) limits which identities the slot's calls may use, so two sub-planners do not
+share one signed-in session whose refresh or CSRF tokens either would rotate under the other.
+**Closing** a slot (``POST .../planner-slots/{slot}/close``) gives its leads back to the board
+at once instead of after their claim lease, and admits nothing more from it: a crashed or
+finished sub-planner leaves no lead locked, and a stale session cannot come back under that name
+(the lead starts another slot instead).
+
 Refusals here reserve and record nothing; the same idempotency key can be sent again. The lead is
 not authenticated on a local engine (a slot is self-named), so a slice is coordination between
 cooperating planners, never a security boundary: the Hunt's own ceilings and approvals are.
@@ -28,7 +36,9 @@ import uuid
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from .planner_slots import ENGINE, LEAD, PlannerSlotError, current_slot, parse_slot
+from .planner_slots import (
+    ENGINE, LEAD, SLOT_PATTERN as SLOT_NAME, PlannerSlotError, current_slot, parse_slot, require_lead,
+)
 
 #: Created at startup with the other Hunt tables (``targets/asset_migration.py``) and in init.sql.
 PLANNER_SLICE_SCHEMA_STATEMENTS = (
@@ -42,7 +52,10 @@ PLANNER_SLICE_SCHEMA_STATEMENTS = (
         PRIMARY KEY (hunt_run_id, slot)
     )
     """,
+    "ALTER TABLE hunt_planner_slices ADD COLUMN IF NOT EXISTS principals TEXT[]",
+    "ALTER TABLE hunt_planner_slices ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ",
 )
+MAX_SLOT_PRINCIPALS = 8
 
 #: What a reservation counts toward its slot: what it holds while live, what it settled after.
 _RESERVATION_USE_SQL = """
@@ -66,9 +79,7 @@ def validate_slice(
     limits: Mapping[str, Any], *, hunt_limits: Mapping[str, int], other_slices: Mapping[str, Mapping[str, int]],
 ) -> dict[str, int]:
     """A slice as stored: known ledger dimensions, whole numbers, within the Hunt's ceiling together
-    with every other slot's slice."""
-    if not limits:
-        raise SliceError("a slice names at least one ledger dimension")
+    with every other slot's slice. Empty limits leave the slot bound by the Hunt's budget alone."""
     unknown = sorted(set(limits) - set(hunt_limits))
     if unknown:
         raise SliceError("unknown ledger dimensions: " + ", ".join(unknown)
@@ -84,6 +95,37 @@ def validate_slice(
                 "slices only divide the Hunt's budget, and a person raises the budget itself")
         clean[key] = value
     return clean
+
+
+def validate_principals(principals: list[str] | None) -> list[str] | None:
+    """A slot's principal affinity as stored: the signed-in principal slots it may use, normalized.
+
+    Requests with no identity touch no session, so they are always allowed and ``anonymous`` is
+    not stored; an empty list keeps the slot to anonymous requests."""
+    if principals is None:
+        return None
+    try:
+        from agent_tools import normalize_principal_slot
+    except ModuleNotFoundError:  # package import layout
+        from api.agent_tools import normalize_principal_slot
+    clean: list[str] = []
+    for value in principals:
+        name = normalize_principal_slot(value)
+        if not SLOT_NAME.fullmatch(name):
+            raise SliceError(f"principal {value!r} is not a principal slot name")
+        if name != "anonymous" and name not in clean:
+            clean.append(name)
+    if len(clean) > MAX_SLOT_PRINCIPALS:
+        raise SliceError(f"principals names at most {MAX_SLOT_PRINCIPALS} principal slots")
+    return clean
+
+
+def call_principals(capability: str, values: Mapping[str, Any], principal_slot: str | None) -> set[str]:
+    """The signed-in identities one admitted call uses, as admission resolved them."""
+    used = {str(principal_slot or "anonymous")} - {"anonymous"}
+    if capability == "authz.verify" and values.get("primary_principal"):
+        used |= {"primary", "secondary"}
+    return used
 
 
 def slice_shortages(
@@ -114,29 +156,60 @@ async def load_slices(conn: Any, hunt_id: Any) -> dict[str, dict[str, int]]:
     return {str(row["slot"]): {str(k): int(v) for k, v in _loads(row["limits_json"]).items()} for row in rows}
 
 
+async def load_slot_rows(conn: Any, hunt_id: Any) -> dict[str, dict[str, Any]]:
+    """Every shaped slot of the Hunt: its slice limits, principals (None for any) and close time."""
+    rows = await conn.fetch(
+        "SELECT slot, limits_json, principals, closed_at FROM hunt_planner_slices WHERE hunt_run_id=$1",
+        uuid.UUID(str(hunt_id)))
+    return {str(row["slot"]): {
+        "limits": {str(k): int(v) for k, v in _loads(row["limits_json"]).items()},
+        "principals": list(row["principals"]) if row["principals"] is not None else None,
+        "closed_at": row["closed_at"].isoformat() if row["closed_at"] is not None else None,
+    } for row in rows}
+
+
 async def slot_used(conn: Any, hunt_id: Any, slot: str) -> dict[str, int]:
     rows = await conn.fetch(_RESERVATION_USE_SQL, uuid.UUID(str(hunt_id)), slot)
     return {str(row["key"]): int(row["used"] or 0) for row in rows}
 
 
-async def require_slice(conn: Any, run: Mapping[str, Any], charges: Mapping[str, Any]) -> None:
-    """Refuse a sub-planner's call its slice cannot cover. Runs in admission's transaction after the
-    Hunt row is locked, so two calls of one slot cannot both take its last unit."""
+async def require_slice(conn: Any, run: Mapping[str, Any], charges: Mapping[str, Any],
+                        principals: set[str] | frozenset[str] = frozenset()) -> None:
+    """Refuse a sub-planner's call when its slot is closed, uses a principal outside the slot's
+    affinity, or would exceed its slice. Runs in admission's transaction after the Hunt row is
+    locked, so two calls of one slot cannot both take its last unit."""
     slot = current_slot()
     if slot in {LEAD, ENGINE}:
         return
     from .engine_context import is_engine_work
     if is_engine_work():
         return
-    row = await conn.fetchrow("SELECT limits_json FROM hunt_planner_slices WHERE hunt_run_id=$1 AND slot=$2",
-                              uuid.UUID(str(run["id"])), slot)
+    row = await conn.fetchrow(
+        "SELECT limits_json, principals, closed_at FROM hunt_planner_slices WHERE hunt_run_id=$1 AND slot=$2",
+        uuid.UUID(str(run["id"])), slot)
     if row is None:
         return
+    from .permission_reasons import HuntRefusal
+    if row["closed_at"] is not None:
+        raise HuntRefusal(
+            "planner_slot_closed",
+            f"The lead planner closed slot {slot}; it admits nothing more in this Hunt and its leads went "
+            "back to the board. Nothing was reserved or recorded. Stop, or ask the lead for another slot.",
+            extra={"planner_slot": slot, "closed_at": row["closed_at"].isoformat()})
+    allowed = row["principals"]
+    outside = sorted(set(principals) - set(allowed)) if allowed is not None else []
+    if outside:
+        raise HuntRefusal(
+            "planner_slot_principal_outside_affinity",
+            f"Slot {slot} works as " + (", ".join(allowed) or "anonymous only") + "; this call uses "
+            + ", ".join(outside)
+            + ". Nothing was reserved or recorded. Another slot covers that identity, so its session state "
+            "is not shared: hand the work to the lead, or ask it to widen this slot's principals.",
+            extra={"planner_slot": slot, "slot_principals": list(allowed), "call_principals": sorted(principals)})
     limits = {str(k): int(v) for k, v in _loads(row["limits_json"]).items()}
     shortages = slice_shortages(limits, await slot_used(conn, run["id"], slot), charges)
     if not shortages:
         return
-    from .permission_reasons import HuntRefusal
     raise HuntRefusal(
         "planner_slot_slice_exhausted",
         f"Planner slot {slot} has used its slice of " + ", ".join(sorted(shortages)) + ". Nothing was "
@@ -159,16 +232,17 @@ router = APIRouter()
 class SliceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    limits: dict[str, StrictInt] = Field(..., description="Ledger dimension ceilings for this slot")
+    limits: dict[str, StrictInt] = Field(default_factory=dict, description="Ledger dimension ceilings for this slot")
+    principals: list[str] | None = Field(
+        default=None, max_length=MAX_SLOT_PRINCIPALS,
+        description=("Signed-in principal slots this planner slot's calls may use; [] keeps it to anonymous "
+                     "requests, omitted allows any"))
     expected_revision: int | None = Field(default=None, ge=0,
                                           description="The slice revision read, 0 for none; omit to overwrite")
 
 
 def _lead_only(slot_name: str) -> str:
-    if current_slot() != LEAD:
-        raise HTTPException(status_code=403, detail={
-            "error": "planner_slot_not_lead",
-            "message": "Only the lead planner sets or removes a slot's slice; a sub-planner works within its own."})
+    require_lead("set, remove or close a planner slot")
     try:
         slot = parse_slot(slot_name)
     except PlannerSlotError as exc:
@@ -206,6 +280,7 @@ async def set_planner_slice(hunt_id: str, slot_name: str, request: SliceRequest)
             slices = await load_slices(conn, run["id"])
             current = await conn.fetchval(
                 "SELECT revision FROM hunt_planner_slices WHERE hunt_run_id=$1 AND slot=$2", run["id"], slot)
+            await _refuse_closed(conn, run["id"], slot)
             if request.expected_revision is not None and request.expected_revision != int(current or 0):
                 raise HTTPException(status_code=409, detail={
                     "error": "slice_revision_conflict", "current_revision": int(current or 0),
@@ -213,17 +288,21 @@ async def set_planner_slice(hunt_id: str, slot_name: str, request: SliceRequest)
             slices.pop(slot, None)
             try:
                 limits = validate_slice(request.limits, hunt_limits=hunt_limits, other_slices=slices)
+                principals = validate_principals(request.principals)
+                if not limits and principals is None:
+                    raise SliceError("a slice names at least one ledger dimension or its principals")
             except SliceError as exc:
                 raise HTTPException(status_code=422, detail={"error": "invalid_slice", "message": str(exc)}) from exc
             revision = int(current or 0) + 1
             await conn.execute(
-                """INSERT INTO hunt_planner_slices(hunt_run_id, slot, limits_json, revision, updated_at)
-                   VALUES ($1, $2, $3::jsonb, $4, NOW())
+                """INSERT INTO hunt_planner_slices(hunt_run_id, slot, limits_json, principals, revision, updated_at)
+                   VALUES ($1, $2, $3::jsonb, $5, $4, NOW())
                    ON CONFLICT (hunt_run_id, slot)
-                   DO UPDATE SET limits_json=EXCLUDED.limits_json, revision=EXCLUDED.revision, updated_at=NOW()""",
-                run["id"], slot, json.dumps(limits), revision)
+                   DO UPDATE SET limits_json=EXCLUDED.limits_json, principals=EXCLUDED.principals,
+                                 revision=EXCLUDED.revision, updated_at=NOW()""",
+                run["id"], slot, json.dumps(limits), revision, principals)
             used = await slot_used(conn, run["id"], slot)
-    return {"hunt_id": hunt_id, "slot": slot, "limits": limits, "revision": revision,
+    return {"hunt_id": hunt_id, "slot": slot, "limits": limits, "principals": principals, "revision": revision,
             "used": {key: used.get(key, 0) for key in limits}, "authority_granted": False}
 
 
@@ -234,12 +313,52 @@ async def delete_planner_slice(hunt_id: str, slot_name: str) -> dict[str, Any]:
     async with _pool().acquire() as conn:
         async with conn.transaction():
             run = await _locked_run(conn, hunt_id)
+            await _refuse_closed(conn, run["id"], slot)
             removed = await conn.execute("DELETE FROM hunt_planner_slices WHERE hunt_run_id=$1 AND slot=$2",
                                          run["id"], slot)
     return {"hunt_id": hunt_id, "slot": slot, "removed": removed.endswith(" 1")}
 
 
+async def _refuse_closed(conn: Any, hunt_id: Any, slot: str) -> None:
+    closed = await conn.fetchval(
+        "SELECT closed_at FROM hunt_planner_slices WHERE hunt_run_id=$1 AND slot=$2", hunt_id, slot)
+    if closed is not None:
+        raise HTTPException(status_code=409, detail={
+            "error": "planner_slot_closed", "closed_at": closed.isoformat(),
+            "message": f"Slot {slot} is closed for this Hunt; start the next sub-planner under another slot name"})
+
+
+@router.post("/hunts/{hunt_id}/planner-slots/{slot_name}/close", tags=["Hunt"])
+async def close_planner_slot(hunt_id: str, slot_name: str) -> dict[str, Any]:
+    """Close a sub-planner slot (lead planner only): its claimed and testing leads go back to the board
+    now, and it admits nothing more in this Hunt. Its actions already in flight settle as usual.
+    Closing again changes nothing. It grants nothing."""
+    slot = _lead_only(slot_name)
+    from .hypothesis_release import release_slot_claims
+    async with _pool().acquire() as conn:
+        async with conn.transaction():
+            run = await _locked_run(conn, hunt_id)
+            closed_at = await conn.fetchval(
+                """INSERT INTO hunt_planner_slices(hunt_run_id, slot, limits_json, revision, closed_at, updated_at)
+                   VALUES ($1, $2, '{}'::jsonb, 1, NOW(), NOW())
+                   ON CONFLICT (hunt_run_id, slot) DO UPDATE
+                   SET closed_at=COALESCE(hunt_planner_slices.closed_at, NOW()),
+                       revision=hunt_planner_slices.revision + CASE WHEN hunt_planner_slices.closed_at IS NULL
+                                                                    THEN 1 ELSE 0 END,
+                       updated_at=NOW()
+                   RETURNING closed_at""", run["id"], slot)
+            released = await release_slot_claims(conn, run["id"], slot, reason="planner_slot_closed")
+            from .activity import IN_FLIGHT_STATES
+            from .planner_slots import ACTION_SLOT_SQL
+            in_flight = int(await conn.fetchval(
+                f"""SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1 AND {ACTION_SLOT_SQL} = $2
+                    AND status = ANY($3::text[])""", run["id"], slot, list(IN_FLIGHT_STATES)) or 0)
+    return {"hunt_id": hunt_id, "slot": slot, "closed_at": closed_at.isoformat(), "leads_released": released,
+            "actions_in_flight": in_flight, "authority_granted": False}
+
+
 __all__ = [
-    "PLANNER_SLICE_SCHEMA_STATEMENTS", "SliceError", "delete_planner_slice", "load_slices", "long_share",
-    "require_slice", "router", "set_planner_slice", "slice_shortages", "slot_used", "validate_slice",
+    "MAX_SLOT_PRINCIPALS", "PLANNER_SLICE_SCHEMA_STATEMENTS", "SliceError", "call_principals", "close_planner_slot",
+    "delete_planner_slice", "load_slices", "load_slot_rows", "long_share",
+    "require_slice", "router", "set_planner_slice", "slice_shortages", "slot_used", "validate_principals", "validate_slice",
 ]

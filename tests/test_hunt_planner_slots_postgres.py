@@ -217,3 +217,104 @@ def test_the_lead_slices_a_sub_planner_and_admission_holds_it_to_its_slice(monke
                 assert removed.status_code == 200 and removed.json()['removed'] is True
                 assert 'slice' not in {item['slot']: item for item in (await s1.query('slots'))['slots']}['s1']
     asyncio.run(run())
+
+
+def test_hunt_wide_decisions_stay_with_the_lead_and_a_closed_slot_gives_its_leads_back(monkeypatch):
+    """Review of PR #833: a sub-planner cannot end, cancel or resume the Hunt, or open a budget raise;
+    closing its slot frees its leads at once and admits nothing more from it."""
+    import json
+
+    async def run():
+        async with startup_database() as conn:
+            app_module = await _prepared(conn, monkeypatch)
+            target = await _web_target(conn, 'https://app.slot-close.test')
+            async with AsyncClient(transport=ASGITransport(app_module.app), base_url='http://operator') as operator:
+                lead_planner = (await _hunt(operator, target)).hunt
+                hunt = UUID(lead_planner.id)
+                s1 = Slot(operator, lead_planner.id, 's1')
+                s2 = Slot(operator, lead_planner.id, 's2')
+
+                # Hunt-wide lifecycle calls are the lead's: a sub-planner is refused and nothing moves.
+                for route, body in (('finish', {'summary': 'my lead is done', 'next_actions': []}),
+                                    ('cancel', None), ('resume', None)):
+                    refused = await operator.post(f'/hunts/{lead_planner.id}/{route}', headers={SLOT: 's1'},
+                                                  json=body)
+                    assert refused.status_code == 403, (route, refused.text)
+                    assert _detail(refused)['error'] == 'planner_slot_not_lead'
+                    assert _detail(refused)['planner_slot'] == 's1'
+                assert await conn.fetchval('SELECT status FROM hunt_runs WHERE id=$1', hunt) == 'active'
+
+                # skip_if_attempted: the same capability and input under another key, from another slot,
+                # is refused naming the first action, and records nothing.
+                values = {'family': 'bola', 'title': 'Order read may ignore the owner',
+                          'dedupe_dimensions': {'method': 'GET', 'route': '/api/orders/{id}'}}
+                first = await lead_planner.ok('hypothesis.propose', values)
+                lead = first['result']['hypothesis']
+                before = await conn.fetchval('SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1', hunt)
+                duplicate = await operator.post(
+                    f'/hunts/{lead_planner.id}/capabilities/hypothesis.propose', headers={SLOT: 's2'},
+                    json={'idempotency_key': 'slot-s2-duplicate', 'input': values, 'skip_if_attempted': True})
+                assert duplicate.status_code == 409, duplicate.text
+                assert _detail(duplicate)['reason_code'] == 'attempt_already_made'
+                assert _detail(duplicate)['duplicate_planner_slot'] == 'lead'
+                assert _detail(duplicate)['duplicate_of_action_id'] == first['action_id']
+                assert await conn.fetchval('SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1', hunt) == before
+
+                # s1 claims the lead, then stops answering; the lead closes s1.
+                await s1.ok('hypothesis.claim', {'hypothesis_id': lead['id'],
+                                                 'expected_version': await _version(conn, lead['id'])})
+                await s1.ok('hypothesis.transition', {
+                    'hypothesis_id': lead['id'], 'expected_version': await _version(conn, lead['id']),
+                    'to': 'testing', 'reason_code': 'testing_started', 'falsifier': 'Read order 1 as user_b',
+                    'expected_signal': '200 with user_a data'})
+                close = f'/hunts/{lead_planner.id}/planner-slots/s1/close'
+                by_slot = await operator.post(close, headers={SLOT: 's2'})
+                assert by_slot.status_code == 403 and _detail(by_slot)['error'] == 'planner_slot_not_lead'
+                closed = await operator.post(close)
+                assert closed.status_code == 200, closed.text
+                assert closed.json()['leads_released'] == 1 and closed.json()['authority_granted'] is False
+                row = await conn.fetchrow('SELECT status, claim_owner FROM hypotheses WHERE id=$1', UUID(lead['id']))
+                assert (row['status'], row['claim_owner']) == ('open', None)
+                again = await operator.post(close)
+                assert again.status_code == 200 and again.json()['closed_at'] == closed.json()['closed_at']
+                assert again.json()['leads_released'] == 0
+
+                # The closed slot admits nothing (nothing recorded); its slice cannot be reopened.
+                before = await conn.fetchval('SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1', hunt)
+                late = await s1.call('hypothesis.propose', {
+                    'family': 'bola', 'title': 'Late', 'dedupe_dimensions': {'route': '/api/late'}})
+                assert late.status_code == 409 and _detail(late)['reason_code'] == 'planner_slot_closed', late.text
+                assert await conn.fetchval('SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1', hunt) == before
+                reopen = await operator.put(f'/hunts/{lead_planner.id}/planner-slots/s1/slice',
+                                            json={'limits': {'agent_actions': 5}})
+                assert reopen.status_code == 409 and _detail(reopen)['error'] == 'planner_slot_closed'
+                # Another slot takes the freed lead at once, not after s1's claim lease.
+                taken = (await s2.ok('hypothesis.claim', {
+                    'hypothesis_id': lead['id'], 'expected_version': await _version(conn, lead['id'])}))['result']
+                assert taken['hypothesis']['claim']['slot'] == 's2'
+                report = {item['slot']: item for item in (await s2.query('slots'))['slots']}
+                assert report['s1']['closed_at'] == closed.json()['closed_at']
+                assert (await s2.query('slots'))['target_pressure']['level'] == 'none'
+
+                # A budget raise: s2 may not open one; the lead's call opens it; s2 then waits on it.
+                budget = json.loads(await conn.fetchval('SELECT budget_json FROM hunt_runs WHERE id=$1', hunt))
+                used = json.loads(await conn.fetchval('SELECT budget_used_json FROM hunt_runs WHERE id=$1', hunt))
+                budget['max_capability_calls'] = int(used['agent_actions'])
+                await conn.execute('UPDATE hunt_runs SET budget_json=$2::jsonb WHERE id=$1', hunt, json.dumps(budget))
+                proposal = {'family': 'bola', 'title': 'Over budget', 'dedupe_dimensions': {'route': '/api/over'}}
+                sub = await s2.call('hypothesis.propose', proposal)
+                assert sub.status_code == 403, sub.text
+                assert _detail(sub)['reason_code'] == 'planner_slot_not_lead' and _detail(sub)['planner_slot'] == 's2'
+                assert await conn.fetchval(
+                    'SELECT count(*) FROM hunt_permission_requests WHERE hunt_run_id=$1', hunt) == 0
+                asked = await lead_planner.call('hypothesis.propose', proposal)
+                assert asked.status_code == 409 and _detail(asked)['code'] == 'permission_required', asked.text
+                request_id = await conn.fetchval(
+                    "SELECT id FROM hunt_permission_requests WHERE hunt_run_id=$1 AND kind='budget.raise'", hunt)
+                assert request_id is not None
+                s2.calls -= 1  # the refused call recorded nothing: send it again under its key
+                joined = await s2.call('hypothesis.propose', proposal)
+                assert joined.status_code == 409 and _detail(joined)['code'] == 'permission_required', joined.text
+                assert await conn.fetchval(
+                    'SELECT count(*) FROM hunt_permission_requests WHERE hunt_run_id=$1', hunt) == 1
+    asyncio.run(run())

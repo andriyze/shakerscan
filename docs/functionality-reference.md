@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 445 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 371 | `api/**/*.py` |
+| Public REST operations | 446 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 372 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2349,6 +2349,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/hunts/{hunt_id}/permission-requests` | `list_hunt_permission_requests` |
 | `GET` | `/hunts/{hunt_id}/permission-requests/{request_id}` | `get_hunt_permission_request` |
 | `POST` | `/hunts/{hunt_id}/permission-requests/{request_id}/decision` | `decide_hunt_permission_request` |
+| `POST` | `/hunts/{hunt_id}/planner-slots/{slot_name}/close` | `close_planner_slot` |
 | `DELETE` | `/hunts/{hunt_id}/planner-slots/{slot_name}/slice` | `delete_planner_slice` |
 | `PUT` | `/hunts/{hunt_id}/planner-slots/{slot_name}/slice` | `set_planner_slice` |
 | `GET` | `/hunts/{hunt_id}/preauthorization` | `get_hunt_preauthorization` |

@@ -729,6 +729,13 @@ async def expire_due(conn: Any, hunt_id: Any) -> int:
     return len(rows)
 
 
+async def pending_request(conn: Any, hunt_id: Any, kind: str, subject: Mapping[str, Any]) -> Any:
+    """The request already pending for ``subject`` in this Hunt, or None (nothing is created)."""
+    return await conn.fetchrow(
+        "SELECT * FROM hunt_permission_requests WHERE hunt_run_id=$1 AND subject_digest=$2 AND status='pending'",
+        uuid.UUID(str(hunt_id)), subject_digest(kind, subject))
+
+
 def subject_digest(kind: str, subject: Mapping[str, Any]) -> str:
     return canonical_digest({"kind": kind, **dict(subject)})
 

@@ -176,7 +176,9 @@ def test_a_slice_only_divides_the_hunts_budget():
                           other_slices={"s1": {"http_requests": 400}}) == {"http_requests": 600}
     with pytest.raises(SliceError, match="exceeds this Hunt's 1000"):
         validate_slice({"http_requests": 601}, hunt_limits=HUNT_LIMITS, other_slices={"s1": {"http_requests": 400}})
-    for bad in ({}, {"made_up": 1}, {"http_requests": -1}, {"http_requests": True}, {"http_requests": 1.5}):
+    # No limits is a slice of principals only; the route needs limits or principals.
+    assert validate_slice({}, hunt_limits=HUNT_LIMITS, other_slices={}) == {}
+    for bad in ({"made_up": 1}, {"http_requests": -1}, {"http_requests": True}, {"http_requests": 1.5}):
         with pytest.raises(SliceError):
             validate_slice(bad, hunt_limits=HUNT_LIMITS, other_slices={})
 
@@ -214,3 +216,78 @@ def test_the_long_slot_gate_refuses_a_slot_past_its_share_and_only_then():
         assert refused.value.detail["planner_slot"] == "s1" and refused.value.detail["long_share"] == 2
     # The lead alone keeps every slot, as before slots existed.
     _require_planner_share(rows("lead", "lead", "lead"), allowed=4, engines=0, refusal=HuntRefusal)
+
+
+def test_only_the_lead_makes_hunt_wide_decisions():
+    from fastapi import HTTPException
+
+    from api.hunt.planner_slots import is_sub_planner, require_lead
+
+    require_lead("finish the Hunt")  # no slot named: the lead
+    with planner_slot("s1"):
+        assert is_sub_planner()
+        with pytest.raises(HTTPException) as refused:
+            require_lead("finish the Hunt")
+        assert refused.value.status_code == 403
+        assert refused.value.detail["error"] == "planner_slot_not_lead" and refused.value.detail["planner_slot"] == "s1"
+        with engine_work():
+            assert not is_sub_planner()
+            require_lead("finish the Hunt")  # the engine's own work is not a sub-planner
+
+
+class _SlotRow:
+    """One hunt_planner_slices row for require_slice, and no slice use."""
+
+    def __init__(self, principals=None, closed_at=None, limits=None):
+        self.row = {"limits_json": json.dumps(limits or {}), "principals": principals, "closed_at": closed_at}
+
+    async def fetchrow(self, *_args):
+        return self.row
+
+    async def fetch(self, *_args):
+        return []
+
+
+def test_a_slot_keeps_to_its_principals_and_a_closed_slot_admits_nothing():
+    from api.hunt.permission_reasons import HuntRefusal
+    from api.hunt.planner_slices import call_principals, require_slice, validate_principals
+
+    run = {"id": HUNT}
+    assert validate_principals(None) is None
+    assert validate_principals(["Primary", "anonymous", "primary"]) == ["primary"]
+    assert validate_principals([]) == []
+    assert call_principals("http.request", {}, "anonymous") == set()
+    assert call_principals("authz.verify", {"primary_principal": "primary"}, "anonymous") == {"primary", "secondary"}
+
+    async def admit(row, principals):
+        with planner_slot("s1"):
+            await require_slice(row, run, {"agent_actions": 1}, principals)
+
+    # Anonymous work always fits; another identity than the slot's is refused, unrecorded.
+    asyncio.run(admit(_SlotRow(principals=["primary"]), set()))
+    asyncio.run(admit(_SlotRow(principals=["primary"]), {"primary"}))
+    with pytest.raises(HuntRefusal) as outside:
+        asyncio.run(admit(_SlotRow(principals=["primary"]), {"primary", "secondary"}))
+    assert outside.value.reason_code == "planner_slot_principal_outside_affinity" and not outside.value.recorded
+    assert outside.value.detail["call_principals"] == ["primary", "secondary"]
+    with pytest.raises(HuntRefusal):
+        asyncio.run(admit(_SlotRow(principals=[]), {"service"}))
+    asyncio.run(admit(_SlotRow(principals=None), {"service"}))  # no affinity: any principal
+    with pytest.raises(HuntRefusal) as closed:
+        asyncio.run(admit(_SlotRow(closed_at=datetime.now(timezone.utc)), set()))
+    assert closed.value.reason_code == "planner_slot_closed" and closed.value.status_code == 409
+    # The lead is never shaped by a slot row.
+    asyncio.run(require_slice(_SlotRow(closed_at=datetime.now(timezone.utc)), run, {"agent_actions": 1}, {"x"}))
+
+
+def test_target_pressure_names_throttling_failure_and_refusal_levels():
+    from api.hunt.target_pressure import classify
+
+    assert classify([])["level"] == "none"
+    assert classify([(200, False)] * 50 + [(429, False)])["level"] == "high"
+    assert classify([(200, False)] * 4 + [(None, True)] * 3 + [(503, False)] * 2)["level"] == "high"
+    assert classify([(200, False)] * 40 + [(None, True)] * 4)["level"] == "none"
+    refused = classify([(403, False)] * 25 + [(200, False)] * 2)
+    assert refused["level"] == "elevated" and refused["refused"] == 25
+    # A few authorization refusals are just answers.
+    assert classify([(403, False)] * 10 + [(200, False)] * 30)["level"] == "none"

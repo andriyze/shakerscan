@@ -95,7 +95,8 @@ from .sqli_target import sqli_injection_point_refusal
 from .scanner_identity import scanner_admission
 from .agent_job_concurrency import lane_queue, live_agent_tool_workers, require_long_action_slot
 from .engine_context import is_engine_work
-from .planner_slices import require_slice
+from .attempts import require_not_attempted
+from .planner_slices import call_principals, require_slice
 from .planner_slots import record_action_slot
 from .service_binding import (
     ARTIFACT_READ_CAPABILITIES, artifact_origin_required, collection_uses_service_origin,
@@ -1700,6 +1701,10 @@ class HuntCapabilityRequest(BaseModel):
         pattern=HUNT_CAPABILITY_IDEMPOTENCY_PATTERN,
     )
     input: dict[str, Any] = Field(default_factory=dict)
+    skip_if_attempted: bool = Field(default=False, description=(
+        "Refuse, reserving and recording nothing (409 attempt_already_made), when this Hunt already "
+        "completed or has in flight the same capability with the same input, in any planner slot or "
+        "the engine's own work. Failed or refused attempts do not count."))
 
 
 def _hunt_confirmed_shell_capability_input(
@@ -2652,8 +2657,14 @@ async def _execute_hunt_capability_lifecycle(
                     await require_long_action_slot(conn, run, name, charges.get("tool_wall_seconds"),
                                                    workers=live_agent_tool_workers(get_redis),
                                                    engine_work=is_engine_work())
-                    # A sub-planner's own budget slice, under the same row lock (planner_slices).
-                    await require_slice(conn, run, charges)
+                    # A sub-planner's own slot: open, its principals, its budget slice, under the
+                    # same row lock (planner_slices).
+                    await require_slice(conn, run, charges,
+                                        call_principals(name, request.input, principal_slot))
+                    if getattr(request, "skip_if_attempted", False):
+                        # Opt-in: the same capability and input already ran or runs in this Hunt,
+                        # in any slot or the engine's own work (attempts.require_not_attempted).
+                        await require_not_attempted(conn, run["id"], name, capability_input_digest, action_id)
                     if durable_budget:
                         durable_action_digest = hunt_capability_action_digest(
                             hunt_id=run["id"],
