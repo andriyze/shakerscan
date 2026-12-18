@@ -1,0 +1,349 @@
+# RFC: Parallel sub-planners and other lessons from agentic attack harnesses
+
+**Status:** proposal (RFC), not implemented; drafted 2026-12-17 against `main` at `9d0cff9e7`.
+Nothing here changes behavior until a follow-up PR implements a phase and updates the owning
+documents. Code, migrations, tests and the live contracts stay authoritative.
+
+## Why this RFC
+
+Public reporting on ARTEX, an open-source agentic attack harness (Unsupervised Learning's
+"ARTEX, Taken Apart", December 2026, drawing on a community fork's public architecture docs),
+describes a design close to Hunt's. Both keep memory and structure in the server and treat the
+model as a stateless, swappable reasoner. Each has an advantage over the other:
+
+- **ARTEX** spends more effort per unit of time. A planner wakes on every graph change, many
+  workers each claim one small task, workers read each other's traces, and a task winds down
+  when a wake-up queues nothing new.
+- **Hunt** produces work people can trust. The server owns scope, authorization, budgets and
+  approvals, and only deterministic proof creates a verified finding. ARTEX's operator
+  configures every one of its guardrails, including an automatic-approval "turbo" mode, and its
+  model judges its own findings.
+
+This RFC proposes taking ARTEX's throughput features into Hunt without giving up any of Hunt's
+trust boundaries. The main feature is **parallel sub-planners inside one Hunt**. Five smaller
+features follow, and the RFC also lists the ARTEX features we explicitly reject.
+
+## Current Hunt architecture (as of `9d0cff9e7`)
+
+This section is written from the code, not from [hunt-architecture.md](hunt-architecture.md),
+whose direction section dates from 2026-09. Several things have changed since then that matter
+to this proposal.
+
+### Lanes that already run in parallel inside one Hunt
+
+1. **The engine lane.** A web or API Hunt maps and tests its target itself
+   (`api/hunt/auto_discovery.py`, `api/hunt/server_sweep.py`):
+   - Discovery: crawl, content discovery, description and product probes.
+   - A deterministic sweep: reads of every mapped route, default credentials, function-level
+     authorization, the injection verifiers from a long queue, and `request.verify` checks from a
+     short queue.
+
+   Every step is an ordinary capability call with a fixed idempotency key, under the same scope,
+   pacing, reservation and approval checks as the planner's calls. Its actions carry
+   `input_summary.engine_work`. Its progress is tracked in process memory (`_STATE`). A restarted
+   API reports steps that never ran as not run, and only the recorded finish survives on the Hunt
+   row.
+2. **The planner lane.** One external planner (the operator's coding agent) drives the Hunt
+   through `/hunts/{id}`. The run service steers it toward what no deterministic check can do
+   (`ENGINE_WEB_ACTION`): use the application as its users do, compare two accounts, and work
+   multi-step and business-logic paths.
+3. **Actions in flight.** A capability call can return `running`. A Hunt may hold up to
+   `long_actions_per_hunt(workers)` long actions at once (capped by `MAX_LONG_ACTIONS_PER_HUNT`,
+   16), and engine work leaves at least one long slot for the planner
+   (`api/hunt/agent_job_concurrency.py`). Admission takes the Hunt row lock, so two calls cannot
+   both reserve the last slot or the last unit of a budget.
+
+### Coordination primitives that already exist
+
+| Primitive | Where | What it does today |
+|---|---|---|
+| Lead board | `api/hunt/hunt_hypotheses.py` | Shared by every Hunt on a target. Claims are compare-and-set with a 15-minute lease. The claim owner is `hunt:<uuid>`. Leads are released when the Hunt ends (`hypothesis_release.py`). |
+| Activity wait | `api/hunt/activity.py` | Returns ids and states once an action settles, a permission request is decided or a lead moves. Waits up to 15 seconds. Written for "a planner with several things in flight". |
+| Attempts index | `api/hunt/attempts.py` | Every settled testing action on the target, grouped by capability, method, route template and principal. Visible across concurrent Hunts. |
+| Traffic search | `api/hunt/traffic_search.py` | Archived calls across the target's Scans and Hunts, as references and metadata only. |
+| Coverage ledger and gaps | `coverage_ledger.py`, `coverage_gaps.py` | Exact angles bound to actions that really ran; untested authorization boundaries in the application graph. |
+| Checkpoint and continue | `/hunts/{id}/checkpoint`, `knowledge_continue.py` | Bounded handoffs for a new planner or context window. Advisory only. |
+| Planner lease | `planner_lease.py`, `planner_gateway.py` | Optional authenticated ingress. The operator issues one lease per Hunt, with a `planner_id`. The planner listener has no route that issues leases or decides permission requests. |
+| Yield report | `yield_measures.py` | Offline calibration: requests spent, and findings and lead outcomes per capability and lead source. |
+
+### Gaps that matter here
+
+- **Actions carry no planner identity.** `hunt_actions` records the capability and the
+  `engine_work` marker, but nothing says which planner session made a call.
+  `planner_identity` reaches the request scope only through the gateway, where operator-identity
+  checks use it, and it is never persisted.
+- **Lead claims are per Hunt.** Two sub-planners in one Hunt would both be `hunt:<uuid>`, so the
+  compare-and-set claim cannot stop them from taking the same lead.
+- **The activity wait cannot be split by planner.** Every waiter sees every settlement.
+- **Budgets are one pool.** One busy planner can use up a budget that another lane needed.
+- **The engine lane's progress is not durable.** It does not survive an API restart.
+- **"Done" is the planner's call alone.** Nothing on the server says that the frontier has
+  stopped producing anything new.
+
+Concurrent Hunts on one target already provide coarse parallelism. They do not share one
+objective, one authority snapshot or one budget, and an operator has to authorize and watch each
+of them.
+
+## Proposed architecture
+
+```text
+                    operator: objective · authorization · budget · approvals
+                                          │
+                     ┌────────────────────┴────────────────────┐
+                     │              HUNT (one run)              │
+                     │  authority snapshot · budget · manifest  │
+                     └───┬─────────────┬───────────────┬───────┘
+                         │             │               │
+              ┌──────────▼───┐  ┌──────▼───────┐  ┌────▼─────────────┐
+              │ engine lane   │  │ lead planner │  │ sub-planners 1..N │
+              │ discovery +   │  │ decomposes,  │  │ each works the    │
+              │ sweep (code)  │  │ assigns,     │  │ leads it claimed, │
+              │ durable steps │  │ merges       │  │ within its slice  │
+              └──────┬────────┘  └──────┬───────┘  └────┬─────────────┘
+                     │   every action: same admission, scope, approvals,  │
+                     │   reservation under the Hunt row lock, evidence     │
+                     └──────────────┬───────────────────────┬─────────────┘
+                                    ▼                       ▼
+                    shared target knowledge          deterministic proof
+             (inventory · lead board · attempts ·   (the only path to
+              coverage · traffic · interpretations)    "verified")
+```
+
+A Hunt keeps one authority snapshot, one budget, one manifest and one proof path. Inside it,
+**planner slots** add attribution, claim ownership, an optional budget slice and a fair share of
+the Hunt's in-flight slots. A slot never adds authority. Every action from every slot goes
+through the same admission that a single planner's action goes through today.
+
+Roles are conventions, not separate APIs:
+
+- **The lead planner** is slot `lead`, the session that started or adopted the Hunt. It reads
+  the frontier, proposes and orders leads, asks for slots, and merges what the slots report into
+  the debrief. Only the lead planner may call `finish`.
+- **A sub-planner** is a slot named by the lead (`s1`, `s2`, …). It claims leads, runs
+  capabilities, records candidates, angles and interpretations, and releases or settles its leads.
+  It cannot finish, cancel or resume the Hunt, request a budget raise, or create slots.
+- **The engine lane** keeps the reserved slot name `engine`. Its attribution replaces today's
+  `input_summary.engine_work` marker.
+
+The planning side, meaning how the lead splits work and which model each slot runs, belongs in
+the Hunt skill and the planner's own tooling (AGENTS.md invariant 8). The server owns the
+mechanism and the bounds: slot identity, claims, slices, fair share and attribution.
+
+## Feature 1: parallel sub-planners
+
+### 1a. Slot identity and attribution
+
+- Add a nullable `planner_slot TEXT` to `hunt_actions`, and the same field on the rows a planner
+  writes: candidates, coverage events, interpretations, and lead test records. A slot name
+  matches a short closed pattern. `engine` is reserved, and `lead` is the default when no slot is
+  given.
+- How a slot is named:
+  - **Local OSS, no gateway:** a `X-ShakerScan-Planner-Slot` header (or MCP tool argument) on
+    `/hunts/{id}/*` calls. It is attribution, not authentication. A slot grants nothing, so the
+    planner naming itself is safe, the same way an idempotency key is safe.
+  - **Gateway mode:** the operator issues one lease per slot
+    (`shakerscan hunt lease <id> --slots N`). Each lease binds `planner_id` to a slot name, and
+    the gateway overwrites any header with the slot its lease names. This keeps the gateway rule
+    that no route on the planner listener issues credentials.
+- The Hunt's record and debrief, `GET /hunts/{id}/record` and the HTTP transaction export gain
+  a per-slot breakdown. The yield report gains a slot dimension for offline comparison.
+
+### 1b. Lead claims per slot
+
+- The claim owner for a Hunt slot becomes `hunt:<uuid>/<slot>`, and `_HUNT_OWNER` accepts both
+  forms. The compare-and-set claim then keeps two slots off one lead, using the existing code
+  path. Arsenal and other Hunts still see the holder as that Hunt (`_holder`), and the slot
+  appears only to the Hunt that owns it.
+- Lead leases keep their existing defaults. When the lead planner ends a slot, or the slot's
+  gateway lease expires, its claims go back on the board through `hypothesis_release` with the
+  same state rules as a Hunt ending: `claimed` and `testing` return to `open`.
+- Retraction stays per Hunt. An operator who retracts a Hunt retracts every slot. A per-slot
+  retraction view is out of scope.
+
+### 1c. Budget slices and fair share
+
+- The lead planner may give a slot an optional **slice**: a ceiling on some or all Hunt budget
+  dimensions, held in the Hunt's policy JSON and set through a planner-allowed route that only
+  slot `lead` may call. Admission checks the slot's slice and the Hunt's ceiling in the same
+  transaction under the existing Hunt row lock.
+  - The total of all slices may never exceed the Hunt's ceiling.
+  - Budget that no slice holds is shared.
+  - A slice can only narrow. A sub-planner cannot widen its own slice or anyone else's, and the
+    lead planner cannot widen a slice past the Hunt's remaining budget. Raising the Hunt's
+    budget is still a person's `budget.raise` decision.
+- Long in-flight slots are shared fairly. The engine keeps its current rule (it uses all but one
+  long slot). The planner share is split round-robin across live slots, so one sub-planner that
+  queues sixteen SQL injection verifications cannot starve the others. A refused admission
+  reserves and records nothing, as today.
+- `budget_warnings` and `policy_adjustments` name the slot when a slot's slice is what bound the
+  action.
+
+### 1d. Waiting and merging
+
+- `query kind=activity` accepts `filter.planner_slot`. A sub-planner then waits only for its own
+  actions and claims, plus lead moves on the target. The lead planner waits on everything.
+- A new read, `query kind=slots`, returns one row per slot, computed from existing records with
+  no new store:
+  - claimed and settled leads
+  - actions by status
+  - candidates recorded and verified
+  - budget used against its slice
+  - its last activity time
+
+  The lead planner merges slot results from this read and from the existing checkpoint, not from
+  text that sub-planners pass back to it.
+- The checkpoint gains `slots`, so a replacement lead planner can adopt a running set of slots.
+
+### 1e. What does not change
+
+- One authority snapshot per Hunt: scope, permissions, credential selection and grants.
+- One approval path. A slot's `awaiting_permission` action raises the same permission request,
+  and the operator approves it once per request, not per slot.
+- One proof path. Slots record candidates, and only deterministic verifiers verify.
+- One idempotency space per Hunt. The same key from two slots is the same action.
+- Idle expiry counts activity from any slot.
+
+### Expected effect, and how to measure it
+
+Measured Hunts were already shown to "map little, request little and finish early". The engine
+lane fixed mapping, so the remaining gap is the human-like work only a planner does: accounts,
+multi-step flows, and comparisons across principals. Sub-planners spread that work across leads.
+
+Use the independent paired-run protocol in
+[hunt-investigation-evaluation.md](hunt-investigation-evaluation.md) on the bench fixtures (Juice Shop, crAPI, honey) with **1, 2 and 4 slots** at the same Hunt
+budget, and compare:
+
+- verified finding classes, and time to the first verified finding
+- duplicate attempts per lead, from the attempts index grouped by slot
+- requests and model spend per verified finding
+- leads left open at finish, and claims that expired without settling
+
+Ship the default only if two or more slots beat one at equal budget without raising duplicate
+attempts or the false-positive rate.
+
+## Feature 2: a quiet-frontier signal
+
+ARTEX lets a task end when a wake-up queues nothing new. Hunt can offer the same signal as a
+server-computed, advisory field on `checkpoint` and `query kind=activity`:
+
+```json
+"frontier": {"quiet": true, "since": "<cursor time>", "reasons": [
+  "engine_sweep_drained", "no_new_inventory", "no_open_unclaimed_leads",
+  "no_untested_coverage_gaps", "no_unverified_candidates"]}
+```
+
+All of these inputs already exist. `quiet` never ends a Hunt. It tells the lead planner that
+finishing would lose nothing the server can see. When the signal is false, the planner gets the
+reasons to keep going, which addresses the finish-early pattern.
+
+## Feature 3: errors that become leads
+
+ARTEX workers read each other's traces, so one worker's error message becomes the next worker's
+lead. Hunt already shares attempts and traffic across planners. What it lacks is a server
+classification of *why* an attempt answered the way it did.
+
+- Add a closed `response_class` to settled HTTP actions, derived by the server from the response
+  it already holds. Example classes: `stack_trace`, `sql_error`, `template_error`, `waf_block`,
+  `rate_limited`, `validation_error`, `auth_challenge`, `redirect_to_login`. Expose it in
+  `attempts` and `traffic`.
+- Extend `followup_leads`, which is keyed by vulnerability class and never by application, so
+  that some response classes open leads once, with the action as lineage. For example,
+  `sql_error` opens an injection lead on that input, and `stack_trace` opens a lead on the
+  framework's information exposure. As today, this writes leads only: it sends no traffic and
+  proves nothing.
+- This must stay a universal technique. A class is decided by response shape, never by a route,
+  a product name or a benchmark noun: techniques ship, application facts do not.
+
+## Feature 4: a durable engine lane
+
+ARTEX keeps a todo list per task so that a multi-step chain survives across wake-ups. The Hunt
+equivalent that is missing is the engine lane's progress. Move the in-process `_STATE` of
+`auto_discovery` and `server_sweep` into a small durable step record on the Hunt (step name, key
+digest, status, attempt count). On startup, run service recovery resumes the steps a restart
+interrupted. Fixed idempotency keys already make a resumed step safe to send again. This removes
+today's "steps that never ran are reported as not run" outcome and keeps an engine restart from
+silently thinning coverage.
+
+## Feature 5: capability gaps instead of model-written scripts
+
+ARTEX lets the model write a script when no tool fits. Hunt must not do this (invariant 3).
+Instead, when the planner wants an action the manifest cannot express, it records a structured
+`capability_gap`:
+
+- the capability it would need
+- the input it would take
+- the lead it would serve
+
+This is an interpretation kind with no authority and no traffic. The yield report then shows how
+often each gap appears, so which registry entry to add next can be decided from data. The planner
+continues with what it can do and reports the gap as a coverage gap, as bound skills already do
+with `missing_capabilities`.
+
+## Feature 6: model choice per slot (guidance only)
+
+ARTEX runs a cheap model for most calls because the graph and the loop carry the reliability
+between calls. Hunt's records do the same. Recommend in the Hunt skill, with no server change:
+
+- a strong model for the lead planner, which decomposes the work, judges what to run next and
+  writes the debrief
+- cheaper models for sub-planners that work one bounded lead each
+
+The slot attribution from Feature 1 makes the cost and yield of each choice measurable from the
+yield report.
+
+## Features we reject
+
+| ARTEX feature | Why Hunt will not adopt it |
+|---|---|
+| Automatic approval ("turbo") | A person decides approvals, permission requests and budget raises, and a planner can never decide them. A slot changes nothing about this. |
+| The model judges findings | Invariant 7: only deterministic proof contracts verify. Slots record candidates. |
+| Model-written scripts and a local shell | Invariant 3. See Feature 5 for the alternative. |
+| Scope off unless configured | Invariant 4: every network action is bound to its target and its destinations are checked, always. |
+| A server-side planner that wakes on every graph change | Planning stays in the external planner and skills (invariant 8). The activity wait already gives a planner a push-like signal without a server scheduler (invariant 10). |
+| A console reachable without authentication | The operator listener stays local or behind Tailscale or an allowlist, and planner ingress is leased per Hunt and per slot. |
+
+## How this fits the invariants
+
+| AGENTS.md invariant | Effect of this RFC |
+|---|---|
+| 2: no target-specific Hunt engines | Slots are a property of the one runtime, for every target kind. |
+| 3: no local shell | Unchanged. Feature 5 records the gap instead. |
+| 4: target binding | Unchanged. Every slot's actions are admitted the same way. |
+| 5: one registry entry | Unchanged. Slots call the same manifest. |
+| 6: reserve before execution | The slice check is added to the same reservation and Hunt row lock. |
+| 7: deterministic proof | Unchanged. Feature 3 writes leads only. |
+| 8: strategy in skills or the planner | Splitting work and choosing models live in the skill. The server provides mechanism and bounds. |
+| 10: no parallel registries or orchestration engines | Slots reuse the lead board, activity, attempts, checkpoint and ledger. No new queue or scheduler. |
+| 11: shared target knowledge | Every slot writes the same shared records. |
+| 12: investigation efficacy | Adoption depends on the measurement in Feature 1. |
+
+## Phases
+
+Each phase is one PR, with behavioral tests that fail without it.
+
+1. **Attribution:** `planner_slot` on actions and planner-written rows, the header and MCP
+   argument, `engine` replacing the `engine_work` marker (keep reading the old marker), and a
+   per-slot breakdown in the record and export.
+2. **Claims and waiting:** slot claim owners, release when a slot ends, `activity`
+   filtered by slot, `query kind=slots`, and `slots` in the checkpoint.
+3. **Slices and fair share:** optional slices in policy, admission checks under the row lock,
+   round-robin planner long slots, and slot-aware budget warnings.
+4. **Gateway slot leases:** `--slots N`, and the gateway overwriting the slot header from its
+   lease.
+5. **Skill:** lead and sub-planner guidance in `skills/hunt/SKILL.md`, including model choice
+   per slot.
+6. **Measurement:** run the 1, 2 and 4 slot comparison. Make the default and the skill guidance
+   depend on the result.
+7. **Independent features:** Features 2, 3, 4 and 5 can ship in any order after Phase 1. Feature
+   4 does not depend on slots at all.
+
+## Open questions
+
+- Should slices be required once there are two or more slots, or stay optional with fair share
+  as the only default protection? This proposal leaves them optional.
+- Should a sub-planner be allowed to propose leads, or only claim leads the lead planner
+  proposed? This proposal allows proposing, because the lead board already deduplicates.
+- How many slots is the ceiling? Start at 4, the planner share of
+  `MAX_LONG_ACTIONS_PER_HUNT` divided by four, and revisit after measurement.
+- Does Enterprise need per-slot roles at the gateway, or is a lease per slot under the same
+  operator identity enough?
