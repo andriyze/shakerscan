@@ -115,12 +115,12 @@ def test_registered_action_real_browser_and_pinned_transport(storage, valid_pass
                     await browser.close()
         try:
             adapter = BrowserLoginAdapter(prepared, credential_loader=material, browser_factory=browser_factory,
-                policy=ScanPolicy(active_testing=True, allow_state_changing_http=True,
+                policy=ScanPolicy(active_testing=True, allow_state_changing_http=False,
                                   approval_receipt_id="synthetic-approval", scope_receipt_id="synthetic-scope"))
             result = await adapter.execute(heartbeat=revalidate, cancelled=lambda: False)
             assert len(posts) == 1, "The test must reach the login; pre-login denial is not acceptance."
             assert result.status == ("success" if valid_password else "failed")
-            assert result.actual_budget["state_changing_requests"] == 1
+            assert "state_changing_requests" not in result.actual_budget
             assert result.observations[0]["authentication_verified"] is valid_password
             if valid_password:
                 assert result.observations[0]["checks_completed"] == 1
