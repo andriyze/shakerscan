@@ -76,6 +76,16 @@ return 1
 
 _ROUTED_ENQUEUE_LUA = """
 -- shakerscan:routed-enqueue
+-- A live Stream entry (including an entry leased by a consumer) is the
+-- receipt. An old boolean or a deleted entry cannot prove a live handoff.
+if KEYS[4] then
+  local id = redis.call('GET', KEYS[4])
+  if id == 'cancelled' then return '' end
+  if id and string.match(id, '^%d+%-%d+$') and #redis.call('XRANGE', KEYS[3], id, id, 'COUNT', 1) > 0 then
+    redis.call('EXPIRE', KEYS[4], 86400)
+    return ''
+  end
+end
 if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then
   if redis.call('SCARD', KEYS[1]) >= tonumber(ARGV[4]) then
     return redis.error_reply('SHAKERSCAN_ROUTE_CAPACITY_EXCEEDED')
@@ -83,7 +93,9 @@ if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then
   redis.call('SADD', KEYS[1], ARGV[1])
 end
 redis.call('SET', KEYS[2], ARGV[2])
-return redis.call('XADD', KEYS[3], '*', 'payload', ARGV[3])
+local id = redis.call('XADD', KEYS[3], '*', 'payload', ARGV[3])
+if KEYS[4] then redis.call('SET', KEYS[4], id, 'EX', 86400) end
+return id
 """
 
 _PRUNE_EMPTY_ROUTE_LUA = """
@@ -340,7 +352,8 @@ def _refresh_groups_after_nogroup(redis_client: Any, queue_names: Iterable[str])
     ]
 
 
-def enqueue_job(redis_client: Any, queue_name: str, payload: str | dict[str, Any]) -> str:
+def enqueue_job(redis_client: Any, queue_name: str, payload: str | dict[str, Any], *,
+                receipt_key: str | None = None) -> str:
     routed_queue = queue_name
     normalized_payload: str | dict[str, Any] = payload
     if isinstance(payload, dict):
@@ -362,6 +375,9 @@ def enqueue_job(redis_client: Any, queue_name: str, payload: str | dict[str, Any
                 redis_client.sadd(route_set_key(queue_name), routed_queue)
                 redis_client.set(route_requirements_key(routed_queue), canonical)
     encoded = normalized_payload if isinstance(normalized_payload, str) else json.dumps(normalized_payload)
+    if receipt_key and (routed_queue == queue_name or not _has_streams(redis_client)
+                        or not callable(getattr(redis_client, "eval", None))):
+        raise ValueError("A queue receipt requires a routed Redis Stream")
     if not _has_streams(redis_client):
         redis_client.rpush(routed_queue, encoded)
         return "legacy-list"
@@ -369,10 +385,11 @@ def enqueue_job(redis_client: Any, queue_name: str, payload: str | dict[str, Any
         try:
             message_id = redis_client.eval(
                 _ROUTED_ENQUEUE_LUA,
-                3,
+                4 if receipt_key else 3,
                 route_set_key(queue_name),
                 route_requirements_key(routed_queue),
                 stream_key(routed_queue),
+                *([receipt_key] if receipt_key else []),
                 routed_queue,
                 canonical,
                 encoded,

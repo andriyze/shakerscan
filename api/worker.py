@@ -23,6 +23,7 @@ import time
 import urllib.parse
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11490,9 +11491,6 @@ def _enqueue_parallel_discovery_continuation(
             "parallel continuation requires canonical parent Scan authority"
         )
     guard = parallel_scan.discovery_continue_guard_key(parent_id)
-    claimed = redis_client.set(guard, "1", nx=True, ex=86400)
-    if not claimed:
-        return False
     payload = parent_job.payload()
     payload.update({
         'type': parallel_scan.PLAN_JOB_TYPE,
@@ -11507,12 +11505,7 @@ def _enqueue_parallel_discovery_continuation(
         'plan_version': parallel_scan.PLAN_VERSION,
     })
     CanonicalScanJob.from_queue_payload(payload)
-    try:
-        enqueue_job(redis_client, QUEUE_NAME, payload)
-    except Exception:
-        redis_client.delete(guard)
-        raise
-    return True
+    return parallel_scan.enqueue_continuation(redis_client, QUEUE_NAME, guard, payload, enqueue_job)
 
 
 async def process_scan_plan_job(job_data: dict):
@@ -11535,11 +11528,14 @@ async def process_scan_plan_job(job_data: dict):
 
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT target_id, target_url, status FROM scans WHERE id = $1",
+            "SELECT target_id, target_url, status, scan_role, options FROM scans WHERE id = $1",
             uuid.UUID(parent_id),
         )
     if not row:
         print(f"[{parent_id[:8]}] parent scan not found; plan job skipped", flush=True)
+        return
+    stage = (_as_report_dict(row.get('options')) or {}).get('parallel_stage')
+    if row['status'] in ('completed', 'failed') or row.get('scan_role') == 'standalone' or stage in ('fanout', 'execution'):
         return
     if row['status'] == 'cancelled':
         print(f"[{parent_id[:8]}] parent scan already cancelled; plan job skipped", flush=True)
@@ -11753,7 +11749,8 @@ async def process_scan_plan_job(job_data: dict):
                     UPDATE scans SET status='running', started_at=COALESCE(started_at, $1),
                         current_phase='parallel_discovery', progress=GREATEST(progress, 2),
                         options=$2
-                    WHERE id=$3 AND status <> 'cancelled'
+                    WHERE id=$3 AND scan_role='parent' AND status IN ('pending','queued','running')
+                      AND COALESCE(options->>'parallel_stage','') NOT IN ('discovery','fanout','execution')
                     """,
                     now, json.dumps(parent_options), uuid.UUID(parent_id),
                 )
@@ -11784,21 +11781,9 @@ async def process_scan_plan_job(job_data: dict):
                 await PostgresScanActionStore().persist_plan(
                     conn, plan=discovery_action_plan,
                 )
-        try:
-            enqueue_job(r, QUEUE_NAME, discovery_payload)
-        except Exception as exc:
-            async with db_pool.acquire() as conn:
-                await conn.execute(
-                    """
-                    UPDATE scans SET status='failed', progress=100,
-                        current_phase='queue_handoff_failed', completed_at=NOW(),
-                        error_message=$2, assurance_score=0
-                    WHERE id=$1
-                    """,
-                    uuid.UUID(discovery_id),
-                    f"Parallel discovery queue handoff failed: {exc}"[:1000],
-                )
-            raise
+        # A lost Redis reply is not proof that the job was never published.
+        # Recovery checks live queue membership before failing a pending row.
+        enqueue_job(r, QUEUE_NAME, discovery_payload)
         async with db_pool.acquire() as conn:
             await conn.execute(
                 """
@@ -12048,10 +12033,14 @@ async def process_scan_plan_job(job_data: dict):
                 discovery_scan_id
             )
         async with db_pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE scans SET scan_role = 'standalone', options = $1 WHERE id = $2",
+            changed = await conn.execute(
+                """UPDATE scans SET scan_role = 'standalone', options = $1 WHERE id = $2
+                   AND scan_role='parent' AND status IN ('pending','queued','running')
+                   AND COALESCE(options->>'parallel_stage','') NOT IN ('fanout','execution')""",
                 json.dumps(single_opts), uuid.UUID(parent_id),
             )
+        if changed == "UPDATE 0":
+            return
         canonical_source = job_data.get("_canonical_queue_payload")
         if not isinstance(canonical_source, Mapping):
             raise ExecutionScopeError(
@@ -12417,16 +12406,12 @@ async def process_scan_plan_job(job_data: dict):
                 UPDATE scans SET status='running', started_at=COALESCE(started_at, $1),
                     current_phase=$2, progress=GREATEST(progress, 20), shard_count=$3,
                     options=$4
-                WHERE id=$5 AND status <> 'cancelled'
+                WHERE id=$5 AND scan_role='parent' AND status IN ('pending','queued','running')
+                  AND COALESCE(options->>'parallel_stage','') NOT IN ('fanout','execution')
             """, now, f'fanout:{plan.strategy}', plan.shard_count,
                  json.dumps(parent_options), uuid.UUID(parent_id))
             if update_result.endswith("0"):
-                print(f"[{parent_id[:8]}] parent scan cancelled before fan-out; plan job skipped", flush=True)
-                r.hset(
-                    f"job:{parent_job_id}",
-                    mapping={'status': 'cancelled', 'progress': '100', 'current_phase': 'cancelled'},
-                )
-                r.expire(f"job:{parent_job_id}", 86400)
+                # Another planner already published this generation, or cancellation won.
                 return
             for (
                 child_id, child_job_id, child_options, payload, child_job,
@@ -12469,7 +12454,7 @@ async def process_scan_plan_job(job_data: dict):
         try:
             enqueue_job(r, QUEUE_NAME, payload)
             async with db_pool.acquire() as conn:
-                await conn.execute(
+                changed = await conn.execute(
                     """
                     UPDATE scans SET status='queued',
                         options=jsonb_set(options, '{queue_handoff_confirmed}', 'true'::jsonb, true)
@@ -12477,33 +12462,30 @@ async def process_scan_plan_job(job_data: dict):
                     """,
                     uuid.UUID(child_id),
                 )
-            r.hset(f"job:{child_job_id}", mapping={'status': 'queued', 'target': target_url})
+            if changed != "UPDATE 0":
+                r.hset(f"job:{child_job_id}", mapping={'status': 'queued', 'target': target_url})
         except Exception as exc:
             enqueue_failures += 1
-            async with db_pool.acquire() as conn:
-                await conn.execute(
-                    """
-                    UPDATE scans SET status='failed', progress=100,
-                        current_phase='queue_handoff_failed', completed_at=NOW(),
-                        error_message=$2
-                    WHERE id=$1 AND status='pending'
-                    """,
-                    uuid.UUID(child_id),
-                    f"Shard queue handoff failed: {exc}"[:1000],
-                )
+            print(f"[{parent_id[:8]}] shard handoff uncertain ({type(exc).__name__})", flush=True)
+    if enqueue_failures:
+        # Keep the durable barrier closed for the recovery sweep. Never
+        # republish an ambiguous child or fail one already delivered.
+        return
 
     # Publish barrier part 2: only now may reconciliation observe a complete
     # fan-out. Fast children cannot merge a prefix of the planned set.
     parent_options['parallel_stage'] = 'execution'
     parent_options[parallel_scan.PARALLEL_FANOUT_COMPLETE_KEY] = True
     async with db_pool.acquire() as conn:
-        await conn.execute(
+        changed = await conn.execute(
             """
             UPDATE scans SET current_phase=$2, progress=GREATEST(progress, 20), options=$3
-            WHERE id=$1 AND status <> 'cancelled'
+            WHERE id=$1 AND status='running' AND options->>'parallel_stage'='fanout'
             """,
             uuid.UUID(parent_id), f'sharded:{plan.strategy}', json.dumps(parent_options),
         )
+        if changed == "UPDATE 0":
+            return
         await parallel_scan.reconcile_parallel_parent(conn, parent_id, r, QUEUE_NAME)
 
     print(
@@ -12518,6 +12500,9 @@ async def process_scan_plan_job(job_data: dict):
         mapping={'status': 'completed', 'progress': '100', 'current_phase': 'fanned_out'},
     )
     r.expire(f"job:{parent_job_id}", 86400)
+
+
+_reclaimed_delivery: ContextVar[bool] = ContextVar("reclaimed_delivery", default=False)
 
 
 async def process_scan_shard_job(job_data: dict):
@@ -12559,11 +12544,15 @@ async def process_scan_shard_job(job_data: dict):
 
     async with db_pool.acquire() as conn:
         current = await conn.fetchrow("""
-            SELECT child.status, parent.status AS parent_status
+            SELECT child.status, child.started_at, parent.status AS parent_status
             FROM scans child
             LEFT JOIN scans parent ON child.parent_scan_id = parent.id
             WHERE child.id = $1
         """, uuid.UUID(scan_id))
+    if not current or current['status'] in ('failed', 'completed'):
+        return
+    if current['status'] == 'running' and current.get('started_at') and not (broker_ingest or _reclaimed_delivery.get()):
+        return
     if current and (current['status'] == 'cancelled' or current['parent_status'] == 'cancelled'):
         print(f"[{job_id[:8]}] Shard '{label}' already cancelled; skipping", flush=True)
         if current['status'] != 'cancelled':
@@ -12575,7 +12564,7 @@ async def process_scan_shard_job(job_data: dict):
                         completed_at = NOW(),
                         progress = 100,
                         current_phase = 'cancelled'
-                    WHERE id = $1
+                    WHERE id = $1 AND status IN ('pending','queued','running')
                 """, uuid.UUID(scan_id))
         r.hset(
             f"job:{job_id}",
@@ -12669,36 +12658,29 @@ async def process_scan_shard_job(job_data: dict):
             )
             return
 
+    # asyncpg interprets naive timestamptz arguments in the process timezone.
+    # Use one UTC instant for the claim and both completion predicates.
+    claim_started_at = now.replace(tzinfo=timezone.utc)
+    async with db_pool.acquire() as conn:
+        update_result = await conn.execute(
+            """
+            UPDATE scans SET status = 'running', started_at = $1
+            WHERE id = $2 AND (status IN ('pending','queued')
+                OR (status='running' AND ($3::boolean OR started_at IS NULL) AND started_at IS NOT DISTINCT FROM $4))
+              AND EXISTS (SELECT 1 FROM scans p WHERE p.id=scans.parent_scan_id AND p.status='running')
+            """,
+            claim_started_at, uuid.UUID(scan_id), broker_ingest or _reclaimed_delivery.get(), current.get("started_at"),
+        )
+    if update_result.endswith("0"):
+        if slot_acquired:
+            _release_parallel_shard_slot(r, parent_id, job_id)
+        return
     r.hset(f"job:{job_id}", mapping={
         'status': 'running', 'scan_id': scan_id,
         'started_at': now.isoformat(), 'heartbeat': now.isoformat(),
         'parallel_shard_concurrency': str(shard_limit),
     })
     r.delete(f"scan:{scan_id}:logs")
-    async with db_pool.acquire() as conn:
-        update_result = await conn.execute(
-            """
-            UPDATE scans SET status = 'running', started_at = $1
-            WHERE id = $2 AND status <> 'cancelled'
-            """,
-            now, uuid.UUID(scan_id),
-        )
-    if update_result.endswith("0"):
-        print(f"[{job_id[:8]}] Shard '{label}' cancelled before start; skipping", flush=True)
-        _release_parallel_shard_slot(r, parent_id, job_id)
-        slot_acquired = False
-        r.hset(
-            f"job:{job_id}",
-            mapping={'status': 'cancelled', 'progress': '100', 'current_phase': 'cancelled'},
-        )
-        r.expire(f"job:{job_id}", 86400)
-        if parent_id:
-            try:
-                async with db_pool.acquire() as conn:
-                    await parallel_scan.reconcile_parallel_parent(conn, parent_id, r, QUEUE_NAME)
-            except Exception as e:
-                print(f"[{job_id[:8]}] merge reconcile error after cancelled shard start: {e}", flush=True)
-        return
     await update_scan_progress(scan_id, f"shard:{label}", 5, job_id=job_id)
 
     stop_heartbeat = threading.Event()
@@ -12759,6 +12741,13 @@ async def process_scan_shard_job(job_data: dict):
         shard_assurance = scan_scoring.stamp_terminal_assurance(
             result, status="failed" if error else "partial" if partial else "completed",
         )
+        # Do not publish stale artifacts after a newer delivery has taken over.
+        async with db_pool.acquire() as conn:
+            owner = await conn.fetchrow("SELECT status, started_at FROM scans WHERE id=$1", uuid.UUID(scan_id))
+        if not owner or owner['status'] in ('completed', 'failed'):
+            return
+        if owner.get('started_at') and _naive_utc_timestamp(owner['started_at']) != now:
+            return
         filepath = await persist_result_artifact(
             result,
             job_id,
@@ -12772,7 +12761,9 @@ async def process_scan_shard_job(job_data: dict):
         kept_cancelled_shard = False
         async with db_pool.acquire() as conn:
             current = await conn.fetchrow("SELECT status FROM scans WHERE id = $1", uuid.UUID(scan_id))
-            if current and current['status'] == 'cancelled':
+            if not current or current['status'] == 'completed':
+                return
+            if current['status'] == 'cancelled':
                 # A cancelled shard keeps what its settled actions confirmed: its row stays
                 # cancelled and the merge (or the cancelled parent's fold) reads the report.
                 kept = keep_report_finalized_before_cancellation(result, current['status'])
@@ -12785,24 +12776,28 @@ async def process_scan_shard_job(job_data: dict):
                 # shard. Do not overwrite it with late subprocess output.
                 pass
             elif error:
-                await conn.execute("""
+                settled = await conn.execute("""
                     UPDATE scans SET status = 'failed', error_message = $1, result = $2,
                         score = $3, grade = $4, findings_count = $5, completed_at = $6,
                         duration_seconds = $7, progress = 100, current_phase = 'failed',
                         assurance_score = $9
-                    WHERE id = $8
+                    WHERE id = $8 AND status='running' AND started_at=$10
                 """, error, json.dumps(result), score, grade, len(findings),
-                     completed_at, duration, uuid.UUID(scan_id), shard_assurance)
+                     completed_at, duration, uuid.UUID(scan_id), shard_assurance, claim_started_at)
             else:
-                await conn.execute("""
+                settled = await conn.execute("""
                     UPDATE scans SET status = 'completed', result = $1, score = $2,
                         grade = $3, findings_count = $4, completed_at = $5,
                         duration_seconds = $6, progress = 100, current_phase = $7,
                         assurance_score = $9
-                    WHERE id = $8
+                    WHERE id = $8 AND status='running' AND started_at=$10
                 """, json.dumps(result), score, grade, len(findings),
                      completed_at, duration, 'partial' if partial else 'completed',
-                     uuid.UUID(scan_id), shard_assurance)
+                     uuid.UUID(scan_id), shard_assurance, claim_started_at)
+
+            if current['status'] not in ('failed', 'cancelled') and settled == 'UPDATE 0':
+                # A replacement delivery or cancellation won after our read.
+                return
 
         if kept_cancelled_shard:
             coverage = result.get('coverage') if isinstance(result.get('coverage'), dict) else {}
@@ -12842,9 +12837,12 @@ async def process_scan_shard_job(job_data: dict):
                 async with db_pool.acquire() as conn:
                     parent_row = await conn.fetchrow(
                         """
-                        SELECT scan_job_payload FROM scans WHERE id=$1
+                        SELECT scan_job_payload FROM scans WHERE id=$1 AND status='running'
+                          AND options->>'parallel_stage'='discovery'
+                          AND EXISTS (SELECT 1 FROM scans child WHERE child.id=$2
+                                      AND child.parent_scan_id=$1 AND child.status IN ('completed','failed'))
                         """,
-                        uuid.UUID(parent_id),
+                        uuid.UUID(parent_id), uuid.UUID(scan_id),
                     )
                 if not parent_row:
                     raise ExecutionScopeError(
@@ -12886,6 +12884,36 @@ async def process_scan_shard_job(job_data: dict):
             await _fold_cancelled_parallel_parent(parent_id, f"shard {job_id[:8]}")
 
 
+@asynccontextmanager
+async def _merge_connection():
+    # Aggregation itself needs the worker pool. Never pin its only session.
+    if db_pool.get_max_size() == 1:
+        conn = await asyncpg.connect(DATABASE_URL)
+        try:
+            yield conn
+        finally:
+            await conn.close()
+    else:
+        async with db_pool.acquire() as conn:
+            yield conn
+
+
+async def _dispatch_parallel_merge(job_data: dict):
+    """Serialize result publication even across legacy duplicate deliveries."""
+    parent = job_data.get("parent_scan_id")
+    if not parent:
+        return
+    key = f"parallel-merge:{uuid.UUID(str(parent))}"
+    async with _merge_connection() as conn:
+        if not await conn.fetchval("SELECT pg_try_advisory_lock(hashtextextended($1, 0))", key):
+            # Leave the replacement pending until a previous publisher exits.
+            raise RuntimeError("Parallel parent aggregation is still in progress")
+        try:
+            await process_scan_merge_job(job_data)
+        finally:
+            await conn.fetchval("SELECT pg_advisory_unlock(hashtextextended($1, 0))", key)
+
+
 async def process_scan_merge_job(job_data: dict):
     """Merge stage: aggregate child shard results into the parent report."""
     parent_id = job_data.get('parent_scan_id')
@@ -12897,11 +12925,13 @@ async def process_scan_merge_job(job_data: dict):
     async with db_pool.acquire() as conn:
         parent = await conn.fetchrow("""
             SELECT target_id, target_url, options, scan_type, created_at, started_at,
-                   job_id, status, campaign_id
+                   job_id, status, campaign_id, shard_count
             FROM scans WHERE id = $1
         """, uuid.UUID(parent_id))
         if not parent:
             print(f"[merge {parent_id[:8]}] parent not found; aborting", flush=True)
+            return
+        if parent['status'] not in ('running', 'cancelled'):
             return
         cancelled_parent = parent['status'] == 'cancelled'
         if not cancelled_parent:
@@ -12932,6 +12962,11 @@ async def process_scan_merge_job(job_data: dict):
     parent_job_id = parent['job_id'] or parent_id
     campaign_id = str(parent['campaign_id']) if parent['campaign_id'] else None
     parent_options = _as_report_dict(parent['options']) or {}
+    expected = parent_options.get(parallel_scan.PARALLEL_EXPECTED_SHARDS_KEY) or parent.get("shard_count")
+    if (not children or (expected is not None and len(children) != int(expected))
+            or parent_options.get(parallel_scan.PARALLEL_FANOUT_COMPLETE_KEY) is False
+            or any(child['status'] not in ('completed', 'failed', 'cancelled') for child in children)):
+        return
     partition_record = parent_options.get("parallel_action_partition_record")
     canonical_action_merge: dict[str, Any] | None = None
     has_canonical_child_plans = any(
@@ -12946,13 +12981,13 @@ async def process_scan_merge_job(job_data: dict):
             "plans present without a parallel action partition record"
         )[:1000]
         async with db_pool.acquire() as conn:
-            await conn.execute(
+            changed = await conn.execute(
                 """
                 UPDATE scans SET status='failed', progress=100,
                     current_phase='parallel_partition_failed',
                     completed_at=NOW(), error_message=$2,
                     result=$3::jsonb, assurance_score=0
-                WHERE id=$1 AND status <> 'cancelled'
+                WHERE id=$1 AND status='running'
                 """,
                 uuid.UUID(parent_id),
                 error,
@@ -12965,6 +13000,8 @@ async def process_scan_merge_job(job_data: dict):
                     },
                 }),
             )
+        if changed == "UPDATE 0":
+            return
         r.hset(f"job:{parent_job_id}", mapping={
             "status": "failed",
             "progress": "100",
@@ -13006,13 +13043,13 @@ async def process_scan_merge_job(job_data: dict):
         except ParallelActionPlanError as exc:
             error = f"Parallel action partition verification failed: {exc}"[:1000]
             async with db_pool.acquire() as conn:
-                await conn.execute(
+                changed = await conn.execute(
                     """
                     UPDATE scans SET status='failed', progress=100,
                         current_phase='parallel_partition_failed',
                         completed_at=NOW(), error_message=$2,
                         result=$3::jsonb, assurance_score=0
-                    WHERE id=$1 AND status <> 'cancelled'
+                    WHERE id=$1 AND status='running'
                     """,
                     uuid.UUID(parent_id),
                     error,
@@ -13025,6 +13062,8 @@ async def process_scan_merge_job(job_data: dict):
                         },
                     }),
                 )
+            if changed == "UPDATE 0":
+                return
             r.hset(f"job:{parent_job_id}", mapping={
                 "status": "failed",
                 "progress": "100",
@@ -13420,10 +13459,8 @@ async def process_scan_merge_job(job_data: dict):
     # Persist the deduped union under the PARENT scan id (clean ownership).
     saved = 0
     if target_id and union_findings:
-        try:
-            saved = await save_findings(parent_id, target_id, union_findings)
-        except Exception as e:
-            print(f"[merge {parent_id[:8]}] save_findings error: {e}", flush=True)
+        # Leave the delivery retryable if durable result persistence fails.
+        saved = await save_findings(parent_id, target_id, union_findings)
 
     completed_at = utc_now()
     start = parent['started_at'] or parent['created_at']
@@ -13463,12 +13500,12 @@ async def process_scan_merge_job(job_data: dict):
         # assurance value a single shard had written, which describes that shard's slice of
         # the work rather than the whole scan.
         merged_assurance = (merged.get("result") or {}).get("assurance_score")
-        await conn.execute("""
+        changed = await conn.execute("""
             UPDATE scans SET status = $1, result = $2, score = $3, grade = $4,
                 findings_count = $5, completed_at = $6, duration_seconds = $7,
                 progress = 100, current_phase = $8, error_message = $9,
                 assurance_score = $11
-            WHERE id = $10
+            WHERE id = $10 AND status = 'running'
         """, parent_status, json.dumps(merged), agg_score, agg_grade,
              len(union_findings), completed_at, duration,
              ('completed_partial' if technically_incomplete else 'completed')
@@ -13476,6 +13513,10 @@ async def process_scan_merge_job(job_data: dict):
              parent_error_message,
              uuid.UUID(parent_id),
              int(merged_assurance) if isinstance(merged_assurance, int) else None)
+
+    if changed == "UPDATE 0":
+        await _fold_cancelled_parallel_parent(parent_id, f"merge {parent_id[:8]}")
+        return
 
     # Continuous ASM: persist the UNION of every shard's discovered worklist
     # into the per-target inventory (docs §16). Closes the Phase-1 gap so
@@ -19608,7 +19649,7 @@ async def process_job(job_data: dict):
             elif job_type == parallel_scan.SHARD_JOB_TYPE:
                 await process_scan_shard_job(job_data)
             elif job_type == parallel_scan.MERGE_JOB_TYPE:
-                await process_scan_merge_job(job_data)
+                await _dispatch_parallel_merge(job_data)
             elif job_type == asm_inventory.EXPLOIT_BATCH_JOB_TYPE:
                 await process_exploit_batch_job(job_data)
             else:
@@ -19661,6 +19702,26 @@ def _mark_worker_processing_lease(
 
 
 async def _fail_exhausted_queue_delivery(job_data: dict[str, Any], attempts: int) -> None:
+    if job_data.get("type") == parallel_scan.MERGE_JOB_TYPE:
+        # A merge carries a parent id rather than a scan id. Without settling
+        # that row, every sweep would recreate the exhausted delivery.
+        parent_id = uuid.UUID(str(job_data["parent_scan_id"]))
+        async with db_pool.acquire() as conn, conn.transaction():
+            if not await conn.fetchval("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                                       f"parallel-merge:{parent_id}"):
+                raise RuntimeError("Parallel parent aggregation is still in progress")
+            row = await conn.fetchrow("""
+                UPDATE scans SET status='failed', progress=100, completed_at=NOW(),
+                    current_phase='queue_delivery_failed', error_message=$2
+                WHERE id=$1 AND scan_role='parent' AND status='running'
+                RETURNING job_id
+            """, parent_id, f"Result aggregation exhausted after {attempts} deliveries")
+        if row:
+            key = f"job:{row['job_id'] or parent_id}"
+            get_redis().hset(key, mapping={"status": "failed", "progress": "100",
+                                         "current_phase": "queue_delivery_failed"})
+            get_redis().expire(key, 86400)
+        return
     job_id = str(job_data.get("job_id") or "unknown")
     message = f"Queue delivery exhausted after {attempts} attempts"
     try:
@@ -19724,6 +19785,7 @@ async def _guard_queue_lease(
     lease: QueueLease,
     consumer_name: str,
     work_task: asyncio.Task,
+    lost: asyncio.Event,
 ) -> None:
     """Keep Stream ownership alive and stop execution if fencing authority is lost."""
     if lease.legacy:
@@ -19744,6 +19806,7 @@ async def _guard_queue_lease(
                     f"[queue] lease {lease.message_id} is no longer owned; cancelling stale execution",
                     flush=True,
                 )
+                lost.set()
                 work_task.cancel()
                 return
             failures = 0
@@ -19755,6 +19818,7 @@ async def _guard_queue_lease(
             )
             if failures >= QUEUE_LEASE_HEARTBEAT_FAILURE_LIMIT:
                 print("[queue] fencing authority unavailable; cancelling execution fail-closed", flush=True)
+                lost.set()
                 work_task.cancel()
                 return
 
@@ -19833,10 +19897,22 @@ async def _run_job_under_lease(redis_client: Any, lease: QueueLease, job_data: d
             await _leased_work(job_data, redis_client)
             return
 
-        work_task = asyncio.create_task(_leased_work(job_data, redis_client))
-        guard_task = asyncio.create_task(_guard_queue_lease(redis_client, lease, consumer_name, work_task))
+        token = _reclaimed_delivery.set(lease.reclaimed)
         try:
-            await work_task
+            work_task = asyncio.create_task(_leased_work(job_data, redis_client))
+        finally:
+            _reclaimed_delivery.reset(token)
+        lost = asyncio.Event()
+        guard_task = asyncio.create_task(_guard_queue_lease(redis_client, lease, consumer_name, work_task, lost))
+        try:
+            try:
+                await work_task
+            except asyncio.CancelledError:
+                # Losing one delivery must not shut down the worker loop.
+                if not lost.is_set() or asyncio.current_task().cancelling():
+                    raise
+            if lost.is_set():
+                return
             loop = asyncio.get_running_loop()
             acknowledged = await loop.run_in_executor(
                 None,

@@ -55,7 +55,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from job_queue import ensure_consumer_group, stream_key
+from job_queue import ensure_consumer_group, stream_key, enqueue_job
 
 try:
     import check_registry
@@ -1712,6 +1712,20 @@ def discovery_continue_guard_key(parent_id: str) -> str:
     return f"scan:{parent_id}:discovery:continuation:enqueued"
 
 
+def enqueue_continuation(client, queue, guard, payload, publish):
+    """Pair the local continuation with its receipt, even if the publisher dies."""
+    if callable(getattr(client, 'xreadgroup', None)):
+        return bool(publish(client, queue, payload, receipt_key=guard))
+    if not client.set(guard, '1', nx=True, ex=86400):
+        return False
+    try:
+        publish(client, queue, payload)
+    except Exception:
+        client.delete(guard)
+        raise
+    return True
+
+
 def merge_job(parent_id: str) -> dict[str, Any]:
     """Build the scan_merge job payload for a parent scan."""
     return {
@@ -1847,7 +1861,7 @@ async def reconcile_parallel_parent(conn, parent_id: str, redis_client, queue_na
     """Enqueue the merge job once all of a parent's shards are terminal.
 
     Safe to call repeatedly and from multiple processes: the actual enqueue is
-    guarded by a Redis SET NX so the merge runs exactly once. Returns True iff
+    guarded by the live delivery receipt. Returns True iff
     this call enqueued the merge.
     """
     pid = uuid.UUID(parent_id)
@@ -1893,18 +1907,12 @@ async def reconcile_parallel_parent(conn, parent_id: str, redis_client, queue_na
     )
     if non_terminal:
         return False
-    # All shards terminal — atomically claim AND enqueue. Production uses the
-    # leased Stream queue; narrow legacy clients remain supported during an
-    # upgrade and in old focused tests.
-    streams = callable(getattr(redis_client, "xadd", None)) and callable(
-        getattr(redis_client, "xreadgroup", None)
-    )
+    if callable(getattr(redis_client, "xreadgroup", None)):
+        return bool(enqueue_job(redis_client, queue_name, merge_job(parent_id),
+                                receipt_key=merge_guard_key(parent_id)))
+    # Pre-Streams list compatibility.
     destination = queue_name
     enqueue_command = "redis.call('LPUSH', KEYS[2], ARGV[3])"
-    if streams:
-        ensure_consumer_group(redis_client, queue_name)
-        destination = stream_key(queue_name)
-        enqueue_command = "redis.call('XADD', KEYS[2], '*', 'payload', ARGV[3])"
     enqueue_script = f"""
     local claimed = redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[2])
     if not claimed then
