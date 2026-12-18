@@ -101,12 +101,57 @@ def test_the_wait_tool_never_floods_an_engine_that_answers_at_once():
     assert holds[0] == 3 and 0 not in holds and len(holds) <= 3, holds
 
 
-def test_no_mcp_tool_can_decide_or_revoke_a_permission():
+def test_mcp_permission_decide_respects_out_of_band_policy_and_never_revokes():
+    # No MCP tool may ever revoke a permission grant.
     for tool in mcp.HUNT_TOOLS:
-        assert "/decision" not in tool.path_template and "/revoke" not in tool.path_template, tool.name
-        assert not ("permission" in tool.name and tool.method != "GET"), tool.name
+        assert "/revoke" not in tool.path_template, tool.name
     wait = mcp.HUNT_TOOL_BY_NAME["shakerscan_hunt_permission_wait"]
     assert wait.method == "GET" and wait.read_only
+    base_contract = {
+        "schema_version": "hunt-start/v2", "target_kinds": ["web"], "policy_fields": ["active_testing"],
+        "credential_ref_fields": [], "budget_profiles": {"fast": {"max_http_requests": 500}},
+        "budget_dimensions": [{"name": "max_http_requests", "minimum": 1}], "limits": {"allow": 32},
+    }
+    # Default (hunt_out_of_band_approvals=False): in-chat decide tool IS exposed.
+    default_names = {t.name for t in mcp._hunt_tools({**base_contract, "hunt_out_of_band_approvals": False})}
+    assert "shakerscan_hunt_permission_decide" in default_names
+    # Strict out-of-band mode: in-chat decide tool is OMITTED from tools/list.
+    strict_names = {t.name for t in mcp._hunt_tools({**base_contract, "hunt_out_of_band_approvals": True})}
+    assert "shakerscan_hunt_permission_decide" not in strict_names
+
+    # Calling decide without user_confirmed_in_chat=True is refused.
+    path = f"/hunts/{HUNT}/permission-requests/{REQUEST}"
+    pending = {
+        "id": REQUEST, "status": "pending", "title": "Allow state-changing",
+        "subject_digest": "a" * 64,
+    }
+    client = _client({
+        ("GET", "/hunts/contract"): {**base_contract, "hunt_out_of_band_approvals": False},
+        ("GET", f"{path}?wait_seconds=0"): pending,
+        ("POST", f"{path}/decision"): {"replayed": False, "request": {**pending, "status": "granted"}},
+    })
+    with pytest.raises(mcp.MCPError) as unconfirmed:
+        client.call_tool("shakerscan_hunt_permission_decide", {
+            "hunt_id": HUNT, "request_id": REQUEST, "decision": "allow", "user_confirmed_in_chat": False,
+        })
+    assert "Ask the user in chat first" in unconfirmed.value.message
+
+    # Calling decide after chat confirmation posts decision_via='chat_confirm' with the live digest.
+    decided = client.call_tool("shakerscan_hunt_permission_decide", {
+        "hunt_id": HUNT, "request_id": REQUEST, "decision": "allow", "user_confirmed_in_chat": True,
+    })["structuredContent"]
+    assert decided["outcome"] == "granted"
+    assert ("POST", f"{path}/decision") in client.opener.seen
+
+    # Calling decide when strict out-of-band mode is on is refused even if invoked directly.
+    strict_client = _client({
+        ("GET", "/hunts/contract"): {**base_contract, "hunt_out_of_band_approvals": True},
+    })
+    with pytest.raises(mcp.MCPError) as blocked:
+        strict_client.call_tool("shakerscan_hunt_permission_decide", {
+            "hunt_id": HUNT, "request_id": REQUEST, "decision": "allow", "user_confirmed_in_chat": True,
+        })
+    assert "Strict out-of-band approvals" in blocked.value.message
 
 
 def test_start_bounds_from_the_agent_are_a_proposal_for_the_person():

@@ -48,7 +48,7 @@ REQUEST_LIFETIME = timedelta(hours=24)
 # slot the agent chose do not make it a new question.
 DENIAL_COOLDOWN = timedelta(minutes=15)
 REQUEST_STATUSES = ("pending", "granted", "denied", "expired", "withdrawn")
-DECISION_VIA = ("preauthorization", "terminal_stepup", "approver_session", "ui_session", "local_confirm")
+DECISION_VIA = ("preauthorization", "terminal_stepup", "approver_session", "ui_session", "local_confirm", "chat_confirm")
 EVENTS = ("requested", "decided", "auto_granted", "used", "expired", "withdrawn", "revoked", "preauthorized")
 PREAUTHORIZATION_PROOFS = ("stepup", "launch_stepup", "local", "request_approval")
 HUNT_ACTION_STATUSES = (
@@ -301,6 +301,20 @@ BEGIN
     END IF;
 END
 $permission_kind_login_use$;
+DO $permission_decision_via_chat_confirm$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='hunt_permission_requests'::regclass
+          AND conname='hunt_permission_requests_decision_via_check'
+          AND pg_get_constraintdef(oid) LIKE '%chat_confirm%'
+    ) THEN
+        ALTER TABLE hunt_permission_requests DROP CONSTRAINT IF EXISTS hunt_permission_requests_decision_via_check;
+        ALTER TABLE hunt_permission_requests ADD CONSTRAINT hunt_permission_requests_decision_via_check
+            CHECK (decision_via IS NULL OR decision_via IN ({_quoted(DECISION_VIA)}));
+    END IF;
+END
+$permission_decision_via_chat_confirm$;
 """
 
 
