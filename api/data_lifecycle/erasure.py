@@ -9,6 +9,7 @@ not be erased is recorded in the deletion receipt rather than silently kept.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import json
 import os
 import uuid
@@ -29,7 +30,6 @@ EVIDENCE_REFERENCES = (
     ('tool_receipts', ('stdout_evidence_object_id', 'stderr_evidence_object_id', 'output_artifact_id')),
     ('evidence_instances', ('evidence_object_id',)),
 )
-RESULT_FILE_LIMIT = 5000
 
 
 def results_dir() -> Path:
@@ -165,31 +165,58 @@ def _result_owner(path: Path) -> tuple[str | None, str | None]:
     return (str(scan) if scan else None), (str(job) if job else None)
 
 
-def _scan_files(base: Path, scans: list[dict[str, Any]]) -> tuple[list[Path], list[str]]:
+@contextmanager
+def result_directory_lock(folder: Path):
+    """Coordinate compatibility result publication and removal across processes."""
+    import fcntl
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _remove_result(path, owner):
+    with result_directory_lock(path.parent):
+        if owner is not None and (path.is_symlink() or _result_owner(path) != owner):
+            return False
+        path.unlink()
+        return True
+
+
+def _scan_files(base: Path, scans: list[dict[str, Any]]) -> tuple[dict[Path, tuple | None], list[str], bool]:
     """Result files that provably belong to the deleted scans; unprovable matches are reported."""
     scan_ids = {scan['id'] for scan in scans}
     job_ids = {str(scan['job_id']) for scan in scans if scan.get('job_id')}
-    files: list[Path] = []
+    files = {}
     unverified: list[str] = []
     for scan_id in scan_ids:
         for name in (f'{scan_id}_checkpoint.json', f'{scan_id}_checkpoint.json.endpoint-manifest.json'):
             if (base / name).is_file():
-                files.append(base / name)
-    candidates: list[Path] = []
-    for job in job_ids:
-        candidates.extend(base.glob(f'*/*_{job[:8]}.json'))
-        if len(candidates) > RESULT_FILE_LIMIT:
-            break
-    for path in sorted(set(candidates))[:RESULT_FILE_LIMIT]:
-        scan, job = _result_owner(path)
-        if scan in scan_ids or job in job_ids:
-            files.append(path)
-            latest = path.parent / 'latest.json'
-            if latest.is_file() and _result_owner(latest) in ((scan, job),) and latest not in files:
-                files.append(latest)
-        else:
-            unverified.append(str(path))
-    return files, unverified
+                files[base / name] = None
+    # Inspect the directory once, including latest.json left by an interrupted
+    # cleanup. A short job prefix alone never establishes ownership.
+    prefixes = {job[:8] for job in job_ids}
+    unresolved = False
+    if not prefixes or not base.exists():
+        return files, unverified, unresolved
+    for folder in base.iterdir():
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        for path in folder.iterdir():
+            latest = path.name == 'latest.json'
+            if not latest and (path.suffix != '.json' or path.stem.rsplit('_', 1)[-1] not in prefixes):
+                continue
+            scan, job = _result_owner(path) if not path.is_symlink() else (None, None)
+            if (scan or job) and (not scan or scan in scan_ids) and (not job or job in job_ids):
+                files[path] = (scan, job)
+            elif not latest:
+                # A different full owner is a benign prefix collision.
+                unresolved |= not (scan or job) or scan in scan_ids or job in job_ids
+                if len(unverified) < 50:
+                    unverified.append(str(path))
+    return files, unverified, unresolved
 
 
 def _prune_artifact_dirs(base: Path, scans: list[dict[str, Any]]) -> None:
@@ -233,6 +260,8 @@ async def erase_files(conn, captured: dict[str, Any], evidence_uris: list[str]) 
                 outcome = await asyncio.to_thread(delete_remote_evidence_object, uri)
                 (erased if outcome.get('deleted') else errors).append(
                     uri if outcome.get('deleted') else {'uri': uri, 'error': str(outcome.get('error') or 'delete_failed')})
+            else:
+                errors.append({'uri': uri, 'error': 'unsupported_storage_uri'})
         except FileNotFoundError:
             missing.append(uri)
         except OSError as exc:
@@ -245,14 +274,19 @@ async def erase_files(conn, captured: dict[str, Any], evidence_uris: list[str]) 
         except Exception as exc:  # storage errors are reported, not raised after commit
             errors.append({'uri': uri, 'error': type(exc).__name__})
     await asyncio.to_thread(_prune_artifact_dirs, base, captured['scans'])
-    files, unverified = await asyncio.to_thread(_scan_files, base, captured['scans'])
-    for path in files:
+    files, unverified, unresolved = await asyncio.to_thread(_scan_files, base, captured['scans'])
+    for path, owner in files.items():
         try:
-            path.unlink()
+            if not await asyncio.to_thread(_remove_result, path, owner):
+                unresolved = True
+                if len(unverified) < 50:
+                    unverified.append(str(path))
+                continue
             erased.append(str(path))
         except FileNotFoundError:
             missing.append(str(path))
         except OSError as exc:
             errors.append({'uri': str(path), 'error': type(exc).__name__})
     return {'files_erased': len(erased), 'files_missing': len(missing), 'file_errors': errors[:50],
-            'unverified_result_files': unverified[:50], 'complete': not errors}
+            'unverified_result_files': unverified, 'ownership_unresolved': unresolved,
+            'complete': not errors and not unresolved}

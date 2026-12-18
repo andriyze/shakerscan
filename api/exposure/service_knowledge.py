@@ -49,8 +49,18 @@ def _page_rows(result, rows, offset, limit, scope, digest, hunt_id, render_row):
             if cost > remaining:
                 result["byte_limited"] = True
                 if not output:
-                    # One oversized record must not block every subsequent page.
-                    output.append({"row_omitted": True, "reason": "exceeds_response_byte_limit"})
+                    # Preserve the redacted record identity. A placeholder with
+                    # no ID made an oversized record indistinguishable from any other.
+                    summary = {"row_truncated": True, "reason": "exceeds_response_byte_limit"}
+                    for field in ("id", "service_id", "cve", "status", "candidates_truncated"):
+                        if field in rendered and _size(rendered[field]) <= 128:
+                            summary[field] = rendered[field]
+                    for field in ("cve_candidates", "components", "evidence", "history"):
+                        if isinstance(rendered.get(field), list):
+                            summary[field + "_omitted"] = len(rendered[field])
+                    if _size(summary) > remaining:
+                        summary = {"row_omitted": True, "reason": "exceeds_response_byte_limit"}
+                    output.append(summary)
                 break
             output.append(rendered)
             remaining -= cost

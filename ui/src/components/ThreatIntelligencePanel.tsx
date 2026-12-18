@@ -131,7 +131,7 @@ export default function ThreatIntelligencePanel() {
       if (controller.signal.aborted) return
       setStatusData(statusRes)
       setRevision(value => value + 1)
-      const consistent = briefingsRes && briefingsRes.snapshot?.snapshot_sha256 === statusRes.in_force.snapshot_sha256
+      const consistent = statusRes.sources_status !== 'unavailable' && briefingsRes && briefingsRes.snapshot?.snapshot_sha256 === statusRes.in_force.snapshot_sha256
         && briefingsRes.sources.curated_briefings === statusRes.sources.curated_briefings
         && briefingsRes.sources.vendor_declared_ranges === statusRes.sources.vendor_declared_ranges
       setBriefingsData(consistent ? briefingsRes : null)
@@ -169,6 +169,7 @@ export default function ThreatIntelligencePanel() {
   const visibleSummary = useMemo(() => summarizeBriefings(filteredBriefings), [filteredBriefings])
   const visibleCveCount = visibleSummary.cvesCount
 
+  const sourcesAvailable = Boolean(statusData && statusData.sources_status !== 'unavailable')
   const curatedEnabled = Boolean(statusData?.sources?.curated_briefings)
   const vendorRangesEnabled = Boolean(statusData?.sources?.vendor_declared_ranges)
   const externalUpdatesEnabled = Boolean(statusData?.sources?.external_bundle_updates)
@@ -311,7 +312,7 @@ export default function ThreatIntelligencePanel() {
           </div>
         </div>
 
-        {!loading && statusData !== null && !externalUpdatesEnabled && (
+        {!loading && sourcesAvailable && statusData?.in_force.status === 'available' && !externalUpdatesEnabled && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-gray-800 bg-gray-950/70 px-3 py-2 text-xs text-gray-300">
             <span>
               <strong>Offline release CVE data active:</strong> External bundle downloads and uploads are off by default. Enable them explicitly when you want to sync newer signed bundles or upload a <code className="font-mono text-gray-200">.tar.gz</code> archive.
@@ -428,7 +429,9 @@ export default function ThreatIntelligencePanel() {
           <h3 className="text-sm font-semibold text-gray-100">Hunt and Exposure sources</h3>
         </div>
         <p className="mb-4 text-xs text-gray-400">
-          {statusData?.in_force.status === 'available'
+          {statusData && !sourcesAvailable
+            ? 'Source settings unavailable. Optional sources are disabled until settings can be read. Refresh to retry.'
+            : statusData?.in_force.status === 'available'
             ? `Offline database available · Vendor ranges ${statusData.sources.vendor_declared_ranges ? 'on' : 'off'} · Zero Wire ${curatedEnabled ? 'on' : 'off'}`
             : loading ? 'Checking snapshot…' : 'Offline database unavailable'}
         </p>
@@ -437,7 +440,7 @@ export default function ThreatIntelligencePanel() {
             label="External intelligence bundle downloads & uploads"
             description="Off by default — built-in release CVE data is always available offline. Enable this to allow on-demand downloads of signed bundles from GitHub Releases or manual .tar.gz bundle uploads via UI, API, or CLI."
             checked={externalUpdatesEnabled}
-            disabled={loading || savingToggle || !statusData}
+            disabled={loading || savingToggle || !sourcesAvailable}
             onChange={(next) =>
               void toggleSource(
                 { intel_external_bundle_updates: next },
@@ -450,7 +453,7 @@ export default function ThreatIntelligencePanel() {
             label="Curated vulnerability briefings (Cloudflare Radar Zero Wire)"
             description="Rank CVE candidates named in Cloudflare Radar Zero Wire briefings early and open Hunt leads for them. A briefing is a prioritisation signal — it is not evidence about a target and changes no score."
             checked={curatedEnabled}
-            disabled={loading || savingToggle || !statusData}
+            disabled={loading || savingToggle || !sourcesAvailable}
             onChange={(next) =>
               void toggleSource(
                 { intel_curated_briefings: next },
@@ -463,7 +466,7 @@ export default function ThreatIntelligencePanel() {
             label="Vendor-declared affected ranges"
             description="For CVEs NVD has not analysed yet, match services against the affected versions published by the vendor/CNA. These stay candidates and are labelled; device posture never uses them."
             checked={vendorRangesEnabled}
-            disabled={loading || savingToggle || !statusData}
+            disabled={loading || savingToggle || !sourcesAvailable}
             onChange={(next) =>
               void toggleSource(
                 { intel_vendor_declared_ranges: next },
@@ -496,7 +499,7 @@ export default function ThreatIntelligencePanel() {
           </div>}
         </div>
 
-        {!loading && statusData !== null && !curatedEnabled && (
+        {!loading && sourcesAvailable && !curatedEnabled && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
             <span>
               <strong>Matching off.</strong> Briefings are hidden and excluded from Hunt and Exposure matching.

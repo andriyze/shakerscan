@@ -2887,6 +2887,10 @@ async def recover_parallel_orchestration(pool: asyncpg.Pool) -> int:
 
 
 async def _stale_scan_tick(pool: asyncpg.Pool) -> None:
+    try:
+        await settle_queue_clears()
+    except Exception as exc:
+        logger.warning("Pending queue cleanup deferred (%s)", type(exc).__name__)
     await recover_parallel_orchestration(pool)
     await cleanup_stale_scans(pool)
     await cleanup_stale_parents(pool)
@@ -2902,6 +2906,7 @@ async def _stale_scan_tick(pool: asyncpg.Pool) -> None:
         pool, get_redis(), state=_JOB_HASH_RECONCILE_CURSOR, now=utc_now(), queue_name=QUEUE_NAME,
         scan_queue_job_ids=scan_queue_job_ids, heartbeat_timeout_minutes=QUEUE_HASH_HEARTBEAT_TIMEOUT_MINUTES,
         retest_timeout_minutes=RETEST_RUNNING_TIMEOUT_MINUTES)
+    await resume_deletion_cleanup(pool)
 
 
 async def stale_scan_checker(pool: asyncpg.Pool):
@@ -2974,8 +2979,11 @@ async def run_due_schedules(pool: asyncpg.Pool):
             )
             continue
 
-        if not await schedule_ops.claim_due_schedule(pool, schedule_id=schedule_id, now=now):
+        claim_until = await schedule_ops.claim_due_schedule(
+            pool, schedule_id=schedule_id, now=now, expected_due=schedule.get("next_run_at"))
+        if not claim_until:
             continue
+        schedule = {**schedule, "_claim_until": claim_until}
 
         scan_options = dict(_schedule_options_dict(schedule['scan_options']))
 
@@ -3113,6 +3121,7 @@ async def run_due_schedules(pool: asyncpg.Pool):
                         conn,
                         schedule_id=schedule_id,
                         retry_at=now + timedelta(minutes=ASM_SCHEDULE_RETRY_MINUTES),
+                        claim_until=claim_until,
                     )
                 continue
 
@@ -3962,6 +3971,7 @@ configure_policy_profile_router(lambda: db_pool)
 app.include_router(policy_profile_router)
 try:
     from operations.router import (
+        settle_queue_clears,
         ACTION_CENTER_PRIORITY_ORDER,
         _action_center_item,
         _ai_requirement_applies,
@@ -4010,6 +4020,7 @@ try:
     )
 except ModuleNotFoundError:  # package import in host-side tests
     from api.operations.router import (
+        settle_queue_clears,
         ACTION_CENTER_PRIORITY_ORDER,
         _action_center_item,
         _ai_requirement_applies,
@@ -5111,8 +5122,10 @@ configure_findings_router(
 app.include_router(findings_router)
 try:
     from data_lifecycle.router import configure_data_lifecycle_router, router as data_lifecycle_router
+    from data_lifecycle.service import resume_cleanup as resume_deletion_cleanup
 except ModuleNotFoundError:
     from .data_lifecycle.router import configure_data_lifecycle_router, router as data_lifecycle_router
+    from .data_lifecycle.service import resume_cleanup as resume_deletion_cleanup
 configure_data_lifecycle_router(lambda: db_pool)
 app.include_router(data_lifecycle_router)
 try:

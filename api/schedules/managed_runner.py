@@ -79,6 +79,8 @@ async def run_due(pool, *, dispatcher=None, now=None):
                 scan_id=outcome.scan_id,
             )
         except ValueError:
+            if "next_run_at" in schedule:
+                await occurrences.defer_invalid(pool, schedule, now)
             # No payload/exception logging: future extensions may carry secrets.
             # Keep unsupported intent intact and do not enqueue locally.
             print("[scheduler] Managed schedule requires operator review", flush=True)

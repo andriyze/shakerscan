@@ -599,3 +599,18 @@ def test_publisher_recovers_an_incomplete_latest_upload_without_downgrading(tmp_
         result, output = _resolve_version(tmp_path, tags, version, latest=latest)
         assert result.returncode != 0 and error in result.stderr
         assert output == ""
+
+
+@pytest.mark.asyncio
+async def test_unavailable_source_settings_are_explicit():
+    class Unavailable(_FakeConn):
+        async def fetchval(self, sql, *args):
+            if 'FROM app_settings' in sql:
+                raise RuntimeError('unavailable')
+            return await super().fetchval(sql, *args)
+
+    async with AsyncClient(transport=ASGITransport(app=_app(Unavailable())), base_url="http://test") as client:
+        res = await client.get("/exposure/intel/status")
+        assert res.status_code == 200
+        assert res.json()['sources_status'] == 'unavailable'
+        assert not any(res.json()['sources'].values())

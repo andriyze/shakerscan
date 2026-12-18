@@ -166,7 +166,7 @@ def inspect_execution_record(row, approval_id, *, preview_hash=None, kind=None, 
     return payload, None
 
 
-async def execute(pool, preview_id, approval_id, *, preview_hash=None, kind=None, entity_id=None, selection=None):
+async def _delete_records(pool, preview_id, approval_id, *, preview_hash=None, kind=None, entity_id=None, selection=None):
     if not preview_id or not approval_id:
         raise HTTPException(428, 'Inspect POST /data-deletion/preview and approve its exact manifest before deleting')
     try:
@@ -255,25 +255,65 @@ async def execute(pool, preview_id, approval_id, *, preview_hash=None, kind=None
                           'retained': current['retained'], 'external_files_deleted': False,
                           'files': {'pending': True}, 'dry_run': False, 'idempotent_replay': False}
                 payload['result'] = result
+                work = {'scans': captured['scans'], 'artifacts': captured['artifacts'], 'uris': evidence_uris}
+                await conn.execute("""INSERT INTO deletion_file_cleanup(operation_id, work)
+                                      VALUES ($1, $2::jsonb)""", UUID(str(preview_id)), json.dumps(work))
                 await conn.execute("""UPDATE command_results SET status='completed', dry_run=false,
                     approval_receipt_id=$2, operator_message='Record deletion completed; erasing files',
                     result_json=$3::jsonb WHERE id=$1""", UUID(str(preview_id)), UUID(str(approval_id)), json.dumps(payload))
-        # Files can only be erased once the rows naming them are committed away; the outcome,
-        # including anything that could not be erased, is added to the same durable receipt.
-        # The records are committed: nothing below may report the deletion as rolled back.
-        try:
-            async with pool.acquire() as conn:
-                files = await erasure.erase_files(conn, captured, evidence_uris)
-                result = {**result, 'files': files, 'external_files_deleted': files['complete']}
-                payload['result'] = result
-                await conn.execute("""UPDATE command_results SET operator_message=$2, result_json=$3::jsonb
-                    WHERE id=$1""", UUID(str(preview_id)),
-                    'Record deletion completed; files erased' if files['complete'] else
-                    'Record deletion completed; some files could not be erased', json.dumps(payload))
-        except Exception as exc:  # noqa: BLE001 - reported on the result instead
-            result = {**result, 'files': {'complete': False, 'error': type(exc).__name__}}
         return result
     except Exception as exc:
         if getattr(exc, 'sqlstate', '') in {'55P03', '57014', '40001', '40P01', '23503', '23514'}:
             raise HTTPException(409, 'Deletion conflicted with active work or ownership; no changes committed. Retry or inspect a new preview.') from exc
         raise
+
+
+async def resume_cleanup(pool, operation_id=None):
+    """Resume a committed cleanup. Serialize a replay with the periodic retry."""
+    async with pool.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow("""
+            SELECT w.operation_id, w.work, c.result_json
+            FROM deletion_file_cleanup w JOIN command_results c ON c.id=w.operation_id
+            WHERE c.command=$1 AND c.status='completed' AND
+                (($2::uuid IS NULL AND w.retry_at<=NOW()) OR w.operation_id=$2)
+            ORDER BY w.retry_at, w.operation_id LIMIT 1 FOR UPDATE OF w SKIP LOCKED
+        """, COMMAND, operation_id)
+        if not row:
+            if operation_id is None:
+                return None
+            payload = decoded(await conn.fetchval(
+                "SELECT result_json FROM command_results WHERE id=$1 AND command=$2", operation_id, COMMAND))
+            return payload['result']
+        operation_id = row['operation_id']
+        work = decoded(row['work'])
+        payload = decoded(row['result_json'])
+        try:
+            async with conn.transaction():
+                files = await erasure.erase_files(conn, work, work['uris'])
+        except Exception as exc:
+            files = {'complete': False, 'error': type(exc).__name__}
+        if files['complete'] or (files.get('ownership_unresolved') and not files.get('file_errors')):
+            await conn.execute('DELETE FROM deletion_file_cleanup WHERE operation_id=$1', operation_id)
+        else:
+            files['pending'] = True
+            await conn.execute("""UPDATE deletion_file_cleanup SET retry_at=NOW()+INTERVAL '5 minutes'
+                                  WHERE operation_id=$1""", operation_id)
+        result = {**payload['result'], 'files': files, 'external_files_deleted': files['complete']}
+        payload['result'] = result
+        await conn.execute("""UPDATE command_results SET operator_message=$2, result_json=$3::jsonb
+                              WHERE id=$1""", operation_id,
+                           'Record deletion completed; files erased' if files['complete'] else
+                           'Record deletion completed; file cleanup incomplete', json.dumps(payload))
+        return result
+
+
+async def execute(pool, preview_id, approval_id, **kwargs):
+    result = await _delete_records(pool, preview_id, approval_id, **kwargs)
+    if not (result.get('files') or {}).get('pending'):
+        return result
+    try:
+        final = await resume_cleanup(pool, UUID(str(preview_id)))
+        return {**final, 'idempotent_replay': result['idempotent_replay']}
+    except Exception as exc:
+        # Record deletion already committed. Leave its cleanup intent durable.
+        return {**result, 'files': {'pending': True, 'complete': False, 'error': type(exc).__name__}}

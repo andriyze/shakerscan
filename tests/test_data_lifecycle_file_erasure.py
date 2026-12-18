@@ -40,3 +40,25 @@ def test_a_file_that_could_not_be_erased_keeps_its_directory(tmp_path, monkeypat
     left.write_text("{}")  # not named by any deleted row, so never erased
     asyncio.run(erasure.erase_files(_NoRowsLeft(), {"evidence": [], "artifacts": [], "scans": [{"id": scan, "job_id": None}]}, []))
     assert left.exists()
+
+
+def test_cleanup_preserves_unverified_and_replaced_results(tmp_path, monkeypatch):
+    from data_lifecycle import erasure
+    monkeypatch.setenv('RESULTS_DIR', str(tmp_path))
+    host = tmp_path / 'host'
+    host.mkdir()
+    latest = host / 'latest.json'
+    latest.write_text('{"job_id":"12345678-old"}')
+    unknown = host / 'result_12345678.json'
+    unknown.write_text('{}')
+    captured = {'scans': [{'id': str(uuid.uuid4()), 'job_id': '12345678-old'}], 'artifacts': []}
+    remove = erasure._remove_result
+
+    def replace_before_remove(path, owner):
+        latest.write_text('{"job_id":"new"}')
+        return remove(path, owner)
+
+    monkeypatch.setattr(erasure, '_remove_result', replace_before_remove)
+    result = asyncio.run(erasure.erase_files(_NoRowsLeft(), captured, []))
+    assert not result['complete'] and result['ownership_unresolved']
+    assert unknown.exists() and 'new' in latest.read_text()

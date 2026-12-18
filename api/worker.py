@@ -7136,18 +7136,22 @@ def save_result_file(result: dict, job_id: str) -> str:
     filename = f"{timestamp}_{job_id[:8]}.json"
     filepath = target_dir / filename
 
-    with open(filepath, 'w') as f:
-        json.dump(result, f, indent=2)
+    from data_lifecycle.erasure import result_directory_lock
 
-    # Update latest.json
-    latest_path = target_dir / "latest.json"
-    try:
-        if latest_path.exists() or latest_path.is_symlink():
-            latest_path.unlink()
-        with open(latest_path, 'w') as f:
-            json.dump(result, f, indent=2)
-    except Exception:
-        pass
+    # Stage complete files before swapping either visible path. A concurrent
+    # cleanup must recheck the owner under this same directory lock.
+    with tempfile.TemporaryDirectory(dir=target_dir) as staging:
+        staged = Path(staging) / filename
+        encoded = json.dumps(result, indent=2)
+        staged.write_text(encoded)
+        latest = Path(staging) / 'latest.json'
+        latest.write_text(encoded)
+        with result_directory_lock(target_dir):
+            staged.replace(filepath)
+            try:
+                latest.replace(target_dir / 'latest.json')
+            except OSError:
+                pass
 
     return str(filepath)
 
@@ -7368,6 +7372,9 @@ async def persist_result_artifact(
         parent_scan_id=parent_scan_id,
         shard_index=shard_index,
     )
+    # Every writer, including partial and skipped runs, needs verifiable ownership.
+    result["scan_id"] = str(scan_id)
+    result["job_id"] = str(job_id)
     local_result_path = save_result_file(result, job_id)
     artifact_key = artifact_object_key(
         scan_id=scan_id,

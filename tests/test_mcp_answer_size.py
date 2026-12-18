@@ -121,3 +121,9 @@ def test_bounded_answer_text_stays_under_the_cut(shape):
                       sort_keys=True, separators=(",", ":"), default=str)
     assert len(text.encode("utf-8")) < AGENT_OUTPUT_CUT, len(text)
     assert isinstance(json.loads(text), dict)
+
+
+def test_service_page_keeps_multibyte_rows_within_utf8_budget():
+    result = {"kind": "service_intelligence", "rows": [{"id": "abc", "label": "é" * 10000}],
+              "count": 1, "has_more": False, "next_cursor": None}
+    assert mcp._bounded_answer(mcp._fit_query_rows(result), tool="shakerscan_hunt_query") == result

@@ -51,7 +51,7 @@ async def seeded(pool):
         await c.execute("INSERT INTO scans(id,target_id,target_url,status) VALUES($1,$2,$3,'completed')", scan,target,f'https://{target}.example.invalid')
         for fid, tid in [(finding,target),(other,sibling)]:
             await c.execute("INSERT INTO findings(id,target_id,scan_id,fingerprint,title,severity) VALUES($1,$2,$3,$4,'Synthetic issue','low')",fid,tid,scan if tid==target else None,str(fid))
-        await c.execute("INSERT INTO evidence_objects(id,scan_id,finding_id,storage_uri) VALUES($1,$2,$3,'file:///synthetic/unread/evidence.json')",evidence,scan,finding)
+        await c.execute("INSERT INTO evidence_objects(id,scan_id,finding_id,storage_uri) VALUES($1,$2,$3,$4)",evidence,scan,finding,f'local:evidence_objects/synthetic/{evidence}.json')
     return target,sibling,scan,finding,other,evidence
 
 
@@ -191,7 +191,7 @@ def test_sensitive_scan_archive_is_erased_with_its_target_and_receipted():
         transaction, blob = uuid4(), uuid4()
         async with pool.acquire() as c:
             await c.execute("""INSERT INTO evidence_objects(id,scan_id,storage_uri,retention_class)
-                VALUES($1,NULL,'file:///synthetic/unread/raw-headers.json','sensitive')""", blob)
+                VALUES($1,NULL,$2,'sensitive')""", blob, f'local:evidence_objects/synthetic/{blob}.json')
             await c.execute("""INSERT INTO http_transactions(id,plane,scan_id,target_id,method,url,request_headers_object_id)
                 VALUES($1,'scan',$2,$3,'GET','https://example.invalid/synthetic',$4)""", transaction, scan, t, blob)
             await c.execute("UPDATE evidence_objects SET retention_class='sensitive' WHERE id=$1", evidence)
@@ -1361,4 +1361,153 @@ def test_a_deletion_approval_that_cannot_execute_its_preview_is_refused_before_i
         receipt = await approve(pool, preview)
         done = await service.execute(pool, preview['preview_id'], receipt, preview_hash=preview['preview_hash'])
         assert done['deleted'] == 1
+    run(scenario)
+
+
+def test_cleanup_survives_interruption_and_failed_retry(monkeypatch):
+    async def scenario(pool):
+        _, _, scan, finding, _, _ = await seeded(pool)
+        preview = await service.preview(pool, {'kind': 'findings', 'finding_ids': [str(finding)], 'scan_id': str(scan)})
+        receipt = await approve(pool, preview)
+        args = (pool, preview['preview_id'], receipt)
+        pending = await service._delete_records(*args, preview_hash=preview['preview_hash'])
+        assert pending['files']['pending']
+
+        async def unavailable(*args):
+            raise OSError('unavailable')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service.erasure, 'erase_files', unavailable)
+            failed = await service.resume_cleanup(pool)
+            assert failed['files']['pending'] and not failed['external_files_deleted']
+        replay = await service.execute(*args, preview_hash=preview['preview_hash'])
+        assert replay['idempotent_replay'] and replay['files']['complete']
+        assert not await pool.fetchval('SELECT EXISTS(SELECT FROM deletion_file_cleanup WHERE operation_id=$1)',
+                                       UUID(str(preview['preview_id'])))
+    run(scenario)
+
+
+def test_clear_retest_replays_after_lost_redis_reply(monkeypatch):
+    from api.operations import router as operations
+
+    async def scenario(pool):
+        _, _, _, finding, _, _ = await seeded(pool)
+        verification = uuid4()
+        await pool.execute("""INSERT INTO finding_verifications(id, finding_id, job_id, finding_type, target_url)
+                              VALUES ($1,$2,'job','synthetic','https://example.invalid')""", verification, finding)
+        await pool.execute("UPDATE findings SET last_verification_status='queued' WHERE id=$1", finding)
+        monkeypatch.setattr(operations, '_pool', lambda: pool)
+
+        class Journal:
+            entries = [json.dumps([str(verification), 'job'])]
+            fail = True
+
+            def srandmember(self, key, count):
+                return self.entries
+
+            def srem(self, key, *entries):
+                if self.fail:
+                    raise ConnectionError
+                assert list(entries) == self.entries
+                self.entries = []
+
+        journal = Journal()
+        with pytest.raises(ConnectionError):
+            await operations._settle_cleared_retests(journal, 'journal')
+        assert await pool.fetchval('SELECT status FROM finding_verifications WHERE id=$1', verification) == 'failed'
+        assert await pool.fetchval('SELECT last_verification_status FROM findings WHERE id=$1', finding) == 'error'
+        journal.fail = False
+        await operations._settle_cleared_retests(journal, 'journal')
+        assert not journal.entries
+    run(scenario)
+
+
+def test_stale_schedule_claim_cannot_overwrite_an_edit_or_pause():
+    from datetime import timezone, timedelta
+    from api.schedules import router as schedules
+
+    async def scenario(pool):
+        target, *_ = await seeded(pool)
+        sid, now = uuid4(), datetime.now(timezone.utc)
+        await pool.execute("""INSERT INTO schedules(id,target_id,name,frequency,next_run_at)
+                              VALUES($1,$2,'Schedule','daily',$3)""", sid, target, now)
+        row = await pool.fetchrow('SELECT * FROM schedules WHERE id=$1', sid)
+        claim = await schedules.claim_due_schedule(pool, schedule_id=sid, now=now, expected_due=row['next_run_at'])
+        assert claim
+        edited = now + timedelta(days=4)
+        await pool.execute('UPDATE schedules SET next_run_at=$2 WHERE id=$1', sid, edited)
+        await schedules.advance_schedule_cadence(pool, {**row, '_claim_until': claim}, schedule_id=sid, last_run_at=now)
+        assert await pool.fetchval('SELECT next_run_at FROM schedules WHERE id=$1', sid) == edited
+        await pool.execute('UPDATE schedules SET is_active=false, next_run_at=NULL WHERE id=$1', sid)
+        await schedules.retry_schedule_at(pool, schedule_id=sid, retry_at=now, claim_until=claim)
+        assert await pool.fetchval('SELECT next_run_at FROM schedules WHERE id=$1', sid) is None
+    run(scenario)
+
+
+def test_held_and_invalid_managed_schedules_do_not_starve_the_page():
+    from datetime import timezone, timedelta
+    from api.schedules import managed_occurrences as managed
+
+    async def scenario(pool):
+        await managed.initialize(pool)
+        target, *_ = await seeded(pool)
+        now = datetime.now(timezone.utc)
+        held, invalid, ready = uuid4(), uuid4(), uuid4()
+        for i, sid in enumerate([held, invalid, ready]):
+            await pool.execute("""INSERT INTO schedules(id,target_id,name,frequency,next_run_at)
+                                  VALUES($1,$2,'Synthetic','daily',$3)""", sid, target, now - timedelta(days=100-i))
+        await pool.execute("""INSERT INTO managed_schedule_occurrences
+            (id,schedule_id,gateway_origin,payload,due_at,state,lease_until)
+            VALUES($1,$2,'https://example.invalid','{}',$3,'pending',$4)""",
+            uuid4(), held, now, now + timedelta(minutes=2))
+        first, = await managed.fetch_dispatchable(pool, now=now, limit=1)
+        assert first['id'] == invalid
+        await managed.defer_invalid(pool, first, now)
+        second, = await managed.fetch_dispatchable(pool, now=now, limit=1)
+        assert second['id'] == ready
+    run(scenario)
+
+
+def test_scan_clear_replays_after_database_commit_without_cancelling_running_work(monkeypatch):
+    from api.operations import router as operations
+
+    async def scenario(pool):
+        monkeypatch.setattr(operations, '_pool', lambda: pool)
+        _, _, queued, *_ = await seeded(pool)
+        _, _, running, *_ = await seeded(pool)
+        for sid, status in [(queued, 'queued'), (running, 'running')]:
+            await pool.execute('UPDATE scans SET job_id=$2, status=$3 WHERE id=$1', sid, str(sid), status)
+
+        class Journal:
+            entries = [json.dumps(['', str(sid)]) for sid in (queued, running)]
+            fail = True
+
+            def srandmember(self, key, count):
+                return self.entries
+
+            def pipeline(self):
+                return self
+
+            def hset(self, key, mapping):
+                assert key == f'job:{queued}' and mapping['status'] == 'cancelled'
+
+            def expire(self, key, ttl):
+                assert key == f'job:{queued}'
+
+            def srem(self, key, *entries):
+                assert list(entries) == self.entries
+
+            def execute(self):
+                if self.fail:
+                    raise ConnectionError
+                self.entries = []
+
+        journal = Journal()
+        with pytest.raises(ConnectionError):
+            await operations._settle_cleared_scans(journal, 'journal')
+        journal.fail = False
+        assert await operations._settle_cleared_scans(journal, 'journal') == 0
+        assert not journal.entries
+        assert await pool.fetchval('SELECT status FROM scans WHERE id=$1', queued) == 'cancelled'
+        assert await pool.fetchval('SELECT status FROM scans WHERE id=$1', running) == 'running'
     run(scenario)
