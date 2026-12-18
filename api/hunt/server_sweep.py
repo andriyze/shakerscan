@@ -69,6 +69,7 @@ from .engine_logins import EngineLogins
 from . import graphql_sweep
 from . import engine_accounts
 from .route_words import API_ROUTE_WORDS, MAX_API_PREFIXES
+from .sweep_markers import mining_marker, reflection_marker
 try:
     from capabilities.product_api import product_api_for
 except ModuleNotFoundError:  # package import in host-side tests
@@ -1377,7 +1378,7 @@ class Sweep(EngineLogins):
         self.reflection_probed.add(key)
         names = list(params[:10]) if method == "GET" else list(params[:MAX_FIELDS_PER_BODY])
         tag = secrets.token_hex(3)
-        prefixes = {name: f"zsk{index}r{tag}" for index, name in enumerate(names)}
+        prefixes = {name: reflection_marker(index, tag) for index, name in enumerate(names)}
         marks = {name: f"{prefix}\"'<" for name, prefix in prefixes.items()}
 
         async def probe() -> None:
@@ -1418,7 +1419,7 @@ class Sweep(EngineLogins):
                 return
             names = list(COMMON_PARAMETERS)
             tag = secrets.token_hex(3)
-            marks = {name: f"zsp{index}m{tag}" for index, name in enumerate(names)}
+            marks = {name: mining_marker(index, tag) for index, name in enumerate(names)}
             sent = 0
 
             async def ask(subset: Sequence[str]) -> Mapping[str, Any]:
