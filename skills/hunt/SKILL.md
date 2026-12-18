@@ -342,17 +342,8 @@ Choose the next smallest action that can answer or falsify a useful hypothesis:
   settles, a permission request is decided or a lead on the target moves, with ids and states
   only; fetch the detail you need and continue from the returned `cursor`. `more: true` means
   read again at once. Do not poll status in a loop instead.
-- Several planner sessions may drive one Hunt (a lead and sub-planners). Each sub-planner names its
-  slot (`s1`, `authz`, ...) with the `X-ShakerScan-Planner-Slot` header, or runs its own MCP server
-  with `SHAKERSCAN_PLANNER_SLOT`; naming none is the lead. A slot is attribution and lead-claim
-  ownership, never authority: approvals, scope, budget and proof are the Hunt's. Claim a lead before
-  working it (another slot holding it answers `hypothesis_not_claimable`), wait with query
-  `kind=activity` and `filter.planner_slot`, and read query `kind=slots` for what each slot ran and
-  holds. Only the lead should finish the Hunt. The lead may give a sub-planner a budget slice
-  (`PUT /hunts/{hunt_id}/planner-slots/{slot_name}/slice` with `limits` per ledger dimension); a slot past
-  its slice gets `planner_slot_slice_exhausted` and one holding its share of long actions while
-  other slots run long work gets `planner_slot_long_share`. Both record nothing: collect or wait,
-  then resend the same idempotency key.
+- Several planner sessions may drive one Hunt: a lead and sub-planners, each with its own slot.
+  See "Several planners in one Hunt" below before you split work.
 - Browser capabilities return `browser_surface` observations containing safe CSS selectors,
   visible control structure, a redacted SPA route, and a `state_id`, not page text or secrets.
   `browser.interact` accepts either one `selector` or up to eight `steps` (`click` or non-secret
@@ -403,6 +394,63 @@ API, network or device HTTP targets; encrypted values are injected only inside t
 For writes, use `collections.replay_active` with an already bound `confirmed_active` selection
 and saved state-changing authority. A safe-only saved selector is never silently widened.
 This executes workflow steps; it does not turn their results into verified vulnerabilities.
+
+## Several planners in one Hunt
+
+One planner is the default. Splitting is unmeasured: it may find more, or only spend the
+budget faster. Split only when the frontier holds several independent leads that each need
+planner work (principals, multi-step flows, comparisons) and the budget covers them, and use at
+most four sub-planners. A small target, or a frontier of one or two leads, stays with one planner.
+
+**Slots.** Every planner session names a slot; naming none is the lead.
+- A slot is attribution and lead-claim ownership, never authority. Scope, approvals, credentials,
+  budget and proof stay the Hunt's, and the same idempotency key from two slots is one action.
+- `SHAKERSCAN_PLANNER_SLOT=s1` makes `shakerscan api` and `shakerscan mcp` send the
+  `X-ShakerScan-Planner-Slot` header on `/hunts/` calls. Behind the planner gateway the operator
+  issues slot leases (`--slots N`), and the slot comes from the bearer, not from a header.
+- Sub-agents inside one coding-agent session share its MCP server and environment, so they are
+  the lead's slot. Give each one its own slot by prefixing its `shakerscan api` calls, as in
+  `SHAKERSCAN_PLANNER_SLOT=s1 shakerscan api POST /hunts/{hunt_id}/query '{"kind":"slots"}'`.
+  If it can only use the shared MCP tools, it is not a separate slot: keep that work in the lead.
+- Starting another coding-agent session is the operator's call, as with any new session.
+
+**The lead.**
+1. Read the frontier and coverage, then propose each lead with `hypothesis.propose`. The board is
+   the only work list. A sub-planner's brief names its slot, the Hunt, the objective and which
+   leads or families to claim, never credentials or authority.
+2. Optionally cap each sub-planner with
+   `PUT /hunts/{hunt_id}/planner-slots/{slot_name}/slice` (`limits` per ledger dimension, for
+   example `http_requests` and `agent_actions`, with `expected_revision`). Only the lead's slot
+   may set or `DELETE` a slice. All slices together stay within the Hunt's budget, and budget no
+   slice covers is shared, so leave the lead room for verification and merging.
+3. Wait with query `kind=activity` and no slot filter, so you see every slot.
+4. Merge from records, not from what a sub-planner says: query `kind=slots` (actions by status,
+   leads held, last activity, slice use), the candidates and the lead board. A sub-planner's
+   summary is a pointer to records; a claim it does not cite is not a result.
+5. Only the lead finishes. Before `finish`, read `kind=slots` and wait until no slot has queued
+   or running actions. Finishing releases every slot's leads.
+
+**A sub-planner.**
+- Claim a lead before testing it, and test only leads you hold. Another slot holding it answers
+  `hypothesis_not_claimable`: take the next lead instead.
+- Record candidates, angles and lead moves with `evidence_refs` to your own completed actions, as
+  a single planner does. When you stop on a lead, hand it back with `open` so another slot can
+  take it.
+- Wait with query `kind=activity` and `filter.planner_slot` set to your slot.
+- `planner_slot_slice_exhausted` (409) means your slice is used up, and `planner_slot_long_share`
+  (429) means you hold your share of long actions while other slots run long work. Neither
+  records anything. Collect what is in flight, hand back leads you will not test, and report to
+  the lead; resend the same idempotency key only after the lead widens your slice or an action
+  of yours settles.
+- Do not finish, cancel or resume the Hunt, set slices, or ask for a budget raise; the server does
+  not stop a sub-planner from finishing, so this rule is yours to keep. An `awaiting_permission`
+  answer belongs to the operator: include its `shakerscan approve <id>` command in your report.
+
+**Models.** The lead orders, merges and judges, so it runs the strongest planner model available.
+A sub-planner working a few bounded leads can run a cheaper model, but only one that has already
+driven a single-planner Hunt correctly (evidence references, waiting on activity, claiming before
+testing). Proof is deterministic whatever the model, so a weak sub-planner wastes budget and
+misses leads rather than producing false verified findings.
 
 ## Permission requests
 

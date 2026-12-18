@@ -1,6 +1,6 @@
 # RFC: Parallel sub-planners and other lessons from agentic attack harnesses
 
-**Status:** proposal (RFC); phases 1 to 4 implemented in part (see "Implementation state");
+**Status:** proposal (RFC); phases 1 to 5 implemented in part (see "Implementation state");
 drafted 2026-12-17 against `main` at `9d0cff9e7`. Code, migrations, tests and the live contracts
 stay authoritative.
 
@@ -404,6 +404,24 @@ Implemented (`api/hunt/planner_slots.py`, tests `tests/test_hunt_planner_slots.p
     it; the gateway reads the file on every request.
   - An expired or revoked slot lease does not release that slot's lead claims. They lapse with
     their own claim lease, or are released when the Hunt ends.
+
+- **Skill guidance (phase 5; `skills/hunt/SKILL.md`, "Several planners in one Hunt").**
+  - When to split: one planner by default, at most four sub-planners, and only for several
+    independent leads that need planner work. This stays provisional until phase 6 measures it.
+  - The lead proposes leads on the board, optionally sets slices, waits on every slot, merges
+    from `kind=slots`, candidates and the board rather than from sub-planner prose, and alone
+    finishes once no slot has actions in flight.
+  - A sub-planner claims before testing, hands leads back with `open`, waits on its own slot,
+    and on a slice or share refusal collects, reports and resends the same key later.
+  - Models per slot: the strongest model for the lead; a cheaper one for a sub-planner only if
+    it has already driven a single-planner Hunt correctly.
+  - `shakerscan api` now sends the slot header from `SHAKERSCAN_PLANNER_SLOT`, as
+    `shakerscan mcp` already did. Sub-agents inside one session share its MCP server, so the
+    skill gives them their own slot through `shakerscan api`.
+- **Differences from phase 5.**
+  - "Sub-planners do not finish, cancel, resume, set slices or ask for budget raises" is
+    guidance. Only slices are enforced (lead-only); the server does not stop a sub-planner
+    from finishing.
 
 Not yet implemented:
 

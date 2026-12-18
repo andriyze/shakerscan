@@ -192,3 +192,25 @@ def test_the_cli_retry_key_matches_the_servers_key_rule():
 def test_the_scan_batch_route_is_covered_by_the_servers_retry_store():
     from api.public_api_contract import public_v2_surface
     assert public_v2_surface("/scans/batch") == "scan"
+
+
+def test_a_sub_planner_names_its_slot_on_hunt_calls_only(monkeypatch):
+    """SHAKERSCAN_PLANNER_SLOT (docs/hunt-parallel-planners-rfc.md): one of several planners in a
+    Hunt; the header goes on /hunts/ calls and nowhere else, and unset is the lead."""
+    assert api_cli.planner_slot({}) is None
+    assert api_cli.planner_slot({"SHAKERSCAN_PLANNER_SLOT": " S1 "}) == "s1"
+    for bad in ("engine", "no good", "1st"):
+        with pytest.raises(api_cli.ApiCliError):
+            api_cli.planner_slot({"SHAKERSCAN_PLANNER_SLOT": bad})
+    hunt = api_cli.build_request("POST", "/hunts/h/query", '{"kind":"slots"}', api_url="https://a.example",
+                                 token=None, slot="s1")
+    assert hunt.get_header("X-shakerscan-planner-slot") == "s1"
+    other = api_cli.build_request("GET", "/findings", None, api_url="https://a.example", token=None, slot="s1")
+    assert other.get_header("X-shakerscan-planner-slot") is None
+    lead = api_cli.build_request("POST", "/hunts/h/query", "{}", api_url="https://a.example", token=None)
+    assert lead.get_header("X-shakerscan-planner-slot") is None
+    seen = []
+    monkeypatch.setenv("SHAKERSCAN_PLANNER_SLOT", "s2")
+    monkeypatch.setattr(api_cli, "call", lambda request, **_: (seen.append(request), (200, "{}"))[1])
+    api_cli.main(["--api-url", "http://127.0.0.1:8080", "POST", "/hunts/h/query", "{}"])
+    assert seen and seen[0].get_header("X-shakerscan-planner-slot") == "s2"

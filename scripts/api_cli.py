@@ -80,13 +80,29 @@ def bearer_token(environ: dict[str, str] | None = None) -> str | None:
     return token
 
 
+#: A planner slot (api/hunt/planner_slots.py): one of several planners driving one Hunt.
+PLANNER_SLOT_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+
+def planner_slot(environ=None) -> str | None:
+    """``SHAKERSCAN_PLANNER_SLOT``: the slot a sub-planner's Hunt calls belong to. Unset is the
+    lead. A slot is attribution and lead-claim ownership on the server, never authority."""
+    slot = (os.environ if environ is None else environ).get("SHAKERSCAN_PLANNER_SLOT", "").strip().lower()
+    if not slot:
+        return None
+    if slot == "engine" or not PLANNER_SLOT_PATTERN.fullmatch(slot):
+        raise ApiCliError("SHAKERSCAN_PLANNER_SLOT is 1-32 characters: a lowercase letter, then lowercase "
+                          "letters, digits, '_' or '-' ('engine' is reserved)")
+    return slot
+
+
 #: The public API's retry key (api/public_api_contract.py): 8-200 safe characters.
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,199}$")
 
 
 def build_request(
     method: str, path: str, body: str | None, *, api_url: str, token: str | None,
-    idempotency_key: str | None = None,
+    idempotency_key: str | None = None, slot: str | None = None,
 ) -> urllib.request.Request:
     method = method.upper()
     if method not in METHODS:
@@ -132,6 +148,8 @@ def build_request(
             raise ApiCliError("--idempotency-key must be 8 to 200 characters (letters, digits, _ . : -), "
                               "starting with a letter or digit")
         headers["Idempotency-Key"] = idempotency_key
+    if slot is not None and path.startswith("/hunts/"):
+        headers["X-ShakerScan-Planner-Slot"] = slot
     if token:
         headers["Authorization"] = "Bearer " + token
     return urllib.request.Request(api_url + path, data=data, headers=headers, method=method)
@@ -359,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         api_url = base_url(args.api_url)
         request = build_request(args.method, args.path, args.body, api_url=api_url, token=bearer_token(),
-                                idempotency_key=args.idempotency_key)
+                                idempotency_key=args.idempotency_key, slot=planner_slot())
         refused = agent_refusal(request, args.path, api_url)
         if refused is not None:
             print(f"shakerscan api: {refused}", file=sys.stderr)
