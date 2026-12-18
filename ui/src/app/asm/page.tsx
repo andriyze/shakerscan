@@ -371,7 +371,7 @@ function RollupView({
           {visible.length} target{visible.length === 1 ? '' : 's'} with a persistent inventory
         </span>
         <span className="text-xs text-gray-600" data-testid="asm-rollup-scope">
-          {groups.length.toLocaleString()} of {totalDomains ?? groups.length.toLocaleString()} domain{groups.length === 1 ? '' : 's'} loaded
+          {groups.length.toLocaleString()}{totalDomains !== null && ` of ${totalDomains}`} domain{groups.length === 1 ? '' : 's'} loaded
           {hasMore ? ' (most findings first)' : ''}
           {truncatedGroups ? ` · ${truncatedGroups} with more than ${ROLLUP_MEMBERS} targets shown in part; open the target for all` : ''}
         </span>

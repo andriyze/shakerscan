@@ -24,7 +24,7 @@ import {
   getAIInventory,
   getAISettings,
   getAITestScenarios,
-  getAITargets,
+  getAllAITargets,
   getAiTargetCampaignHistory,
   runAIDemo,
   scanAITarget,
@@ -420,11 +420,11 @@ export default function AIGateSettingsPage() {
   const loadTargets = useCallback(async () => {
     setLoading(true)
     try {
-      const payload = await getAITargets({ includeInactive: showDisabledTargets, includeDemo: showDemoTargets, limit: 500 })
-      setTargets(payload.targets)
+      const rows = await getAllAITargets({ includeInactive: showDisabledTargets, includeDemo: showDemoTargets })
+      setTargets(rows)
       setRunConfigs((prev) => {
         const next = { ...prev }
-        for (const target of payload.targets) {
+        for (const target of rows) {
           if (!next[target.id]) next[target.id] = defaultRunConfig(target)
         }
         return next

@@ -30,6 +30,24 @@ async def test_changes_share_only_identical_unfiltered_windows(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_changes_cache_distinguishes_anchors_in_the_same_minute(monkeypatch):
+    pool = object()
+    calls = []
+    monkeypatch.setattr(router, "_pool", lambda: pool)
+    monkeypatch.setattr(router, "_overview", KeyedSingleFlightCache(ttl=lambda: 15))
+
+    async def read(pool, anchor, *args):
+        calls.append(anchor)
+        return {"since": anchor.isoformat()}
+
+    monkeypatch.setattr(router, "_read_changes", read)
+    for second in ("55", "03", "55"):
+        since = f"2026-12-17T12:00:{second}+00:00"
+        assert await router.exposure_changes(since=since) == {"since": since}
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_cancelled_read_releases_database_work_and_waiter_retries():
     cache = KeyedSingleFlightCache(ttl=lambda: 15, cancel_on_disconnect=True)
     started, released = asyncio.Event(), asyncio.Event()
@@ -64,7 +82,7 @@ def test_active_priority_predicate_is_visible_to_generic_plans():
 
 
 @pytest.mark.asyncio
-async def test_changes_since_shares_same_minute_bucket(monkeypatch):
+async def test_changes_since_shares_equivalent_timestamps(monkeypatch):
     calls = []
     pool = object()
     monkeypatch.setattr(router, "_pool", lambda: pool)
@@ -78,7 +96,7 @@ async def test_changes_since_shares_same_minute_bucket(monkeypatch):
     monkeypatch.setattr(router, "_read_changes", read)
     a, b = await asyncio.gather(
         router.exposure_changes(since="2026-12-17T01:28:10Z"),
-        router.exposure_changes(since="2026-12-17T01:28:45Z"),
+        router.exposure_changes(since="2026-12-17T01:28:10+00:00"),
     )
     assert a == b and len(calls) == 1
     await router.exposure_changes(since="2026-12-17T01:29:05Z")
