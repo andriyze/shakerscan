@@ -274,14 +274,21 @@ async def _ensure_tenant_column(conn: Any, table: str) -> bool:
     return False
 
 
-async def _upgrade_root_unique_constraints(conn: Any) -> None:
-    """Replace global URL/canonical_key/locator uniqueness with per-tenant uniqueness."""
+async def _upgrade_root_unique_constraints(conn: Any, *, drop_legacy_global: bool = False) -> None:
+    """Install per-tenant unique indexes and, when managed multi-tenancy is enabled, drop the
+    legacy global constraints so separate tenants can own the same URL/hostname independently.
+
+    On standalone single-tenant OSS (``drop_legacy_global=False``), keeping the legacy global
+    constraints alongside the tenant-scoped ones preserves rolling back to 2.23.x whose SQL uses
+    ``ON CONFLICT (canonical_key)``.
+    """
     if await _table_exists(conn, "targets"):
         target_cols = await _existing_columns(conn, "targets")
-        if await _constraint_exists(conn, "targets", "targets_url_key"):
-            await conn.execute("ALTER TABLE targets DROP CONSTRAINT IF EXISTS targets_url_key")
-        if await _index_exists(conn, "idx_targets_canonical_key"):
-            await conn.execute("DROP INDEX IF EXISTS idx_targets_canonical_key")
+        if drop_legacy_global:
+            if await _constraint_exists(conn, "targets", "targets_url_key"):
+                await conn.execute("ALTER TABLE targets DROP CONSTRAINT IF EXISTS targets_url_key")
+            if await _index_exists(conn, "idx_targets_canonical_key"):
+                await conn.execute("DROP INDEX IF EXISTS idx_targets_canonical_key")
         if not await _index_exists(conn, "idx_targets_tenant_url"):
             await conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_tenant_url ON targets(tenant_id, url)"
@@ -292,7 +299,7 @@ async def _upgrade_root_unique_constraints(conn: Any) -> None:
                 "ON targets(tenant_id, canonical_key)"
             )
     if await _table_exists(conn, "ai_targets"):
-        if await _constraint_exists(conn, "ai_targets", "ai_targets_endpoint_url_key"):
+        if drop_legacy_global and await _constraint_exists(conn, "ai_targets", "ai_targets_endpoint_url_key"):
             await conn.execute("ALTER TABLE ai_targets DROP CONSTRAINT IF EXISTS ai_targets_endpoint_url_key")
         if not await _index_exists(conn, "idx_ai_targets_tenant_endpoint_url"):
             await conn.execute(
@@ -300,7 +307,7 @@ async def _upgrade_root_unique_constraints(conn: Any) -> None:
                 "ON ai_targets(tenant_id, endpoint_url)"
             )
     if await _table_exists(conn, "device_targets"):
-        if await _index_exists(conn, "idx_device_targets_active_locator"):
+        if drop_legacy_global and await _index_exists(conn, "idx_device_targets_active_locator"):
             await conn.execute("DROP INDEX IF EXISTS idx_device_targets_active_locator")
         if not await _index_exists(conn, "idx_device_targets_tenant_active_locator"):
             await conn.execute(
@@ -459,7 +466,9 @@ async def _bootstrap_on_conn(conn: Any) -> None:
     for table in (*ROOT_TENANT_TABLES, "device_services"):
         if await _table_exists(conn, table):
             await _ensure_tenant_column(conn, table)
-    await _upgrade_root_unique_constraints(conn)
+    await _upgrade_root_unique_constraints(
+        conn, drop_legacy_global=tenant_context.trust_tenant_header()
+    )
 
 
 async def ensure_tenant_schema(pool_or_conn: Any) -> None:
@@ -497,8 +506,9 @@ async def _ensure_on_conn(conn: Any) -> None:
                 f"CREATE INDEX IF NOT EXISTS idx_{table}_tenant_id ON {table}(tenant_id)"
             )
 
-    await _upgrade_root_unique_constraints(conn)
-    if "public_api_idempotency" in present_tables:
+    multi_tenant = tenant_context.trust_tenant_header()
+    await _upgrade_root_unique_constraints(conn, drop_legacy_global=multi_tenant)
+    if multi_tenant and "public_api_idempotency" in present_tables:
         scoped = await conn.fetchval("""
             SELECT EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a
                 ON a.attrelid=i.indrelid AND a.attnum=ANY(i.indkey)
@@ -511,7 +521,8 @@ async def _ensure_on_conn(conn: Any) -> None:
                     DROP CONSTRAINT public_api_idempotency_pkey,
                     ADD PRIMARY KEY (tenant_id, method, path, key_sha256)
             """)
-    await _upgrade_scan_summary_tenant_pk(conn)
+    if multi_tenant:
+        await _upgrade_scan_summary_tenant_pk(conn)
     await _enable_security_invoker_views(conn)
 
     # Install BEFORE INSERT parent->child propagation triggers on every present child table
