@@ -165,3 +165,31 @@ def test_the_agent_cannot_attach_a_saved_login_at_start():
     except mcp.MCPError:
         pass  # refused as an unknown field: nothing is sent either way
     assert all("saved_logins" not in (payload or {}) for _method, _path, payload in sent)
+
+
+def test_hunt_get_surfaces_recent_granted_permission_and_retry_next_action():
+    record = {
+        **HUNT_RECORD,
+        "pending_permission_requests": [],
+        "recent_permission_decisions": [
+            {
+                "id": REQUEST,
+                "kind": "capability.enable",
+                "status": "granted",
+                "title": "Allow http.request in this Hunt (state-changing)",
+                "capability_name": "http.request",
+                "action_id": "00000000-0000-0000-0000-000000000099",
+                "decided_at": "2026-12-18T15:14:52+00:00",
+                "decided_by": "operator@example.test",
+                "decision_via": "ui_session",
+                "retry_ready": True,
+            },
+        ],
+    }
+    compact = mcp._compact_hunt(record)
+    assert compact["recent_permission_decisions"][0]["status"] == "granted"
+    assert "ALREADY GRANTED" in compact["next_action"]
+    assert "http.request" in compact["next_action"]
+    status_view = mcp._status_hunt(record)
+    assert status_view["recent_permission_decisions"][0]["retry_ready"] is True
+    assert "ALREADY GRANTED" in status_view["next_action"]

@@ -164,8 +164,8 @@ def stealth_headers(present_lower: set[str] | frozenset[str] | None = None) -> d
 
 
 def control_path_prefix() -> str:
-    """Absence-canary path prefix: neutral in stealth mode, attributed otherwise."""
-    return ".probe-absent-" if is_stealth() else ".shakerscan-absent-"
+    """Absence-canary path prefix: neutral non-dotfile in stealth mode, attributed otherwise."""
+    return "not-found-" if is_stealth() else ".shakerscan-absent-"
 
 
 def probe_domain(kind: str) -> str:

@@ -120,7 +120,8 @@ def test_registry_is_one_credential_gated_browser_action_without_raw_inputs():
     assert spec.risk_tier == "credential" and spec.requires_active_approval
     assert spec.hunt_executor == "worker_browser"
     assert spec.budget_cost == BROWSER_LOGIN_BUDGET
-    assert spec.placement_requirements["state_changing_http"] is True
+    assert "state_changing_http" not in spec.placement_requirements
+    assert "state_changing_requests" not in BROWSER_LOGIN_BUDGET
     assert browser_capability_adapter(CAP) is BrowserLoginAdapter
     assert spec.planner_contract()["input_schema"]["properties"].keys() == {"as_principal", "origin"}
     assert HUNT_ACTION_DISPATCHER.has_placement(CAP, "worker_browser")
@@ -143,16 +144,23 @@ def test_hunt_and_worker_bind_the_same_persisted_profile_version():
             args={"as_principal": "primary"}, context={"credential_refs": []}, policy=POLICY)
 
 
-@pytest.mark.parametrize("field", ["active_testing", "allow_state_changing_http", "scope_receipt_id", "approval_receipt_id"])
-def test_new_action_requires_both_permissions_and_bound_approval(field):
-    policy = replace(POLICY, **{field: False if field.endswith("testing") or field.endswith("http") else None})
+@pytest.mark.parametrize("field", ["active_testing", "scope_receipt_id", "approval_receipt_id"])
+def test_new_action_requires_active_testing_and_bound_approval(field):
+    policy = replace(POLICY, **{field: False if field.endswith("testing") else None})
     with pytest.raises(ValueError):
         BrowserLoginAdapter(prepared(), credential_loader=lambda: None, policy=policy)
 
 
+def test_browser_login_runs_without_state_changing_http_flag():
+    policy = replace(POLICY, allow_state_changing_http=False)
+    adapter = BrowserLoginAdapter(prepared(), credential_loader=lambda: None, policy=policy)
+    assert adapter.capability_name == CAP
+
+
 def test_old_browser_worker_actions_keep_their_read_only_policy():
     assert browser_worker_policy("browser.navigate", policy=asdict(POLICY), target=TARGET).allow_state_changing_http is False
-    assert browser_worker_policy(CAP, policy=asdict(POLICY), target=TARGET).allow_state_changing_http is True
+    assert browser_worker_policy(CAP, policy=asdict(POLICY), target=TARGET).allow_state_changing_http is False
+    assert browser_worker_policy("browser.workflow", policy=asdict(POLICY), target=TARGET).allow_state_changing_http is True
 
 
 def test_saved_profile_roundtrip_is_private_and_no_script_or_step_channel_exists():
@@ -248,7 +256,7 @@ def test_real_admission_funds_each_selected_qa_once_without_continuation_authori
 
 
 @pytest.mark.parametrize("limits", [
-    {"max_browser_actions": 31}, {"max_state_changing_requests": 0},
+    {"max_browser_actions": 31}, {"max_http_requests": 127},
 ])
 def test_admission_never_silently_drops_or_underfunds_selected_login_qa(limits):
     resolved = bind_scan_scope_receipt(resolve_scan_contract(
@@ -305,7 +313,7 @@ def test_actual_hunt_dispatch_uses_same_operation_and_settles_counters():
         heartbeat=noop, cancelled=lambda: False))
     assert result.status == "success" and browser.closed
     assert result.actual_budget["http_requests"] == 6
-    assert result.actual_budget["state_changing_requests"] == 1
+    assert "state_changing_requests" not in result.actual_budget
     assert result.actual_budget["agent_actions"] == result.actual_budget["active_actions"] == 1
 
 

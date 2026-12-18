@@ -13,7 +13,7 @@ import uuid
 BROWSER_LOGIN_CAPABILITY = "browser.login_check"
 BROWSER_LOGIN_PROFILE_SCHEMA = "browser-login-profile/v1"
 BROWSER_LOGIN_BUDGET = {
-    "http_requests": 128, "state_changing_requests": 1,
+    "http_requests": 128,
     "browser_actions": 32, "tool_wall_seconds": 210,
 }
 PRINCIPAL_SLOTS = ("primary", "secondary", "service")
@@ -102,8 +102,8 @@ def normalize_browser_login_profile(value: Any) -> dict[str, Any]:
 def require_browser_login_policy(policy: Any) -> None:
     def flag(name: str) -> Any:
         return policy.get(name) if isinstance(policy, Mapping) else getattr(policy, name, None)
-    if not (flag("active_testing") is True and flag("allow_state_changing_http") is True):
-        raise ValueError("browser login requires active_testing and allow_state_changing_http")
+    if flag("active_testing") is not True:
+        raise ValueError("browser login requires active_testing")
     if not flag("approval_receipt_id") or not flag("scope_receipt_id"):
         raise ValueError("browser login requires target-bound credential approval")
 

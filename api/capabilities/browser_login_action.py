@@ -317,7 +317,6 @@ class BrowserLoginAdapter:
             status=status, observations=(observation,), errors=(error,) if error else (),
             actual_budget={
                 "http_requests": transport.attempts if transport else 0,
-                "state_changing_requests": transport.posts if transport else 0,
                 # Browser actions are conservatively charged: partial Playwright
                 # failure does not establish exactly which commands completed.
                 "browser_actions": 32 if entered else 0,

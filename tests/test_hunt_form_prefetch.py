@@ -115,3 +115,25 @@ def test_the_recorded_shape_and_the_proofs_replay_keep_the_prefetch():
     assert request["form_prefetch"] is True and request["form_page"] == "/login.php"
     json_values = _default_credential_request("/api/login", "email", "password", "dc-01", json_body=True)
     assert "form_prefetch" not in json_values and "capture" not in json_values
+
+
+def test_form_prefetch_captures_nextjs_dollar_action_fields_and_multipart_enctype():
+    from runtime.form_prefetch import encode_multipart_form, form_details, needs_multipart_form
+
+    nextjs_page = (
+        '<form action="" encType="multipart/form-data" method="POST">'
+        '<input type="hidden" name="$ACTION_REF_1" value=""/>'
+        '<input type="hidden" name="$ACTION_1:0" value=\'{"id":"deadbeef"}\'/>'
+        '<input type="hidden" name="$ACTION_KEY" value="k999"/>'
+        '<input type="email" name="email"/><input type="password" name="password"/></form>'
+    )
+    fields, enctype = form_details(
+        nextjs_page, page_url="https://app.test/login", post_url="https://app.test/login",
+    )
+    assert enctype == "multipart/form-data"
+    assert set(fields) == {"$ACTION_REF_1", "$ACTION_1:0", "$ACTION_KEY"}
+    assert needs_multipart_form(enctype, fields) is True
+    ct, body = encode_multipart_form({**fields, "email": "u@a.test", "password": "pw"}, boundary="----TestB")
+    assert ct == "multipart/form-data; boundary=----TestB"
+    assert 'Content-Disposition: form-data; name="$ACTION_1:0"\r\n\r\n{"id":"deadbeef"}\r\n' in body
+    assert body.endswith("------TestB--\r\n")

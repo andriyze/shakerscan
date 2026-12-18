@@ -70,11 +70,12 @@ class StealthTrafficAttributionTests(unittest.TestCase):
 
     def test_probe_names_canaries_and_sqlmap_ua_neutralized_in_stealth(self) -> None:
         with traffic_attribution.bound_run("scan", "33333333-3333-3333-3333-333333333333", enabled=False):
-            self.assertEqual(traffic_attribution.control_path_prefix(), ".probe-absent-")
+            self.assertEqual(traffic_attribution.control_path_prefix(), "not-found-")
             self.assertEqual(traffic_attribution.probe_domain("cors"), "cors-probe.invalid")
             self.assertEqual(traffic_attribution.probe_control_header(), "X-Request-Control")
             entries = negative_control_entries(2, seed="stealth-test")
-            self.assertTrue(all(e.startswith(".probe-absent-") for e in entries))
+            self.assertTrue(all(e.startswith("not-found-") for e in entries))
+            self.assertTrue(all(not e.startswith(".") for e in entries))
             self.assertTrue(all("shakerscan" not in e.lower() for e in entries))
             self.assertTrue(is_negative_control_url(f"https://example.test/{entries[0]}"))
 
@@ -230,7 +231,7 @@ class StealthTrafficAttributionTests(unittest.TestCase):
             self.assertNotIn("shakerscan", traffic_attribution.trace_test_header().lower())
             self.assertTrue(traffic_attribution.multipart_boundary("abc").startswith("----WebKitFormBoundary"))
             from scanner_tools import web_identity
-            self.assertTrue(web_identity.control_path("/").startswith("/.probe-absent-"))
+            self.assertTrue(web_identity.control_path("/").startswith("/not-found-"))
             self.assertNotIn("shakerscan", web_identity.control_path("/").lower())
         # Outside stealth mode, trace header stays attributed
         with traffic_attribution.bound_run("scan", "66666666-6666-6666-6666-666666666666", enabled=True):
