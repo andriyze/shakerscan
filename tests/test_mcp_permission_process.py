@@ -61,12 +61,14 @@ def test_awaiting_permission_then_wait_then_the_persons_grant_then_the_same_key_
             data = refused["error"]["data"]
             assert data["outcome"] == "awaiting_permission"
             assert data["permission_request_id"] == REQUEST and data["mcp_idempotency_key"] == KEY
-            assert f"shakerscan approve {REQUEST}" in refused["error"]["message"]
+            assert REQUEST in refused["error"]["message"]
+            assert "shakerscan_hunt_permission_decide" in refused["error"]["message"]
 
             waiting = adapter.call("shakerscan_hunt_permission_wait",
                                    {"hunt_id": HUNT, "request_id": REQUEST, "wait_seconds": 1})
             assert waiting["result"]["structuredContent"]["outcome"] == "still_pending"
-            assert f"shakerscan approve {REQUEST}" in waiting["result"]["structuredContent"]["next"]
+            assert REQUEST in waiting["result"]["structuredContent"]["next"]
+            assert "shakerscan_hunt_permission_decide" in waiting["result"]["structuredContent"]["next"]
 
             # The person, in their own terminal, on a local engine: a y/N confirmation.
             person = Session(["approve", "--url", stub.url, REQUEST], _environment(tmp_path))
