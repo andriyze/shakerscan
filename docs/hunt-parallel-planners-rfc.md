@@ -1,6 +1,6 @@
 # RFC: Parallel sub-planners and other lessons from agentic attack harnesses
 
-**Status:** proposal (RFC); phases 1 to 3 implemented in part (see "Implementation state");
+**Status:** proposal (RFC); phases 1 to 4 implemented in part (see "Implementation state");
 drafted 2026-12-17 against `main` at `9d0cff9e7`. Code, migrations, tests and the live contracts
 stay authoritative.
 
@@ -383,13 +383,30 @@ Implemented (`api/hunt/planner_slots.py`, tests `tests/test_hunt_planner_slots.p
     held back for a slot.
   - Only durable reservations count toward a slice. The few capabilities admitted without one
     are bound by the Hunt's ceiling alone.
-  - The lead is not authenticated on a local engine, because a slot is self-named. A slice is
-    coordination between cooperating planners, not a security boundary.
+  - On a local engine the lead is not authenticated, because a slot is self-named. A slice is
+    coordination between cooperating planners, not a security boundary. Behind the gateway,
+    slot leases (phase 4) make the slot authenticated.
   - Ordinary `budget_warnings` do not name slots. The refusal and the `slots` read do.
+
+- **Gateway slot leases (phase 4; `planner_lease.py`, `planner_gateway.py`).**
+  - `python -m hunt.planner_lease --slots N` writes one lease per slot (`lead`, `s1`, ...,
+    up to 8) into one grant file. Each slot's bearer goes to its own owner-only file,
+    `<token-file>.<slot>`.
+  - The gateway finds the lease the bearer belongs to and sets the request's slot from it.
+    Every `x-shakerscan-*` header is stripped, so a sub-planner cannot claim to be the lead.
+  - A grant file with one lease and no `planner_slot` is the lead, as before.
+  - A grant file that repeats a slot, bearer or planner, names two Hunts, or lists more than 8
+    leases fails closed.
+- **Differences from phase 4.**
+  - The CLI is the existing `python -m hunt.planner_lease`, not a new `shakerscan hunt lease`
+    command.
+  - Every slot lease shares one lifetime. To revoke one slot, rewrite the grant file without
+    it; the gateway reads the file on every request.
+  - An expired or revoked slot lease does not release that slot's lead claims. They lapse with
+    their own claim lease, or are released when the Hunt ends.
 
 Not yet implemented:
 
-- Gateway slot leases (phase 4).
 - Ending a single slot. Today a slot's claims lapse with their lease or are released when the
   Hunt ends.
 - `slots` in the checkpoint, and a per-slot breakdown in `/record`.

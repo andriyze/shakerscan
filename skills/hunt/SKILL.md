@@ -349,7 +349,7 @@ Choose the next smallest action that can answer or falsify a useful hypothesis:
   working it (another slot holding it answers `hypothesis_not_claimable`), wait with query
   `kind=activity` and `filter.planner_slot`, and read query `kind=slots` for what each slot ran and
   holds. Only the lead should finish the Hunt. The lead may give a sub-planner a budget slice
-  (`PUT /hunts/{id}/planner-slots/{slot}/slice` with `limits` per ledger dimension); a slot past
+  (`PUT /hunts/{hunt_id}/planner-slots/{slot_name}/slice` with `limits` per ledger dimension); a slot past
   its slice gets `planner_slot_slice_exhausted` and one holding its share of long actions while
   other slots run long work gets `planner_slot_long_share`. Both record nothing: collect or wait,
   then resend the same idempotency key.

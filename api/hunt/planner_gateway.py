@@ -17,7 +17,7 @@ import re
 from typing import Any, Callable
 from uuid import UUID
 
-from .planner_lease import PlannerLease, load_lease
+from .planner_lease import PlannerLease, load_leases
 
 LOGGER = logging.getLogger('shakerscan.hunt.planner_access')
 MAX_BODY_BYTES = 1024 * 1024
@@ -92,13 +92,17 @@ async def _reject(send: Callable, status: int, code: str) -> None:
 
 
 class HuntPlannerGateway:
-    def __init__(self, app: Any, grant_file: Path, *, loader: Callable = load_lease):
+    def __init__(self, app: Any, grant_file: Path, *, loader: Callable = load_leases):
         self.app, self.grant_file, self.loader = app, grant_file, loader
 
     def _lease(self, token: str) -> PlannerLease | None:
+        """The lease whose bearer this is: one per planner slot when the grant file lists several."""
         try:
-            lease = self.loader(self.grant_file)
-            return lease if lease.accepts(token) else None
+            loaded = self.loader(self.grant_file)
+            leases = (loaded,) if isinstance(loaded, PlannerLease) else tuple(loaded)
+            # Check every lease, so the answer takes the same time whichever slot matches.
+            matches = [lease for lease in leases if lease.accepts(token)]
+            return matches[0] if len(matches) == 1 else None
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return None  # Revoked, expired and invalid credentials share one answer.
 
@@ -119,7 +123,8 @@ class HuntPlannerGateway:
         # Reject ambiguous encodings before the router or redirects normalize them.
         raw_path = scope.get('raw_path', path.encode('utf-8'))
         if raw_path != path.encode('utf-8') or not route_allowed(method, path, lease.hunt_id):
-            LOGGER.info('planner_access_denied planner=%s hunt=%s', lease.planner_id, lease.hunt_id)
+            LOGGER.info('planner_access_denied planner=%s slot=%s hunt=%s',
+                        lease.planner_id, lease.slot, lease.hunt_id)
             return await _reject(send, 403, 'planner_route_not_delegated')
         body = bytearray()
         try:
@@ -145,6 +150,8 @@ class HuntPlannerGateway:
         forwarded.pop('shakerscan.operator_identity', None)
         forwarded['shakerscan.planner_identity'] = lease.planner_id
         forwarded['shakerscan.planner_hunt_id'] = lease.hunt_id
+        # The lease, not a header, names the slot: x-shakerscan-* headers are stripped below.
+        forwarded['shakerscan.planner_slot'] = lease.slot
         forwarded['headers'] = [(name, value) for name, value in scope.get('headers', ())
             if name.lower() not in {b'authorization', b'cookie', b'x-http-method-override'}
             and not name.lower().startswith((b'x-shakerscan-', b'x-operator-', b'x-planner-'))]
@@ -159,8 +166,8 @@ class HuntPlannerGateway:
 
         async def audit_send(message):
             if message['type'] == 'http.response.start':
-                LOGGER.info('planner_request planner=%s hunt=%s status=%s',
-                            lease.planner_id, lease.hunt_id, message['status'])
+                LOGGER.info('planner_request planner=%s slot=%s hunt=%s status=%s',
+                            lease.planner_id, lease.slot, lease.hunt_id, message['status'])
             await send(message)
 
         # No prompt, token, request body, target content or raw path is logged.
@@ -169,6 +176,6 @@ class HuntPlannerGateway:
 
 def create_app() -> HuntPlannerGateway:
     path = Path(os.environ['SHAKERSCAN_HUNT_PLANNER_GRANT_FILE'])
-    load_lease(path)  # Misconfiguration fails startup, never opens an unguarded API.
+    load_leases(path)  # Misconfiguration fails startup, never opens an unguarded API.
     core = importlib.import_module('api.api' if __package__ == 'api.hunt' else 'api')
     return HuntPlannerGateway(core.app, path)
