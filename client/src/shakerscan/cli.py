@@ -40,7 +40,7 @@ from ._vendored import helper, kit_sources, load
 INSTALL_ONE_LINER = "curl -fsSL https://install.shakerscan.com | sh"
 CLIENT_COMMANDS = (
     "connect", "disconnect", "agent", "catalog", "api", "scan", "evidence", "check", "mcp", "hunt", "approve",
-    "deny", "knowledge", "secrets", "credentials", "targets", "record", "doctor", "version",
+    "deny", "knowledge", "secrets", "credentials", "targets", "locations", "record", "doctor", "version",
 )
 AGENTS = ("codex", "claude", "opencode", "pi")
 CONNECT_PATH = "/_enterprise/connect/"
@@ -1569,9 +1569,117 @@ def cmd_targets(args: argparse.Namespace) -> int:
     return run(args)
 
 
+def cmd_locations(args: argparse.Namespace) -> int:
+    """``locations``: list available execution locations (ShakerScan server + Enterprise Network Agents & pools)."""
+    url = apply_connection(args)
+    mcp = load("_mcp")
+    allow_remote = os.environ.get(ENV_ALLOW_REMOTE, "").strip().lower() in _TRUE
+    token = os.environ.get(ENV_TOKEN, "").strip() or None
+    try:
+        base_url = mcp.normalize_api_url(url, allow_remote=allow_remote)
+        timeout = float(args.timeout) if args.timeout is not None else float(mcp.DEFAULT_TIMEOUT_SECONDS)
+        client = mcp.ArsenalClient(base_url, timeout_seconds=timeout, api_token=token)
+    except (TypeError, ValueError) as exc:
+        raise ClientError(str(exc)) from None
+    enterprise = True
+    try:
+        payload = client.request_json("GET", "/_enterprise/execution-locations")
+    except mcp.MCPError as exc:
+        if exc.http_status in {403, 404, 405}:
+            enterprise = False
+            payload = {
+                "default": "base",
+                "locations": [{
+                    "id": "base",
+                    "kind": "server",
+                    "name": "ShakerScan Server",
+                    "default": True,
+                    "online": True,
+                }],
+            }
+        else:
+            raise ClientError(_with_reason(exc)) from None
+    locations: list[dict[str, object]] = []
+    if isinstance(payload, Mapping):
+        if isinstance(payload.get("locations"), list):
+            locations = [dict(item) for item in payload["locations"] if isinstance(item, Mapping)]
+        else:
+            base = payload.get("base")
+            if isinstance(base, Mapping):
+                locations.append({
+                    "id": str(base.get("location") or "base"),
+                    "kind": "server",
+                    "name": str(base.get("name") or "ShakerScan Server"),
+                    "default": True,
+                    "online": True,
+                    "exit_ip": base.get("exit_ip"),
+                })
+            for raw_pool in payload.get("pools") or ():
+                if not isinstance(raw_pool, Mapping):
+                    continue
+                slug = str(raw_pool.get("slug") or "")
+                loc_id = str(raw_pool.get("location") or (f"pool:{slug}" if slug else ""))
+                if not loc_id:
+                    continue
+                locations.append({
+                    "id": loc_id,
+                    "kind": "pool",
+                    "name": str(raw_pool.get("name") or slug or loc_id),
+                    "region": raw_pool.get("region"),
+                    "online": raw_pool.get("status") == "active",
+                    "exit_ips": list(raw_pool.get("exit_ips") or ()),
+                })
+            for raw_agent in payload.get("agents") or ():
+                if not isinstance(raw_agent, Mapping):
+                    continue
+                slug = str(raw_agent.get("slug") or "")
+                loc_id = str(raw_agent.get("location") or slug)
+                if not loc_id:
+                    continue
+                locations.append({
+                    "id": loc_id,
+                    "kind": "agent",
+                    "name": str(raw_agent.get("name") or slug or loc_id),
+                    "region": raw_agent.get("region"),
+                    "online": raw_agent.get("status") in {"connected", "active", "online"},
+                    "exit_ip": raw_agent.get("exit_ip"),
+                })
+    if getattr(args, "json", False):
+        print(json.dumps({"enterprise": enterprise, "default": "base", "locations": locations}, indent=2, sort_keys=True))
+        return 0
+    if not locations:
+        print("base  ShakerScan Server (default)")
+        return 0
+    print(f"{'LOCATION':<26} {'KIND':<8} {'STATUS':<10} {'EXIT IP':<18} NAME")
+    for item in locations:
+        if not isinstance(item, Mapping):
+            continue
+        loc_id = str(item.get("id") or "")
+        kind = str(item.get("kind") or "")
+        online = item.get("online")
+        status = "online" if online is True else ("offline" if online is False else "ready")
+        if item.get("default"):
+            status = f"{status}*"
+        egress = str(item.get("egress_ip") or item.get("exit_ip") or "")
+        if not egress:
+            ips = item.get("exit_ips") or item.get("egress_ips")
+            if isinstance(ips, list) and ips:
+                egress = ",".join(str(ip) for ip in ips[:2])
+        name = str(item.get("name") or loc_id)
+        if item.get("region"):
+            name = f"{name} ({item['region']})"
+        print(_shown(f"{loc_id:<26} {kind:<8} {status:<10} {(egress or '-'):<18} {name}"))
+    if not enterprise:
+        print("\nStandalone engine: runs use the ShakerScan Server (base). Connect to ShakerScan Enterprise to use Network Agents.")
+    else:
+        print("\n* default (ShakerScan Server). Pass --location <LOCATION> to `shakerscan scan` or `shakerscan hunt start`.")
+    return 0
+
+
 COMMANDS = {
     "version": cmd_version,
     "targets": cmd_targets,
+    "locations": cmd_locations,
     "mcp": cmd_mcp,
     "hunt": cmd_hunt,
     "approve": cmd_approval,
@@ -1831,6 +1939,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_targets_parser(commands, connection)
     add_record_parser(commands, connection)
+    locations = commands.add_parser(
+        "locations",
+        help="list execution locations (ShakerScan server and any connected Enterprise Network Agents / egress pools with Exit IPs)",
+    )
+    connection(locations)
+    locations.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     doctor = commands.add_parser(
         "doctor",
         help=(

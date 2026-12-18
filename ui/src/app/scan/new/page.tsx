@@ -36,6 +36,7 @@ import {
   RequestCollectionPicker,
   type RequestCollectionSelectionMetadata,
 } from '@/components/RequestCollectionPicker'
+import { ExecutionLocationField } from '@/components/ExecutionLocationField'
 import { scanScopeEnvironment, validateScanTarget } from '@/lib/targetValidation'
 import { usableWebTargets } from '@/lib/targetChoices'
 
@@ -120,6 +121,7 @@ export default function NewScanPage() {
   const [workerReadinessError, setWorkerReadinessError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [trafficAttributionMode, setTrafficAttributionMode] = useState<'default' | 'on' | 'off'>('default')
+  const [executionLocation, setExecutionLocation] = useState('')
   // Session capabilities: a person who may not start scans sees the form without Run Scan.
   const canStartScan = useCan('scans.start')
   const startScanRefusal = capabilityReason(useSessionCapabilities(), 'scans.start')
@@ -635,6 +637,7 @@ export default function NewScanPage() {
         options: {
           ...(endpointList.length ? { custom_endpoints: endpointList } : {}),
           ...(trafficAttributionMode !== 'default' ? { traffic_attribution: trafficAttributionMode === 'on' } : {}),
+          ...(executionLocation ? { placement: { network: executionLocation } } : {}),
           parallel: topology === 'parallel',
           require_current_workers: false,
         },
@@ -902,6 +905,11 @@ export default function NewScanPage() {
                 Stealth mode omits X-ShakerScan-* headers, uses a standard desktop browser User-Agent and Accept headers, and neutralizes scanner probe names.
               </span>
             </label>
+            <ExecutionLocationField
+              value={executionLocation}
+              onChange={setExecutionLocation}
+              ariaLabel="Scan execution location (Network Agent)"
+            />
           </div>
           <div className="mt-3 rounded-sm border border-gray-800 bg-gray-950/50 p-3 text-xs text-gray-400">
             <p>Placement preview: {workerStats ? placementPreviewLabel(topology, runnableWorkerCount) : 'checking compatible current workers…'}.</p>

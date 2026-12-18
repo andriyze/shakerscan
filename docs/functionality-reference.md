@@ -2089,7 +2089,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 375 | Python sources + Compose manifests |
+| Runtime environment keys | 376 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -3049,6 +3049,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_SQLMAP_THREADS` | `api/agent_tools.py` |
 | `SHAKERSCAN_STALE_DURATION_GRACE_MIN` | `api/api.py` |
 | `SHAKERSCAN_STALE_FAIL_AFTER_SECONDS` | `api/worker.py` |
+| `SHAKERSCAN_STEALTH_JITTER_SECONDS` | `api/capabilities/stealth_http.py` |
 | `SHAKERSCAN_STREAM_SCANNER_LOGS` | `api/worker.py` |
 | `SHAKERSCAN_SUBFINDER_PROVIDERS` | `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_SUBFINDER_PROVIDER_CONFIG` | `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.yml` |
