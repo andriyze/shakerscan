@@ -753,7 +753,12 @@ def _scope_membership(targets: list[dict[str, Any]]) -> bytes:
 
 
 def _scope_base_signature(scope_key: tuple, context: list, targets: list) -> tuple:
+    try:
+        from tenant_context import active_tenant_id
+    except ModuleNotFoundError:  # pragma: no cover - package import layout
+        from ..tenant_context import active_tenant_id
     return (
+        active_tenant_id(),
         json.dumps(scope_key, sort_keys=True, default=str),
         json.dumps(context, sort_keys=True, default=str),
         len(targets), _scope_membership(targets),

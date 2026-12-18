@@ -2184,7 +2184,7 @@ def synthesize_degraded_result(
 
 
 async def ensure_verification_schema(pool: asyncpg.Pool):
-    """Ensure verification schema exists for upgraded installations."""
+    """Ensure verification schema and tenant isolation RLS exist for upgraded installations."""
     await run_schema_migrations(pool, redis_provider=get_redis)
 
 
@@ -6540,6 +6540,11 @@ configure_host_guard(app, allow_origins=_cors_kwargs["allow_origins"], allow_ori
 # Outermost of all: an operator identity a managed gateway asserts (HMAC, inert without
 # SHAKERSCAN_GATEWAY_IDENTITY_KEY); its headers are removed from every request before anything else
 # reads them, key or no key (gateway_identity.py).
+try:
+    from tenant_context import TenantContextMiddleware as _TenantContextMiddleware
+except ModuleNotFoundError:  # pragma: no cover - package import layout
+    from .tenant_context import TenantContextMiddleware as _TenantContextMiddleware
+app.add_middleware(_TenantContextMiddleware)
 app.add_middleware(GatewayIdentityMiddleware)
 # Taken out of os.environ now, before any worker, scanner or helper process is started, so none of
 # them inherits the key; the middleware keeps it.
@@ -9673,7 +9678,7 @@ async def _submit_scan(
                 target_id = await fetch_target_upsert(conn, """
                     INSERT INTO targets (url, name, root_domain, asm_enabled, asm_config, discovery_source)
                     VALUES ($1, $2, $3, $4, $5, 'scan')
-                    ON CONFLICT (canonical_key) DO UPDATE SET url = targets.url
+                    ON CONFLICT (tenant_id, canonical_key) DO UPDATE SET url = targets.url
                     RETURNING id
                 """, normalized_target, request.name, extract_root_domain(normalized_target),
                      _default_asm_enabled_for_new_web_target("manual"),

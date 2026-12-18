@@ -758,7 +758,7 @@ async def create_target(request: TargetCreate):
                     row = await fetch_target_upsert(conn, """
                     INSERT INTO targets (url, name, root_domain, is_root, scan_options, metadata_json, asm_enabled, asm_config)
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                    ON CONFLICT (canonical_key) DO UPDATE SET url = targets.url,
+                    ON CONFLICT (tenant_id, canonical_key) DO UPDATE SET url = targets.url,
                         -- A name the person gives fills a target that has none of its own (one
                         -- discovery or a host's service record created, named by its URL);
                         -- a name someone chose is never replaced.
