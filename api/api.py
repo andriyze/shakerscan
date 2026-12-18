@@ -2184,7 +2184,7 @@ def synthesize_degraded_result(
 
 
 async def ensure_verification_schema(pool: asyncpg.Pool):
-    """Ensure verification schema exists for upgraded installations."""
+    """Ensure verification schema and tenant isolation RLS exist for upgraded installations."""
     await run_schema_migrations(pool, redis_provider=get_redis)
 
 
@@ -2636,7 +2636,7 @@ async def cleanup_stale_parents(pool: asyncpg.Pool):
         # A child the read cannot prove absent (Redis error, or a queue past the read bound)
         # is left alone (conservative — never fail a child we can't prove is orphaned).
         children = await conn.fetch(
-            "SELECT id, job_id, parent_scan_id FROM scans WHERE parent_scan_id = ANY($1::uuid[]) AND status = 'pending'",
+            "SELECT id, job_id, parent_scan_id FROM scans WHERE parent_scan_id = ANY($1::uuid[]) AND status IN ('pending','queued') AND started_at IS NULL",
             [parent["id"] for parent in parents],
         )
         membership = await asyncio.to_thread(
@@ -2653,7 +2653,7 @@ async def cleanup_stale_parents(pool: asyncpg.Pool):
                         UPDATE scans SET status = 'failed', current_phase = 'terminated',
                                completed_at = $1,
                                error_message = 'orphaned shard: pending but not in scan queue (stale-parent reaper)'
-                        WHERE id = $2 AND status = 'pending'
+                        WHERE id = $2 AND status IN ('pending','queued') AND started_at IS NULL
                         """,
                         now, child["id"],
                     )
@@ -2719,6 +2719,23 @@ async def _requeue_scan_lost_from_queue(conn, r, row) -> str:
         normalize_placement=normalize_placement, queue_name=QUEUE_NAME)
 
 
+async def _parallel_handoff_presence(r, rows):
+    """Treat an incomplete queue read as unknown, including during Redis outages."""
+    jobs = {str(row["job_id"]) for row in rows if row.get("job_id")}
+    if not jobs:
+        return {}
+    view = await asyncio.to_thread(scan_queue_job_ids, r, QUEUE_NAME, wanted=jobs)
+    return {job: view.presence(job) for job in jobs}
+
+
+async def _confirm_surviving_handoff(conn, scan_id):
+    await conn.execute("""
+        UPDATE scans SET status='queued',
+            options=jsonb_set(options, '{queue_handoff_confirmed}', 'true'::jsonb, true)
+        WHERE id=$1 AND status='pending' AND options->>'queue_handoff_confirmed'='false'
+    """, scan_id)
+
+
 async def recover_parallel_orchestration(pool: asyncpg.Pool) -> int:
     """Recover the DB->queue seams of staged parallel execution.
 
@@ -2742,15 +2759,21 @@ async def recover_parallel_orchestration(pool: asyncpg.Pool) -> int:
             ) d ON true
             WHERE p.scan_role='parent' AND p.status='running'
               AND p.options->>'parallel_stage'='discovery'
-              AND d.status IN ('completed','failed')
+              AND d.status IN ('completed','failed','cancelled')
             """,
             parallel_scan.PARALLEL_DISCOVERY_ROLE,
         )
         for row in discoveries:
             parent_id = str(row['id'])
-            guard = parallel_scan.discovery_continue_guard_key(parent_id)
-            if not r.set(guard, '1', nx=True, ex=86400):
+            if row['discovery_status'] == 'cancelled':
+                await conn.execute("""
+                    UPDATE scans SET status='cancelled', current_phase='cancelled', progress=100,
+                        completed_at=NOW(), error_message='Parallel discovery cancelled'
+                    WHERE id=$1 AND status='running' AND options->>'parallel_stage'='discovery'
+                """, row['id'])
+                repaired += 1
                 continue
+            guard = parallel_scan.discovery_continue_guard_key(parent_id)
             options = parse_json_field(row.get('options')) or {}
             if str(row.get('scan_generation') or '') == 'v2':
                 try:
@@ -2772,7 +2795,6 @@ async def recover_parallel_orchestration(pool: asyncpg.Pool) -> int:
                     })
                     CanonicalScanJob.from_queue_payload(payload)
                 except CanonicalScanJobError:
-                    r.delete(guard)
                     logger.exception(
                         "Refused invalid V2 parallel discovery continuation for %s",
                         parent_id,
@@ -2794,10 +2816,9 @@ async def recover_parallel_orchestration(pool: asyncpg.Pool) -> int:
                     'submitted_at': utc_now_iso(),
                 }
             try:
-                enqueue_job(r, QUEUE_NAME, payload)
-                repaired += 1
+                if parallel_scan.enqueue_continuation(r, QUEUE_NAME, guard, payload, enqueue_job):
+                    repaired += 1
             except Exception:
-                r.delete(guard)
                 logger.exception("Failed to recover parallel discovery continuation for %s", parent_id)
 
         # A crash after child-row commit but before the final fan-out marker
@@ -2824,31 +2845,40 @@ async def recover_parallel_orchestration(pool: asyncpg.Pool) -> int:
             )
             children = await conn.fetch(
                 """
-                SELECT id, status, options FROM scans
+                SELECT id, status, options, job_id FROM scans
                 WHERE parent_scan_id=$1 AND scan_role='shard'
                 """,
                 parent['id'],
             )
             if expected < 1 or len(children) != expected:
                 continue
-            for child in children:
-                child_options = parse_json_field(child.get('options')) or {}
-                if child['status'] == 'pending' and child_options.get('queue_handoff_confirmed') is False:
+            pending = [child for child in children if child['status'] == 'pending'
+                       and (parse_json_field(child.get('options')) or {}).get('queue_handoff_confirmed') is False]
+            presence = await _parallel_handoff_presence(r, pending)
+            if any(value is None for value in presence.values()):
+                continue
+            for child in pending:
+                if presence.get(str(child.get('job_id'))):
+                    await _confirm_surviving_handoff(conn, child['id'])
+                else:
                     await conn.execute(
                         """
                         UPDATE scans SET status='failed', progress=100,
                             current_phase='queue_handoff_failed', completed_at=NOW(),
                             error_message='Shard queue handoff was not confirmed before recovery deadline'
-                        WHERE id=$1 AND status='pending'
+                        WHERE id=$1 AND status='pending' AND options->>'queue_handoff_confirmed'='false'
                         """,
                         child['id'],
                     )
             options[parallel_scan.PARALLEL_FANOUT_COMPLETE_KEY] = True
             options['parallel_stage'] = 'execution'
-            await conn.execute(
-                "UPDATE scans SET options=$2, current_phase='parallel_execution' WHERE id=$1",
+            changed = await conn.execute(
+                """UPDATE scans SET options=$2, current_phase='parallel_execution'
+                   WHERE id=$1 AND status='running' AND options->>'parallel_stage'='fanout'""",
                 parent['id'], json.dumps(options),
             )
+            if changed == 'UPDATE 0':
+                continue
             await parallel_scan.reconcile_parallel_parent(
                 conn, str(parent['id']), r, QUEUE_NAME
             )
@@ -2887,6 +2917,10 @@ async def recover_parallel_orchestration(pool: asyncpg.Pool) -> int:
 
 
 async def _stale_scan_tick(pool: asyncpg.Pool) -> None:
+    try:
+        await settle_queue_clears()
+    except Exception as exc:
+        logger.warning("Pending queue cleanup deferred (%s)", type(exc).__name__)
     await recover_parallel_orchestration(pool)
     await cleanup_stale_scans(pool)
     await cleanup_stale_parents(pool)
@@ -2902,6 +2936,7 @@ async def _stale_scan_tick(pool: asyncpg.Pool) -> None:
         pool, get_redis(), state=_JOB_HASH_RECONCILE_CURSOR, now=utc_now(), queue_name=QUEUE_NAME,
         scan_queue_job_ids=scan_queue_job_ids, heartbeat_timeout_minutes=QUEUE_HASH_HEARTBEAT_TIMEOUT_MINUTES,
         retest_timeout_minutes=RETEST_RUNNING_TIMEOUT_MINUTES)
+    await resume_deletion_cleanup(pool)
 
 
 async def stale_scan_checker(pool: asyncpg.Pool):
@@ -2974,8 +3009,11 @@ async def run_due_schedules(pool: asyncpg.Pool):
             )
             continue
 
-        if not await schedule_ops.claim_due_schedule(pool, schedule_id=schedule_id, now=now):
+        claim_until = await schedule_ops.claim_due_schedule(
+            pool, schedule_id=schedule_id, now=now, expected_due=schedule.get("next_run_at"))
+        if not claim_until:
             continue
+        schedule = {**schedule, "_claim_until": claim_until}
 
         scan_options = dict(_schedule_options_dict(schedule['scan_options']))
 
@@ -3113,6 +3151,7 @@ async def run_due_schedules(pool: asyncpg.Pool):
                         conn,
                         schedule_id=schedule_id,
                         retry_at=now + timedelta(minutes=ASM_SCHEDULE_RETRY_MINUTES),
+                        claim_until=claim_until,
                     )
                 continue
 
@@ -3962,6 +4001,7 @@ configure_policy_profile_router(lambda: db_pool)
 app.include_router(policy_profile_router)
 try:
     from operations.router import (
+        settle_queue_clears,
         ACTION_CENTER_PRIORITY_ORDER,
         _action_center_item,
         _ai_requirement_applies,
@@ -4010,6 +4050,7 @@ try:
     )
 except ModuleNotFoundError:  # package import in host-side tests
     from api.operations.router import (
+        settle_queue_clears,
         ACTION_CENTER_PRIORITY_ORDER,
         _action_center_item,
         _ai_requirement_applies,
@@ -5111,8 +5152,10 @@ configure_findings_router(
 app.include_router(findings_router)
 try:
     from data_lifecycle.router import configure_data_lifecycle_router, router as data_lifecycle_router
+    from data_lifecycle.service import resume_cleanup as resume_deletion_cleanup
 except ModuleNotFoundError:
     from .data_lifecycle.router import configure_data_lifecycle_router, router as data_lifecycle_router
+    from .data_lifecycle.service import resume_cleanup as resume_deletion_cleanup
 configure_data_lifecycle_router(lambda: db_pool)
 app.include_router(data_lifecycle_router)
 try:
@@ -6505,6 +6548,11 @@ configure_host_guard(app, allow_origins=_cors_kwargs["allow_origins"], allow_ori
 # Outermost of all: an operator identity a managed gateway asserts (HMAC, inert without
 # SHAKERSCAN_GATEWAY_IDENTITY_KEY); its headers are removed from every request before anything else
 # reads them, key or no key (gateway_identity.py).
+try:
+    from tenant_context import TenantContextMiddleware as _TenantContextMiddleware
+except ModuleNotFoundError:  # pragma: no cover - package import layout
+    from .tenant_context import TenantContextMiddleware as _TenantContextMiddleware
+app.add_middleware(_TenantContextMiddleware)
 app.add_middleware(GatewayIdentityMiddleware)
 # Taken out of os.environ now, before any worker, scanner or helper process is started, so none of
 # them inherits the key; the middleware keeps it.
@@ -9638,7 +9686,7 @@ async def _submit_scan(
                 target_id = await fetch_target_upsert(conn, """
                     INSERT INTO targets (url, name, root_domain, asm_enabled, asm_config, discovery_source)
                     VALUES ($1, $2, $3, $4, $5, 'scan')
-                    ON CONFLICT (canonical_key) DO UPDATE SET url = targets.url
+                    ON CONFLICT (tenant_id, canonical_key) DO UPDATE SET url = targets.url
                     RETURNING id
                 """, normalized_target, request.name, extract_root_domain(normalized_target),
                      _default_asm_enabled_for_new_web_target("manual"),
@@ -16906,7 +16954,7 @@ async def _reconcile_unconfirmed_queue_handoffs(conn) -> int:
     """Fail stale two-phase handoffs that died before queue confirmation."""
     rows = await conn.fetch(
         """
-        SELECT id, campaign_id
+        SELECT id, campaign_id, job_id, scan_role
         FROM scans
         WHERE status='pending'
           AND options->>'queue_handoff_confirmed'='false'
@@ -16917,7 +16965,15 @@ async def _reconcile_unconfirmed_queue_handoffs(conn) -> int:
         """
     )
     repaired = 0
+    children = [row for row in rows if row.get('scan_role') in ('shard', 'parallel_discovery')]
+    presence = await _parallel_handoff_presence(get_redis(), children) if children else {}
     for row in rows:
+        job = str(row.get('job_id'))
+        if job in presence and presence[job] is not False:
+            if presence[job]:
+                await _confirm_surviving_handoff(conn, row['id'])
+                repaired += 1
+            continue
         changed = await conn.fetchval(
             """
             UPDATE scans

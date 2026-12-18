@@ -91,6 +91,9 @@ class FakeStreams:
         self.streams[name] = [row for row in self.streams.get(name, []) if row[0] != message_id]
         return int(len(self.streams[name]) != before)
 
+    def xrevrange(self, name, count):
+        return self.streams.get(name, [])[::-1][:count]
+
     def xrange(self, name, min="-", max="+"):
         return list(self.streams.get(name, []))
 
@@ -145,14 +148,22 @@ class FakeStreams:
     def eval(self, script, numkeys, *values):
         keys = values[:numkeys]
         args = values[numkeys:]
+        if "shakerscan:clear-page" in script:
+            rows = self.xrange(keys[0])
+            removed = [fields["payload"] for mid, fields in rows
+                       if mid not in self.pending and self.xdel(keys[0], mid)]
+            return [rows[-1][0] if rows else "", removed]
         if "shakerscan:heartbeat-owned-lease" in script:
             message_id, consumer = args[1], args[2]
             state = self.pending.get(message_id)
-            if not state or state.get("consumer") != consumer:
+            if not state or state.get("consumer") != consumer or state["times_delivered"] != args[3]:
                 return 0
             state["stale"] = False
             return 1
         if "shakerscan:ack-delete" in script:
+            state = self.pending.get(args[1])
+            if not state or (state["consumer"], state["times_delivered"]) != args[3:5]:
+                return 0
             acknowledged = self.xack(keys[0], args[0], args[1])
             if not acknowledged:
                 return 0
@@ -341,6 +352,20 @@ def test_stale_delivery_is_reclaimed_and_attempt_is_visible():
     assert heartbeat_lease(redis, first, "dead-worker") is False
     assert redis.pending[message_id]["consumer"] == "live-worker"
     assert heartbeat_lease(redis, reclaimed, "live-worker") is True
+
+
+def test_reclaimed_delivery_fences_stale_ack_even_with_reused_consumer_name():
+    for owner in ("first", "second"):
+        redis = FakeStreams()
+        enqueue_job(redis, "scan_jobs", {"job_id": "one"})
+        def take(name):
+            return lease_job(redis, ["scan_jobs"], consumer_name=name, block_ms=10, visibility_timeout_ms=1000)
+        old = take("first")
+        redis.pending[old.message_id]["stale"] = True
+        new = take(owner)
+        assert not heartbeat_lease(redis, old, "first")
+        assert not acknowledge_lease(redis, old)
+        assert acknowledge_lease(redis, new)
 
 
 def test_clear_removes_only_unleased_stream_messages():

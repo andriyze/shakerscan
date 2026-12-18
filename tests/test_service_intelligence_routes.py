@@ -196,7 +196,8 @@ async def test_service_response_budget_after_rendering_and_oversized_row_progres
     second = await read(first["next_cursor"])
     assert second["rows"][0]["id"] == "1"
     large = await read(second["next_cursor"])
-    assert large["byte_limited"] and large["rows"][0]["row_omitted"]
+    assert large["byte_limited"] and large["rows"][0]["row_truncated"]
+    assert large["rows"][0]["id"] == "2" and "label" not in large["rows"][0]
     last = await read(large["next_cursor"])
     assert last["rows"][0]["id"] == "3" and not last["has_more"]
     target["warnings"] = ["x" * 30000]

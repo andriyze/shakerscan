@@ -4,7 +4,7 @@ TARGET_CREATE_TEST_DATABASE_URL must address localhost/shakerscan_target_create_
 rebuilt from db/init.sql and the startup migrations). Hosts are under the reserved ``.invalid``
 domain and name resolution is a fixture: nothing is contacted.
 
-The upsert arbitrates on ``canonical_key`` only. ``targets.url`` is UNIQUE as well, and two inserts
+The upsert arbitrates on the tenant and canonical key. The URL is also unique within a tenant, and two inserts
 of one URL whose conflict checks both ran before either row existed used to fail the second with a
 unique violation on ``url``: POST /targets answered 409 "Target already exists" (seen on the lab
 branch lane) and a Scan submission a 500, although the target existed.
@@ -123,7 +123,7 @@ def test_a_competing_insert_is_retried_into_the_conflict_path(monkeypatch):
                 async with conn.transaction():
                     row = await insert_race.fetch_target_upsert(Racing(), """
                         INSERT INTO targets (url) VALUES ($1)
-                        ON CONFLICT (canonical_key) DO UPDATE SET url = targets.url
+                        ON CONFLICT (tenant_id, canonical_key) DO UPDATE SET url = targets.url
                         RETURNING id, (xmax = 0) AS created""", "https://first.create.invalid")
                     # The caller's transaction is still usable after the failed savepoint.
                     assert await conn.fetchval("SELECT 1") == 1

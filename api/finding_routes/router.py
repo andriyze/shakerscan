@@ -1730,7 +1730,7 @@ async def create_manual_finding(request: ManualFindingCreate):
             target_id = await fetch_target_upsert(conn, """
                 INSERT INTO targets (url, name, root_domain, discovery_source, asm_enabled, asm_config)
                 VALUES ($1, $2, $3, 'manual', $4, $5)
-                ON CONFLICT (canonical_key) DO UPDATE SET url = targets.url
+                ON CONFLICT (tenant_id, canonical_key) DO UPDATE SET url = targets.url
                 RETURNING id
             """, normalized_target, parsed.hostname, parsed.hostname,
                  _default_asm_enabled_for_new_web_target("manual"),

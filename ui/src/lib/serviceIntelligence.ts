@@ -281,6 +281,7 @@ export interface ExposureIntelStatus {
   bundle: ExposureIntelBundleMeta
   trusted_key_ids: string[]
   high_water_version: number
+  sources_status?: 'available' | 'unavailable'
   sources: {
     curated_briefings: boolean
     vendor_declared_ranges: boolean

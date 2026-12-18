@@ -50,10 +50,28 @@ async def fetch_dispatchable(pool, *, now, limit=DISPATCHABLE_PER_TICK):
                 UNION
                 SELECT o.schedule_id FROM managed_schedule_occurrences o WHERE o.state='pending'
             )
+            AND NOT EXISTS (SELECT 1 FROM managed_schedule_occurrences held
+                WHERE held.schedule_id=s.id AND held.state='pending' AND held.lease_until > $1)
             ORDER BY s.next_run_at NULLS FIRST, s.id
             LIMIT $2""",
             now, max(1, int(limit)),
         ))
+
+
+async def defer_invalid(pool, schedule, now):
+    """Quarantine a rejected revision for one interval, preserving edits and pending intent."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.fetchrow("SELECT id FROM schedules WHERE id=$1 FOR UPDATE", schedule["id"])
+        pending = await conn.fetchval("""UPDATE managed_schedule_occurrences
+            SET lease_until=$2 WHERE schedule_id=$1 AND state='pending'
+            AND (lease_until IS NULL OR lease_until <= $3) RETURNING id""",
+            schedule["id"], now + timedelta(minutes=15), now)
+        if not pending:
+            await conn.execute("""UPDATE schedules SET next_run_at=$2
+                WHERE id=$1 AND is_active AND next_run_at=$3 AND updated_at IS NOT DISTINCT FROM $4
+                AND NOT EXISTS (SELECT 1 FROM managed_schedule_occurrences
+                    WHERE schedule_id=$1 AND state='pending')""",
+                schedule["id"], now + timedelta(minutes=15), schedule["next_run_at"], schedule["updated_at"])
 
 
 async def claim(pool, schedule_id, gateway_origin, validated_payload, *, now):

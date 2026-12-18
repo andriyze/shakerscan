@@ -117,7 +117,8 @@ def _parse_time_of_day(value: str) -> tuple[int, int]:
     return hour, minute
 
 
-def calculate_next_run(frequency: str, day_of_week: int | None, time_of_day: str, timezone: str, jitter_minutes: int = 0) -> datetime:
+def calculate_next_run(frequency: str, day_of_week: int | None, time_of_day: str, timezone: str,
+                       jitter_minutes: int = 0, *, consumed_at: datetime | None = None) -> datetime:
     """Calculate the next UTC datetime for a scheduled run.
 
     Args:
@@ -159,12 +160,20 @@ def calculate_next_run(frequency: str, day_of_week: int | None, time_of_day: str
         if candidate <= now_local:
             candidate = candidate + timedelta(days=1)
 
+    # During settlement, a negative jitter may have dispatched this nominal
+    # slot already. Initial creation and timing edits have no consumed slot.
+    period = timedelta(days=7 if frequency == "weekly" else 1)
+    if consumed_at and jitter_minutes:
+        if consumed_at.tzinfo is None:
+            consumed_at = consumed_at.replace(tzinfo=ZoneInfo("UTC"))
+        if candidate <= consumed_at.astimezone(tz) + timedelta(minutes=jitter_minutes):
+            candidate += period
     # Apply jitter
     if jitter_minutes > 0:
         jitter = random.randint(-jitter_minutes, jitter_minutes)
         candidate = candidate + timedelta(minutes=jitter)
     if candidate <= now_local:
-        candidate += timedelta(days=7 if frequency == "weekly" else 1)
+        candidate += period
 
     # Convert to UTC
     return candidate.astimezone(ZoneInfo('UTC')).replace(tzinfo=None)
@@ -495,6 +504,7 @@ def schedule_next_run_at(schedule: Any) -> datetime:
         schedule["time_of_day"] or "02:00",
         schedule["timezone"] or "UTC",
         schedule["jitter_minutes"] or 0,
+        consumed_at=schedule.get("next_run_at"),
     )
 
 
@@ -515,19 +525,21 @@ async def advance_schedule_cadence(
     next_run = schedule_next_run_at(schedule)
     if last_run_at is None:
         await conn.execute(
-            "UPDATE schedules SET next_run_at=$1, updated_at=NOW() WHERE id=$2",
-            next_run, schedule_id,
+            """UPDATE schedules SET next_run_at=$1, updated_at=NOW()
+               WHERE id=$2 AND is_active AND next_run_at=$3""",
+            next_run, schedule_id, schedule["_claim_until"],
         )
         return
     await conn.execute(
         """UPDATE schedules
-           SET last_run_at=$1, next_run_at=$2, updated_at=NOW() WHERE id=$3""",
-        last_run_at, next_run, schedule_id,
+           SET last_run_at=$1, next_run_at=$2, updated_at=NOW()
+           WHERE id=$3 AND is_active AND next_run_at=$4""",
+        last_run_at, next_run, schedule_id, schedule["_claim_until"],
     )
 
 
 async def retry_schedule_at(
-    conn: Any, *, schedule_id: Any, retry_at: datetime,
+    conn: Any, *, schedule_id: Any, retry_at: datetime, claim_until: datetime,
 ) -> None:
     """Back off a due occurrence that failed to dispatch, without claiming a run.
 
@@ -535,8 +547,8 @@ async def retry_schedule_at(
     is re-attempted, rather than being recorded as if it had run.
     """
     await conn.execute(
-        "UPDATE schedules SET next_run_at=$1, updated_at=NOW() WHERE id=$2",
-        retry_at, schedule_id,
+        "UPDATE schedules SET next_run_at=$1, updated_at=NOW() WHERE id=$2 AND is_active AND next_run_at=$3",
+        retry_at, schedule_id, claim_until,
     )
 
 
@@ -564,7 +576,8 @@ async def claim_due_schedule(
     schedule_id: Any,
     now: datetime,
     lease_minutes: int = 15,
-) -> bool:
+    expected_due: datetime | None = None,
+) -> datetime | bool:
     """Take the due occurrence before any queue or database side effect.
 
     This prevents two scheduler processes from dispatching the same row and
@@ -580,10 +593,11 @@ async def claim_due_schedule(
             """UPDATE schedules
                SET next_run_at=$1, updated_at=NOW()
                WHERE id=$2 AND is_active=true AND next_run_at <= $3
+                 AND ($4::timestamptz IS NULL OR next_run_at=$4)
                RETURNING id""",
-            claim_until, schedule_id, now,
+            claim_until, schedule_id, now, expected_due,
         )
-    return claimed is not None
+    return claim_until if claimed is not None else False
 
 
 async def _default_schedule_resolver(host: str, port: int) -> list[Any]:

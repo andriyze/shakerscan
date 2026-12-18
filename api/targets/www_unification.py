@@ -52,9 +52,9 @@ BEGIN
     IF NEW.web_origin IS NULL OR NEW.web_origin !~* '^https?://' THEN RETURN NEW; END IF;
     SELECT target_asset_canonical_host(url) INTO canon FROM targets WHERE id=NEW.device_target_id;
     IF canon IS NULL OR target_asset_canonical_host(NEW.web_origin) IS DISTINCT FROM canon THEN RETURN NEW; END IF;
-    INSERT INTO targets(url,name,discovery_source,asset_owner_id)
-    VALUES(NEW.web_origin,NEW.web_origin,'device-service',NEW.device_target_id)
-    ON CONFLICT(canonical_key) DO NOTHING;
+    INSERT INTO targets(tenant_id,url,name,discovery_source,asset_owner_id)
+    VALUES(COALESCE(NEW.tenant_id,current_tenant_id()),NEW.web_origin,NEW.web_origin,'device-service',NEW.device_target_id)
+    ON CONFLICT(tenant_id,canonical_key) DO NOTHING;
     RETURN NEW;
 END $$;
 """

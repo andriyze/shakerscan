@@ -872,41 +872,93 @@ async def queue_stats():
         return result
 
 
+async def _settle_cleared_retests(r, journal):
+    # Redis journals only IDs, atomically with removal. Replays after a failed
+    # commit or lost reply cannot settle a running or subsequently requeued job.
+    reason = "Cleared from pending queue by operator"
+    while True:
+        entries = await asyncio.to_thread(r.srandmember, journal, 100)
+        if not entries:
+            return
+        async with _pool().acquire() as conn, conn.transaction():
+            for entry in sorted(entries):
+                verification, job = json.loads(entry)
+                try:
+                    verification_id = uuid.UUID(verification)
+                except ValueError:
+                    continue
+                row = await conn.fetchrow("""
+                    UPDATE finding_verifications SET status='failed', result_status='error',
+                        verdict='error', verdict_reason=$3, error_message=$3, retryable=false,
+                        completed_at=NOW(), updated_at=NOW()
+                    WHERE id=$1 AND job_id=$2 AND status='queued'
+                    RETURNING finding_id, candidate_id
+                """, verification_id, job, reason)
+                if row and row["finding_id"]:
+                    await conn.execute("""
+                        UPDATE findings SET last_verification_status='error',
+                            last_verification_verdict='error', last_verification_confidence=NULL,
+                            updated_at=NOW() WHERE id=$1 AND last_verification_status='queued'
+                    """, row["finding_id"])
+                elif row and row["candidate_id"]:
+                    await conn.execute("""
+                        UPDATE investigation_candidates SET status='inconclusive', updated_at=NOW(),
+                            verification_context=verification_context || jsonb_build_object(
+                                'error',$2::text,'verification_id',$3::text)
+                        WHERE id=$1 AND status IN ('verification_queued','verifying')
+                    """, row["candidate_id"], reason, verification)
+        await asyncio.to_thread(r.srem, journal, *entries)
+
+
+async def _settle_cleared_scans(r, journal):
+    cancelled = 0
+    while True:
+        entries = await asyncio.to_thread(r.srandmember, journal, 100)
+        if not entries:
+            return cancelled
+        jobs = [json.loads(entry)[1] for entry in entries]
+        async with _pool().acquire() as conn, conn.transaction():
+            rows = await conn.fetch("""
+                UPDATE scans SET status='cancelled', error_message='Cleared from pending queue by operator',
+                    completed_at=NOW(), progress=100, current_phase='cancelled'
+                WHERE job_id=ANY($1::text[]) AND status IN ('pending','queued')
+                RETURNING job_id
+            """, jobs)
+            cancelled += len(rows)
+            # A prior attempt may have committed but lost its Redis reply.
+            settled = await conn.fetch("""
+                SELECT job_id FROM scans WHERE job_id=ANY($1::text[]) AND status='cancelled'
+                AND error_message='Cleared from pending queue by operator'
+            """, jobs)
+        pipeline = r.pipeline()
+        for row in settled:
+            key = f"job:{row['job_id']}"
+            pipeline.hset(key, mapping={"status": "cancelled", "progress": "100", "current_phase": "cancelled"})
+            pipeline.expire(key, 86400)
+        pipeline.srem(journal, *entries)
+        await asyncio.to_thread(pipeline.execute)
+
+
+async def settle_queue_clears():
+    r = get_redis()
+    await _settle_cleared_scans(r, QUEUE_NAME + ":pending-clear")
+    await _settle_cleared_retests(r, RETEST_QUEUE_NAME + ":pending-clear")
+
+
 @router.delete("/queue/clear")
 async def clear_queue(include_retests: bool = False):
     """Clear all pending scan jobs. Optionally clear retest jobs too."""
     r = get_redis()
-    entries = clear_unleased(r, QUEUE_NAME)
-    device_entries = clear_unleased(r, DEVICE_QUEUE_NAME)
-    all_entries = list(entries) + list(device_entries)
-    count = len(all_entries)
-    job_ids: list[str] = []
-    for raw in all_entries:
-        try:
-            job_id = str(json.loads(raw).get("job_id") or "").strip()
-        except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
-            job_id = ""
-        if job_id:
-            job_ids.append(job_id)
-    cancelled_scans = 0
-    if job_ids:
-        async with _pool().acquire() as conn:
-            result = await conn.execute(
-                """
-                UPDATE scans
-                SET status='cancelled', error_message='Cleared from pending queue by operator',
-                    completed_at=NOW(), progress=100, current_phase='cancelled'
-                WHERE job_id=ANY($1::text[]) AND status IN ('pending','queued')
-                """,
-                job_ids,
-            )
-            cancelled_scans = int(str(result).split()[-1]) if str(result).split()[-1].isdigit() else 0
-        for job_id in job_ids:
-            r.hset(f"job:{job_id}", mapping={"status": "cancelled", "progress": "100", "current_phase": "cancelled"})
-            r.expire(f"job:{job_id}", 86400)
+    journal = QUEUE_NAME + ":pending-clear"
+    entries = await asyncio.to_thread(clear_unleased, r, QUEUE_NAME, journal=journal)
+    device_entries = await asyncio.to_thread(clear_unleased, r, DEVICE_QUEUE_NAME, journal=journal)
+    count = len(entries) + len(device_entries)
+    cancelled_scans = await _settle_cleared_scans(r, journal)
     retest_cleared = 0
     if include_retests:
-        retest_cleared = len(clear_unleased(r, RETEST_QUEUE_NAME))
+        journal = RETEST_QUEUE_NAME + ":pending-clear"
+        retest_cleared = len(await asyncio.to_thread(clear_unleased, r, RETEST_QUEUE_NAME, journal=journal))
+        await _settle_cleared_retests(r, journal)
     r.delete("queue:stats_cache")
     return {
         'cleared': count,

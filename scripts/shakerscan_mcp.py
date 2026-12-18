@@ -1452,9 +1452,16 @@ def _full_view_page(record: Any, page: int, *, tool: str) -> Any:
     }
 
 
+def _service_page_fits(result: Any) -> bool:
+    """Use the same compact UTF-8 representation as the service page API."""
+    return (isinstance(result, dict) and result.get("kind") == "service_intelligence"
+            and len(json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
+                    .encode("utf-8")) <= FULL_VIEW_PAGE_BYTES)
+
+
 def _fit_query_rows(result: Any) -> Any:
     """Cut a query page whose rows exceed one answer, and say how to read it whole (D11)."""
-    if not isinstance(result, dict) or not isinstance(result.get("rows"), list) or _size(result) <= FULL_VIEW_PAGE_BYTES:
+    if not isinstance(result, dict) or not isinstance(result.get("rows"), list) or _service_page_fits(result) or _size(result) <= FULL_VIEW_PAGE_BYTES:
         return result
     rows = list(result["rows"])
     kept: list[Any] = []
@@ -1701,7 +1708,7 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
     Lists and Hunt reads have their own paging; this is the floor under every other answer.
     Instead of discarding primary list/string payload keys completely whenever they exceed the
     answer budget, keep the largest prefix that fits and record exact counts in ``mcp_view.sliced``."""
-    if _size(result) <= MCP_ANSWER_BYTES:
+    if (tool == "shakerscan_hunt_query" and _service_page_fits(result)) or _size(result) <= MCP_ANSWER_BYTES:
         return result
     if not isinstance(result, dict):
         return {"mcp_view": {"truncated": True, "note": "Answer exceeds the byte limit. Request a smaller result."}}
@@ -3806,7 +3813,8 @@ class ArsenalClient:
                         "two long actions at once.")}
             result = _bounded_answer(result, tool=name)
             return {
-                "content": [{"type": "text", "text": json.dumps(result, sort_keys=True, separators=(",", ":"), default=str)}],
+                "content": [{"type": "text", "text": json.dumps(result, sort_keys=True, separators=(",", ":"), default=str,
+                    ensure_ascii=not (name == "shakerscan_hunt_query" and _service_page_fits(result)))}],
                 "structuredContent": result,
                 "isError": False,
             }

@@ -573,7 +573,7 @@ async def store_discovered_targets(
                 """
                 INSERT INTO targets (url, root_domain, is_root, discovery_source, metadata_json)
                 VALUES ($1, $2, false, $3, jsonb_build_object('discovery', $4::jsonb))
-                ON CONFLICT (canonical_key) DO NOTHING
+                ON CONFLICT (tenant_id, canonical_key) DO NOTHING
                 """,
                 f"https://{name}", root, (source_by_name or {}).get(name) or source,
                 json.dumps(provenance),

@@ -184,7 +184,7 @@ async def persist_host_target(conn, request: HostTargetCreate, *, created_via: s
         raise HTTPException(422, str(exc)) from exc
     async with conn.transaction():
         row = await conn.fetchrow("""INSERT INTO targets(url,name,discovery_source,metadata_json)
-            VALUES($1,$2,'host',$3) ON CONFLICT(canonical_key) DO UPDATE SET
+            VALUES($1,$2,'host',$3) ON CONFLICT(tenant_id,canonical_key) DO UPDATE SET
                 metadata_json=CASE WHEN $4::boolean THEN targets.metadata_json || jsonb_build_object('port_hints',(
                     SELECT COALESCE(jsonb_agg(value ORDER BY first_seen),'[]'::jsonb) FROM (
                         SELECT value,min(ordinality) AS first_seen FROM jsonb_array_elements(

@@ -24,7 +24,7 @@ except ModuleNotFoundError:  # package import layout
     from ..list_contract import CURSOR_MAX_LENGTH
     from ..request_guards import reraise_statement_timeout
 from .advisory_lookup import CVE_ID_PATTERN, catalog_page, list_briefings, lookup_advisory
-from .intel_sources import disabled as disabled_intel_sources, load_intel_sources
+from .intel_sources import disabled as disabled_intel_sources, load_intel_sources, read_source_status
 from .service_actions import canonical_registry
 from . import service_intel
 from .service_intel import load_service_intelligence, snapshot_summary
@@ -320,12 +320,13 @@ async def exposure_intel_status(request: Request):
         os.environ.get("DEVICE_INTEL_DB_SHA256"),
     )
     sources = disabled_intel_sources()
+    sources_status = "unavailable"
     db_high_water = 0
     pool = getattr(request.app.state, "db_pool", None)
     if pool is not None:
         try:
             async with pool.acquire() as conn:
-                sources = await load_intel_sources(conn)
+                sources, sources_status = await read_source_status(conn)
                 try:
                     db_high_water = await intel_bundle.database_high_water(conn)
                 except Exception as exc:
@@ -347,6 +348,7 @@ async def exposure_intel_status(request: Request):
         "bundle": bundle,
         "trusted_key_ids": sorted(intel_bundle.accepted_signers()),
         "high_water_version": effective_high_water,
+        "sources_status": sources_status,
         "sources": sources,
     }
 

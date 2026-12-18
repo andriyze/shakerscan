@@ -314,3 +314,54 @@ def test_a_remote_scan_found_on_a_local_route_is_refused_and_requeued_for_the_fl
             consumer_name=f"broker:{OTHER_NODE}:remote-worker", block_ms=20,
             visibility_timeout_ms=60_000,
         ) is None
+
+
+def test_missing_merge_delivery_is_repaired_but_live_lease_is_preserved(redis_client):
+    from job_queue import clear_unleased, heartbeat_lease
+    from tests.test_parallel_scan import _FakeConn
+
+    parent = str(uuid.uuid4())
+    conn = _FakeConn(total=3, non_terminal=0)
+    queue = worker.QUEUE_NAME
+    parallel = worker.parallel_scan
+    guard = parallel.merge_guard_key(parent)
+
+    def reconcile():
+        return asyncio.run(parallel.reconcile_parallel_parent(conn, parent, redis_client, queue))
+
+    redis_client.set(guard, "1", ex=86400)  # orphan from a pre-upgrade producer
+    assert reconcile()
+    assert not reconcile()
+    assert len(clear_unleased(redis_client, queue, journal='clear')) == 1
+    assert reconcile()
+    lease = _local_worker_lease(redis_client)
+    assert lease and json.loads(lease.payload)["parent_scan_id"] == parent
+    assert not reconcile()
+    assert clear_unleased(redis_client, queue) == []
+    assert heartbeat_lease(redis_client, lease, LOCAL_CONSUMER)
+    assert acknowledge_lease(redis_client, lease)
+    # A worker died without settling the parent. Concurrent sweepers can
+    # publish only one replacement, even when the route was pruned.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        assert sum(executor.map(lambda _: reconcile(), range(10))) == 1
+    conn._parent_status = 'completed'
+    assert not reconcile()
+
+
+def test_discovery_continuation_recovers_deleted_delivery(redis_client):
+    from job_queue import clear_unleased, enqueue_job
+
+    parallel = worker.parallel_scan
+    queue = worker.QUEUE_NAME
+    guard = parallel.discovery_continue_guard_key(str(uuid.uuid4()))
+    payload = {'type': parallel.PLAN_JOB_TYPE, 'plan_stage': 'fanout', 'placement': {'node_scope': 'local'}}
+
+    def publish():
+        return parallel.enqueue_continuation(redis_client, queue, guard, payload, enqueue_job)
+
+    assert publish()
+    assert not publish()
+    assert len(clear_unleased(redis_client, queue)) == 1
+    assert publish()
+    assert not publish()

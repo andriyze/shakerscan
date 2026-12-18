@@ -2949,6 +2949,7 @@ def _queue_lease_from_broker_row(row: Any) -> QueueLease:
         payload="",
         stream_key=str(row["stream_key"]),
         message_id=str(row["message_id"]),
+        consumer_name=str(row["consumer_name"]),
         delivery_attempts=int(row.get("delivery_attempts") or 1),
     )
 
