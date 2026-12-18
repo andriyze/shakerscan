@@ -787,11 +787,13 @@ async def _saved_login_value(
     the profile's current version, only in the login's own POST to the profile's login URL."""
     try:
         from hunt.saved_logins import (
-            live_login_grants, profile_login_url, request_login_url, validate_login_request_shape,
+            live_login_grants, profile_login_url, request_login_url,
+            selected_credential_ref_grant, validate_login_request_shape,
         )
     except ModuleNotFoundError:  # package import layout
         from ..hunt.saved_logins import (
-            live_login_grants, profile_login_url, request_login_url, validate_login_request_shape,
+            live_login_grants, profile_login_url, request_login_url,
+            selected_credential_ref_grant, validate_login_request_shape,
         )
     if not _hunt_is_live(run):
         raise ValueError("saved login belongs to a Hunt that is no longer live")
@@ -799,7 +801,8 @@ async def _saved_login_value(
     if str(binding["saved_login"]) != profile_id:
         raise ValueError("a login request binds one saved login")
     grants = await live_login_grants(conn, run["id"], profile_id)
-    if not grants:
+    selected = None if grants else selected_credential_ref_grant(run, profile_id)
+    if not grants and selected is None:
         raise ValueError("saved_login_not_attached: no live login.use grant for this saved login")
     authority = await validate_worker_credential_authority(conn, owner_kind="hunt", owner_id=str(run["id"]),
         target=target, approval_receipt_id=policy.get("approval_receipt_id"),
@@ -807,8 +810,12 @@ async def _saved_login_value(
     async with WorkerCredentialResolver().resolve(conn, profile_id=profile_id, target=target,
             capability="http.request", authority=authority) as resolved:
         version = resolved.profile.current_version
-        if resolved.profile.auth_kind not in {"form_login", "json_login"} or not any(
-                grant["profile_version"] == version for grant in grants):
+        version_ok = (
+            any(grant["profile_version"] == version for grant in grants)
+            if grants
+            else (selected is not None and selected["profile_version"] in {0, version})
+        )
+        if resolved.profile.auth_kind not in {"form_login", "json_login"} or not version_ok:
             raise ValueError("saved login changed after it was attached; a person attaches it again")
         # The Hunt's own registered host, never the host this request was bound to (a destination
         # granted for this Hunt is another host, and no saved login goes there).

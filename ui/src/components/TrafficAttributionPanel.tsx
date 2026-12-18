@@ -34,7 +34,7 @@ export default function TrafficAttributionPanel({ status, loading, saving = fals
       {known && status && !loading && onToggle && (
         <div className="mt-3 rounded-lg border border-gray-800 bg-gray-900/60 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 disabled={loading || saving}

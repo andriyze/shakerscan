@@ -77,19 +77,6 @@ class Shakerscan < Formula
     SH
   end
 
-  def caveats
-    <<~EOS
-      The first recording downloads Chromium to your Playwright cache.
-
-      This install cannot use a USB security key (python-fido2 is not in the formula), so it
-      cannot answer a touch. Where an Enterprise gateway requires a security key touch for
-      decisions from terminals, install the client with pipx or uv instead:
-        pipx install shakerscan
-        uv tool install shakerscan
-      `shakerscan doctor` says whether your gateway requires the touch.
-    EOS
-  end
-
   test do
     system libexec/"bin/python", "-I", "-c",
            "from playwright.sync_api import sync_playwright; p = sync_playwright().start(); p.stop()"

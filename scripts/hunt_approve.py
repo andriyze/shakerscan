@@ -1737,15 +1737,31 @@ def decide_knowledge(stepup: "StepUp", entry: Mapping[str, Any]) -> tuple[int, A
 # --- deciding ----------------------------------------------------------------------------------
 
 
-def _local_decide(send: Send, entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Local OSS: the engine's own decision route, as the operator at this host."""
+def _enterprise_requires_stepup(send: Send) -> bool:
+    """True when an Enterprise gateway enforces strict out-of-band / MFA step-up for Hunt approvals.
+
+    Newer gateways expose ``hunt_out_of_band_approvals`` on ``GET /hunts/contract`` (False by
+    default). Older gateways that omit the field keep the legacy StepUp path.
+    """
+    try:
+        status, body = send("GET", "/hunts/contract")
+    except Exception:
+        return True
+    if _ok(status) and isinstance(body, Mapping) and "hunt_out_of_band_approvals" in body:
+        return bool(body["hunt_out_of_band_approvals"])
+    return True
+
+
+def _local_decide(send: Send, entries: Sequence[Mapping[str, Any]], *, enterprise: bool = False) -> list[dict[str, Any]]:
+    """Direct decision route: local OSS or Enterprise with in-chat/direct approvals enabled."""
     results = []
     for entry in entries:
         path = f"/hunts/{_quote(entry['hunt_id'])}/permission-requests/{_quote(entry['request_id'])}/decision"
         body = {
             "decision": entry["decision"], "scope": entry["scope"], "subject_digest": entry["subject_digest"],
             "choice": dict(entry["choice"]), "idempotency_key": f"local-approve-{uuid.uuid4().hex}",
-            "decided_by": "local-operator", "decision_via": "local_confirm",
+            "decided_by": "local-operator",
+            "decision_via": "chat_confirm" if enterprise else "local_confirm",
         }
         status, answer = send("POST", path, body)
         results.append({"hunt_id": entry["hunt_id"], "request_id": entry["request_id"], "http_status": status,
@@ -1761,8 +1777,10 @@ def _report(terminal: Terminal, requests: Mapping[str, Mapping[str, Any]], resul
         title = (requests.get(str(result.get("request_id"))) or {}).get("title") or result.get("request_id")
         status = int(result.get("http_status") or 0)
         if _ok(status) and isinstance(result.get("request"), Mapping):
-            state = result["request"].get("status")
-            terminal.say(f"{state}: {title} (by {decided_by}, {via})")
+            req = result["request"]
+            state = req.get("status")
+            who = req.get("decided_by") or decided_by
+            terminal.say(f"{state}: {title} (by {who}, {via})")
         else:
             failures += 1
             terminal.say(f"not applied: {title}: HTTP {status}: {_detail_text(result.get('error'))}")
@@ -1795,15 +1813,19 @@ def decide(send: Send, terminal: Terminal, requests: Sequence[Mapping[str, Any]]
                     terminal.say(f"note: {by_id[entry['request_id']].get('title')} cannot be remembered; "
                                  "it is allowed for this Hunt only")
 
-    if not enterprise:
+    if not enterprise or not _enterprise_requires_stepup(send):
         show()
         verb = "Allow" if decision == "allow" else "Deny"
         what = "this request" if len(entries) == 1 else f"these {len(entries)} requests"
-        if not confirmed and not terminal.confirm(f"{verb} {what} on this engine?"):
+        where = f"on {origin}" if enterprise else "on this engine"
+        if not confirmed and not terminal.confirm(f"{verb} {what} {where}?"):
             terminal.say("nothing was decided")
             return 1
-        return _report(terminal, by_id, _local_decide(send, entries), decided_by="local-operator",
-                       via="local confirmation")
+        return _report(
+            terminal, by_id, _local_decide(send, entries, enterprise=enterprise),
+            decided_by="operator" if enterprise else "local-operator",
+            via="token confirmation" if enterprise else "local confirmation",
+        )
     stepup = StepUp(send, origin, terminal, account=account, method=method)
     stepup.named = bool(approver and approver.get("named"))
     challenge, _ = stepup.begin("permission_decision", {"decisions": entries})

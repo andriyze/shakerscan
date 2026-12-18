@@ -345,9 +345,11 @@ Exhaustion still keeps the debrief, leads and reason. Start with profile budgets
 below what discovery needs, act on `budget_warnings`, and keep Hunt views compact (no `view: full`).
 A person raises a Hunt's budget by approving its `budget.raise` permission request or on the Hunt
 page; an agent never calls `POST /hunts/{id}/budget-amendments` or sends `operator_confirmed`, even
-when asked in chat (name the pending request instead). On `awaiting_permission` tell the user the
-exact `shakerscan approve <id>` for their own terminal, keep working, wait with the wait tool, retry
-with the same key. Only a person decides or sets start bounds
+when asked in chat (name the pending request instead). On `awaiting_permission`, when `shakerscan_hunt_permission_decide` is available (default on OSS and
+Enterprise), ask the user in chat and apply their confirmation with
+`shakerscan_hunt_permission_decide(..., user_confirmed_in_chat=true)` then retry with the same key;
+when strict out-of-band mode is enabled, tell the user the exact `shakerscan approve <id>` for their
+own terminal, keep working, check with the wait tool, and retry with the same key. Only a person decides or sets start bounds
 (`docs/hunt-permission-requests.md`). `resume` needs headroom; it runs no traffic and resets nothing.
 The admission snapshot remains historical. Cancellation is distinct. `GET /hunts` is durable searchable history; `/hunts/{id}/record` exports the explicit
 decision record and debrief, never hidden chain-of-thought. Requests-only export stays separate.
