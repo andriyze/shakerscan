@@ -151,7 +151,67 @@ def test_send_stealth_pinned_request_enforces_resolve_pin_and_no_redirects(monke
     assert captured["session_kwargs"]["impersonate"] == stealth_http.STEALTH_IMPERSONATE_PROFILE
     assert captured["session_kwargs"]["verify"] is False
     assert captured["session_kwargs"]["allow_redirects"] is False
-    assert captured["request_kwargs"]["curl_options"] == {10203: ["protected.example.test:443:198.51.100.42"]}
+    assert captured["session_kwargs"]["curl_options"] == {10203: ["protected.example.test:443:198.51.100.42"]}
+    assert "curl_options" not in captured["request_kwargs"]
+
+
+def test_send_stealth_pinned_request_live_curl_cffi_loopback():
+    import pytest
+    pytest.importorskip("curl_cffi")
+    import http.server
+    import threading
+    import time
+
+    seen_headers: dict[str, str] = {}
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            for k, v in self.headers.items():
+                seen_headers[k.lower()] = v
+            payload = b"ok-from-pinned-stealth"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        resp, body, sha, total_bytes, truncated, deadline_exceeded = asyncio.run(
+            stealth_http.send_stealth_pinned_request(
+                method="GET",
+                current_url=f"http://pinned-stealth.invalid:{port}/login",
+                candidate_address="127.0.0.1",
+                sni_hostname="pinned-stealth.invalid",
+                host_header=f"pinned-stealth.invalid:{port}",
+                headers={"User-Agent": traffic_attribution.browser_user_agent(), "Accept": "text/html"},
+                cookies=None,
+                query=None,
+                json_body=None,
+                form_body=None,
+                raw_body=None,
+                timeout=10,
+                deadline=time.perf_counter() + 10.0,
+                body_limit=4096,
+            )
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert resp.status_code == 200
+    assert body == b"ok-from-pinned-stealth"
+    assert total_bytes == len(b"ok-from-pinned-stealth")
+    assert truncated is False
+    assert deadline_exceeded is False
+    assert len(sha) == 64
+    assert not any(k.startswith("x-shakerscan") for k in seen_headers)
 
 
 # ---------------------------------------------------------------------------
