@@ -316,6 +316,26 @@ async def _upgrade_root_unique_constraints(conn: Any, *, drop_legacy_global: boo
             )
 
 
+async def _restore_standalone_keys(conn: Any, tables: set[str]) -> None:
+    """Repair early 2.24 standalone upgrades without merging or rewriting tenant data."""
+    keys = (
+        ("targets", "targets_url_key", "ALTER TABLE targets ADD CONSTRAINT targets_url_key UNIQUE(url)"),
+        ("targets", "idx_targets_canonical_key",
+         "CREATE UNIQUE INDEX idx_targets_canonical_key ON targets(canonical_key)"),
+        ("ai_targets", "ai_targets_endpoint_url_key",
+         "ALTER TABLE ai_targets ADD CONSTRAINT ai_targets_endpoint_url_key UNIQUE(endpoint_url)"),
+        ("device_targets", "idx_device_targets_active_locator",
+         "CREATE UNIQUE INDEX idx_device_targets_active_locator ON device_targets(primary_locator) WHERE is_active = true"),
+    )
+    for table, name, ddl in keys:
+        if table not in tables or await _index_exists(conn, name):
+            continue
+        if name == "idx_targets_canonical_key" and "canonical_key" not in await _existing_columns(conn, table):
+            continue
+        if not await conn.fetchval(f"SELECT EXISTS (SELECT FROM {table} WHERE tenant_id <> 'default')"):
+            await conn.execute(ddl)
+
+
 async def _upgrade_scan_summary_tenant_pk(conn: Any) -> None:
     """Ensure finding/scan summary tables and triggers carry tenant_id cleanly."""
     if await _table_exists(conn, "finding_summary_counts"):
@@ -521,7 +541,16 @@ async def _ensure_on_conn(conn: Any) -> None:
                     DROP CONSTRAINT public_api_idempotency_pkey,
                     ADD PRIMARY KEY (tenant_id, method, path, key_sha256)
             """)
-    if multi_tenant:
+    if not multi_tenant:
+        await _restore_standalone_keys(conn, present_tables)
+    # Early 2.24 converted standalone keys too. Startup reinstalls legacy
+    # compaction SQL, so restore its tenant-aware version for scoped keys.
+    if multi_tenant or await conn.fetchval("""
+        SELECT EXISTS (SELECT FROM pg_index i JOIN pg_attribute a
+            ON a.attrelid=i.indrelid AND a.attnum=ANY(i.indkey)
+            WHERE i.indrelid IN (to_regclass('scan_summary_counts'), to_regclass('finding_summary_counts'))
+              AND i.indisprimary AND a.attname='tenant_id')
+    """):
         await _upgrade_scan_summary_tenant_pk(conn)
     await _enable_security_invoker_views(conn)
 

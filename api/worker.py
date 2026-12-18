@@ -5160,6 +5160,16 @@ local limit = tonumber(ARGV[3])
 local member = ARGV[4]
 local key_ttl = tonumber(ARGV[5])
 redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+-- Only a broker reclaim may transfer a live reservation. Retire the previous
+-- attempt inside this script so its late refresh and release cannot affect us.
+local job = string.match(member, '^reclaim:([%w_-]+):%x+$')
+if job then
+  for _, old in ipairs(redis.call('ZRANGE', key, 0, -1)) do
+    if old == job or string.match(old, '^%a+:([%w_-]+):%x+$') == job then
+      redis.call('ZREM', key, old)
+    end
+  end
+end
 if redis.call('ZSCORE', key, member) then
   redis.call('ZADD', key, expires_at, member)
   redis.call('EXPIRE', key, key_ttl)
@@ -5194,6 +5204,11 @@ def _prepare_parallel_shard_slot_key(r, key: str) -> None:
         kind = kind.decode("utf-8", errors="replace")
     if str(kind or "none") not in {"none", "zset"}:
         r.delete(key)
+
+
+def _shard_attempt_id(job_id: str) -> str:
+    kind = "reclaim" if _reclaimed_delivery.get() else "attempt"
+    return f"{kind}:{job_id}:{uuid.uuid4().hex}"
 
 
 def _try_acquire_parallel_shard_slot(
@@ -5247,8 +5262,7 @@ def _release_parallel_shard_slot(r, parent_id: str | None, slot_id: str | None) 
     try:
         _prepare_parallel_shard_slot_key(r, key)
         r.zrem(key, str(slot_id))
-        if int(r.zcard(key) or 0) <= 0:
-            r.delete(key)
+        # ZREM removes an empty set atomically. A later DEL could erase a new owner.
     except Exception:
         pass
 
@@ -12584,12 +12598,13 @@ async def process_scan_shard_job(job_data: dict):
     # broker admission slot and its request-budget reservation. Claiming either
     # a local shard slot or domain budget here can deadlock an already-submitted
     # result and incorrectly requeue it onto an executable queue.
+    slot_id = _shard_attempt_id(job_id)
     if broker_ingest:
         slot_acquired = False
         shard_limit = _parallel_shard_concurrency_limit(r, options)
     else:
         slot_acquired, shard_limit = _try_acquire_parallel_shard_slot(
-            r, parent_id, options, slot_id=job_id
+            r, parent_id, options, slot_id=slot_id
         )
     if not broker_ingest and not slot_acquired:
         canonical_queue = isinstance(job_data.get("_canonical_queue_payload"), Mapping)
@@ -12635,12 +12650,12 @@ async def process_scan_shard_job(job_data: dict):
             rate = {"granted": endpoint_count if operator else 0, "limited": not operator,
                     "requested": endpoint_count, "reason": str(exc), "work_class": work}
         if rate.get("unadmittable"):
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
             await domain_rate.fail_oversized_scan(db_pool, r, job_id=job_id, scan_id=scan_id, decision=rate)
             await _reconcile_parallel_child_completion(parent_id, r, f"shard {job_id[:8]}")
             return
         if rate.get("limited"):
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
             slot_acquired = False
             async with db_pool.acquire() as conn:
                 await domain_rate.record_wait(
@@ -12673,7 +12688,7 @@ async def process_scan_shard_job(job_data: dict):
         )
     if update_result.endswith("0"):
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
         return
     r.hset(f"job:{job_id}", mapping={
         'status': 'running', 'scan_id': scan_id,
@@ -12685,7 +12700,7 @@ async def process_scan_shard_job(job_data: dict):
 
     stop_heartbeat = threading.Event()
     heartbeat_thread = threading.Thread(
-        target=send_heartbeats, args=(job_id, stop_heartbeat, parent_id, job_id),
+        target=send_heartbeats, args=(job_id, stop_heartbeat, parent_id, slot_id),
         name=f"heartbeat-{job_id[:8]}", daemon=True,
     )
     heartbeat_thread.start()
@@ -12825,7 +12840,7 @@ async def process_scan_shard_job(job_data: dict):
         stop_heartbeat.set()
         heartbeat_thread.join(timeout=max(1.0, HEARTBEAT_INTERVAL_SECONDS / 2))
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
         # Discovery wakes a local-only continuation. Normal shards enter the
         # all-terminal barrier. Both paths are idempotent under redelivery.
         if parallel_discovery and parent_id:
@@ -13843,9 +13858,10 @@ async def process_exploit_batch_job(job_data: dict):
         await _reconcile_parallel_child_completion(parent_id, r, f"asm {job_id[:8]}")
         return
 
+    slot_id = _shard_attempt_id(job_id)
     if parent_id:
         slot_acquired, shard_limit = _try_acquire_parallel_shard_slot(
-            r, parent_id, options, slot_id=job_id
+            r, parent_id, options, slot_id=slot_id
         )
         if not slot_acquired:
             canonical_queue = isinstance(job_data.get("_canonical_queue_payload"), Mapping)
@@ -13892,7 +13908,7 @@ async def process_exploit_batch_job(job_data: dict):
         )
         r.expire(f"job:{job_id}", 86400)
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
         return
 
     # Claim the durable scan row before leasing endpoints. This makes a failed or
@@ -13932,7 +13948,7 @@ async def process_exploit_batch_job(job_data: dict):
         )
         r.expire(f"job:{job_id}", 86400)
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
         return
 
     # Canonical standalone ASM batches freeze and lease their exact endpoint IDs
@@ -13998,7 +14014,7 @@ async def process_exploit_batch_job(job_data: dict):
         )
         r.expire(f"job:{job_id}", 86400)
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
         await _reconcile_parallel_child_completion(
             parent_id, r, f"asm {job_id[:8]}"
         )
@@ -14016,7 +14032,7 @@ async def process_exploit_batch_job(job_data: dict):
         r.expire(f"job:{job_id}", 86400)
         print(f"[asm {job_id[:8]}] no untested/stale endpoints to test", flush=True)
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
         await _reconcile_parallel_child_completion(parent_id, r, f"asm {job_id[:8]}")
         return
 
@@ -14053,7 +14069,7 @@ async def process_exploit_batch_job(job_data: dict):
         except Exception as exc:
             print(f"[asm {job_id[:8]}] domain-rate release error: {exc}", flush=True)
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
             slot_acquired = False
         async with db_pool.acquire() as conn:
             released_claim = await domain_rate.record_wait(
@@ -14205,7 +14221,7 @@ async def process_exploit_batch_job(job_data: dict):
             flush=True,
         )
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
         await _reconcile_parallel_child_completion(parent_id, r, f"asm {job_id[:8]}")
         return
 
@@ -14338,7 +14354,7 @@ async def process_exploit_batch_job(job_data: dict):
         except Exception:
             pass
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
         r.hset(
             f"job:{job_id}",
             mapping={'status': 'cancelled', 'progress': '100', 'current_phase': 'cancelled'},
@@ -14356,7 +14372,7 @@ async def process_exploit_batch_job(job_data: dict):
     stop_heartbeat = threading.Event()
     hb = threading.Thread(
         target=send_heartbeats,
-        args=(job_id, stop_heartbeat, parent_id, job_id),
+        args=(job_id, stop_heartbeat, parent_id, slot_id),
         name=f"heartbeat-{job_id[:8]}",
         daemon=True,
     )
@@ -14660,7 +14676,7 @@ async def process_exploit_batch_job(job_data: dict):
         except Exception:
             pass
         if slot_acquired:
-            _release_parallel_shard_slot(r, parent_id, job_id)
+            _release_parallel_shard_slot(r, parent_id, slot_id)
         await _reconcile_parallel_child_completion(parent_id, r, f"asm {job_id[:8]}")
 
 

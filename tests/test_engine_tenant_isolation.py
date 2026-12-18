@@ -227,3 +227,36 @@ def test_fresh_schema_table_ownership_is_explicit():
     assert "targets" in tables
     assert not tables - installation - set(tenant_schema.ALL_TENANT_TABLES)
     assert not installation.intersection(tenant_schema.ALL_TENANT_TABLES)
+
+
+def test_standalone_restart_after_early_tenant_schema(monkeypatch):
+    dsn = os.environ.get("TENANT_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("PostgreSQL test database URL not configured")
+    asyncpg = pytest.importorskip("asyncpg")
+    from api.retest_contract import run_schema_migrations
+    from tests.disposable_postgres import require_disposable_database
+
+    dsn = require_disposable_database(dsn, "shakerscan_tenant_test")
+    monkeypatch.delenv("SHAKERSCAN_TRUST_TENANT_HEADER", raising=False)
+
+    async def run():
+        async with asyncpg.create_pool(dsn, min_size=1, max_size=4) as pool:
+            assert await pool.fetchval("SELECT current_database()") == "shakerscan_tenant_test"
+            await pool.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+            await pool.execute((Path(__file__).resolve().parents[1] / "db/init.sql").read_text())
+            await run_schema_migrations(pool)
+            async with pool.acquire() as conn:
+                # Early 2.24 applied both changes even without tenant routing.
+                await tenant_schema._upgrade_scan_summary_tenant_pk(conn)
+                await tenant_schema._upgrade_root_unique_constraints(conn, drop_legacy_global=True)
+            await run_schema_migrations(pool)
+            await pool.execute("""
+                INSERT INTO targets(url) VALUES ('https://example.invalid')
+                ON CONFLICT (canonical_key) DO UPDATE SET url=targets.url
+            """)
+            await pool.execute("INSERT INTO scans(target_url,status) VALUES ('https://example.invalid','pending')")
+            assert await pool.fetchval("SELECT summary_compact()") >= 1
+            assert await pool.fetchval("SELECT count(*) FROM scan_summary_deltas") == 0
+
+    asyncio.run(run())

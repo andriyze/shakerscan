@@ -6944,3 +6944,18 @@ def test_the_scanner_job_marks_the_ffuf_wordlist_authenticated_when_it_carries_a
         asyncio.run(worker.process_agent_scanner_tool_job(job))
     assert real is not spy
     assert seen == [True, False]
+
+
+def test_retired_shard_attempt_cannot_release_or_refresh_replacement(monkeypatch):
+    monkeypatch.setattr(worker, "_parallel_shard_concurrency_limit", lambda *_: 1)
+    r = _FakeSlotRedis()
+    old = worker._shard_attempt_id("job-1")
+    replacement = worker._shard_attempt_id("job-1")
+    assert old != replacement
+    assert worker._try_acquire_parallel_shard_slot(r, "parent", slot_id=old)[0]
+    r.zsets[worker._parallel_shard_slot_key("parent")][old] = 0
+    assert worker._try_acquire_parallel_shard_slot(r, "parent", slot_id=replacement)[0]
+    worker._release_parallel_shard_slot(r, "parent", old)
+    assert not worker._refresh_parallel_shard_slot(r, "parent", old)
+    assert worker._refresh_parallel_shard_slot(r, "parent", replacement)
+    assert not worker._try_acquire_parallel_shard_slot(r, "parent", slot_id="job-2")[0]

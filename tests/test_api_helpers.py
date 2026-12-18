@@ -18067,3 +18067,21 @@ def test_a_bola_proof_without_owned_references_names_them_and_the_call_that_esta
     same = api_module._bola_references_missing_detail(
         "/api/orders/7", {"user1": {"captured_refs": {"order_id": "7"}}, "user2": {"captured_refs": {"order_id": "7"}}})
     assert same["missing_for"] == [] and "the same object" in same["message"]
+
+
+def test_stale_cleanup_losing_ownership_skips_parent_reconciliation(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    scan_id = uuid.uuid4()
+    conn = _running_scan_conn(scan_id, started_minutes_ago=10000)
+    rows = asyncio.run(conn.fetch("WHERE status = 'running'"))
+    rows[0]["parent_scan_id"] = uuid.uuid4()
+    conn.fetch = AsyncMock(side_effect=lambda sql, *args: rows if "FROM scans" in sql else [])
+    conn.execute = AsyncMock(return_value="UPDATE 0")
+    reconcile = AsyncMock()
+    monkeypatch.setattr(api_module.parallel_scan, "reconcile_parallel_parent", reconcile)
+    monkeypatch.setattr(api_module, "get_redis", lambda: _NoKeysRedis({}))
+    monkeypatch.setattr(api_module, "RESULTS_DIR", tmp_path)
+    asyncio.run(api_module.cleanup_stale_scans(_FakePool(conn)))
+    assert conn.execute.await_args.args[-1] == rows[0]["started_at"]
+    reconcile.assert_not_awaited()

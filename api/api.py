@@ -2572,7 +2572,7 @@ async def cleanup_stale_scans(pool: asyncpg.Pool):
                     await scrub_findings(conn, target_id=scan['target_id'], scan_id=scan['id'],
                                          findings=[f for f in partial_result.get('findings') or []
                                                    if isinstance(f, dict)])
-                await conn.execute("""
+                updated = await conn.execute("""
                     UPDATE scans
                     SET status = $8,
                         error_message = $1,
@@ -2583,10 +2583,13 @@ async def cleanup_stale_scans(pool: asyncpg.Pool):
                         findings_count = $6,
                         progress = 100,
                         current_phase = $9
-                    WHERE id = $7
+                    WHERE id = $7 AND status = 'running' AND started_at = $10
                 """, error_msg, now, json.dumps(partial_result) if partial_result else None,
                     partial_score, partial_grade, partial_findings_count, scan['id'],
-                    stale_status, stale_phase)
+                    stale_status, stale_phase, started_at)
+                if updated != "UPDATE 1":
+                    # Cancellation, completion or a new attempt won during recovery.
+                    continue
 
                 # Save partial findings to findings table so they appear in /findings
                 partial_findings = partial_result.get("findings", []) if partial_result else []
