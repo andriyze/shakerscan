@@ -2919,6 +2919,8 @@ def _heartbeat(beat: Any, what: str):
 
 
 class ArsenalClient:
+    _out_of_band_approvals: bool = False
+
     def __init__(
         self,
         base_url: str,
