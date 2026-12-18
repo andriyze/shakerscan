@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "shakerscan_mcp.py"
-SPEC = importlib.util.spec_from_file_location("shakerscan_mcp", MODULE_PATH)
+SPEC = importlib.util.spec_from_file_location("shakerscan_mcp_read_only", MODULE_PATH)
 assert SPEC and SPEC.loader
 mcp = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = mcp
