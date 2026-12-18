@@ -108,28 +108,6 @@ def is_waf_challenge_response(status_code: int, headers: httpx.Headers, body: by
     return False
 
 
-class _StealthResponse:
-    """Minimal ``httpx.Response``-compatible view over a completed bounded ``curl_cffi`` response."""
-
-    def __init__(
-        self,
-        *,
-        status_code: int,
-        headers: httpx.Headers,
-        http_version: str,
-        request: httpx.Request,
-        cookies: Mapping[str, str] | None = None,
-    ) -> None:
-        self.status_code = int(status_code)
-        self.headers = headers
-        self.http_version = http_version
-        self.request = request
-        self.cookies = dict(cookies or {})
-
-    async def aclose(self) -> None:
-        return None
-
-
 def _http_version_label(raw_version: Any) -> str:
     # libcurl CURL_HTTP_VERSION constants: 1=1.0, 2=1.1, 3=2.0, 4/30=3.0
     if raw_version in {3, "2", "2.0", "HTTP/2", "HTTP/2.0", "h2"}:
@@ -175,7 +153,7 @@ async def send_stealth_pinned_request(
     lookahead: bytearray | None = None,
     lookahead_limit: int = 0,
     lookahead_state: dict[str, bool] | None = None,
-) -> tuple[_StealthResponse, bytes, str, int, bool, bool]:
+) -> tuple[httpx.Response, bytes, str, int, bool, bool]:
     """Execute one IP-pinned Chrome-impersonated HTTP/2 request under bounded read limits."""
     from curl_cffi import CurlOpt
     from curl_cffi.requests import AsyncSession
@@ -289,17 +267,18 @@ async def send_stealth_pinned_request(
                 if lookahead_state is not None:
                     lookahead_state["complete"] = False
 
-            raw_cookies = getattr(resp, "cookies", None)
-            cookie_map: dict[str, str] = {}
-            if hasattr(raw_cookies, "items"):
-                cookie_map = {str(k): str(v) for k, v in raw_cookies.items()}
-            adapted = _StealthResponse(
+            http_version = _http_version_label(getattr(resp, "http_version", None))
+            adapted = httpx.Response(
                 status_code=int(resp.status_code),
                 headers=_to_httpx_headers(resp.headers),
-                http_version=_http_version_label(getattr(resp, "http_version", None)),
                 request=mirror_request,
-                cookies=cookie_map,
+                extensions={"http_version": http_version.encode("ascii")},
             )
+            raw_cookies = getattr(resp, "cookies", None)
+            if hasattr(raw_cookies, "items"):
+                for k, v in raw_cookies.items():
+                    if str(k) not in adapted.cookies:
+                        adapted.cookies.set(str(k), str(v))
         finally:
             try:
                 await resp.aclose()
