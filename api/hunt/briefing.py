@@ -440,10 +440,29 @@ async def live_sections(conn: Any, row: Mapping[str, Any]) -> dict[str, Any]:
         from .authorization_service import asset_investigation_counts
         authorization = await asset_investigation_counts(conn, asset=target, include_members=device)
         actions = await conn.fetch(
-            """SELECT status, count(*) AS count FROM hunt_actions
-               WHERE hunt_run_id=$1 AND status IN ('reserved','running','awaiting_permission')
-               GROUP BY status""", item.get("id"))
-        action_counts = {str(entry["status"]): int(entry["count"]) for entry in actions}
+            """SELECT a.status,
+                      r.status AS permission_status,
+                      count(*) AS count
+               FROM hunt_actions a
+               LEFT JOIN hunt_permission_requests r
+                 ON a.status = 'awaiting_permission'
+                AND r.hunt_run_id = a.hunt_run_id
+                AND r.id::text = a.result_summary->>'permission_request_id'
+               WHERE a.hunt_run_id=$1 AND a.status IN ('reserved','running','awaiting_permission')
+               GROUP BY a.status, r.status""", item.get("id"))
+        in_progress_actions = 0
+        awaiting_permission_actions = 0
+        granted_retry_ready_actions = 0
+        for entry in actions:
+            st = str(entry["status"])
+            cnt = int(entry["count"])
+            if st in {"reserved", "running"}:
+                in_progress_actions += cnt
+            elif st == "awaiting_permission":
+                if str(entry.get("permission_status") or "") == "granted":
+                    granted_retry_ready_actions += cnt
+                else:
+                    awaiting_permission_actions += cnt
         by_status = {str(entry["status"]): int(entry["count"]) for entry in candidates}
         open_count = sum(by_status.values())
         return {
@@ -454,8 +473,9 @@ async def live_sections(conn: Any, row: Mapping[str, Any]) -> dict[str, Any]:
                 "read_with": "GET /hunts/{hunt_id}/authorization-investigations/{proposal_id} "
                              "(graph node type authorization_proposal)",
             },
-            "in_progress_actions": action_counts.get("reserved", 0) + action_counts.get("running", 0),
-            "awaiting_permission_actions": action_counts.get("awaiting_permission", 0),
+            "in_progress_actions": in_progress_actions,
+            "awaiting_permission_actions": awaiting_permission_actions,
+            **({"granted_retry_ready_actions": granted_retry_ready_actions} if granted_retry_ready_actions else {}),
             "counts_capped_at": 1000,
         }
 

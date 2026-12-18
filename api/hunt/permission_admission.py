@@ -38,7 +38,23 @@ class PermissionPending(HTTPException):
 
 
 def permission_required(request: Mapping[str, Any], action_id: Any, refusal_detail: Mapping[str, Any]) -> PermissionPending:
+    from .start_contract import out_of_band_approvals_required
     public = public_request(request)
+    if out_of_band_approvals_required():
+        recovery = (
+            f"Waiting for the user to allow: {public['title']}. Tell the user to approve it in the "
+            f"Web UI or run `shakerscan approve {public['id']}` in their own terminal. Continue other "
+            "work meanwhile. On granted, call the same capability again with the same idempotency key "
+            "and input. On denied or expired, do not retry this action."
+        )
+    else:
+        recovery = (
+            f"Ask the user right here in chat whether to allow: {public['title']}. Once the user "
+            "confirms in chat, call shakerscan_hunt_permission_decide with decision='allow' and "
+            "user_confirmed_in_chat=true (or they can approve in the Web UI / run "
+            f"`shakerscan approve {public['id']}`), then repeat the same capability with the same "
+            "idempotency key and input. On denied or expired, do not retry this action."
+        )
     return PermissionPending(status_code=409, detail={
         **{key: value for key, value in refusal_detail.items() if key in {
             "error", "reason_code", "message", "shortages", "remaining", "slot",
@@ -49,12 +65,7 @@ def permission_required(request: Mapping[str, Any], action_id: Any, refusal_deta
         "permission_request": {
             key: public[key] for key in ("id", "kind", "status", "title", "expires_at", "approve_command")
         },
-        "recovery": (
-            f"Waiting for the user to allow: {public['title']}. Tell the user to run "
-            f"`shakerscan approve {public['id']}` in their own terminal. Continue other work "
-            "meanwhile. On granted, call the same capability again with the same idempotency key "
-            "and input. On denied or expired, do not retry this action."
-        ),
+        "recovery": recovery,
         "execution_started": False,
     })
 

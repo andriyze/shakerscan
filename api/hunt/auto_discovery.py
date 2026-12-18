@@ -140,13 +140,19 @@ def _probe_key(path: str) -> str:
     return step_key("probe:" + uuid.uuid5(uuid.NAMESPACE_URL, path).hex[:16])
 
 
-def control_path(hunt_id: str) -> str:
+def control_path(hunt_id: str, *, stealth: bool | None = None) -> str:
     """A path that cannot exist, fixed per Hunt so a replayed control sends the same request."""
-    try:
-        from scanner_tools import traffic_attribution as _ta
-    except ModuleNotFoundError:
-        from scanner.scanner_tools import traffic_attribution as _ta
-    return "/" + _ta.control_path_prefix() + uuid.uuid5(uuid.NAMESPACE_URL, f"control:{hunt_id}").hex[:12]
+    if stealth is True:
+        prefix = "not-found-"
+    elif stealth is False:
+        prefix = ".shakerscan-absent-"
+    else:
+        try:
+            from scanner_tools import traffic_attribution as _ta
+        except ModuleNotFoundError:
+            from scanner.scanner_tools import traffic_attribution as _ta
+        prefix = _ta.control_path_prefix()
+    return "/" + prefix + uuid.uuid5(uuid.NAMESPACE_URL, f"control:{hunt_id}").hex[:12]
 
 
 def probe_paths() -> tuple[str, ...]:
@@ -578,8 +584,14 @@ class DiscoveryRunner:
         if probes:
             self.state["probes"] = "queued"
         try:
-            await asyncio.gather(self._long_steps(steps), self._probe_phase(run) if probes else _nothing())
-            await self._sweep()
+            from scanner_tools import traffic_attribution as _ta
+        except ModuleNotFoundError:
+            from scanner.scanner_tools import traffic_attribution as _ta
+        attribution_enabled = bool(policy.get("traffic_attribution", True))
+        try:
+            with _ta.bound_run("hunt", self.hunt_id, enabled=attribution_enabled):
+                await asyncio.gather(self._long_steps(steps), self._probe_phase(run) if probes else _nothing())
+                await self._sweep()
         finally:
             self.state["running"] = False
             for step in [*steps, Step("probes", "http.request")]:
@@ -727,6 +739,8 @@ class DiscoveryRunner:
     async def _probe_phase(self, run: Mapping[str, Any]) -> None:
         self.state["probes"] = "running"
         target_id = str(run.get("target_id") or "")
+        policy = _json(run.get("policy_json"), {})
+        stealth = not bool(policy.get("traffic_attribution", True))
         try:
             control = None
             for attempt in range(CONTROL_ATTEMPTS):
@@ -734,7 +748,7 @@ class DiscoveryRunner:
                 await self.pace.take(1)
                 control = answer_of(await self._call(
                     "http.request",
-                    {"method": "GET", "path": control_path(self.hunt_id), "follow_redirects": False},
+                    {"method": "GET", "path": control_path(self.hunt_id, stealth=stealth), "follow_redirects": False},
                     step_key(_control_step(attempt))))
                 if control is not None or not _live(await self._load_run(self.hunt_id)):
                     break

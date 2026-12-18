@@ -52,7 +52,7 @@ class PermissionDecisionRequest(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=200, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
     # Set by the Enterprise gateway to the person who passed step-up; on OSS, who confirmed.
     decided_by: str = Field(default="local-operator", min_length=1, max_length=200)
-    decision_via: Literal["terminal_stepup", "approver_session", "ui_session", "local_confirm"] = "local_confirm"
+    decision_via: Literal["terminal_stepup", "approver_session", "ui_session", "local_confirm", "chat_confirm"] = "local_confirm"
 
 
 class PermissionRevokeRequest(BaseModel):
@@ -130,7 +130,19 @@ async def get_hunt_permission_request(
 
 @router.post("/hunts/{hunt_id}/permission-requests/{request_id}/decision", tags=["Hunt"])
 async def decide_hunt_permission_request(hunt_id: str, request_id: str, body: PermissionDecisionRequest):
-    """A person's allow or deny. Not delegated to the planner; no MCP tool calls it."""
+    """A person's allow or deny (in-chat by default; out-of-band when strict mode is enabled)."""
+    from .start_contract import out_of_band_approvals_required
+    if body.decision_via == "chat_confirm" and out_of_band_approvals_required():
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "out_of_band_approval_required",
+                "message": (
+                    "Strict out-of-band approvals are enabled on this instance; approve via the "
+                    f"Web UI or run `shakerscan approve {request_id}` in your terminal."
+                ),
+            },
+        )
     hunt_uuid, request_uuid = _uuid(hunt_id, "hunt id"), _uuid(request_id, "request id")
     async with _pool().acquire() as conn:
         try:

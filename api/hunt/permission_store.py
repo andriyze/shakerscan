@@ -48,7 +48,7 @@ REQUEST_LIFETIME = timedelta(hours=24)
 # slot the agent chose do not make it a new question.
 DENIAL_COOLDOWN = timedelta(minutes=15)
 REQUEST_STATUSES = ("pending", "granted", "denied", "expired", "withdrawn")
-DECISION_VIA = ("preauthorization", "terminal_stepup", "approver_session", "ui_session", "local_confirm")
+DECISION_VIA = ("preauthorization", "terminal_stepup", "approver_session", "ui_session", "local_confirm", "chat_confirm")
 EVENTS = ("requested", "decided", "auto_granted", "used", "expired", "withdrawn", "revoked", "preauthorized")
 PREAUTHORIZATION_PROOFS = ("stepup", "launch_stepup", "local", "request_approval")
 HUNT_ACTION_STATUSES = (
@@ -301,6 +301,20 @@ BEGIN
     END IF;
 END
 $permission_kind_login_use$;
+DO $permission_decision_via_chat_confirm$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='hunt_permission_requests'::regclass
+          AND conname='hunt_permission_requests_decision_via_check'
+          AND pg_get_constraintdef(oid) LIKE '%chat_confirm%'
+    ) THEN
+        ALTER TABLE hunt_permission_requests DROP CONSTRAINT IF EXISTS hunt_permission_requests_decision_via_check;
+        ALTER TABLE hunt_permission_requests ADD CONSTRAINT hunt_permission_requests_decision_via_check
+            CHECK (decision_via IS NULL OR decision_via IN ({_quoted(DECISION_VIA)}));
+    END IF;
+END
+$permission_decision_via_chat_confirm$;
 """
 
 
@@ -980,6 +994,69 @@ async def pending_summary(conn: Any, hunt_id: Any) -> list[dict[str, Any]]:
     ]
 
 
+async def decided_summary(conn: Any, hunt_id: Any, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Compact recent decided permission requests (``granted``/``denied``) for ``GET /hunts/{id}``.
+
+    Marks ``retry_ready: True`` when a person already granted the request while its parked
+    ``awaiting_permission`` action has not yet been retried, so the planner immediately resumes
+    instead of repeating a stale approval prompt.
+    """
+    hunt_uuid = uuid.UUID(str(hunt_id))
+    rows = await conn.fetch(
+        """SELECT * FROM hunt_permission_requests
+           WHERE hunt_run_id=$1 AND status IN ('granted', 'denied')
+           ORDER BY COALESCE(decided_at, created_at) DESC, id DESC
+           LIMIT $2""",
+        hunt_uuid, int(limit),
+    )
+    if not rows:
+        return []
+    granted_ids = [str(row["id"]) for row in rows if str(row["status"]) == "granted"]
+    retry_ready_ids: set[str] = set()
+    if granted_ids:
+        parked_rows = await conn.fetch(
+            """SELECT a.result_summary->>'permission_request_id' AS request_id,
+                      a.capability_name
+               FROM hunt_actions a
+               WHERE a.hunt_run_id=$1
+                 AND a.status='awaiting_permission'
+                 AND a.result_summary->>'permission_request_id' = ANY($2::text[])""",
+            hunt_uuid, granted_ids,
+        )
+        later_rows = await conn.fetch(
+            """SELECT capability_name, MAX(COALESCE(completed_at, started_at)) AS latest_at
+               FROM hunt_actions
+               WHERE hunt_run_id=$1 AND status <> 'awaiting_permission'
+               GROUP BY capability_name""",
+            hunt_uuid,
+        )
+        latest_by_cap = {str(r["capability_name"]): r["latest_at"] for r in later_rows if r.get("capability_name")}
+        decided_at_by_id = {str(r["id"]): (r.get("decided_at") or r.get("created_at")) for r in rows}
+        for parked in parked_rows:
+            rid = str(parked.get("request_id") or "")
+            cap = str(parked.get("capability_name") or "")
+            decided_at = decided_at_by_id.get(rid)
+            latest = latest_by_cap.get(cap)
+            if rid and not (cap and latest is not None and decided_at is not None and latest >= decided_at):
+                retry_ready_ids.add(rid)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = public_request(row)
+        out.append({
+            "id": item["id"],
+            "kind": item["kind"],
+            "status": item["status"],
+            "title": item["title"],
+            "capability_name": item.get("capability_name"),
+            "action_id": item.get("action_id"),
+            "decided_at": item.get("decided_at"),
+            "decided_by": item.get("decided_by"),
+            "decision_via": item.get("decision_via"),
+            "retry_ready": bool(item["status"] == "granted" and item["id"] in retry_ready_ids),
+        })
+    return out
+
+
 # ---------------------------------------------------------------------------------------------
 # Pre-authorization.
 
@@ -1199,7 +1276,7 @@ __all__ = [
     "covering_preauthorization", "expire_due", "expire_due_everywhere", "hunt_bounds", "hunts_to_reconcile",
     "proposal_needs_superseding", "reconcile_hunt_host_encoding", "hunt_deadline", "list_events",
     "list_grants", "list_requests", "live_credential_grants", "load_preauthorizations", "load_request",
-    "offer_reapproval", "pending_summary", "reconcile_host_encoding", "reconcile_host_encoding_if_needed",
+    "decided_summary", "offer_reapproval", "pending_summary", "reconcile_host_encoding", "reconcile_host_encoding_if_needed",
     "supersede_legacy_proposals",
     "public_grant", "public_preauthorization", "public_request", "raise_request", "record_event",
     "recent_denial", "record_preauthorization", "render", "request_expiry", "subject_digest",

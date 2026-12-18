@@ -1121,7 +1121,12 @@ class Sweep(EngineLogins):
                 from scanner_tools import traffic_attribution as _ta
             except ModuleNotFoundError:
                 from scanner.scanner_tools import traffic_attribution as _ta
-            absent_prefix = _ta.control_path_prefix().lstrip(".")
+            stealth = (
+                not bool(self.policy.get("traffic_attribution", True))
+                if isinstance(getattr(self, "policy", None), Mapping) and "traffic_attribution" in self.policy
+                else _ta.is_stealth()
+            )
+            absent_prefix = "not-found-" if stealth else _ta.control_path_prefix().lstrip(".")
             absent = f"{root}/{absent_prefix}{uuid.uuid5(uuid.NAMESPACE_URL, 'route-control:' + root).hex[:10]}"
             control = _response(await self._safe("http.request", {"method": "GET", "path": absent,
                                                                   "follow_redirects": False},

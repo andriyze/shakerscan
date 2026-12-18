@@ -55,9 +55,9 @@ from .start_contract import (
 class HuntStartV2PolicyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     active_testing: bool = False
-    allow_state_changing_http: bool = False
-    network_discovery: bool = False
-    allow_oob_interactions: bool = False
+    allow_state_changing_http: bool | None = None
+    network_discovery: bool | None = None
+    allow_oob_interactions: bool | None = None
     allow_account_creation: bool = False
     allow_identity_headers: bool = False
     allow_direct_origin: bool = False

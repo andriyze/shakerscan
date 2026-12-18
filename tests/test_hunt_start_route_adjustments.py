@@ -142,7 +142,11 @@ class TestTheProjectionSurfacesWhatTheServerResolved:
 
     def test_a_validated_privileged_run_reports_no_downgrade(self):
         contract = normalize_hunt_start_payload(request_body(policy={
-            "active_testing": True, "authorization_confirmed": True,
+            "active_testing": True,
+            "allow_state_changing_http": True,
+            "network_discovery": True,
+            "allow_oob_interactions": True,
+            "authorization_confirmed": True,
             "approval_receipt_id": "receipt-1",
         }))
         stored = contract.public_dict()

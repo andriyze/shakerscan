@@ -176,7 +176,7 @@ def test_changed_authority_is_detected_before_the_next_request(monkeypatch, owne
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("field", ["active_testing", "allow_state_changing_http", "allowed_capabilities"])
+@pytest.mark.parametrize("field", ["active_testing", "allowed_capabilities"])
 def test_hunt_policy_narrowing_is_reloaded_before_next_request(monkeypatch, field):
     async def scenario():
         conn, pool, _ = await setup(monkeypatch, "hunt")

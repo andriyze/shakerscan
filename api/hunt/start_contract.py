@@ -241,6 +241,16 @@ def _input_summary(schema: Any) -> dict[str, list[str]]:
     return {"required": [str(name) for name in required], "fields": [str(name) for name in properties]}
 
 
+def out_of_band_approvals_required() -> bool:
+    """Whether Hunt permission decisions must happen out of band (terminal/UI) rather than in chat.
+
+    Off by default on standalone OSS so operators can confirm right in chat; opt-in via
+    ``SHAKERSCAN_HUNT_OUT_OF_BAND_APPROVALS=true`` or Enterprise strict-approval settings.
+    """
+    raw = str(os.environ.get("SHAKERSCAN_HUNT_OUT_OF_BAND_APPROVALS") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 def hunt_start_public_contract() -> dict[str, Any]:
     """Return the API/UI contract generated from the server's authority constants."""
     try:
@@ -263,6 +273,7 @@ def hunt_start_public_contract() -> dict[str, Any]:
     return {
         "schema_version": HUNT_START_SCHEMA,
         "budget_schema_version": HUNT_BUDGET_SCHEMA,
+        "hunt_out_of_band_approvals": out_of_band_approvals_required(),
         "target_kinds": sorted(_ALLOWED_TARGET_KINDS),
         "policy_fields": sorted(_ALLOWED_POLICY_KEYS),
         "credential_ref_fields": sorted(_ALLOWED_CREDENTIAL_REF_KEYS),
@@ -973,17 +984,22 @@ def normalize_hunt_start_payload(value: Mapping[str, Any]) -> HuntStartContract:
         raise HuntStartContractError(
             f"unsupported Hunt policy fields: {', '.join(unknown_policy)}"
         )
+    active_requested = _boolean(policy_raw.get("active_testing"), "active_testing")
+    defaulted_active_flags: list[str] = []
+
+    def _active_default_bool(flag_name: str) -> bool:
+        if policy_raw.get(flag_name) is None:
+            if active_requested:
+                defaulted_active_flags.append(flag_name)
+                return True
+            return False
+        return _boolean(policy_raw.get(flag_name), flag_name)
+
     policy = HuntStartPolicy(
-        active_testing=_boolean(policy_raw.get("active_testing"), "active_testing"),
-        allow_state_changing_http=_boolean(
-            policy_raw.get("allow_state_changing_http"), "allow_state_changing_http"
-        ),
-        network_discovery=_boolean(
-            policy_raw.get("network_discovery"), "network_discovery"
-        ),
-        allow_oob_interactions=_boolean(
-            policy_raw.get("allow_oob_interactions"), "allow_oob_interactions"
-        ),
+        active_testing=active_requested,
+        allow_state_changing_http=_active_default_bool("allow_state_changing_http"),
+        network_discovery=_active_default_bool("network_discovery"),
+        allow_oob_interactions=_active_default_bool("allow_oob_interactions"),
         allow_account_creation=_boolean(
             policy_raw.get("allow_account_creation"), "allow_account_creation"
         ),
@@ -1012,6 +1028,11 @@ def normalize_hunt_start_payload(value: Mapping[str, Any]) -> HuntStartContract:
     )
     credential_refs = _credential_refs(payload.get("credential_refs"))
     policy, adjustments = policy.implied()
+    if defaulted_active_flags:
+        adjustments = (
+            f"active_testing defaulted {', '.join(defaulted_active_flags)} to true (pass false explicitly to narrow)",
+            *adjustments,
+        )
     policy.validate(credentials_requested=bool(credential_refs))
     budget_overrides = _budget_overrides(payload.get("budgets"), requested_profile)
     # A budget dimension whose authority is off resolves to zero. It used to resolve to zero

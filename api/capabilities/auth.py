@@ -153,6 +153,7 @@ class _LoginFormParser(HTMLParser):
             self._current = {
                 "action": values.get("action", ""),
                 "method": values.get("method", "POST").upper(),
+                "enctype": values.get("enctype", "").strip().lower(),
                 "id": values.get("id", ""),
                 "name": values.get("name", ""),
                 "class": values.get("class", ""),
@@ -395,6 +396,9 @@ def _form_fields(
         resolved = dict(fields)
         if need_password:
             resolved["__password_field__"] = password
+        enctype = str(form.get("enctype") or "").strip().lower()
+        if enctype:
+            resolved["__enctype__"] = enctype
         return action, username, resolved
     raise SessionCredentialContractError("target login form was not identified")
 
@@ -600,6 +604,7 @@ async def establish_target_bound_http_session(
                 need_password=bool(credential.secret),
             )
             password_field = form.pop("__password_field__", "")
+            form_enctype = form.pop("__enctype__", "")
             # A one-sided profile submits only the half it holds. Assigning unconditionally
             # posted the literal string "None" as the username, which the target reads as a
             # real account name and which no operator would ever see in the redacted receipt.
@@ -611,13 +616,27 @@ async def establish_target_bound_http_session(
             action_origin, action_path, _public_action = _endpoint_args(
                 action, target=target, relative_to=origin,
             )
+            try:
+                from runtime.form_prefetch import encode_multipart_form, needs_multipart_form
+            except ModuleNotFoundError:
+                from ..runtime.form_prefetch import encode_multipart_form, needs_multipart_form
+            post_trusted_headers: dict[str, str] = {"Origin": action_origin, "Referer": page_url}
+            if needs_multipart_form(form_enctype, form):
+                content_type, raw_multipart = encode_multipart_form(form)
+                post_trusted_headers["Content-Type"] = content_type
+                post_args: dict[str, Any] = {
+                    "method": "POST", "path": action_path, "raw_body": raw_multipart,
+                }
+            else:
+                post_args = {"method": "POST", "path": action_path, "form_body": form}
             latest = None
             post_result = await request_executor(
                 action_origin,
-                {"method": "POST", "path": action_path, "form_body": form},
+                post_args,
                 target=target,
                 allow_write=True,
                 cookies=inherited_cookies,
+                trusted_headers=post_trusted_headers,
                 timeout_seconds=15,
                 private_response_sink=capture,
                 principal_slot=credential.lane,
