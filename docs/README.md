@@ -20,6 +20,7 @@ belong in Git history or immutable release notes rather than the active document
 - [UI guidelines](ui-guidelines.md) — motion and interaction rules for `ui/src`: easing and duration tokens, what may animate, touch and reduced motion.
 - [Service intelligence](service-intelligence.md) — service observations and investigation handoff.
 - [Target liveness](target-liveness.md) — DNS, reachability and live state per target: checks, limits and display.
+- [Tenant isolation](tenant-isolation.md) — PostgreSQL 18 Row-Level Security multi-tenancy isolation and per-tenant target uniqueness.
 - [Multi-node architecture](multi-node-architecture.md) — distributed execution design.
 
 ## Hunt and authenticated testing

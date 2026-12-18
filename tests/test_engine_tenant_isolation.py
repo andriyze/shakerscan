@@ -101,11 +101,14 @@ def test_detached_statements_clears_tenant_scope():
 
 
 def test_postgres_rls_same_url_and_worker_propagation():
-    dsn = os.environ.get("TEST_TENANT_DATABASE_URL") or os.environ.get("TEST_DATABASE_URL")
+    dsn = os.environ.get("TENANT_TEST_DATABASE_URL")
     if not dsn:
         pytest.skip("PostgreSQL test database URL not configured")
     asyncpg = pytest.importorskip("asyncpg")
     from api.retest_contract import run_schema_migrations
+    from tests.disposable_postgres import require_disposable_database
+
+    dsn = require_disposable_database(dsn, "shakerscan_tenant_test")
 
     root = Path(__file__).resolve().parents[1]
     init_sql = (root / "db" / "init.sql").read_text(encoding="utf-8")
@@ -114,12 +117,22 @@ def test_postgres_rls_same_url_and_worker_propagation():
         pool = await asyncpg.create_pool(dsn, min_size=1, max_size=4, **statement_timeout_pool_options(30_000))
         try:
             async with pool.acquire() as conn:
+                assert await conn.fetchval("SELECT current_database()") == "shakerscan_tenant_test"
                 await conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
                 await conn.execute(init_sql)
             await run_schema_migrations(pool)
 
             t_acme = "tnt_1111111111111111"
             t_beta = "tnt_2222222222222222"
+
+            await tenant_schema.ensure_tenant_schema(pool)  # restart must be idempotent
+            for tenant in (t_acme, t_beta):
+                with tenant_context.tenant_scope(tenant):
+                    async with pool.acquire() as conn:
+                        await conn.execute("""INSERT INTO public_api_idempotency
+                            (method,path,key_sha256,request_sha256)
+                            VALUES ('POST','/test',repeat('a',64),repeat('b',64))""")
+                        assert await conn.fetchval("SELECT count(*) FROM public_api_idempotency") == 1
 
             # 1. Both tenants independently create the EXACT SAME URL!
             with tenant_context.tenant_scope(t_acme):
@@ -199,3 +212,17 @@ def test_postgres_rls_same_url_and_worker_propagation():
             await pool.close()
 
     asyncio.run(run())
+
+
+def test_fresh_schema_table_ownership_is_explicit():
+    import re
+    sql = (Path(__file__).resolve().parents[1] / "db/init.sql").read_text()
+    tables = set(re.findall(r"(?im)^CREATE TABLE (?:IF NOT EXISTS )?(\w+)", sql))
+    installation = {
+        "app_schema_migrations", "policy_profiles", "model_intake_trust_anchors",
+        "nodes", "fleet_node_events", "broker_job_leases", "broker_job_results",
+        "node_join_tokens", "node_credentials", "intel_bundle_high_water",
+    }
+    assert "targets" in tables
+    assert not tables - installation - set(tenant_schema.ALL_TENANT_TABLES)
+    assert not installation.intersection(tenant_schema.ALL_TENANT_TABLES)

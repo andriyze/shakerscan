@@ -6552,6 +6552,10 @@ try:
     from tenant_context import TenantContextMiddleware as _TenantContextMiddleware
 except ModuleNotFoundError:  # pragma: no cover - package import layout
     from .tenant_context import TenantContextMiddleware as _TenantContextMiddleware
+try:
+    import tenant_context as _tenant_runtime
+except ModuleNotFoundError:
+    from . import tenant_context as _tenant_runtime
 app.add_middleware(_TenantContextMiddleware)
 app.add_middleware(GatewayIdentityMiddleware)
 # Taken out of os.environ now, before any worker, scanner or helper process is started, so none of
@@ -8181,6 +8185,9 @@ async def health(fresh: bool = False):
         # when set, else "dev"); build_fingerprint is a source-tree checksum that
         # differs whenever the runtime code differs — so the UI can flag a scan or
         # worker on a stale image even when scanner_version is "dev" on both.
+        "tenant_isolation": "postgres-rls-v1" if (
+            db_ok and _tenant_runtime.trust_tenant_header() and _tenant_runtime.is_rls_ready()
+        ) else None,
         "scanner_version": expected_version,
         "source_revision": current_source_revision(),
         "build_fingerprint": expected_fingerprint,

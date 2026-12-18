@@ -90,6 +90,7 @@ POSTGRES_DATABASES = {
     "TARGET_CREATE_TEST_DATABASE_URL": "shakerscan_target_create_test",
     "TARGETS_AT_SCALE_TEST_DATABASE_URL": "shakerscan_targets_at_scale_test",
     "TARGETS_SCALE_TEST_DATABASE_URL": "shakerscan_targets_scale_test",
+    "TENANT_TEST_DATABASE_URL": "shakerscan_tenant_test",
     "UI_ENDPOINTS_TEST_DATABASE_URL": "shakerscan_ui_endpoints_test",
 }
 REDIS_DATABASES = {
