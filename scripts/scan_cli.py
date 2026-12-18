@@ -143,7 +143,10 @@ def _parser(prog: str | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--node-id", metavar="UUID")
     parser.add_argument("--region")
     parser.add_argument("--egress-group")
-    parser.add_argument("--network")
+    parser.add_argument(
+        "--network", "--location", dest="network", metavar="LOCATION",
+        help="Execution location (default: ShakerScan server): base, agent slug, agent:<slug>, or pool:<slug>",
+    )
     parser.add_argument("--requires", action="append", default=[], metavar="CAPABILITY")
     parser.add_argument(
         "--execution", choices=("auto", "normal", "parallel", "coverage"),

@@ -696,6 +696,8 @@ def _hunt_start_payload_body(args: argparse.Namespace, contract: Mapping[str, An
            if getattr(args, "saved_login", None) else {}),
         **({"seed_finding_ids": seed_findings} if seed_findings else {}),
         **({"seed_advisory_ids": seed_advisories} if seed_advisories else {}),
+        **({"placement": {"network": str(args.execution_location).strip()}}
+           if getattr(args, "execution_location", None) and str(args.execution_location).strip() else {}),
     }
 
 
@@ -1736,6 +1738,10 @@ def build_parser() -> argparse.ArgumentParser:
     hunt_start.set_defaults(traffic_attribution=None)
     hunt_start.add_argument("--approval-receipt-id")
     hunt_start.add_argument("--scope-receipt-id")
+    hunt_start.add_argument(
+        "--location", "--network", dest="execution_location", metavar="LOCATION",
+        help="Execution location (default: ShakerScan server): base, agent slug, agent:<slug>, or pool:<slug>",
+    )
     hunt_start.add_argument("--budget", action="append", default=[], metavar="NAME=VALUE")
     hunt_start.add_argument(
         "--credential-ref", action="append", default=[], metavar="SLOT=ID",

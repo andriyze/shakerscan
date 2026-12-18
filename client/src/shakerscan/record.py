@@ -101,6 +101,10 @@ def add_parser(commands: Any, connection: Any) -> None:
     record.add_argument("--start-url", help="first page to open (default: the target's URL)")
     record.add_argument("--include-assets", action="store_true",
                         help="also keep images, fonts, media and stylesheets (dropped by default)")
+    record.add_argument("--ignore-https-errors", action="store_true",
+                        help="allow untrusted/self-signed HTTPS certificates on the recorded target")
+    record.add_argument("--tenant",
+                        help="Enterprise customer workspace/tenant ID or slug (default: $SHAKERSCAN_TENANT)")
     record.add_argument("--json", action="store_true", help="print the summary as JSON")
     # For tests and acceptance only: no window, and a script that drives the page.
     record.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
@@ -121,7 +125,8 @@ class ApiClient:
 
     MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
-    def __init__(self, base_url: str, token: str | None, *, timeout: float = 60.0, opener: Any = None) -> None:
+    def __init__(self, base_url: str, token: str | None, *, timeout: float = 60.0,
+                 opener: Any = None, tenant: str | None = None) -> None:
         parts = urllib.parse.urlsplit(base_url)
         host = (parts.hostname or "").lower().rstrip(".")
         loopback = host in {"localhost", "127.0.0.1", "::1"}
@@ -129,6 +134,7 @@ class ApiClient:
             raise RecordError("refusing to send the API token over plain http; connect over https")
         self.base_url = base_url.rstrip("/")
         self.token = token
+        self.tenant = (tenant or "").strip() or None
         self.timeout = timeout
         self.opener = opener or urllib.request.build_opener(_NoRedirect())
 
@@ -140,6 +146,7 @@ class ApiClient:
             "Accept": "application/json",
             **({"Content-Type": "application/json"} if data is not None else {}),
             **({"Authorization": "Bearer " + self.token} if self.token else {}),
+            **({"X-ShakerScan-Tenant": self.tenant} if self.tenant else {}),
             **dict(headers or {}),
         })
         try:
@@ -164,7 +171,9 @@ class ApiClient:
             raise UploadError(f"{method} {path} answered {exc.code}", status=exc.code, detail=detail,
                               retry_after=retry_after) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise UploadError(f"{method} {path} got no answer: {getattr(exc, 'reason', exc)}") from None
+            reason = getattr(exc, "reason", exc)
+            msg = helper("_redirect_hint").with_certificate_hint(f"{method} {path} got no answer: {reason}", reason)
+            raise UploadError(msg) from None
         try:
             answer = json.loads(body.decode("utf-8")) if body else {}
         except (UnicodeDecodeError, ValueError):
@@ -236,7 +245,7 @@ class Recording:
     """Recorder state between the browser and the uploader (the I/O-free part of the loop)."""
 
     def __init__(self, capture: Mapping[str, Any], api: ApiClient, *, include_assets: bool,
-                 sleep: Any = time.sleep) -> None:
+                 sleep: Any = time.sleep, progress: Any = None) -> None:
         self.capture_id = str(capture["id"])
         self.allowed_origins = [str(item) for item in capture.get("allowed_origins") or []]
         self.limits = effective_limits(capture.get("limits"))
@@ -252,6 +261,8 @@ class Recording:
         self.retry_at = 0.0
         self.failures = 0
         self.stopped: str | None = None
+        self._progress = progress
+        self._reported_uploaded = 0
 
     def offer(self, flow: Mapping[str, Any] | None, now: float) -> None:
         if flow is None:
@@ -282,9 +293,18 @@ class Recording:
             return
         if sent:
             self.last_upload, self.failures = now, 0
+            uploaded = self.uploader.totals.accepted
+            if self._progress is not None and uploaded > self._reported_uploaded:
+                self._reported_uploaded = uploaded
+                self._progress(
+                    f"  captured {uploaded} request{'s' if uploaded != 1 else ''} "
+                    f"({len(self.endpoints)} endpoint{'s' if len(self.endpoints) != 1 else ''})\n"
+                )
         else:
             self.failures += 1
             self.retry_at = now + min(30.0, 0.5 * 2 ** min(self.failures, 6))
+            if self._progress is not None and self.failures in (1, 3):
+                self._progress("  upload retrying (temporary API error; keep browsing)\n")
 
     def finish(self) -> bool:
         """Upload everything left, retrying harder than a tick does. True when nothing is lost."""
@@ -367,7 +387,8 @@ def remove_stale_profiles(directory: str | None = None, *, now: float | None = N
     return removed
 
 
-def run_browser(recording: Recording, start_url: str, *, headless: bool, script: str | None) -> str:
+def run_browser(recording: Recording, start_url: str, *, headless: bool, script: str | None,
+                ignore_https_errors: bool = False) -> str:
     """Record until the browser closes, Ctrl-C, or the test script returns; the reason it ended.
 
     The context is an in-memory (incognito) one with the disk cache off: the session's cookies
@@ -379,7 +400,7 @@ def run_browser(recording: Recording, start_url: str, *, headless: bool, script:
     reason = "browser closed"
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=headless, args=BROWSER_ARGS)
-        context = browser.new_context()
+        context = browser.new_context(ignore_https_errors=True) if ignore_https_errors else browser.new_context()
         try:
             page = context.new_page()
             _attach(context, page, sessions, recording.limits)
@@ -456,7 +477,7 @@ def summary(capture: Mapping[str, Any], recording: Recording, closed: Mapping[st
         # A Scan or Hunt uses a capture once it is closed (the server refuses an open one).
         "next": ({
             "scan": f"shakerscan scan {shlex.quote(target_url)} --collection-selection {recording.capture_id}",
-            "hunt": f"shakerscan hunt start --target-id {target_id} --collection-id {recording.capture_id}",
+            "hunt": f"shakerscan hunt start --target-id {target_id} --target-kind web --collection-id {recording.capture_id}",
             "read": f"shakerscan api GET '/request-collections/{quoted_id}/requests?since_seq=0'",
         } if closed else {
             "close": f"shakerscan api POST '/request-collections/{quoted_id}/capture-close'",
@@ -508,6 +529,20 @@ def render(result: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _browser_error_message(exc: Exception) -> str:
+    text = str(exc).strip()
+    lower = text.lower()
+    if "err_cert_" in lower or "ssl_protocol_error" in lower:
+        return (
+            f"browser refused the target's TLS certificate ({text}). "
+            "Re-run with --ignore-https-errors to record targets with self-signed or staging certificates."
+        )
+    if "executable doesn't exist" in lower or "playwright install" in lower:
+        python = shlex.quote(sys.executable)
+        return f"Chromium is not installed for Playwright ({text}). Run:\n  {python} -m playwright install chromium"
+    return f"browser recording failed: {text}"
+
+
 def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) -> int:
     script = args.script
     if script and os.environ.get(TEST_HOOKS_ENV) != "1":
@@ -517,18 +552,28 @@ def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) ->
     if os.environ.get("SHAKERSCAN_HOMEBREW") == "1":
         ensure_homebrew_chromium()
     remove_stale_profiles()
-    api = ApiClient(base_url, token, timeout=float(args.timeout or 60.0))
+    tenant = getattr(args, "tenant", None) or os.environ.get("SHAKERSCAN_TENANT") or None
+    api = ApiClient(base_url, token, timeout=float(args.timeout or 60.0), tenant=tenant)
     capture = create_capture(api, args.target, args.name)
-    recording = Recording(capture, api, include_assets=args.include_assets)
+    progress = None if args.json else sys.stderr.write
+    recording = Recording(capture, api, include_assets=args.include_assets, progress=progress)
     start_url = args.start_url or str(capture.get("target_url") or "")
     if not args.json:
         sys.stderr.write(
             f"Recording {', '.join(recording.allowed_origins)} into {capture.get('name')} ({recording.capture_id}).\n"
             "Browse and sign in as you need; close the browser or press Ctrl-C to finish.\n")
+    browser_error: Exception | None = None
+    ignore_https = bool(getattr(args, "ignore_https_errors", False))
     try:
-        reason = run_browser(recording, start_url, headless=bool(args.headless or script), script=script)
+        kwargs: dict[str, Any] = {"headless": bool(args.headless or script), "script": script}
+        if ignore_https:
+            kwargs["ignore_https_errors"] = True
+        reason = run_browser(recording, start_url, **kwargs)
     except KeyboardInterrupt:
         reason = "interrupted"
+    except Exception as exc:
+        browser_error = exc
+        reason = f"browser error: {exc}"
     complete = recording.finish()
     closed = None
     if complete:
@@ -537,6 +582,8 @@ def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) ->
         except UploadError as exc:
             sys.stderr.write(f"shakerscan: could not close the capture ({_message(exc)}); "
                              "the server closes it after 30 idle minutes\n")
+    if browser_error is not None:
+        raise RecordError(_browser_error_message(browser_error)) from None
     result = summary(capture, recording, closed, complete=complete, reason=reason)
     sys.stdout.write((json.dumps(result, indent=2, sort_keys=True) if args.json else render(result)) + "\n")
     return 0 if result["complete"] else 1

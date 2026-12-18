@@ -210,10 +210,12 @@ export interface HuntStartV2Request {
   seedFindingIds?: string[]
   /** Advisories (CVE ids) the Hunt starts from: its briefing and lead board open with them. */
   seedAdvisoryIds?: string[]
+  /** Optional Enterprise execution location (agent slug, pool:<slug>, or 'base'). */
+  executionLocation?: string
 }
 
 export async function startHuntV2Native(request: HuntStartV2Request): Promise<HuntV2> {
-  const payload: StartHuntHuntsPostRequest = {
+  const payload: StartHuntHuntsPostRequest & { placement?: { network: string } } = {
     schema_version: HUNT_START_CONTRACT.schema_version,
     ...(request.handoffId ? { handoff_id: request.handoffId } : {}),
     target_id: request.targetId,
@@ -236,6 +238,7 @@ export async function startHuntV2Native(request: HuntStartV2Request): Promise<Hu
     request_collection_ids: request.requestCollectionIds || [],
     ...(request.seedFindingIds?.length ? { seed_finding_ids: request.seedFindingIds } : {}),
     ...(request.seedAdvisoryIds?.length ? { seed_advisory_ids: request.seedAdvisoryIds } : {}),
+    ...(request.executionLocation ? { placement: { network: request.executionLocation } } : {}),
   }
   const response = await fetch(`${API_URL}/hunts`, {
     method: 'POST',

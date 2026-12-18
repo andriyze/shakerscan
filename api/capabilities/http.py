@@ -33,6 +33,7 @@ from runtime.archive_body_masking import (
 )
 from runtime import origin_pace
 from runtime.target_backoff import BACKOFF as TARGET_BACKOFF
+from capabilities import stealth_http
 from runtime.models import TargetBinding
 from runtime.target_bound_socket import FrozenTargetSocketFactory
 
@@ -781,14 +782,29 @@ async def execute_bound_http_request(
     lookahead_state: dict[str, bool] = {"complete": True}
     final_url = url
     request_deadline = time.perf_counter() + max(0.001, float(timeout))
+    stealth_mode = agent_tools.traffic_attribution.is_stealth()
+    use_curl_stealth = (
+        stealth_mode
+        and stealth_http.curl_cffi_available()
+        and getattr(httpx.AsyncClient, "__module__", "").startswith("httpx")
+    )
+    use_httpx_h2 = (
+        stealth_mode
+        and not use_curl_stealth
+        and stealth_http.h2_available()
+        and getattr(httpx.AsyncClient, "__module__", "").startswith("httpx")
+    )
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout),
-            follow_redirects=False,
-            trust_env=False,
+        client_kwargs: dict[str, Any] = {
+            "timeout": httpx.Timeout(timeout),
+            "follow_redirects": False,
+            "trust_env": False,
             # Targets may deliberately have defective certificates. Assess TLS separately.
-            verify=False,
-        ) as client:
+            "verify": False,
+        }
+        if use_httpx_h2:
+            client_kwargs["http2"] = True
+        async with httpx.AsyncClient(**client_kwargs) as client:
             current_url = url
             current_method = method
             current_query = query
@@ -799,6 +815,10 @@ async def execute_bound_http_request(
                 final_url = current_url
                 # The Hunt's aggregate rate at this origin (runtime/origin_pace; no-op outside Hunts).
                 await origin_pace.take(current_url)
+                if stealth_mode:
+                    jitter = stealth_http.stealth_pacing_delay(request_deadline)
+                    if jitter > 0:
+                        await asyncio.sleep(jitter)
                 # The target asked to wait (429 Retry-After) or banned us: wait it out, as the
                 # scanner tunnels do (runtime/target_backoff).
                 # Bounded: a hold longer than this request may wait sends nothing (``_held_result``).
@@ -811,6 +831,8 @@ async def execute_bound_http_request(
                 hop_started = time.perf_counter()
                 hop_started_at = datetime.now(timezone.utc)
                 response = None
+                stealth_read_result: tuple[bytes, str, int, bool, bool] | None = None
+                del body_lookahead[:]  # this hop's own
                 for candidate_address in socket_factory.connection_addresses:
                     pinned_url, sni_hostname, host_header = (
                         agent_tools._pinned_scanner_url(
@@ -820,6 +842,48 @@ async def execute_bound_http_request(
                     if virtual_host is not None:
                         sni_hostname = virtual_host
                         host_header = virtual_host + _host_port_suffix(current_url)
+                    if use_curl_stealth:
+                        connection_attempts += 1
+                        try:
+                            (
+                                response,
+                                s_body,
+                                s_sha,
+                                s_bytes,
+                                s_trunc,
+                                s_deadline,
+                            ) = await stealth_http.send_stealth_pinned_request(
+                                method=current_method,
+                                current_url=current_url,
+                                candidate_address=candidate_address,
+                                sni_hostname=sni_hostname,
+                                host_header=host_header,
+                                headers=headers,
+                                cookies=cookies,
+                                query=current_query,
+                                json_body=current_json_body,
+                                form_body=current_form_body,
+                                raw_body=current_raw_body,
+                                timeout=timeout,
+                                deadline=request_deadline,
+                                body_limit=max(1, min(int(response_body_limit), MAX_PRIVATE_BODY_BYTES)),
+                                lookahead=body_lookahead,
+                                lookahead_limit=CUT_LOOKAHEAD_CHARS,
+                                lookahead_state=lookahead_state,
+                            )
+                            stealth_read_result = (s_body, s_sha, s_bytes, s_trunc, s_deadline)
+                            sent_target = response.request.url.raw_path.decode("ascii", "replace") or "/"
+                            sent_body = _process_tag(response.request.content) if response.request.content else ""
+                        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                            last_connect_error = exc
+                            continue
+                        except httpx.TimeoutException:
+                            if backoff_origin:
+                                TARGET_BACKOFF.observe_silence(backoff_origin)
+                            raise
+                        pinned_address = candidate_address
+                        connected_addresses.append(candidate_address)
+                        break
                     request = client.build_request(
                         current_method,
                         pinned_url,
@@ -880,24 +944,32 @@ async def execute_bound_http_request(
                         # read as a ban (another account's 403, another query's, never does).
                         {"method": str(current_method).upper(), "target": sent_target,
                          "principal": sender_key, "fingerprint": sent_body})
-                del body_lookahead[:]  # this hop's own
-                try:
+                if stealth_read_result is not None:
                     (
                         body,
                         response_body_sha256,
                         response_bytes,
                         body_truncated,
                         read_deadline_exceeded,
-                    ) = await _read_bounded_response(
-                        response,
-                        deadline=request_deadline,
-                        body_limit=max(1, min(int(response_body_limit), MAX_PRIVATE_BODY_BYTES)),
-                        lookahead=body_lookahead,
-                        lookahead_limit=CUT_LOOKAHEAD_CHARS,
-                        lookahead_state=lookahead_state,
-                    )
-                finally:
-                    await response.aclose()
+                    ) = stealth_read_result
+                else:
+                    try:
+                        (
+                            body,
+                            response_body_sha256,
+                            response_bytes,
+                            body_truncated,
+                            read_deadline_exceeded,
+                        ) = await _read_bounded_response(
+                            response,
+                            deadline=request_deadline,
+                            body_limit=max(1, min(int(response_body_limit), MAX_PRIVATE_BODY_BYTES)),
+                            lookahead=body_lookahead,
+                            lookahead_limit=CUT_LOOKAHEAD_CHARS,
+                            lookahead_state=lookahead_state,
+                        )
+                    finally:
+                        await response.aclose()
                 final_url = current_url
                 if transaction_recorder is not None:
                     try:
@@ -1057,6 +1129,8 @@ async def execute_bound_http_request(
         ][:50],
         elapsed_ms=round((time.perf_counter() - started) * 1_000),
     )
+    if stealth_http.is_waf_challenge_response(int(response.status_code), response.headers, body):
+        summary["waf_challenge"] = True
     # Security posture headers are recorded on every response rather than being selected by the
     # caller. They are a fixed, public, value-free-by-nature set, and the scan's `http.request`
     # contract accepts only method/path/follow_redirects -- so without this the posture data a DAST
