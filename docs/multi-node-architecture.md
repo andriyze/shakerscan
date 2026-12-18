@@ -16,7 +16,7 @@ digest-pinned cross-node execution with centralized results and artifacts, and d
 worker-loss/reclaim acceptance. Because 2.0.0 changes the canonical Scan and Hunt execution boundary,
 that receipt is historical and may be renewed on the frozen 2.0.0 SHA as
 operational evidence. WireGuard physical acceptance is deferred, so WireGuard remains preview code
-and is explicitly outside the 2.24.3 supported deployment boundary. Redis Stream
+and is explicitly outside the 2.24.4 supported deployment boundary. Redis Stream
 lease/heartbeat/ack/reclaim delivery is implemented. The
 general artifact manifest, deterministic result/checkpoint/diagnostic upload, referenced screenshot
 centralization, hash-verified proxy download, cross-node stale recovery, fleet-worker fail-closed
