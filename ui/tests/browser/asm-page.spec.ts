@@ -43,6 +43,21 @@ test('populated coverage lists only targets with a persistent inventory, least c
   expect(queryNames(api, '/targets/grouped')).toEqual(['count', 'limit', 'member_limit', 'sort', 'sort_by', 'sort_order'])
 })
 
+test('filtered domain pages do not invent a total', async ({ page: browser }) => {
+  await mockPageApi(browser, {
+    ...routes(populated),
+    '/targets/grouped': url => url.searchParams.get('count') === 'none'
+      ? { ...page(populated), total: null, total_kind: 'none', has_more: true, next_cursor: 'next' }
+      : page(populated),
+  })
+  await browser.goto('/asm')
+  const scope = browser.getByTestId('asm-rollup-scope')
+  await expect(scope).toContainText('1 of 1 domain loaded')
+  await browser.getByLabel('Filter endpoints by domain').selectOption('example.test')
+  await expect(scope).toContainText('1 domain loaded (most findings first)')
+  await expect(scope).not.toContainText(' of ')
+})
+
 test('no inventory yet explains how to build one', async ({ page: browser }) => {
   const api = await mockPageApi(browser, routes([]))
   await visitAndAuditPage(browser, '/asm', 600)

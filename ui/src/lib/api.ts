@@ -6189,6 +6189,7 @@ export async function testAISettings(data: {
 }
 
 export async function getAITargets(params?: {
+  signal?: AbortSignal
   includeInactive?: boolean
   includeDemo?: boolean
   limit?: number
@@ -6199,9 +6200,34 @@ export async function getAITargets(params?: {
   if (params?.includeDemo) searchParams.set('include_demo', 'true')
   if (params?.limit) searchParams.set('limit', String(params.limit))
   if (params?.offset) searchParams.set('offset', String(params.offset))
-  const res = await fetch(`${API_URL}/ai/targets?${searchParams}`)
+  const res = await fetch(`${API_URL}/ai/targets?${searchParams}`, { signal: params?.signal })
   if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to fetch AI targets'))
   return res.json()
+}
+
+export async function getAllAITargets(params: {
+  includeInactive?: boolean
+  includeDemo?: boolean
+  signal?: AbortSignal
+} = {}): Promise<AITarget[]> {
+  const targets: AITarget[] = []
+  const seen = new Set<string>()
+  let total: number | undefined
+  do {
+    const page = await getAITargets({ ...params, limit: 500, offset: targets.length })
+    total ??= page.total
+    if (page.total !== total || !Number.isSafeInteger(total) || total < 0 ||
+        (page.targets.length === 0 && targets.length < total) ||
+        targets.length + page.targets.length > total) {
+      throw new Error('AI target list changed during loading. Refresh to retry.')
+    }
+    for (const target of page.targets) {
+      if (seen.has(target.id)) throw new Error('AI target list changed during loading. Refresh to retry.')
+      seen.add(target.id)
+      targets.push(target)
+    }
+  } while (targets.length < total)
+  return targets
 }
 
 export interface AIDemoRunResponse {

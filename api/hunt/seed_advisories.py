@@ -105,17 +105,24 @@ def seed_advisories_section(
             resolution = "absent_from_enabled_sources"
         products: list[str] = []
         affected_ranges: list[str] = []
+        listed_records = 0
+        ranges_omitted = False
         try:
             from exposure.service_intel import format_version_range
         except ModuleNotFoundError:  # pragma: no cover - package import layout
             from ..exposure.service_intel import format_version_range
         for rec in looked.get("records") or ():
+            if rec.get("versions_count"):
+                listed_records += 1
             prod = _short(rec.get("product"), 80)
             if prod and prod not in products and len(products) < MAX_PRODUCTS:
                 products.append(prod)
             formatted = format_version_range(rec)
-            if formatted and formatted not in affected_ranges and len(affected_ranges) < 3:
-                affected_ranges.append(formatted)
+            if formatted and formatted not in affected_ranges:
+                if len(affected_ranges) < 3:
+                    affected_ranges.append(formatted)
+                else:
+                    ranges_omitted = True
         for raw_prod in looked.get("products") or ():
             prod = _short(raw_prod, 80)
             if prod and prod not in products and len(products) < MAX_PRODUCTS:
@@ -156,6 +163,11 @@ def seed_advisories_section(
             "cvss_score": looked.get("cvss_score"),
             "epss": epss_score,
             "affected_versions": " | ".join(affected_ranges) if affected_ranges else None,
+            # A missing range is not evidence that every version is affected.
+            "version_summary_incomplete": bool(listed_records or ranges_omitted or
+                                               looked.get("records_truncated") or
+                                               withheld.get("vendor_declared_ranges")),
+            "records_with_omitted_version_lists": listed_records,
             "briefed": bool(briefing_summary),
             "briefing": briefing_summary,
             "products": products,

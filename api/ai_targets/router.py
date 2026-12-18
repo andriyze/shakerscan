@@ -717,7 +717,7 @@ async def list_ai_targets(
             conditions.append(f"NOT {_ai_demo_target_sql_predicate()}")
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
-        query += " ORDER BY created_at DESC LIMIT $1 OFFSET $2"
+        query += " ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2"
         params.extend([limit, offset])
         targets = await conn.fetch(query, *params)
         count_query = "SELECT COUNT(*) FROM ai_targets"

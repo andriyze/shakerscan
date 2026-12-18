@@ -222,7 +222,7 @@ ROUTE_CLASSES: tuple[RouteRule, ...] = (
     _rule(r"^/exposure/(?:graph|assets|services|changes|targets/.+)$", HEAVY, "exposure"),
     _rule(r"^/targets/grouped$", HEAVY, "inventory"),
     _rule(r"^/targets/inventory$", HEAVY, "inventory", _inventory_is_heavy),
-    _rule(r"^/targets/[^/]+/asset(?:/history)?$", HEAVY, "inventory"),
+    _rule(r"^/targets/[^/]+/(?:asset|history)$", HEAVY, "inventory"),
     # Unbounded today, measured or suspected over 5 s at scale. Interim rows until each
     # endpoint's rework lands; then delete the row.
     # The findings list is bounded (2.11) except its grouped read and the legacy shape's exact

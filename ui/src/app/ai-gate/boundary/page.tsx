@@ -5,7 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import Link from '@/components/WorkspaceLink'
 import { Card } from '@/components/ui'
 import { BoundaryDiscoveryPanel } from '@/components/ai/BoundaryDiscoveryPanel'
-import { getAITargets, getScan, type AITarget, type Scan } from '@/lib/api'
+import { getAllAITargets, getScan, type AITarget, type Scan } from '@/lib/api'
 import { getHuntV2, type HuntV2 } from '@/lib/huntV2'
 import {
   compileBoundaryCandidate, evaluateBoundaryRegression, exportBoundaryRegression,
@@ -80,8 +80,8 @@ function BoundaryWorkflow() {
     const controller = new AbortController()
     async function loadTargets() {
       try {
-        const first = await getAITargets({ limit: 500 })
-        if (!controller.signal.aborted) setTargets(first.targets)
+        const rows = await getAllAITargets({ signal: controller.signal })
+        if (!controller.signal.aborted) setTargets(rows)
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Failed to load AI targets')
       }

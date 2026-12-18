@@ -1223,10 +1223,8 @@ async def exposure_changes(
         if since is None:
             cache_key = f"changes:{id(pool)}:{days}:{examples}"
         else:
-            # Bucket visit-mode `since` timestamps to 60-second windows so concurrent
-            # Dashboard / Exposure loads share one cached delta calculation.
-            anchor_bucket = int(anchor.timestamp()) // 60
-            cache_key = f"changes_since:{id(pool)}:{anchor_bucket}:{examples}"
+            # Cache exactly the window used in the database query.
+            cache_key = f"changes_since:{id(pool)}:{anchor.isoformat()}:{examples}"
         return await _overview.get(cache_key, read_changes)
     return await read_changes()
 

@@ -233,6 +233,24 @@ def test_advisory_leads_prioritize_distinct_cves_and_include_safe_context():
     assert "IGNORE" not in json.dumps(proposals)
 
 
+def test_seed_version_summary_distinguishes_omitted_lists_ranges_and_withheld_records():
+    ids = [f"CVE-2026-{i}" for i in range(1000, 1004)]
+    records = [
+        {"cve": ids[0], "versions": ["example.7", "example.9"]},
+        {"cve": ids[1], "version": "1.0"},
+        {"cve": ids[2], "range_source": "cna", "versions": ["private"]},
+        *[{"cve": ids[3], "version": str(n)} for n in range(4)],
+    ]
+    snap = {"status": "available", "advisories": records}
+    section = seed_advisories_section(ids, snapshot=snap, sources={"vendor_declared_ranges": False})
+    listed, exact, withheld, capped = section["items"]
+    assert listed["version_summary_incomplete"] and listed["records_with_omitted_version_lists"] == 1
+    assert "example.7" not in json.dumps(section)
+    assert exact["affected_versions"] == "=1.0" and not exact["version_summary_incomplete"]
+    assert withheld["version_summary_incomplete"] and withheld["records_with_omitted_version_lists"] == 0
+    assert capped["version_summary_incomplete"] and capped["affected_versions"].count("=") == 3
+
+
 def test_seed_advisories_populates_products_tags_epss_for_briefing_only_cves():
     snap = _snapshot_with_zero_wire()
     on = {"curated_briefings": True, "vendor_declared_ranges": False}

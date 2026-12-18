@@ -25,6 +25,22 @@ const discovery = {
   }],
 }
 
+test('AI target selector includes older pages', async ({ page }) => {
+  await page.route('**/ai/targets?*', route => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
+    const targets = Array.from({ length: offset === 0 ? 500 : 1 }, (_, index) => ({
+      id: String(offset + index), name: `Fixture ${offset + index}`, target_type: 'api_chat',
+      is_active: true, production_mode: false,
+    }))
+    return route.fulfill({ json: { total: 501, targets } })
+  })
+  await page.goto('/ai-gate/boundary')
+  const picker = page.getByRole('combobox', { name: /^AI target/ })
+  await expect(picker.locator('option')).toHaveCount(502)
+  await picker.selectOption('500')
+  await expect(picker).toHaveValue('500')
+})
+
 test('discovery prepares an unverified candidate and keeps confirmed principal facts in the fixture', async ({ page }) => {
   const errors: string[] = []
   const writes: string[] = []

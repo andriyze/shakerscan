@@ -106,6 +106,23 @@ test('dashboard issue links and trend counters preserve the displayed scope', as
   await expect(page.getByText('-28 resolved', { exact: true })).toBeVisible()
 })
 
+test('dashboard keeps the exact last visit timestamp', async ({ page }) => {
+  const since = '2026-10-15T10:00:53.123Z'
+  await page.addInitScript(value => sessionStorage.setItem('shakerscan-dashboard-visit-anchor', value), since)
+  const anchors: string[] = []
+  await mockPageApi(page, {
+    ...populated(),
+    '/exposure/changes': url => {
+      anchors.push(url.searchParams.get('since') ?? '')
+      return { total_changes: 0, categories: [] }
+    },
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Show all cohorts' }).first().click()
+  await page.getByRole('button', { name: 'Since last visit' }).click()
+  await expect.poll(() => anchors).toContain(since)
+})
+
 test('populated dashboard shows queue, posture, latest results and activity', async ({ page }) => {
   const api = await mockPageApi(page, populated())
   await visitAndAuditPage(page, '/', 800)
