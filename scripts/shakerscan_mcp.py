@@ -2304,11 +2304,7 @@ def _hunt_start_tool(contract: dict[str, Any]) -> HuntMCPTool:
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": (
-                "Optional execution location (default: ShakerScan server). Use 'base' to force the server, "
-                "an agent slug, 'agent:<slug>', or 'pool:<slug>' (list locations and exit IPs with "
-                "shakerscan_system action=locations)."
-            ),
+            "description": "base, slug, or pool:<slug>",
         },
         "idempotency_key": dict(START_IDEMPOTENCY_KEY_PROPERTY),
         "view": VIEW_PROPERTY,

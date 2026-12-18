@@ -111,6 +111,7 @@ CLI_COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("credentials", "mixed", "manage encrypted credential profiles: list [--target URL], create, edit <id> "
                              "[--endpoint /login] [--allow-all-capabilities], rotate <id>, share|unshare, test"),
     ("targets", "person", "targets authorize|unauthorize <url-or-id>: standing authorization for active testing"),
+    ("locations", "agent", "list execution locations (ShakerScan server and Enterprise Network Agents / Exit IPs)"),
     ("record", "agent", "record a browser capture of a target (masked request index)"),
     ("doctor", "agent", "check the connection, token transport and MCP tool catalogue"),
     ("version", "agent", "print the client version"),
