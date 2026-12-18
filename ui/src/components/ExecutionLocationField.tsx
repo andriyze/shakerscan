@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { copyText } from '@/lib/copyText'
 
 export interface ExecutionLocationItem {
   id: string
@@ -144,8 +145,9 @@ export function ExecutionLocationField({
   ).filter(Boolean)
 
   const handleCopyIps = () => {
-    if (!selectedIps.length || typeof navigator === 'undefined' || !navigator.clipboard) return
-    navigator.clipboard.writeText(selectedIps.join(', ')).then(() => {
+    if (!selectedIps.length) return
+    copyText(selectedIps.join(', ')).then((res) => {
+      if (!res.ok) return
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     }).catch(() => {})
