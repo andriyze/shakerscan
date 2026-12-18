@@ -225,32 +225,88 @@ async def _existing_columns(conn: Any, table: str) -> set[str]:
     return {str(r["column_name"]) for r in rows}
 
 
+async def _constraint_exists(conn: Any, table: str, constraint: str) -> bool:
+    return bool(await conn.fetchval(
+        """SELECT EXISTS (
+               SELECT 1 FROM pg_constraint con
+               JOIN pg_class rel ON rel.oid = con.conrelid
+               JOIN pg_namespace n ON n.oid = rel.relnamespace
+               WHERE n.nspname = current_schema() AND rel.relname = $1 AND con.conname = $2
+           )""",
+        table,
+        constraint,
+    ))
+
+
+async def _index_exists(conn: Any, index_name: str) -> bool:
+    return bool(await conn.fetchval(
+        """SELECT EXISTS (
+               SELECT 1 FROM pg_class c
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('i', 'I')
+           )""",
+        index_name,
+    ))
+
+
+async def _ensure_tenant_column(conn: Any, table: str) -> bool:
+    """Add ``tenant_id`` and its default only when missing, avoiding ACCESS EXCLUSIVE locks on restarts."""
+    row = await conn.fetchrow(
+        """SELECT a.attnotnull, pg_get_expr(d.adbin, d.adrelid) AS col_default
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+           WHERE n.nspname = current_schema() AND c.relname = $1
+             AND a.attname = 'tenant_id' AND NOT a.attisdropped""",
+        table,
+    )
+    if row is None:
+        await conn.execute(
+            f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT current_tenant_id()"
+        )
+        return True
+    col_default = str(row["col_default"] or "")
+    if "current_tenant_id()" not in col_default:
+        await conn.execute(
+            f"ALTER TABLE {table} ALTER COLUMN tenant_id SET DEFAULT current_tenant_id()"
+        )
+    return False
+
+
 async def _upgrade_root_unique_constraints(conn: Any) -> None:
     """Replace global URL/canonical_key/locator uniqueness with per-tenant uniqueness."""
     if await _table_exists(conn, "targets"):
         target_cols = await _existing_columns(conn, "targets")
-        await conn.execute("ALTER TABLE targets DROP CONSTRAINT IF EXISTS targets_url_key")
-        await conn.execute("DROP INDEX IF EXISTS idx_targets_canonical_key")
-        await conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_tenant_url ON targets(tenant_id, url)"
-        )
-        if "canonical_key" in target_cols:
+        if await _constraint_exists(conn, "targets", "targets_url_key"):
+            await conn.execute("ALTER TABLE targets DROP CONSTRAINT IF EXISTS targets_url_key")
+        if await _index_exists(conn, "idx_targets_canonical_key"):
+            await conn.execute("DROP INDEX IF EXISTS idx_targets_canonical_key")
+        if not await _index_exists(conn, "idx_targets_tenant_url"):
+            await conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_tenant_url ON targets(tenant_id, url)"
+            )
+        if "canonical_key" in target_cols and not await _index_exists(conn, "idx_targets_tenant_canonical_key"):
             await conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_tenant_canonical_key "
                 "ON targets(tenant_id, canonical_key)"
             )
     if await _table_exists(conn, "ai_targets"):
-        await conn.execute("ALTER TABLE ai_targets DROP CONSTRAINT IF EXISTS ai_targets_endpoint_url_key")
-        await conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_targets_tenant_endpoint_url "
-            "ON ai_targets(tenant_id, endpoint_url)"
-        )
+        if await _constraint_exists(conn, "ai_targets", "ai_targets_endpoint_url_key"):
+            await conn.execute("ALTER TABLE ai_targets DROP CONSTRAINT IF EXISTS ai_targets_endpoint_url_key")
+        if not await _index_exists(conn, "idx_ai_targets_tenant_endpoint_url"):
+            await conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_targets_tenant_endpoint_url "
+                "ON ai_targets(tenant_id, endpoint_url)"
+            )
     if await _table_exists(conn, "device_targets"):
-        await conn.execute("DROP INDEX IF EXISTS idx_device_targets_active_locator")
-        await conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_device_targets_tenant_active_locator "
-            "ON device_targets(tenant_id, primary_locator) WHERE is_active = true"
-        )
+        if await _index_exists(conn, "idx_device_targets_active_locator"):
+            await conn.execute("DROP INDEX IF EXISTS idx_device_targets_active_locator")
+        if not await _index_exists(conn, "idx_device_targets_tenant_active_locator"):
+            await conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_device_targets_tenant_active_locator "
+                "ON device_targets(tenant_id, primary_locator) WHERE is_active = true"
+            )
 
 
 async def _upgrade_scan_summary_tenant_pk(conn: Any) -> None:
@@ -378,7 +434,8 @@ async def _enable_security_invoker_views(conn: Any) -> None:
     views = await conn.fetch(
         """SELECT c.relname FROM pg_class c
            JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE n.nspname = current_schema() AND c.relkind = 'v'"""
+           WHERE n.nspname = current_schema() AND c.relkind = 'v'
+             AND NOT ('security_invoker=true' = ANY(COALESCE(c.reloptions, '{}')))"""
     )
     for row in views:
         view_name = str(row["relname"])
@@ -401,12 +458,7 @@ async def _bootstrap_on_conn(conn: Any) -> None:
     await conn.execute(_BOOTSTRAP_SQL)
     for table in (*ROOT_TENANT_TABLES, "device_services"):
         if await _table_exists(conn, table):
-            await conn.execute(
-                f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT current_tenant_id()"
-            )
-            await conn.execute(
-                f"ALTER TABLE {table} ALTER COLUMN tenant_id SET DEFAULT current_tenant_id()"
-            )
+            await _ensure_tenant_column(conn, table)
     await _upgrade_root_unique_constraints(conn)
 
 
@@ -438,17 +490,12 @@ async def _ensure_on_conn(conn: Any) -> None:
         if not await _table_exists(conn, table):
             continue
         present_tables.add(table)
-        if "tenant_id" not in await _existing_columns(conn, table):
+        if await _ensure_tenant_column(conn, table):
             new_children.add(table)
-        await conn.execute(
-            f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT current_tenant_id()"
-        )
-        await conn.execute(
-            f"ALTER TABLE {table} ALTER COLUMN tenant_id SET DEFAULT current_tenant_id()"
-        )
-        await conn.execute(
-            f"CREATE INDEX IF NOT EXISTS idx_{table}_tenant_id ON {table}(tenant_id)"
-        )
+        if not await _index_exists(conn, f"idx_{table}_tenant_id"):
+            await conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{table}_tenant_id ON {table}(tenant_id)"
+            )
 
     await _upgrade_root_unique_constraints(conn)
     if "public_api_idempotency" in present_tables:
@@ -467,7 +514,8 @@ async def _ensure_on_conn(conn: Any) -> None:
     await _upgrade_scan_summary_tenant_pk(conn)
     await _enable_security_invoker_views(conn)
 
-    # Install BEFORE INSERT parent->child propagation triggers on every present child table.
+    # Install BEFORE INSERT parent->child propagation triggers on every present child table
+    # only when missing or when its argument list changed, avoiding table locks on restart.
     for table, fk_pairs in CHILD_TENANT_TABLES:
         if table not in present_tables or not fk_pairs:
             continue
@@ -484,29 +532,94 @@ async def _ensure_on_conn(conn: Any) -> None:
             )
         args = ", ".join(f"'{col}', '{parent}'" for col, parent in valid_pairs)
         trig_name = f"trg_{table}_sync_tenant_id"
+        expected_call = f"shakerscan_sync_child_tenant_id({args})"
+        existing_def = await conn.fetchval(
+            """SELECT pg_get_triggerdef(t.oid) FROM pg_trigger t
+               JOIN pg_class c ON c.oid = t.tgrelid
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = current_schema() AND c.relname = $1
+                 AND t.tgname = $2 AND NOT t.tgisinternal""",
+            table,
+            trig_name,
+        )
+        if existing_def and expected_call in str(existing_def):
+            continue
         await conn.execute(f"DROP TRIGGER IF EXISTS {trig_name} ON {table}")
         await conn.execute(
             f"CREATE TRIGGER {trig_name} BEFORE INSERT ON {table} "
-            f"FOR EACH ROW EXECUTE FUNCTION shakerscan_sync_child_tenant_id({args})"
+            f"FOR EACH ROW EXECUTE FUNCTION {expected_call}"
         )
 
-    # Grant DML privileges on the active schema to shakerscan_tenant_app.
+    # Grant DML privileges on the active schema to shakerscan_tenant_app only where missing,
+    # avoiding table-wide SHARE ROW EXCLUSIVE locks during rolling restarts or concurrent index builds.
     schema_name = str(await conn.fetchval("SELECT current_schema()") or "public")
     q_schema = '"' + schema_name.replace('"', '""') + '"'
-    await conn.execute(f"GRANT USAGE ON SCHEMA {q_schema} TO {TENANT_ROLE}")
-    await conn.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {q_schema} TO {TENANT_ROLE}")
-    await conn.execute(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {q_schema} TO {TENANT_ROLE}")
-    await conn.execute(f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {q_schema} TO {TENANT_ROLE}")
-    await conn.execute(
-        f"ALTER DEFAULT PRIVILEGES IN SCHEMA {q_schema} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {TENANT_ROLE}"
+    if not await conn.fetchval("SELECT has_schema_privilege($1, $2, 'USAGE')", TENANT_ROLE, schema_name):
+        await conn.execute(f"GRANT USAGE ON SCHEMA {q_schema} TO {TENANT_ROLE}")
+    ungranted_tables = await conn.fetch(
+        """SELECT c.relname FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'v')
+             AND NOT (
+                 has_table_privilege($1, c.oid, 'SELECT')
+                 AND (
+                     c.relkind = 'v'
+                     OR (
+                         has_table_privilege($1, c.oid, 'INSERT')
+                         AND has_table_privilege($1, c.oid, 'UPDATE')
+                         AND has_table_privilege($1, c.oid, 'DELETE')
+                     )
+                 )
+             )""",
+        TENANT_ROLE,
     )
-    await conn.execute(
-        f"ALTER DEFAULT PRIVILEGES IN SCHEMA {q_schema} GRANT USAGE, SELECT ON SEQUENCES TO {TENANT_ROLE}"
+    for row in ungranted_tables:
+        rel = str(row["relname"]).replace('"', '""')
+        await conn.execute(f'GRANT SELECT, INSERT, UPDATE, DELETE ON {q_schema}."{rel}" TO {TENANT_ROLE}')
+    ungranted_seqs = await conn.fetch(
+        """SELECT c.relname FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = current_schema() AND c.relkind = 'S'
+             AND NOT (
+                 has_sequence_privilege($1, c.oid, 'USAGE')
+                 AND has_sequence_privilege($1, c.oid, 'SELECT')
+             )""",
+        TENANT_ROLE,
     )
+    for row in ungranted_seqs:
+        seq = str(row["relname"]).replace('"', '""')
+        await conn.execute(f'GRANT USAGE, SELECT ON SEQUENCE {q_schema}."{seq}" TO {TENANT_ROLE}')
+    if ungranted_tables or ungranted_seqs or new_children:
+        await conn.execute(f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {q_schema} TO {TENANT_ROLE}")
+        await conn.execute(
+            f"ALTER DEFAULT PRIVILEGES IN SCHEMA {q_schema} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {TENANT_ROLE}"
+        )
+        await conn.execute(
+            f"ALTER DEFAULT PRIVILEGES IN SCHEMA {q_schema} GRANT USAGE, SELECT ON SEQUENCES TO {TENANT_ROLE}"
+        )
 
-    # Enable Row-Level Security on every present tenant-owned table.
+    # Enable Row-Level Security and create the policy on each present tenant-owned table only
+    # when not already installed, keeping restarts lock-free.
+    rls_rows = await conn.fetch(
+        """SELECT c.relname, c.relrowsecurity FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')"""
+    )
+    rls_state = {str(r["relname"]): bool(r["relrowsecurity"]) for r in rls_rows}
+    policy_rows = await conn.fetch(
+        """SELECT tablename, qual, with_check FROM pg_policies
+           WHERE schemaname = current_schema() AND policyname = 'tenant_isolation'"""
+    )
+    policy_state = {
+        str(r["tablename"]): (str(r["qual"] or ""), str(r["with_check"] or ""))
+        for r in policy_rows
+    }
     for table in sorted(present_tables):
-        await conn.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+        if not rls_state.get(table):
+            await conn.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+        existing_policy = policy_state.get(table)
+        if existing_policy and "current_tenant_id()" in existing_policy[0] and "current_tenant_id()" in existing_policy[1]:
+            continue
         await conn.execute(f"DROP POLICY IF EXISTS tenant_isolation ON {table}")
         await conn.execute(
             f"CREATE POLICY tenant_isolation ON {table} "
