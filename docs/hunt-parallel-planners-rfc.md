@@ -259,6 +259,41 @@ budget, and compare:
 Ship the default only if two or more slots beat one at equal budget without raising duplicate
 attempts or the false-positive rate.
 
+### Phase 6 results (2026-12-18, first pass)
+
+Proxmox lab, engine `674fa3f6b` (phases 1 to 5, before the review hardening in 1f), one H arm
+per cell, 45 min wall, DeepSeek V4.1 Flash via OpenCode Go for every slot, Hunt budget pinned to
+`balanced` (`max_duration_seconds` 28800, checked on every Hunt). k = 1, so each cell is a single
+run.
+
+| App | Slots | Wall (s) | Candidates (recall) | Proven (recall) | Engine-proven | Sub-slot actions |
+|---|---|---|---|---|---|---|
+| Juice Shop | 1 | 1868 | 16 (0.34) | 8 (0.17) | 8 | – |
+| Juice Shop | 2 | 1883 | 13 (0.28) | 9 (0.19) | 7 | 95 |
+| Juice Shop | 4 | 1899 | 13 (0.28) | 8 (0.17) | 7 | 112 |
+| crAPI | 1 | 1868 | 12 (0.48) | 4 (0.16) | 3 | – |
+| crAPI | 2 | 1085 | 9 (0.36) | 6 (0.24) | 6 | 40 |
+| crAPI | 4 | 1181 | 12 (0.48) | 5 (0.20) | 4 | 115 |
+| honey | 1 | 1873 | 54 (0.37) | 46 (0.31) | 39 | – |
+| honey | 2 | 846 | 54 (0.37) | 45 (0.31) | 39 | 120 |
+| honey | 4 | 2290 | 54 (0.37) | 45 (0.31) | 40 | 268 |
+
+What it shows:
+
+- The mechanism works. Sub-planners claimed leads and ran 40 to 268 actions of their own. No
+  run was invalid, and with the budget pinned no budget raise was requested.
+- No recall gain at this sample size. Proven recall moves by one finding at most, except crAPI,
+  where 2 slots proved two more classes than 1 slot. That is within single-run noise. On honey the
+  engine sweep finds the same 54 candidates in every arm, so planner work cannot change that count.
+- crAPI with 2 or 4 slots and honey with 2 slots finished well inside the wall. With equal
+  recall that is cheaper, but one run per cell cannot separate it from planner variance.
+- Not measured yet: duplicate attempts per lead, time to the first verified finding, and
+  requests or spend per verified finding grouped by slot.
+
+Decision for now: parallel slots stay off by default and the skill keeps "one planner by
+default". Next measurement: k ≥ 3 per cell on an engine that includes 1f, adding duplicate
+attempts per slot from the attempts index.
+
 ## Feature 2: a quiet-frontier signal
 
 ARTEX lets a task end when a wake-up queues nothing new. Hunt can offer the same signal as a
