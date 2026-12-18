@@ -231,6 +231,7 @@ async def send_stealth_pinned_request(
         allow_redirects=False,
         trust_env=False,
         timeout=remaining_connect,
+        curl_options=curl_opts or None,
     ) as session:
         try:
             async with asyncio.timeout(max(0.5, deadline - time.perf_counter())):
@@ -244,10 +245,11 @@ async def send_stealth_pinned_request(
                     data=form_body if form_body is not None else None,
                     content=raw_body.encode("utf-8") if raw_body is not None else None,
                     stream=True,
-                    curl_options=curl_opts or None,
                 )
         except TimeoutError as exc:
             raise httpx.TimeoutException("stealth request timed out") from exc
+        except TypeError:
+            raise
         except Exception as exc:
             msg = str(exc).lower()
             if "timed out" in msg or "timeout" in msg:
