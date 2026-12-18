@@ -166,7 +166,7 @@ async def _run_www_unification_scenario():
         upserted_id = await conn.fetchval(
             """INSERT INTO targets(url, name, root_domain, discovery_source)
                VALUES ('https://www.mriyaamrclub.com', 'www.mriyaamrclub.com', 'mriyaamrclub.com', 'manual')
-               ON CONFLICT (canonical_key) DO UPDATE SET url = targets.url
+               ON CONFLICT (tenant_id, canonical_key) DO UPDATE SET url = targets.url
                RETURNING id""",
         )
         assert upserted_id == apex_id

@@ -1,7 +1,7 @@
 """Find-or-create of a target row that two requests may run at the same moment.
 
-Target inserts upsert on ``canonical_key`` (``ON CONFLICT (canonical_key) DO ...``). PostgreSQL
-resolves a conflict only on that arbiter index: ``targets.url`` is UNIQUE too, and when two
+Target inserts upsert on the tenant and canonical key (``ON CONFLICT (tenant_id, canonical_key) DO ...``). PostgreSQL
+resolves a conflict only on that arbiter index: the URL is also unique within a tenant, and when two
 transactions insert the same URL together, the second one waits on the first in the ``url`` index
 and then fails with a unique violation instead of taking the conflict path. A caller saw that as
 409 "Target already exists" (POST /targets) or a 500 (a Scan submission), although the target it

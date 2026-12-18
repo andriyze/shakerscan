@@ -52,7 +52,7 @@ async def _active_hunt(pool, *, state_changing=False, approved=True, signed_in=T
     async with pool.acquire() as conn:
         target = await conn.fetchval(
             """INSERT INTO targets(url) VALUES($1)
-               ON CONFLICT (url) DO UPDATE SET url=EXCLUDED.url RETURNING id""", TARGET_URL)
+               ON CONFLICT (tenant_id, url) DO UPDATE SET url=EXCLUDED.url RETURNING id""", TARGET_URL)
         standing = await authorize_target(conn, target, approved_by="alice@example.test")
         now = datetime.now(timezone.utc)
         profile = await PostgresCredentialProfileStore().create_profile(
