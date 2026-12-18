@@ -148,3 +148,72 @@ async def lead_planner_query(operator, hunt_id, **filters):
     response = await operator.post(f'/hunts/{hunt_id}/query', json={'kind': 'activity', 'filter': filters})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_the_lead_slices_a_sub_planner_and_admission_holds_it_to_its_slice(monkeypatch):
+    async def run():
+        async with startup_database() as conn:
+            app_module = await _prepared(conn, monkeypatch)
+            target = await _web_target(conn, 'https://app.slices.test')
+            async with AsyncClient(transport=ASGITransport(app_module.app), base_url='http://operator') as operator:
+                started = await _hunt(operator, target)
+                lead_planner = started.hunt
+                s1 = Slot(operator, lead_planner.id, 's1')
+                path = f'/hunts/{lead_planner.id}/planner-slots/s1/slice'
+                budget = await conn.fetchval('SELECT budget_json FROM hunt_runs WHERE id=$1', UUID(lead_planner.id))
+                hunt_calls = __import__('json').loads(budget)['max_capability_calls']
+
+                # Only the lead sets a slice; a slice cannot pass the Hunt's budget or name the lead.
+                refused = await operator.put(path, headers={SLOT: 's1'}, json={'limits': {'agent_actions': 2}})
+                assert refused.status_code == 403 and _detail(refused)['error'] == 'planner_slot_not_lead'
+                too_big = await operator.put(path, json={'limits': {'agent_actions': hunt_calls + 1}})
+                assert too_big.status_code == 422 and _detail(too_big)['error'] == 'invalid_slice'
+                lead_slice = await operator.put(f'/hunts/{lead_planner.id}/planner-slots/lead/slice',
+                                                json={'limits': {'agent_actions': 1}})
+                assert lead_slice.status_code == 422
+                set_ = await operator.put(path, json={'limits': {'agent_actions': 2}, 'expected_revision': 0})
+                assert set_.status_code == 200, set_.text
+                assert set_.json()['revision'] == 1 and set_.json()['authority_granted'] is False
+                stale = await operator.put(path, json={'limits': {'agent_actions': 3}, 'expected_revision': 0})
+                assert stale.status_code == 409 and _detail(stale)['error'] == 'slice_revision_conflict'
+                # Two slices together stay within the Hunt's ceiling.
+                over = await operator.put(f'/hunts/{lead_planner.id}/planner-slots/s2/slice',
+                                          json={'limits': {'agent_actions': hunt_calls - 1}})
+                assert over.status_code == 422, over.text
+
+                # s1 spends its slice; its next call is refused, reserving and recording nothing.
+                for index in range(2):
+                    await s1.ok('hypothesis.propose', {
+                        'family': 'bola', 'title': f'Lead {index}',
+                        'dedupe_dimensions': {'route': f'/api/things/{index}'}})
+                before = await conn.fetchval('SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1',
+                                             UUID(lead_planner.id))
+                spent = await s1.call('hypothesis.propose', {
+                    'family': 'bola', 'title': 'Lead 2', 'dedupe_dimensions': {'route': '/api/things/2'}})
+                assert spent.status_code == 409, spent.text
+                detail = _detail(spent)
+                assert detail['reason_code'] == 'planner_slot_slice_exhausted' and detail['planner_slot'] == 's1'
+                assert detail['slice_shortages']['agent_actions'] == {'limit': 2, 'used': 2, 'charge': 1}
+                assert await conn.fetchval('SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1',
+                                           UUID(lead_planner.id)) == before
+
+                # The lead and other slots still work within the Hunt's budget.
+                await lead_planner.ok('hypothesis.propose', {
+                    'family': 'bola', 'title': 'Lead from the lead', 'dedupe_dimensions': {'route': '/api/l'}})
+                await Slot(operator, lead_planner.id, 's3').ok('hypothesis.propose', {
+                    'family': 'bola', 'title': 'Lead from s3', 'dedupe_dimensions': {'route': '/api/s3'}})
+
+                # The slots report shows the slice; widening it lets s1 go on with the same key.
+                report = {item['slot']: item for item in (await s1.query('slots'))['slots']}
+                assert report['s1']['slice'] == {'agent_actions': {'limit': 2, 'used': 2, 'remaining': 0}}
+                widened = await operator.put(path, json={'limits': {'agent_actions': 3}, 'expected_revision': 1})
+                assert widened.status_code == 200 and widened.json()['used'] == {'agent_actions': 2}
+                s1.calls -= 1  # the refused call recorded nothing: send it again under its key
+                await s1.ok('hypothesis.propose', {
+                    'family': 'bola', 'title': 'Lead 2', 'dedupe_dimensions': {'route': '/api/things/2'}})
+
+                # Removing the slice leaves s1 bound by the Hunt's budget alone.
+                removed = await operator.delete(path)
+                assert removed.status_code == 200 and removed.json()['removed'] is True
+                assert 'slice' not in {item['slot']: item for item in (await s1.query('slots'))['slots']}['s1']
+    asyncio.run(run())

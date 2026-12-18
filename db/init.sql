@@ -1299,6 +1299,16 @@ CREATE TABLE hunt_coverage_angle_events (
 );
 CREATE INDEX idx_hunt_coverage_angle_events_run_seq
 ON hunt_coverage_angle_events(hunt_run_id, event_seq DESC);
+
+-- A sub-planner slot's budget slice (api/hunt/planner_slices.py): a ceiling, never authority.
+CREATE TABLE hunt_planner_slices (
+    hunt_run_id UUID NOT NULL REFERENCES hunt_runs(id) ON DELETE CASCADE,
+    slot TEXT NOT NULL CHECK (slot ~ '^[a-z][a-z0-9_-]{0,31}$' AND slot NOT IN ('lead', 'engine')),
+    limits_json JSONB NOT NULL CHECK (jsonb_typeof(limits_json) = 'object'),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (hunt_run_id, slot)
+);
 CREATE INDEX idx_hunt_coverage_angle_events_fingerprint_seq
 ON hunt_coverage_angle_events(hunt_run_id, fingerprint, event_seq DESC);
 

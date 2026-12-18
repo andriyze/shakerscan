@@ -313,6 +313,12 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                 for statement in COVERAGE_LEDGER_SCHEMA_STATEMENTS:
                     await conn.execute(statement)
                 try:
+                    from hunt.planner_slices import PLANNER_SLICE_SCHEMA_STATEMENTS
+                except ModuleNotFoundError:
+                    from api.hunt.planner_slices import PLANNER_SLICE_SCHEMA_STATEMENTS
+                for statement in PLANNER_SLICE_SCHEMA_STATEMENTS:
+                    await conn.execute(statement)
+                try:
                     from hunt.credential_uses import HUNT_CREDENTIAL_USES_SCHEMA_SQL
                 except ModuleNotFoundError:
                     from api.hunt.credential_uses import HUNT_CREDENTIAL_USES_SCHEMA_SQL

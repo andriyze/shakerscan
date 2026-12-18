@@ -45,7 +45,9 @@ _ROUTES = {
              r'/skills/suggestions', rf'/skills/{_NAME}/(?:read|bind|usage)',
              r'/authorization-investigations', rf'/authorization-investigations/{_UUID}/skip'),
     'PATCH': (rf'/candidates/{_UUID}',),
-    'DELETE': (rf'/candidates/{_UUID}', rf'/skills/{_NAME}'),
+    # A planner slot's budget slice: narrowing coordination between a Hunt's planners, never authority.
+    'PUT': (r'/planner-slots/[a-z][a-z0-9_-]{0,31}/slice',),
+    'DELETE': (rf'/candidates/{_UUID}', rf'/skills/{_NAME}', r'/planner-slots/[a-z][a-z0-9_-]{0,31}/slice'),
 }
 _CONTRACT_PATHS = frozenset({'/health', '/openapi.json', '/hunts/contract', '/scan/contracts'})
 

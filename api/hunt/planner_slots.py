@@ -165,7 +165,8 @@ def configure_planner_slots(app: Any) -> None:
 
 
 async def slot_report(conn: Any, run: Mapping[str, Any]) -> dict[str, Any]:
-    """``query kind=slots``: per slot, its actions by status, live lead claims and last activity.
+    """``query kind=slots``: per slot, its actions by status, live lead claims, last activity and,
+    for a sliced sub-planner, each slice dimension's limit, use and remainder.
 
     Computed from ``hunt_actions`` and the lead board only; actions recorded before slots existed
     count as the lead's, and engine work is read from its ``engine_work`` marker. It grants
@@ -200,6 +201,12 @@ async def slot_report(conn: Any, run: Mapping[str, Any]) -> dict[str, Any]:
                GROUP BY claim_owner""", uuid.UUID(str(target)), base)
         for row in claims:
             entry(owner_slot(row["claim_owner"]) or LEAD)["leads_held"] = int(row["n"])
+    from .planner_slices import load_slices, slot_used
+    for slot, limits in (await load_slices(conn, run["id"])).items():
+        used = await slot_used(conn, run["id"], slot)
+        entry(slot)["slice"] = {key: {"limit": limit, "used": used.get(key, 0),
+                                      "remaining": max(0, limit - used.get(key, 0))}
+                                for key, limit in sorted(limits.items())}
     ordered = sorted(slots.values(), key=lambda item: (item["slot"] != LEAD, item["slot"] != ENGINE, item["slot"]))
     return {"kind": "slots", "supported": True, "slots": ordered, "count": len(ordered),
             "rows": [], "has_more": False, "next_cursor": None,

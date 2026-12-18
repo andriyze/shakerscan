@@ -1,6 +1,6 @@
 # RFC: Parallel sub-planners and other lessons from agentic attack harnesses
 
-**Status:** proposal (RFC); phases 1 and 2 implemented in part (see "Implementation state");
+**Status:** proposal (RFC); phases 1 to 3 implemented in part (see "Implementation state");
 drafted 2026-12-17 against `main` at `9d0cff9e7`. Code, migrations, tests and the live contracts
 stay authoritative.
 
@@ -361,9 +361,34 @@ Implemented (`api/hunt/planner_slots.py`, tests `tests/test_hunt_planner_slots.p
   reports `held_by_this_slot`. `query kind=slots` reports actions by status, live claims and last
   activity per slot.
 
+- **Slices and fair share (1c, phase 3; `api/hunt/planner_slices.py`).**
+  - The lead planner sets or removes a sub-planner's slice with
+    `PUT|DELETE /hunts/{id}/planner-slots/{slot}/slice`. A sub-planner gets 403
+    `planner_slot_not_lead`. The body is `limits` per ledger dimension, plus `expected_revision`
+    for compare-and-set. A slice is stored in `hunt_planner_slices`.
+  - A slice is at most the Hunt's ceiling, and all slices together stay within it.
+  - Admission checks the slot's use against its slice under the Hunt row lock, right after the
+    long-slot check. Use is the slot's reservations: held while live, settled after. A refusal is
+    409 `planner_slot_slice_exhausted` naming the slot and each shortage, and it reserves and
+    records nothing. The same key goes through once the lead widens the slice.
+  - While two or more planner slots have long work in flight, each may hold at most an equal
+    share of the long slots the engine leaves free. Past that a call is refused with 429
+    `planner_slot_long_share`. A single planner is never affected.
+  - `query kind=slots` shows each slice's limit, use and remainder.
+  - The gateway allows the slice routes.
+- **Differences from 1c.**
+  - Slices live in their own table, not the Hunt's policy JSON, so the authority snapshot is
+    unchanged.
+  - A slice is a ceiling, not a reservation: budget no slice uses stays shared, and nothing is
+    held back for a slot.
+  - Only durable reservations count toward a slice. The few capabilities admitted without one
+    are bound by the Hunt's ceiling alone.
+  - The lead is not authenticated on a local engine, because a slot is self-named. A slice is
+    coordination between cooperating planners, not a security boundary.
+  - Ordinary `budget_warnings` do not name slots. The refusal and the `slots` read do.
+
 Not yet implemented:
 
-- Budget slices and the fair share of long slots (1c, phase 3).
 - Gateway slot leases (phase 4).
 - Ending a single slot. Today a slot's claims lapse with their lease or are released when the
   Hunt ends.

@@ -95,6 +95,7 @@ from .sqli_target import sqli_injection_point_refusal
 from .scanner_identity import scanner_admission
 from .agent_job_concurrency import lane_queue, live_agent_tool_workers, require_long_action_slot
 from .engine_context import is_engine_work
+from .planner_slices import require_slice
 from .planner_slots import record_action_slot
 from .service_binding import (
     ARTIFACT_READ_CAPABILITIES, artifact_origin_required, collection_uses_service_origin,
@@ -2651,6 +2652,8 @@ async def _execute_hunt_capability_lifecycle(
                     await require_long_action_slot(conn, run, name, charges.get("tool_wall_seconds"),
                                                    workers=live_agent_tool_workers(get_redis),
                                                    engine_work=is_engine_work())
+                    # A sub-planner's own budget slice, under the same row lock (planner_slices).
+                    await require_slice(conn, run, charges)
                     if durable_budget:
                         durable_action_digest = hunt_capability_action_digest(
                             hunt_id=run["id"],

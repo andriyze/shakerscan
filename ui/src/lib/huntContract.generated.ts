@@ -416,6 +416,8 @@ export const HUNT_START_CONTRACT = {
     "permission_expired",
     "permission_unused",
     "permission_withdrawn",
+    "planner_slot_long_share",
+    "planner_slot_slice_exhausted",
     "preauthorization_bound_invalid",
     "preauthorization_proposed",
     "preauthorization_reapproval",

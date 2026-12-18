@@ -3,7 +3,7 @@
     "title": "ShakerScan API",
     "version": "1.0.0"
   },
-  "component_schema_count": 200,
+  "component_schema_count": 201,
   "component_schema_sha256": {
     "AIBoundaryHypothesisCompileRequest": "9fc66853c38cd5c7986bffcadb1d610d7d24551ee7560ed819e6ea24c29b2e62",
     "AIBoundaryMaterializeRequest": "53e02c19ac64c4a42b004a4030ae13c198b427419a1e30842e692522a726d39b",
@@ -171,6 +171,7 @@
     "SessionActionRequest": "4f6d384ac03d0b3f64e4d68b866f76125457e865dceb0637ed91e73ab52aee98",
     "SessionFindingCreate": "c6f7e1d0cbe91306da47b3706b686c6e1a2055d0c4b4f54c6bdf12300342ddd0",
     "SessionStartRequest": "3ba5b96c9a0935a8640f50459338df4b864061011cda33a22385a5a0753b57ec",
+    "SliceRequest": "bdb5013796c8d41192a0ff4a675a67a5b49502c7abe3943485cddc4fc67cfa7e",
     "SourceIngestFile": "24261cf6ca1c44f52d7de7c6214924abaf037935db22f36d7a2bcf833f7ce51d",
     "SourceIngestHint": "94e5d153a90162f75eaf9fc8318ac6c2311212f5731ba588e6ece3c516b5e462",
     "SourceIngestRequest": "242f6d3897985daa37e86f8ddf10f8c479e7a55d62061ac26a0c4cc7f6d8afa3",
@@ -206,9 +207,9 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "dbef5c82a7f4e1692b0dcd9ed31bc0ba0c3e148058abc36e269d9484f3094af2",
+  "contract_sha256": "76dfbcee69f0d8b5bc7f090be59ba64dd1f8377aca2c8e1313e5a73f98f49b4a",
   "openapi": "3.1.0",
-  "operation_count": 442,
+  "operation_count": 444,
   "operations": {
     "DELETE /ai/scans/{scan_id}/transcript": {
       "deprecated": false,
@@ -377,6 +378,21 @@
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": "hunt",
+      "tags": [
+        "Hunt"
+      ]
+    },
+    "DELETE /hunts/{hunt_id}/planner-slots/{slot_name}/slice": {
+      "deprecated": false,
+      "operation_id": "delete_planner_slice_hunts__hunt_id__planner_slots__slot_name__slice_delete",
+      "parameters_sha256": "0d3683e1aa474e99bd002cd176b4c45920ae0f784e195a9981b4e1fba736c7ec",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "da1c753143e21258c2a023c591fa093743c7ed1b2cb459bbe3fa63dee69a54af",
         "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
       },
       "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
@@ -6068,6 +6084,21 @@
       "surface": null,
       "tags": []
     },
+    "PUT /hunts/{hunt_id}/planner-slots/{slot_name}/slice": {
+      "deprecated": false,
+      "operation_id": "set_planner_slice_hunts__hunt_id__planner_slots__slot_name__slice_put",
+      "parameters_sha256": "0d3683e1aa474e99bd002cd176b4c45920ae0f784e195a9981b4e1fba736c7ec",
+      "request_schema_sha256": "f185ce7e5f9ef7b0408beb352ae5b05da80d9cc6dcd5ccce78d46812f5efcb31",
+      "response_schema_sha256": {
+        "200": "f55d50808f77ecc7e09e1fb2acffe94feffddc4ddec79dc07a8ef1d2edaa476b",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": "hunt",
+      "tags": [
+        "Hunt"
+      ]
+    },
     "PUT /settings/ai": {
       "deprecated": false,
       "operation_id": "update_ai_settings_settings_ai_put",
@@ -6217,6 +6248,7 @@
     "hunt": [
       "DELETE /hunts/{hunt_id}/candidates/{candidate_id}",
       "DELETE /hunts/{hunt_id}/http-transactions",
+      "DELETE /hunts/{hunt_id}/planner-slots/{slot_name}/slice",
       "DELETE /hunts/{hunt_id}/skills/{skill_id}",
       "GET /hunts",
       "GET /hunts/contract",
@@ -6263,7 +6295,8 @@
       "POST /hunts/{hunt_id}/skills/{skill_id}/read",
       "POST /hunts/{hunt_id}/skills/{skill_id}/usage",
       "POST /hunts/{hunt_id}/ssh/actions/{action_id}/cancel",
-      "POST /hunts/{hunt_id}/ssh/exec"
+      "POST /hunts/{hunt_id}/ssh/exec",
+      "PUT /hunts/{hunt_id}/planner-slots/{slot_name}/slice"
     ],
     "scan": [
       "DELETE /scans/{scan_id}/http-transactions",

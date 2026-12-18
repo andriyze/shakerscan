@@ -247,6 +247,7 @@ def admission(store, **overrides):
         "ARTIFACT_READ_CAPABILITIES", "artifact_origin_required", "service_origin_changed",
         "sqli_injection_point_refusal", "web_hunt_target", "urllib", "require_long_action_slot",
         "artifact_read_identity", "scanner_admission", "live_agent_tool_workers", "is_engine_work",
+        "require_slice", "record_action_slot",
     ):
         context.setdefault(helper, getattr(real_router, helper))
     # No Redis here: the worker registry reads as one live worker (the single-worker bound).

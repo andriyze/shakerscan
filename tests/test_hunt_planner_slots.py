@@ -160,3 +160,57 @@ def test_the_mcp_server_sends_its_slot_on_hunt_calls_only():
     client.request_json("POST", "/hunts/abc/query", {"kind": "slots"})
     client.request_json("GET", "/scans")
     assert sent == [("http://127.0.0.1:8080/hunts/abc/query", "s1"), ("http://127.0.0.1:8080/scans", None)]
+
+
+# Phase 3: slices and fair long-slot shares.
+
+from api.hunt.planner_slices import SliceError, long_share, slice_shortages, validate_slice  # noqa: E402
+
+HUNT_LIMITS = {"agent_actions": 100, "http_requests": 1000, "tool_wall_seconds": 3600}
+
+
+def test_a_slice_only_divides_the_hunts_budget():
+    assert validate_slice({"http_requests": 400}, hunt_limits=HUNT_LIMITS, other_slices={}) == {"http_requests": 400}
+    # Together with the other slots' slices, never past the Hunt's ceiling.
+    assert validate_slice({"http_requests": 600}, hunt_limits=HUNT_LIMITS,
+                          other_slices={"s1": {"http_requests": 400}}) == {"http_requests": 600}
+    with pytest.raises(SliceError, match="exceeds this Hunt's 1000"):
+        validate_slice({"http_requests": 601}, hunt_limits=HUNT_LIMITS, other_slices={"s1": {"http_requests": 400}})
+    for bad in ({}, {"made_up": 1}, {"http_requests": -1}, {"http_requests": True}, {"http_requests": 1.5}):
+        with pytest.raises(SliceError):
+            validate_slice(bad, hunt_limits=HUNT_LIMITS, other_slices={})
+
+
+def test_a_charge_past_a_slice_dimension_is_a_shortage_and_uncharged_dimensions_are_not():
+    limits = {"http_requests": 10, "agent_actions": 2}
+    assert slice_shortages(limits, {"http_requests": 4, "agent_actions": 1}, {"http_requests": 6, "agent_actions": 1}) == {}
+    assert slice_shortages(limits, {"http_requests": 4}, {"http_requests": 7}) == {
+        "http_requests": {"limit": 10, "used": 4, "charge": 7}}
+    # A full dimension the call does not charge does not refuse it.
+    assert slice_shortages(limits, {"agent_actions": 2}, {"http_requests": 1}) == {}
+
+
+def test_a_single_planner_has_no_share_and_several_split_what_the_engine_leaves():
+    assert long_share(caller="lead", planner_slots_in_flight=["lead", "lead"], allowed=16, engines=0) is None
+    assert long_share(caller="s1", planner_slots_in_flight=[], allowed=16, engines=0) is None
+    assert long_share(caller="s1", planner_slots_in_flight=["lead"], allowed=16, engines=0) == 8
+    assert long_share(caller="s1", planner_slots_in_flight=["lead", "s2"], allowed=16, engines=4) == 4
+    # Never below one, whatever the split.
+    assert long_share(caller="s9", planner_slots_in_flight=["a", "b", "c", "d"], allowed=2, engines=1) == 1
+
+
+def test_the_long_slot_gate_refuses_a_slot_past_its_share_and_only_then():
+    from api.hunt.agent_job_concurrency import _require_planner_share
+    from api.hunt.permission_reasons import HuntRefusal
+
+    def rows(*slots, engine=0):
+        return ([{"planner_slot": None if slot == "lead" else slot, "engine_work": None} for slot in slots]
+                + [{"planner_slot": None, "engine_work": "true"}] * engine)
+    with planner_slot("s1"):
+        _require_planner_share(rows("lead", "s1"), allowed=4, engines=0, refusal=HuntRefusal)  # share 2, holds 1
+        with pytest.raises(HuntRefusal) as refused:
+            _require_planner_share(rows("lead", "s1", "s1"), allowed=4, engines=0, refusal=HuntRefusal)
+        assert refused.value.status_code == 429 and refused.value.reason_code == "planner_slot_long_share"
+        assert refused.value.detail["planner_slot"] == "s1" and refused.value.detail["long_share"] == 2
+    # The lead alone keeps every slot, as before slots existed.
+    _require_planner_share(rows("lead", "lead", "lead"), allowed=4, engines=0, refusal=HuntRefusal)

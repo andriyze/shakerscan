@@ -117,6 +117,11 @@ REASON_CODES: Mapping[str, ReasonSpec] = {
     # The Hunt already has the most long worker actions in flight (hunt/agent_job_concurrency.py):
     # "not now", so nothing is recorded under the key, which the agent sends again later.
     "long_actions_in_flight": ReasonSpec(429, recorded=False),
+    # Planner slots (hunt/planner_slices.py): a sub-planner's slice is used up, or the slot holds its
+    # fair share of long slots while other slots have long work. Coordination between planners, not
+    # a person's decision: nothing is recorded and the same key is sent again later.
+    "planner_slot_slice_exhausted": ReasonSpec(409, recorded=False),
+    "planner_slot_long_share": ReasonSpec(429, recorded=False),
     # The Hunt's status could not be read during that wait: refused before traffic, not cancelled.
     "cancellation_state_unavailable": ReasonSpec(503),
     # SSH: codes now, requests in a later release (REQUESTABLE_KINDS).
