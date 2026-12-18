@@ -79,6 +79,9 @@ Target-bound Hunt V2 (including state-changing and target-facing operations):
 - `shakerscan_hunt_verify`, `shakerscan_hunt_finish`, and `shakerscan_hunt_cancel`
 - `shakerscan_hunt_permission_wait` waits for the person's decision on a permission request; it
   cannot approve or deny
+- `shakerscan_hunt_permission_decide` records the user's allow or deny decision on a Hunt
+  permission request after asking and confirming right in chat (enabled by default on OSS and
+  default Enterprise; omitted and server-refused when strict out-of-band approvals are turned on)
 - `shakerscan_hunt_ssh_exec`, `shakerscan_hunt_ssh_output` and `shakerscan_hunt_ssh_cancel` for
   direct SSH commands on the Hunt's device (see below)
 - `shakerscan_knowledge_continue`: the continue-after-the-latest-release report of a target,
@@ -260,9 +263,12 @@ idempotency key and the adapter reports `outcome: "awaiting_permission"` with th
 `shakerscan approve <id>` in their own terminal, continue other work, check with
 `shakerscan_hunt_permission_wait` (`granted`, `denied`, `expired`, `withdrawn` or `still_pending`,
 long-polled within the call bound), and on `granted` call the same tool again with the same key and
-input. No MCP tool can approve, deny or revoke a permission. Bounds passed to the start tool's
-`allow` are sent as `proposed_allow` and become one pending request the person approves; the agent
-cannot pre-authorize itself. See `docs/hunt-permission-requests.md`.
+input. By default (`hunt_out_of_band_approvals: false`), `shakerscan_hunt_permission_decide` lets
+the agent record an allow or deny after asking and receiving confirmation right in chat (no MCP
+tool can ever revoke a permission); when strict out-of-band approvals are enabled, that tool is
+omitted and decisions must happen via `shakerscan approve <id>` or the Web UI. Bounds passed to the
+start tool's `allow` are sent as `proposed_allow` and become one pending request the person
+approves; the agent cannot pre-authorize itself. See `docs/hunt-permission-requests.md`.
 
 The capability request may run as long as the server's wall time for it
 (`budget_cost.tool_wall_seconds` in the Hunt manifest) plus a margin, never only the adapter's
