@@ -21,7 +21,7 @@ import time
 
 import pytest
 
-from api import target_resolution
+from api import target_resolution, tenant_schema
 from api.scan import subdomain_targets
 from api.scan.action_plan import ScanActionPlan
 from api.scan.finalizer import finalize_scan_report
@@ -370,6 +370,8 @@ def test_the_recorder_writes_the_real_discovery_and_target_tables():
         try:
             await conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
             await conn.execute((ROOT / "db" / "init.sql").read_text(encoding="utf-8"))
+            # Apply the same root indexes as startup before testing writes.
+            await tenant_schema.ensure_tenant_bootstrap(conn)
             report = _report_with_subdomains()
             first = await subdomain_targets.record_scan_subdomain_discovery(
                 _pool(conn), report, scan_id=str(SCAN_ID),
@@ -408,6 +410,8 @@ def test_provenance_insert_and_last_observed_refresh_on_real_postgres():
         try:
             await conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
             await conn.execute((ROOT / "db" / "init.sql").read_text(encoding="utf-8"))
+            # Apply the same root indexes as startup before testing writes.
+            await tenant_schema.ensure_tenant_bootstrap(conn)
             # A person added this one: it has no discovery provenance and must keep none.
             await conn.execute(
                 "INSERT INTO targets (url, root_domain, is_root) VALUES ($1, $2, false)",

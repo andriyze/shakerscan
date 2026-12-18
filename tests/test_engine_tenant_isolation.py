@@ -106,6 +106,9 @@ def test_postgres_rls_same_url_and_worker_propagation():
         pytest.skip("PostgreSQL test database URL not configured")
     asyncpg = pytest.importorskip("asyncpg")
     from api.retest_contract import run_schema_migrations
+    from tests.disposable_postgres import require_disposable_database
+
+    dsn = require_disposable_database(dsn, "shakerscan_tenant_test")
 
     root = Path(__file__).resolve().parents[1]
     init_sql = (root / "db" / "init.sql").read_text(encoding="utf-8")
@@ -122,6 +125,7 @@ def test_postgres_rls_same_url_and_worker_propagation():
             t_acme = "tnt_1111111111111111"
             t_beta = "tnt_2222222222222222"
 
+            await tenant_schema.ensure_tenant_schema(pool)  # restart must be idempotent
             for tenant in (t_acme, t_beta):
                 with tenant_context.tenant_scope(tenant):
                     async with pool.acquire() as conn:
