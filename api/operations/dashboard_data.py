@@ -277,9 +277,17 @@ def cache_seconds() -> float:
         return 15.0
 
 
+def _cache_tenant() -> str:
+    try:
+        from tenant_context import active_tenant_id
+    except ModuleNotFoundError:  # pragma: no cover - package import layout
+        from ..tenant_context import active_tenant_id
+    return active_tenant_id()
+
+
 @dataclass
 class SingleFlightCache:
-    """One value, recomputed at most once per ``ttl`` however many callers ask at once."""
+    """One value per active tenant, recomputed at most once per ``ttl``."""
 
     ttl: Callable[[], float] = cache_seconds
     cancel_on_disconnect: bool = False
@@ -288,15 +296,29 @@ class SingleFlightCache:
     _task: "asyncio.Future[Any] | None" = None
     _loop: Any = None
     _lock: Any = field(default=None, repr=False)
+    _tenant_entries: dict[str, "SingleFlightCache"] = field(default_factory=dict, repr=False)
 
     def clear(self) -> None:
         self._value, self._stored_at, self._task, self._loop = None, 0.0, None, None
+        self._tenant_entries.clear()
 
     async def get(self, compute: Callable[[], Awaitable[Any]]) -> Any:
+        tenant = _cache_tenant()
+        if tenant != "default":
+            sub = self._tenant_entries.get(tenant)
+            if sub is None:
+                if len(self._tenant_entries) >= 64:
+                    oldest = min(self._tenant_entries, key=lambda k: self._tenant_entries[k]._stored_at)
+                    self._tenant_entries.pop(oldest, None)
+                sub = SingleFlightCache(ttl=self.ttl, cancel_on_disconnect=self.cancel_on_disconnect)
+                self._tenant_entries[tenant] = sub
+            return await sub._get_local(compute)
+        return await self._get_local(compute)
+
+    async def _get_local(self, compute: Callable[[], Awaitable[Any]]) -> Any:
         loop = asyncio.get_running_loop()
         if self._loop is not loop:  # a new event loop (tests, a restarted server) starts empty
-            self.clear()
-            self._loop = loop
+            self._value, self._stored_at, self._task, self._loop = None, 0.0, None, loop
         ttl = self.ttl()
         if self._value is not None and ttl > 0 and time.monotonic() - self._stored_at < ttl:
             return self._value
@@ -333,7 +355,9 @@ class KeyedSingleFlightCache:
         self._entries.clear()
 
     async def get(self, key: str, compute: Callable[[], Awaitable[Any]]) -> Any:
-        entry = self._entries.get(key)
+        tenant = _cache_tenant()
+        scoped_key = key if tenant == "default" else f"{tenant}|{key}"
+        entry = self._entries.get(scoped_key)
         if entry is None:
             if len(self._entries) >= self.max_keys:
                 # Evict the oldest settled entry first so in-flight computations (_stored_at == 0.0)
@@ -343,8 +367,8 @@ class KeyedSingleFlightCache:
                 oldest = min(pool, key=lambda k: self._entries[k]._stored_at)
                 self._entries.pop(oldest, None)
             entry = SingleFlightCache(ttl=self.ttl, cancel_on_disconnect=self.cancel_on_disconnect)
-            self._entries[key] = entry
-        return await entry.get(compute)
+            self._entries[scoped_key] = entry
+        return await entry._get_local(compute)
 
 
 def generated_at() -> str:

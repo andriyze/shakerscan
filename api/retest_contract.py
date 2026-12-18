@@ -1642,11 +1642,17 @@ async def _run_unified_schema_migrations_once(pool, redis_provider=None) -> None
 
 async def run_schema_migrations(pool, redis_provider=None) -> None:
     """Run startup DDL, retrying PostgreSQL's transient DDL deadlock."""
+    try:
+        from tenant_schema import ensure_tenant_bootstrap, ensure_tenant_schema
+    except ModuleNotFoundError:  # pragma: no cover - package import layout
+        from .tenant_schema import ensure_tenant_bootstrap, ensure_tenant_schema
     async with pool.acquire() as conn:
         await assert_base_schema(conn)
     for attempt in range(3):
         try:
+            await ensure_tenant_bootstrap(pool)
             await _run_unified_schema_migrations_once(pool, redis_provider)
+            await ensure_tenant_schema(pool)
             break
         except Exception as exc:
             if exc.__class__.__name__ != "DeadlockDetectedError" or attempt >= 2:

@@ -161,10 +161,10 @@ async def migrate_target_assets(conn: Any) -> None:
         except (ValueError, UnicodeError) as exc:
             raise RuntimeError(f"stored web origin is invalid for target {origin['id']}; migration rolled back") from exc
         owner = await conn.fetchval("""
-            INSERT INTO targets(url,name,discovery_source,root_domain,metadata_json)
-            VALUES($1,$2,'host',$3,$4)
-            ON CONFLICT(canonical_key) DO UPDATE SET url=targets.url RETURNING id
-        """, host_url(locator), locator, origin["root_domain"], origin["metadata_json"])
+            INSERT INTO targets(tenant_id,url,name,discovery_source,root_domain,metadata_json)
+            VALUES(COALESCE($5,current_tenant_id()),$1,$2,'host',$3,$4)
+            ON CONFLICT(tenant_id,canonical_key) DO UPDATE SET url=targets.url RETURNING id
+        """, host_url(locator), locator, origin["root_domain"], origin["metadata_json"], origin.get("tenant_id"))
         await conn.execute("UPDATE targets SET asset_owner_id=$2 WHERE id=$1", origin["id"], owner)
     await _canonical_device_references(conn)
     from .asset_compatibility import repair_candidate_target_constraint
