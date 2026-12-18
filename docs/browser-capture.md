@@ -13,7 +13,12 @@ DevTools Protocol, so it sees HTTPS traffic without intercepting TLS.
 
 ## Install
 
-Recording needs Playwright, an optional part of the client:
+Homebrew includes Playwright. Run `shakerscan record <target>` directly after
+`brew install andriyze/shakerscan/shakerscan`. The first recording downloads Chromium
+to your Playwright cache if the matching version is missing. This needs network access.
+An upgrade may require a new browser download. Other commands do not download a browser.
+
+For pipx, install Playwright as an optional part of the client:
 
 ```bash
 pipx install --force 'shakerscan[record]'    # or: pipx inject shakerscan playwright
@@ -24,7 +29,7 @@ pipx install --force 'shakerscan[record]'    # or: pipx inject shakerscan playwr
 Without it, `shakerscan record` prints these commands and exits.
 
 On the machine that runs an open-source install, `./scanner.sh record <target>` works too. The
-launcher finds a client installed by pipx or pip, or the Python behind a `shakerscan` client
+launcher finds a client installed by Homebrew, pipx or pip, or the Python behind a `shakerscan` client
 command on `PATH`. It hands the recording to that client, pointed at this install, and says
 which command downloads the browser if that is still needed.
 
@@ -47,6 +52,10 @@ The connection is the client's usual one (`shakerscan connect`, or `--url` and `
 Against ShakerScan Enterprise, viewers cannot create captures, and only the person who opened a
 capture can add to it or close it. On an engine-only install the curl launcher's `shakerscan
 record` hands the command to the client, or says how to install it.
+
+The command exits successfully only after upload and confirmed closure. If closing fails,
+it exits nonzero and prints a recovery command. In JSON, look for `complete: false`,
+`state: "open"` and `next.close`. The uploaded batches remain on the server.
 
 ## What is captured
 

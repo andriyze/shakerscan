@@ -6,6 +6,7 @@ import ast
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -405,6 +406,20 @@ def test_doctor_reports_the_catalogue_the_instance_offers(monkeypatch, capsys, c
     assert "engine:   reachable (ok)" in out
     assert "3 tools (1 read-only Arsenal, 2 Hunt)" in out
     assert "token:    none" in out
+
+
+def test_brew_record_wheels_match_the_reviewed_lock():
+    formula = render_formula.render("1.0.0", "https://example.test/client.tar.gz", "0" * 64)
+    lock = (CLIENT / "requirements/record.lock").read_text()
+    wheels = re.findall(r'url ".*/([^/"]+\.whl)"\s+sha256 "([a-f0-9]{64})"', formula)
+    for filename, digest in wheels:
+        package, version, _ = filename.split("-", 2)
+        assert f"{package.replace('_', '-')}=={version} " in lock
+        assert f"--hash=sha256:{digest}" in lock
+    for platform in ("macosx", "x86_64", "aarch64"):
+        packages = [name.split("-")[0] for name, _ in wheels if platform in name or name.endswith("-any.whl")]
+        assert sorted(packages) == ["greenlet", "playwright", "pyee", "typing_extensions"]
+    assert "export SHAKERSCAN_HOMEBREW=1" in formula
 
 
 def test_the_formula_renders_from_pypi_metadata():

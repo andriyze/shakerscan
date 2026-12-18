@@ -9,6 +9,7 @@ import base64
 import json
 import sys
 import threading
+from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -280,6 +281,70 @@ def test_missing_playwright_names_the_install_commands(monkeypatch):
     with pytest.raises(record.RecordError) as caught:
         record.cmd_record(_args(), base_url="http://127.0.0.1:1", token=None)
     assert "shakerscan[record]" in str(caught.value) and "playwright install chromium" in str(caught.value)
+
+
+@pytest.mark.parametrize("reply", [None, {}, {"state": "open"}, {"state": "closed"}, {"status": "already_closed"}])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_record_requires_confirmed_close(monkeypatch, capsys, reply, as_json):
+    monkeypatch.delenv("SHAKERSCAN_HOMEBREW", raising=False)
+    monkeypatch.setattr(record.importlib.util, "find_spec", lambda name: True)
+    monkeypatch.setattr(record, "remove_stale_profiles", lambda: None)
+    monkeypatch.setattr(record, "create_capture", lambda *args: CAPTURE)
+    monkeypatch.setattr(record, "run_browser", lambda *args, **kwargs: "browser closed")
+
+    def post(self, path, payload):
+        assert path.endswith("/capture-close")
+        if reply is None:
+            raise UploadError("refused", status=403)
+        return reply
+
+    monkeypatch.setattr(record.ApiClient, "post", post)
+    code = record.cmd_record(_args(json=as_json), base_url="http://localhost", token=None)
+    output = capsys.readouterr()
+    closed = reply in ({"state": "closed"}, {"status": "already_closed"})
+    assert code == (0 if closed else 1)
+    assert ("could not close" in output.err) == (not closed)
+    assert "NOT uploaded: 0" not in output.out
+    if as_json:
+        result = json.loads(output.out)
+        assert result["complete"] is closed
+        assert result["state"] == ("closed" if closed else "open")
+        assert set(result["next"]) == ({"scan", "hunt", "read"} if closed else {"close", "read"})
+    else:
+        assert ("capture-close" in output.out) == (not closed)
+
+
+def test_homebrew_downloads_chromium_once_before_capture(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+
+    browser = tmp_path / "chromium"
+    driver = SimpleNamespace(chromium=SimpleNamespace(executable_path=str(browser)))
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(sync_playwright=lambda: nullcontext(driver)))
+    monkeypatch.setenv("SHAKERSCAN_HOMEBREW", "1")
+    monkeypatch.setattr(record.importlib.util, "find_spec", lambda name: True)
+    monkeypatch.setattr(record, "remove_stale_profiles", lambda: None)
+    installs = []
+
+    def install(command, *, stdout):
+        assert stdout is sys.stderr
+        assert command == [sys.executable, "-I", "-m", "playwright", "install", "chromium"]
+        installs.append(command)
+        if len(installs) == 1:
+            return SimpleNamespace(returncode=1)
+        browser.touch()
+        return SimpleNamespace(returncode=0)
+
+    def create(*args):
+        assert browser.is_file()
+        raise record.RecordError("reached capture creation")
+
+    monkeypatch.setattr(record.subprocess, "run", install)
+    monkeypatch.setattr(record, "create_capture", create)
+    for expected in ("could not install Chromium", "reached capture creation", "reached capture creation"):
+        with pytest.raises(record.RecordError, match=expected):
+            record.cmd_record(_args(), base_url="http://localhost", token=None)
+    assert len(installs) == 2
+    assert capsys.readouterr().out == ""
 
 
 def test_the_script_hook_is_for_tests_only(monkeypatch):

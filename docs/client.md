@@ -768,7 +768,8 @@ the option until its gateway records your step-up for it.
 ## Record a browser session: `shakerscan record`
 
 ```bash
-pipx install --force 'shakerscan[record]' && python -m playwright install chromium
+# Homebrew includes Playwright and downloads Chromium on first use.
+# For pipx, see the browser capture setup below.
 shakerscan record https://app.example.com        # or a target id
 ```
 

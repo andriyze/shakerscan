@@ -3103,7 +3103,13 @@ run_client_record() {
     # `record` opens a browser on this machine and uploads what it records; that is the
     # shakerscan client's job (with its optional Playwright extra), not the engine's. Hand the
     # command to an installed client, pointed at this instance; otherwise say how to get one.
-    local py client_py=""
+    local py client_py="" client_cmd
+    # The Homebrew wrapper owns an isolated Python and first-run Chromium setup.
+    # Only delegate to this client, never another CLI or the engine launcher itself.
+    client_cmd="$(command -v shakerscan 2>/dev/null || true)"
+    if [ -f "$client_cmd" ] && [ "$(sed -n '2p;2q' "$client_cmd")" = 'export SHAKERSCAN_HOMEBREW=1' ]; then
+        exec "$client_cmd" record --url "$(api_probe_url)" "$@"
+    fi
     while IFS= read -r py; do
         [ -n "$py" ] || continue
         case "$py" in */*) [ -x "$py" ] || continue ;; esac
