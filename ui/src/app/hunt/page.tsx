@@ -31,6 +31,7 @@ import { Button, Card, Combobox, EmptyState, Field, Select, Textarea, useToast }
 import { credentialOptions, targetOptions, targetSearchNote } from '@/lib/pickerOptions'
 import { targetSearchProvesEmpty } from '@/lib/targetSearchModel.mjs'
 import { RequestCollectionPicker } from '@/components/RequestCollectionPicker'
+import { ExecutionLocationField } from '@/components/ExecutionLocationField'
 import { managedTargetAuthorizationIsAutomatic } from '@/lib/workspaceCapabilities'
 import { HuntHistoryList } from '@/components/hunt/HuntHistoryList'
 import { HuntRunView } from '@/components/hunt/HuntRunView'
@@ -98,6 +99,7 @@ function HuntContent() {
   const [allowStateChanging, setAllowStateChanging] = useState(false)
   const [allowOobInteractions, setAllowOobInteractions] = useState(false)
   const [trafficAttributionMode, setTrafficAttributionMode] = useState<'default' | 'on' | 'off'>('default')
+  const [executionLocation, setExecutionLocation] = useState('')
   const [authorizationConfirmed, setAuthorizationConfirmed] = useState(false)
   const [scopeReceipt, setScopeReceipt] = useState('')
   const [approvalReceipt, setApprovalReceipt] = useState('')
@@ -402,6 +404,7 @@ function HuntContent() {
         requestCollectionIds,
         seedAdvisoryIds: parsedSeeds.valid,
         seedFindingIds,
+        executionLocation: executionLocation || undefined,
       }
       const key = JSON.stringify(request)
       if (pendingStart.current?.request !== key && typeof globalThis.crypto?.randomUUID === 'function') {
@@ -607,6 +610,11 @@ function HuntContent() {
                     Stealth mode omits X-ShakerScan-* headers, uses standard browser User-Agent/Accept headers, and neutralizes scanner probe names.
                   </span>
                 </label>
+                <ExecutionLocationField
+                  value={executionLocation}
+                  onChange={setExecutionLocation}
+                  ariaLabel="Hunt execution location (Network Agent)"
+                />
                 {privileged && !standingAuthorized && !authorizationLoading && !authorizationError && (
                   <label className="flex items-start gap-3 rounded-lg border border-amber-800/70 bg-amber-950/20 p-3 text-sm text-amber-100">
                     <input

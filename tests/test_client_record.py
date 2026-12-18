@@ -9,6 +9,7 @@ import base64
 import json
 import sys
 import threading
+from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -280,6 +281,70 @@ def test_missing_playwright_names_the_install_commands(monkeypatch):
     with pytest.raises(record.RecordError) as caught:
         record.cmd_record(_args(), base_url="http://127.0.0.1:1", token=None)
     assert "shakerscan[record]" in str(caught.value) and "playwright install chromium" in str(caught.value)
+
+
+@pytest.mark.parametrize("reply", [None, {}, {"state": "open"}, {"state": "closed"}, {"status": "already_closed"}])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_record_requires_confirmed_close(monkeypatch, capsys, reply, as_json):
+    monkeypatch.delenv("SHAKERSCAN_HOMEBREW", raising=False)
+    monkeypatch.setattr(record.importlib.util, "find_spec", lambda name: True)
+    monkeypatch.setattr(record, "remove_stale_profiles", lambda: None)
+    monkeypatch.setattr(record, "create_capture", lambda *args: CAPTURE)
+    monkeypatch.setattr(record, "run_browser", lambda *args, **kwargs: "browser closed")
+
+    def post(self, path, payload):
+        assert path.endswith("/capture-close")
+        if reply is None:
+            raise UploadError("refused", status=403)
+        return reply
+
+    monkeypatch.setattr(record.ApiClient, "post", post)
+    code = record.cmd_record(_args(json=as_json), base_url="http://localhost", token=None)
+    output = capsys.readouterr()
+    closed = reply in ({"state": "closed"}, {"status": "already_closed"})
+    assert code == (0 if closed else 1)
+    assert ("could not close" in output.err) == (not closed)
+    assert "NOT uploaded: 0" not in output.out
+    if as_json:
+        result = json.loads(output.out)
+        assert result["complete"] is closed
+        assert result["state"] == ("closed" if closed else "open")
+        assert set(result["next"]) == ({"scan", "hunt", "read"} if closed else {"close", "read"})
+    else:
+        assert ("capture-close" in output.out) == (not closed)
+
+
+def test_homebrew_downloads_chromium_once_before_capture(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+
+    browser = tmp_path / "chromium"
+    driver = SimpleNamespace(chromium=SimpleNamespace(executable_path=str(browser)))
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(sync_playwright=lambda: nullcontext(driver)))
+    monkeypatch.setenv("SHAKERSCAN_HOMEBREW", "1")
+    monkeypatch.setattr(record.importlib.util, "find_spec", lambda name: True)
+    monkeypatch.setattr(record, "remove_stale_profiles", lambda: None)
+    installs = []
+
+    def install(command, *, stdout):
+        assert stdout is sys.stderr
+        assert command == [sys.executable, "-I", "-m", "playwright", "install", "chromium"]
+        installs.append(command)
+        if len(installs) == 1:
+            return SimpleNamespace(returncode=1)
+        browser.touch()
+        return SimpleNamespace(returncode=0)
+
+    def create(*args):
+        assert browser.is_file()
+        raise record.RecordError("reached capture creation")
+
+    monkeypatch.setattr(record.subprocess, "run", install)
+    monkeypatch.setattr(record, "create_capture", create)
+    for expected in ("could not install Chromium", "reached capture creation", "reached capture creation"):
+        with pytest.raises(record.RecordError, match=expected):
+            record.cmd_record(_args(), base_url="http://localhost", token=None)
+    assert len(installs) == 2
+    assert capsys.readouterr().out == ""
 
 
 def test_the_script_hook_is_for_tests_only(monkeypatch):
@@ -677,3 +742,82 @@ def test_a_redirect_stops_create_batch_and_close_and_the_token_never_follows_it(
         ("POST", "/request-collections/c-1/capture-close"),
     ]
     assert elsewhere_hops == [], "the bearer token followed the redirect to another origin"
+
+
+def test_api_client_sends_tenant_header_and_shows_certificate_hint():
+    seen_headers: list[dict[str, str]] = []
+
+    class Opener:
+        def open(self, req, timeout=60.0):
+            seen_headers.append(dict(req.header_items()))
+            if req.full_url.endswith("/tls-fail"):
+                import ssl
+                import urllib.error
+                raise urllib.error.URLError(
+                    ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain")
+                )
+
+            class _Resp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self, _n=-1):
+                    return b'{"ok":true}'
+
+            return _Resp()
+
+    api = record.ApiClient("https://enterprise.example.test", "tok", opener=Opener(), tenant="acme-corp")
+    assert api.request("GET", "/health") == {"ok": True}
+    assert any(k.lower() == "x-shakerscan-tenant" and v == "acme-corp" for k, v in seen_headers[0].items())
+
+    with pytest.raises(UploadError, match="SSL_CERT_FILE"):
+        api.request("GET", "/tls-fail")
+
+
+def test_cmd_record_closes_capture_and_hints_on_browser_cert_error(monkeypatch):
+    import types
+    closed_calls: list[str] = []
+
+    monkeypatch.setattr(record.importlib.util, "find_spec", lambda name: object() if name == "playwright" else None)
+    monkeypatch.setattr(record, "remove_stale_profiles", lambda: 0)
+    monkeypatch.setattr(record, "create_capture", lambda api, target, name: dict(CAPTURE))
+    monkeypatch.setattr(
+        record,
+        "run_browser",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("Page.goto: net::ERR_CERT_AUTHORITY_INVALID")),
+    )
+    monkeypatch.setattr(
+        record,
+        "close_capture",
+        lambda api, cid, dropped: (closed_calls.append(cid) or {"state": "closed", "capture": {"flow_count": 0}}),
+    )
+    args = types.SimpleNamespace(
+        target="https://app.example.test",
+        name=None,
+        start_url=None,
+        include_assets=False,
+        ignore_https_errors=False,
+        tenant="acme-corp",
+        json=False,
+        headless=True,
+        script=None,
+        timeout=30.0,
+    )
+    with pytest.raises(record.RecordError, match="--ignore-https-errors"):
+        record.cmd_record(args, base_url="http://127.0.0.1:8080", token=None)
+    assert closed_calls == [CAPTURE["id"]]
+
+
+def test_summary_next_hunt_command_includes_target_kind():
+    class _DummyApi:
+        def post(self, path, payload, *, body=None):
+            return {"accepted": 0}
+
+    rec = record.Recording(CAPTURE, _DummyApi(), include_assets=False)
+    res = record.summary(CAPTURE, rec, {"state": "closed", "capture": {"flow_count": 1, "endpoint_count": 1}},
+                         complete=True, reason="browser closed")
+    assert "--target-kind web" in res["next"]["hunt"]
+

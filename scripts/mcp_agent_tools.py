@@ -293,6 +293,7 @@ ARGUMENT_DESCRIPTIONS = {
     "discovery_id": "id",
     "endpoint_filter": "subset",
     "evidence_action_ids": "actions",
+    "execution_location": "location",
     "family": "family",
     "finding_id": "id",
     "frequency": "cadence",
@@ -437,7 +438,10 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
     body = {"target": target_url, "policy": policy,
             **{key: arguments[key] for key in ("budget_profile", "name", "credential_profile_ids") if key in arguments}}
     if "traffic_attribution" in arguments:
-        body["options"] = {"traffic_attribution": bool(arguments["traffic_attribution"])}
+        body.setdefault("options", {})["traffic_attribution"] = bool(arguments["traffic_attribution"])
+    exec_loc = str(arguments.get("execution_location") or "").strip()
+    if exec_loc:
+        body.setdefault("options", {})["placement"] = {"network": exec_loc}
     key = arguments.get("idempotency_key")
     token = mcp._IDEMPOTENCY_KEY.set(mcp.server_idempotency_key(key)) if key else None
     try:
@@ -483,7 +487,10 @@ def _scan_batch_start(client: Any, arguments: dict[str, Any]) -> Any:
         **{key: arguments[key] for key in ("budget_profile", "target_kind", "credential_profile_ids") if key in arguments},
     }
     if "traffic_attribution" in arguments:
-        body["options"] = {"traffic_attribution": bool(arguments["traffic_attribution"])}
+        body.setdefault("options", {})["traffic_attribution"] = bool(arguments["traffic_attribution"])
+    exec_loc = str(arguments.get("execution_location") or "").strip()
+    if exec_loc:
+        body.setdefault("options", {})["placement"] = {"network": exec_loc}
     key = arguments.get("idempotency_key")
     token = mcp._IDEMPOTENCY_KEY.set(mcp.server_idempotency_key(key)) if key else None
     try:
@@ -564,7 +571,13 @@ SCANS = Tool(
      "credential_profile_ids": {"type": "array", "items": UUID, "maxItems": 2, "uniqueItems": True},
      "traffic_attribution": {
          "type": "boolean",
-         "description": "Send X-ShakerScan-Run header (default: install setting, true). Set false for stealth browser-header mode.",
+         "description": "False = stealth (no X-ShakerScan-*).",
+     },
+     "execution_location": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 128,
+         "description": "base, slug, or pool:<slug>",
      },
      "port_hints": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "maxItems": 128},
      "include_web_dast": {"type": "boolean"},
@@ -576,9 +589,9 @@ SCANS = Tool(
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
      "limit": LIMIT, "cursor": CURSOR},
     {"start": (("target", "target_id", "budget_profile", "policy", "credential_profile_ids", "name",
-                "traffic_attribution", "idempotency_key"), _scan_start),
+                "traffic_attribution", "execution_location", "idempotency_key"), _scan_start),
      "batch_start": (("targets", "target_kind", "budget_profile", "policy", "credential_profile_ids",
-                      "traffic_attribution", "idempotency_key"), _scan_batch_start),
+                      "traffic_attribution", "execution_location", "idempotency_key"), _scan_batch_start),
      "network_start": (("target_id", "profile", "safety_profile", "port_hints", "include_web_dast", "server_name"),
                        _scan_network_start),
      "list": (("status", "target_id", "updated_after", "limit", "cursor"), _scan_list),
@@ -1483,6 +1496,50 @@ def _system_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
                 if fleet is None:
                     raise
             return {"view": "fleet", "untrusted_data": {"note": UNTRUSTED_NOTE, "fleet": fleet}}
+        if kind == "locations":
+            try:
+                raw = _get(client, "/_enterprise/execution-locations")
+            except _mcp(client).MCPError as exc:
+                if exc.http_status not in {403, 404, 405}:
+                    raise
+                return {
+                    "view": "locations",
+                    "enterprise": False,
+                    "default": "base",
+                    "locations": [{
+                        "id": "base",
+                        "kind": "server",
+                        "name": "ShakerScan Server",
+                        "default": True,
+                        "online": True,
+                    }],
+                }
+            if isinstance(raw, Mapping):
+                normalized = dict(raw)
+                if not isinstance(normalized.get("locations"), list):
+                    locs: list[dict[str, Any]] = []
+                    base = normalized.get("base")
+                    if isinstance(base, Mapping):
+                        locs.append({"id": str(base.get("location") or "base"), "kind": "server",
+                                     "name": str(base.get("name") or "ShakerScan Server"), "default": True,
+                                     "online": True, "exit_ip": base.get("exit_ip")})
+                    for p in normalized.get("pools") or ():
+                        if isinstance(p, Mapping):
+                            slug = str(p.get("slug") or "")
+                            locs.append({"id": str(p.get("location") or f"pool:{slug}"), "kind": "pool",
+                                         "name": str(p.get("name") or slug), "region": p.get("region"),
+                                         "online": p.get("status") == "active",
+                                         "exit_ips": list(p.get("exit_ips") or ())})
+                    for a in normalized.get("agents") or ():
+                        if isinstance(a, Mapping):
+                            slug = str(a.get("slug") or "")
+                            locs.append({"id": str(a.get("location") or slug), "kind": "agent",
+                                         "name": str(a.get("name") or slug), "region": a.get("region"),
+                                         "online": a.get("status") in {"connected", "active", "online"},
+                                         "exit_ip": a.get("exit_ip")})
+                    normalized["locations"] = locs
+                return {"view": "locations", "enterprise": True, "default": "base", **normalized}
+            return {"view": "locations", "enterprise": True, "default": "base", "locations": []}
         if kind == "dashboard":
             res = _get(client, "/dashboard")
             return {"view": "dashboard", "untrusted_data": {"note": UNTRUSTED_NOTE, "dashboard": res}}
@@ -1493,7 +1550,7 @@ def _system_read(kind: str) -> Callable[[Any, dict[str, Any]], Any]:
 
 SYSTEM = Tool(
     "shakerscan_system",
-    "Estate & runtime (read-only): health, dashboard, analytics, workers, queue, fleet.",
+    "Estate & runtime (read-only): health, dashboard, analytics, workers, queue, fleet, locations.",
     {"cohort": {"type": "string", "enum": ["operational", "non_operational", "all", "production", "staging",
                                            "lab", "demo", "calibration", "internal", "unclassified"]},
      "window_days": {"type": "integer", "minimum": 7, "maximum": 90}},
@@ -1502,7 +1559,8 @@ SYSTEM = Tool(
      "analytics": (("cohort", "window_days"), _system_read("analytics")),
      "workers": ((), _system_read("workers")),
      "queue": ((), _system_read("queue")),
-     "fleet": ((), _system_read("fleet"))},
+     "fleet": ((), _system_read("fleet")),
+     "locations": ((), _system_read("locations"))},
     _annotations(read_only=True, idempotent=True), "/analytics/summary",
 )
 

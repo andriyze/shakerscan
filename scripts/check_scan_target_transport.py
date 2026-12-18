@@ -42,6 +42,10 @@ NETWORK_CALLS = frozenset({
 })
 REVIEWED_IMPORTS = {
     "api/capabilities/http.py": frozenset({"httpx"}),
+    # Stealth browser-TLS/HTTP2 transport invoked exclusively from http.py with a
+    # pre-validated candidate_address pinned via libcurl CURLOPT_RESOLVE and
+    # allow_redirects=False (uses httpx types/exceptions only).
+    "api/capabilities/stealth_http.py": frozenset({"httpx"}),
     # DNS-over-HTTPS fallback for record types a limited forwarder drops. It is
     # a resolver query, never target traffic: the destination is a fixed public
     # resolver URL, the payload is a DNS question for a public name, and the
@@ -101,6 +105,9 @@ REQUIRED_TARGET_TRANSPORT_ANCHORS = {
     "api/capabilities/http.py": (
         "FrozenTargetSocketFactory", "connection_addresses", '"Host": host_header',
         'request.extensions["sni_hostname"]',
+    ),
+    "api/capabilities/stealth_http.py": (
+        "CurlOpt.RESOLVE", "build_resolve_entry", "allow_redirects=False",
     ),
     "api/capabilities/tls.py": (
         "FrozenTargetSocketFactory", "server_hostname=parsed.hostname",

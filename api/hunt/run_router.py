@@ -134,6 +134,9 @@ class HuntStartV2Request(BaseModel):
     seed_advisory_ids: list[str] | None = Field(default=None, max_length=MAX_SEED_ADVISORIES)
     # Convenience top-level override for policy.traffic_attribution (False = stealth browser mode).
     traffic_attribution: bool | None = Field(default=None)
+    # Optional Enterprise execution placement (e.g. {"network": "base" | "<slug>" | "pool:<slug>"}).
+    # Stripped by the Enterprise Gateway before reaching the engine; standalone OSS accepts local/base.
+    placement: dict[str, Any] | None = Field(default=None, max_length=16)
 
 
 class HuntStartV2Response(BaseModel):
@@ -404,6 +407,20 @@ async def start_hunt(request: Request, response: Response):
     try:
         raw_payload = parsed.model_dump(mode="python", exclude_none=True)
         raw_payload.pop("auto_discovery", None)
+        raw_placement = raw_payload.pop("placement", None)
+        if isinstance(raw_placement, Mapping):
+            net = str(raw_placement.get("network") or "").strip().lower()
+            if net and net not in {"base", "server", "local", "auto"}:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": "enterprise_required",
+                        "message": (
+                            f"Remote execution location '{net}' requires ShakerScan Enterprise "
+                            "with a connected Network Agent; omit placement or use 'base' on standalone OSS."
+                        ),
+                    },
+                )
         top_ta = raw_payload.pop("traffic_attribution", None)
         pol = dict(raw_payload.get("policy") or {})
         if top_ta is not None and "traffic_attribution" not in pol:

@@ -2300,6 +2300,12 @@ def _hunt_start_tool(contract: dict[str, Any]) -> HuntMCPTool:
             "type": "boolean",
             "description": "False skips auto crawl/sweep.",
         },
+        "execution_location": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "base, slug, or pool:<slug>",
+        },
         "idempotency_key": dict(START_IDEMPOTENCY_KEY_PROPERTY),
         "view": VIEW_PROPERTY,
     }
@@ -3540,6 +3546,9 @@ class ArsenalClient:
                 # The agent's bounds are a proposal for the person, never the person's own.
                 if "allow" in payload:
                     payload["proposed_allow"] = payload.pop("allow")
+                exec_loc = str(payload.pop("execution_location", "") or "").strip()
+                if exec_loc:
+                    payload["placement"] = {"network": exec_loc}
                 # The person's own bounds come only from the launcher (`shakerscan agent --allow`),
                 # with the gateway's pre-authorization id where they were stepped up.
                 launch_allow, preauthorization = _launch_preauthorization()
