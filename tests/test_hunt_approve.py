@@ -927,3 +927,33 @@ def test_sso_handoff_never_opens_an_unbound_url(url):
     with pytest.raises(approval.ApprovalError, match="not on this gateway"):
         stepup.prove({"methods": ["sso"], "sso": {"authorize_url": url}})
     assert terminal.text == ""
+
+
+def test_enterprise_default_approves_directly_without_stepup_when_oob_is_off():
+    """When an Enterprise gateway has hunt_out_of_band_approvals=False (the default),
+    `shakerscan approve` confirms in the terminal and posts directly to the token-authenticated
+    decision route instead of demanding MFA/TOTP step-up enrollment."""
+    seen = []
+
+    def send(method, path, body=None):
+        seen.append((method, path, body))
+        if method == "GET" and path == "/hunts/contract":
+            return 200, {"schema_version": "hunt-start/v2", "hunt_out_of_band_approvals": False}
+        if method == "POST" and path.endswith("/decision"):
+            return 200, {"request": {"id": REQUEST, "status": "granted", "decided_by": "m4"}}
+        pytest.fail(f"Unexpected request: {method} {path}")
+
+    req = {
+        "id": REQUEST,
+        "hunt_id": HUNT,
+        "kind": "capability.enable",
+        "title": "Allow http.request",
+        "subject_digest": "a" * 64,
+        "status": "pending",
+    }
+    terminal = Terminal("y")
+    rc = approval.decide(send, terminal, [req], "allow", enterprise=True, origin=ORIGIN)
+    assert rc == 0
+    assert any(m == "POST" and p == f"/hunts/{HUNT}/permission-requests/{REQUEST}/decision" for m, p, _ in seen)
+    assert not any("/_enterprise/approvals" in p for _, p, _ in seen)
+    assert "granted: Allow http.request (by m4, token confirmation)" in terminal.text
