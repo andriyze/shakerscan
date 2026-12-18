@@ -116,6 +116,11 @@ async def migrate_target_assets(conn: Any) -> None:
         return
     await conn.execute(ASSET_SCHEMA_SQL)
     await _install_host_key(conn)
+    try:
+        from tenant_schema import ensure_tenant_bootstrap
+    except ModuleNotFoundError:
+        from api.tenant_schema import ensure_tenant_bootstrap
+    await ensure_tenant_bootstrap(conn)
     devices = await conn.fetch("SELECT * FROM device_targets ORDER BY created_at,id")
     for device in devices:
         locator = locator_from_url(host_url(str(device["primary_locator"])))
@@ -146,7 +151,7 @@ async def migrate_target_assets(conn: Any) -> None:
     await conn.execute("DROP TABLE device_targets")
     await conn.execute(ASSET_VIEW_SQL)
     origins = await conn.fetch("""
-        SELECT id,url,root_domain,metadata_json FROM targets
+        SELECT id,url,root_domain,metadata_json,tenant_id FROM targets
         WHERE url ~* '^https?://' AND discovery_source IS DISTINCT FROM 'model-intake'
         ORDER BY created_at,id
     """)
@@ -212,6 +217,11 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                     await baseline(BoundConnectionPool(conn))
                     await migrate_target_assets(conn)
                 else:
+                    try:
+                        from tenant_schema import ensure_tenant_bootstrap
+                    except ModuleNotFoundError:
+                        from api.tenant_schema import ensure_tenant_bootstrap
+                    await ensure_tenant_bootstrap(conn)
                     # Keep target_asset_locator() current on upgraded databases (avoids per-row
                     # PL/pgSQL EXCEPTION subtransactions on hostnames).
                     await conn.execute(TARGET_ASSET_LOCATOR_SQL)

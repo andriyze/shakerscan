@@ -1,5 +1,7 @@
 # Engine Tenant Isolation Architecture
 
+**Status:** Implemented — database-enforced logical multi-tenancy (`SHAKERSCAN_TRUST_TENANT_HEADER`).
+
 ShakerScan's open-source engine supports optional, database-enforced logical multi-tenancy for
 managed deployments (such as ShakerScan Enterprise) while remaining zero-overhead and single-tenant
 (`default`) in standalone open-source installations.
