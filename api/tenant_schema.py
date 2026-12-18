@@ -480,7 +480,7 @@ async def _ensure_on_conn(conn: Any) -> None:
             col, parent = valid_pairs[0]
             await conn.execute(
                 f"UPDATE {table} c SET tenant_id=p.tenant_id FROM {parent} p "
-                f"WHERE c.{col}=p.id AND c.tenant_id IS DISTINCT FROM p.tenant_id"
+                f"WHERE c.{col}::text=p.id::text AND c.tenant_id IS DISTINCT FROM p.tenant_id"
             )
         args = ", ".join(f"'{col}', '{parent}'" for col, parent in valid_pairs)
         trig_name = f"trg_{table}_sync_tenant_id"
