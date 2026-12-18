@@ -1064,3 +1064,27 @@ def test_engine_login_reads_keep_the_broad_api_test_root_counting_does_not_narro
 def test_engine_login_reads_still_skip_routes_without_an_api_segment():
     assert server_sweep.Sweep._api_route("/about") is False
     assert server_sweep.Sweep._api_route("/static/app.js") is False
+
+
+def test_a_later_rounds_inputs_still_get_their_sql_screen_when_generic_probes_filled_earlier_rounds(monkeypatch):
+    # Generic probes (command, template, path) on every input of the first round's routes must not
+    # spend the whole request-check allowance: a route the next round maps keeps its SQL screen.
+    monkeypatch.setattr(server_sweep, "MAX_REQUEST_CHECKS", 40)
+    monkeypatch.setattr(server_sweep, "MAX_GENERIC_REQUEST_CHECKS", 20, raising=False)
+    engine = _Engine()
+    state = {}
+    first = {"open": [{"endpoint": "GET /a", "untested": ["sqli", "injection"],
+                       "params": [f"p{index}" for index in range(10)]}]}
+    later = {"open": [*first["open"], {"endpoint": "GET /b", "untested": ["sqli", "injection"], "params": ["z"]}]}
+    reports = iter([later, later])
+
+    async def load_report():
+        return next(reports, later)
+
+    asyncio.run(Sweep(call=engine.call, create_candidate=engine.create, state=state, live=engine.live)
+                .run(_run(allowed=[*ALL, "request.verify"]), first, load_report=load_report))
+    checks = [(v["check"], v["path"], v.get("parameter")) for cap, v, _ in engine.calls if cap == "request.verify"]
+    assert ("sql_injection", "/b", "z") in checks
+    assert all(("sql_injection", "/a", f"p{index}") in checks for index in range(10))
+    assert sum(1 for check, _path, name in checks if name and check != "sql_injection") <= 20
+    assert state["sweep_counts"]["request.verify:generic_share_spent"] > 0

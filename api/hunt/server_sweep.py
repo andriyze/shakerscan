@@ -107,6 +107,11 @@ MAX_FIELDS_PER_BODY = 12
 MAX_AUTHZ_ROUTES = 50
 # request.verify calls one sweep may queue (measured: about 3-40 requests and 1-20 s each).
 MAX_REQUEST_CHECKS = 1_200
+# Of those, the generic probes every input gets whatever its name (``input_checks`` rank 2) take at
+# most half: they are queued round by round as routes are mapped, and with no share of their own
+# the first rounds' generic probes filled the whole allowance (measured: 1200 of 1200 on a 260-route
+# application) and a later round's inputs got no SQL injection screen and no check named for them.
+MAX_GENERIC_REQUEST_CHECKS = MAX_REQUEST_CHECKS // 2
 REQUEST_CONCURRENCY = 4
 # CORS is usually one policy per origin: the root and a few API answers show it.
 MAX_HEADER_CHECK_ROUTES = 20
@@ -626,6 +631,7 @@ class Sweep(EngineLogins):
         self._request_gate = PriorityGate(REQUEST_CONCURRENCY)
         self.request_checks_queued = 0
         self.request_checks_done = 0
+        self.generic_request_checks = 0
         self.request_checks_sent: set[str] = set()
         self.shape_probed: set[str] = set()
         self.signin_checked: set[str] = set()
@@ -1617,6 +1623,7 @@ class Sweep(EngineLogins):
         """Run one request.verify call from the short queue (REQUEST_CONCURRENCY at a time, lowest
         ``rank`` first; a check sent as a signed-in identity goes before every anonymous one); a
         ``follow_up`` long verifier is queued when the check's answer says the tool should look."""
+        generic = rank >= 2 and bool(values.get("parameter"))
         if values.get("request_bindings") or values.get("as_principal"):
             rank = -1
         identity = json.dumps(
@@ -1625,6 +1632,11 @@ class Sweep(EngineLogins):
             sort_keys=True)
         if identity in self.request_checks_sent or len(self.request_checks_sent) >= MAX_REQUEST_CHECKS:
             return
+        if generic:
+            if self.generic_request_checks >= MAX_GENERIC_REQUEST_CHECKS:
+                self._count("request.verify:generic_share_spent")
+                return
+            self.generic_request_checks += 1
         self.request_checks_sent.add(identity)
 
         async def one() -> None:
