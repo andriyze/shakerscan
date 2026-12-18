@@ -13,7 +13,7 @@ shakerscan mcp    --url https://scanner.example.com --token-file ./token
 shakerscan mcp install claude    # register the MCP server in an agent: opencode, claude, codex, cursor, vscode, all
 shakerscan hunt   --url https://scanner.example.com --token-file ./token list
 shakerscan approve <request-id>   # allow what a Hunt asks for, in your own terminal
-shakerscan record https://app.example.com   # browse in a recorded browser (needs shakerscan[record])
+shakerscan record https://app.example.com   # record a browser session
 ```
 
 It installs the same `shakerscan` command name as the engine installer
@@ -25,8 +25,8 @@ at build time, and the tools an agent sees come from the instance's live contrac
 Python 3.10 or newer, with one third-party dependency, python-fido2, for a USB security key's touch
 (`shakerscan approve`, and the decisions an Enterprise gateway asks a touch for), installed on
 macOS and 64-bit Linux, where its `cryptography` dependency ships wheels (elsewhere the client
-installs without it; see the documentation); `shakerscan
-record` needs the `record` extra, `pipx install 'shakerscan[record]'`, then `python -m playwright
+installs without it; see the documentation). Homebrew includes Playwright and
+downloads Chromium on the first `shakerscan record`. With pipx, use the `record` extra, `pipx install 'shakerscan[record]'`, then `python -m playwright
 install chromium`. AGPL-3.0-only. Documentation:
 https://github.com/andriyze/shakerscan/blob/main/docs/client.md
 

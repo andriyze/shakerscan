@@ -21,6 +21,7 @@ import os
 import runpy
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -29,6 +30,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from ._capture import (
@@ -70,11 +72,28 @@ def playwright_missing_message() -> str:
     )
 
 
+def ensure_homebrew_chromium() -> None:
+    """Use the formula's own driver and per-user browser cache, even after upgrades."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        executable = Path(playwright.chromium.executable_path)
+    if executable.is_file():
+        return
+    print("Downloading Chromium for shakerscan record…", file=sys.stderr)
+    # Keep installer progress off stdout (including --json). Use the same isolated
+    # interpreter as the formula, never an unrelated playwright command on PATH.
+    result = subprocess.run([sys.executable, "-I", "-m", "playwright", "install", "chromium"],
+                            stdout=sys.stderr)
+    if result.returncode or not executable.is_file():
+        raise RecordError("could not install Chromium; check network access and retry shakerscan record")
+
+
 def add_parser(commands: Any, connection: Any) -> None:
     record = commands.add_parser(
         "record",
         help="open a recorded browser on a target and keep its in-scope traffic as a browser capture "
-             "(needs shakerscan[record])",
+             "(Homebrew includes Playwright; pip installs need shakerscan[record])",
     )
     connection(record)
     record.add_argument("target", help="target id, or a URL whose origin names exactly one target")
@@ -175,7 +194,10 @@ def close_capture(api: Any, capture_id: str, dropped: Mapping[str, int], *, slee
     path = f"/request-collections/{urllib.parse.quote(capture_id, safe='')}/capture-close"
     for attempt in range(CLOSE_ATTEMPTS):
         try:
-            return api.post(path, {"client_dropped": dict(dropped)})
+            reply = api.post(path, {"client_dropped": dict(dropped)})
+            if reply.get("state", reply.get("status")) not in ("closed", "already_closed"):
+                raise UploadError("server did not confirm capture closure", status=200)
+            return reply
         except UploadError as exc:
             if attempt + 1 >= CLOSE_ATTEMPTS or not exc.retryable:
                 raise
@@ -416,7 +438,7 @@ def summary(capture: Mapping[str, Any], recording: Recording, closed: Mapping[st
         "allowed_origins": recording.allowed_origins,
         "state": "closed" if closed else "open",
         "ended": reason,
-        "complete": complete,
+        "complete": complete and bool(closed),
         "flows": {
             # The server's count: an acknowledged retry reports no new flows of its own.
             "uploaded": int(state.get("flow_count") if state.get("flow_count") is not None else totals.accepted),
@@ -462,7 +484,7 @@ def render(result: Mapping[str, Any]) -> str:
         lines.append(f"  {flows['bodies_withheld_too_large']} requests uploaded without bodies: too large for one batch")
     if flows.get("too_large"):
         lines.append(f"  {flows['too_large']} requests NOT uploaded: too large for one batch even without bodies")
-    if flows["not_uploaded"] or not result["complete"]:
+    if flows["not_uploaded"] or result["stopped"]:
         lines.append(f"  NOT uploaded: {flows['not_uploaded']} requests (the server did not answer)"
                      + (f"; {result['stopped']}" if result.get("stopped") else ""))
     lines += [
@@ -492,6 +514,8 @@ def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) ->
         raise RecordError("--script is a test hook; it needs SHAKERSCAN_RECORD_TEST_HOOKS=1")
     if importlib.util.find_spec("playwright") is None:
         raise RecordError(playwright_missing_message())
+    if os.environ.get("SHAKERSCAN_HOMEBREW") == "1":
+        ensure_homebrew_chromium()
     remove_stale_profiles()
     api = ApiClient(base_url, token, timeout=float(args.timeout or 60.0))
     capture = create_capture(api, args.target, args.name)
@@ -515,7 +539,7 @@ def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) ->
                              "the server closes it after 30 idle minutes\n")
     result = summary(capture, recording, closed, complete=complete, reason=reason)
     sys.stdout.write((json.dumps(result, indent=2, sort_keys=True) if args.json else render(result)) + "\n")
-    return 0 if complete else 1
+    return 0 if result["complete"] else 1
 
 
 __all__ = ["ApiClient", "RecordError", "Recording", "add_parser", "cmd_record", "render", "summary"]

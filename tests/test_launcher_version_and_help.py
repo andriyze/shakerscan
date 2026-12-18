@@ -163,6 +163,17 @@ def test_record_finds_the_client_behind_a_shakerscan_command_on_path(install):
     assert result.stdout.strip().splitlines()[-1].startswith("venv-python -m shakerscan record --url http")
 
 
+def test_record_honors_homebrew_wrapper_and_exit_status(install):
+    client = install / "bin" / "shakerscan"
+    client.parent.mkdir()
+    client.write_text('#!/bin/sh\nexport SHAKERSCAN_HOMEBREW=1\necho "brew $*"\nexit 1\n')
+    client.chmod(0o755)
+    result = _record(install, _no_system_client(), "t-1", "--json")
+    assert result.returncode == 1
+    assert "brew record --url http" in result.stdout
+    assert result.stdout.strip().endswith("t-1 --json")
+
+
 def test_record_ignores_a_shakerscan_command_that_is_not_a_python_client(install):
     # The unrelated npm `shakerscan` CLI is a node script.
     bin_dir = install / "bin"
