@@ -302,7 +302,7 @@ class PublicV2IdempotencyMiddleware:
                 """INSERT INTO public_api_idempotency (
                        method, path, key_sha256, request_sha256, state
                    ) VALUES ($1,$2,$3,$4,'processing')
-                   ON CONFLICT (method, path, key_sha256) DO NOTHING
+                   ON CONFLICT DO NOTHING
                    RETURNING method""",
                 method, path, key_digest, request_digest,
             )

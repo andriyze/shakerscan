@@ -125,6 +125,26 @@ CHILD_TENANT_TABLES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("agent_hunt_runs", (("target_id", "targets"),)),
     ("agent_context_packs", (("target_id", "targets"),)),
     ("agent_decision_traces", (("target_id", "targets"),)),
+    ("hunt_skill_archive", (("hunt_run_id", "hunt_runs"),)),
+    ("hunt_skill_events", (("hunt_run_id", "hunt_runs"),)),
+    ("hunt_preauthorizations", (("hunt_run_id", "hunt_runs"),)),
+    ("hunt_permission_baselines", (("hunt_run_id", "hunt_runs"),)),
+    ("hunt_permission_events", (("hunt_run_id", "hunt_runs"),)),
+    ("hunt_coverage_angle_events", (("hunt_run_id", "hunt_runs"),)),
+    ("knowledge_continue_events", (("target_id", "targets"),)),
+    ("model_intake_submissions", (("scan_id", "scans"),)),
+    ("model_intake_submission_events", (("submission_id", "model_intake_submissions"),)),
+    ("model_intake_subjects", (("submission_id", "model_intake_submissions"),)),
+    ("model_intake_evidence_records", (("submission_id", "model_intake_submissions"),)),
+    ("model_intake_runner_jobs", (("submission_id", "model_intake_submissions"),)),
+    ("model_intake_agent_sessions", (("submission_id", "model_intake_submissions"),)),
+    ("model_intake_evidence_manifests", (("submission_id", "model_intake_submissions"),)),
+    ("model_intake_approval_receipts", (("submission_id", "model_intake_submissions"),)),
+    ("model_intake_policy_decisions", (("submission_id", "model_intake_submissions"),)),
+    ("model_intake_deployment_bindings", (("submission_id", "model_intake_submissions"),)),
+    ("model_intake_admissions", (("scan_id", "scans"), ("submission_id", "model_intake_submissions"))),
+    ("model_intake_agent_actions", (("session_id", "model_intake_agent_sessions"),)),
+    ("model_intake_admission_events", (("admission_id", "model_intake_admissions"),)),
     ("public_api_idempotency", ()),
 )
 
@@ -413,10 +433,13 @@ async def _ensure_on_conn(conn: Any) -> None:
     await conn.execute(_BOOTSTRAP_SQL)
 
     present_tables: set[str] = set()
+    new_children: set[str] = set()
     for table in ALL_TENANT_TABLES:
         if not await _table_exists(conn, table):
             continue
         present_tables.add(table)
+        if "tenant_id" not in await _existing_columns(conn, table):
+            new_children.add(table)
         await conn.execute(
             f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT current_tenant_id()"
         )
@@ -428,6 +451,19 @@ async def _ensure_on_conn(conn: Any) -> None:
         )
 
     await _upgrade_root_unique_constraints(conn)
+    if "public_api_idempotency" in present_tables:
+        scoped = await conn.fetchval("""
+            SELECT EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a
+                ON a.attrelid=i.indrelid AND a.attnum=ANY(i.indkey)
+                WHERE i.indrelid='public_api_idempotency'::regclass
+                AND i.indisprimary AND a.attname='tenant_id')
+        """)
+        if not scoped:
+            await conn.execute("""
+                ALTER TABLE public_api_idempotency
+                    DROP CONSTRAINT public_api_idempotency_pkey,
+                    ADD PRIMARY KEY (tenant_id, method, path, key_sha256)
+            """)
     await _upgrade_scan_summary_tenant_pk(conn)
     await _enable_security_invoker_views(conn)
 
@@ -439,6 +475,13 @@ async def _ensure_on_conn(conn: Any) -> None:
         valid_pairs = [(col, parent) for col, parent in fk_pairs if col in cols and parent in present_tables]
         if not valid_pairs:
             continue
+        # Adopt pre-existing children on first installation of their ownership column.
+        if table in new_children:
+            col, parent = valid_pairs[0]
+            await conn.execute(
+                f"UPDATE {table} c SET tenant_id=p.tenant_id FROM {parent} p "
+                f"WHERE c.{col}::text=p.id::text AND c.tenant_id IS DISTINCT FROM p.tenant_id"
+            )
         args = ", ".join(f"'{col}', '{parent}'" for col, parent in valid_pairs)
         trig_name = f"trg_{table}_sync_tenant_id"
         await conn.execute(f"DROP TRIGGER IF EXISTS {trig_name} ON {table}")
