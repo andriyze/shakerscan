@@ -604,5 +604,25 @@ def test_lost_stream_lease_cancels_stale_execution(monkeypatch):
         message_id="3-0",
     )
 
-    with pytest.raises(asyncio.CancelledError):
-        _run(worker._run_job_under_lease(object(), lease, {"job_id": "job-3"}))
+    acknowledged = []
+    monkeypatch.setattr(worker, "acknowledge_lease", lambda *_args: acknowledged.append(True))
+    _run(worker._run_job_under_lease(object(), lease, {"job_id": "job-3"}))
+    assert not acknowledged
+
+
+def test_worker_shutdown_still_cancels_the_leased_task(monkeypatch):
+    async def run():
+        started = asyncio.Event()
+
+        async def dispatch(_job):
+            started.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(worker, "process_job", dispatch)
+        lease = worker.QueueLease(queue_name=worker.QUEUE_NAME, payload='{}', stream_key="jobs", message_id="4-0")
+        task = asyncio.create_task(worker._run_job_under_lease(object(), lease, {"job_id": "job-4"}))
+        await asyncio.wait_for(started.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    _run(run())

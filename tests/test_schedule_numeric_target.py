@@ -336,3 +336,12 @@ def test_schedule_and_on_demand_share_private_dns_policy(monkeypatch):
     async def resolver(_host, _port):
         return _records("192.168.1.50", "::ffff:192.168.1.51")
     assert len(asyncio.run(validate_schedule_target_destination("https://printer.internal", resolver=resolver))) == 2
+
+
+@pytest.mark.parametrize('frequency,day', [('daily', 2), ('weekly', 8)])
+def test_early_jitter_consumes_the_nominal_slot(monkeypatch, frequency, day):
+    now = datetime(2026, 9, 1, 2, 10)
+    monkeypatch.setattr(schedules_router, 'utc_now', lambda: now)
+    monkeypatch.setattr(schedules_router.random, 'randint', lambda *_: 0)
+    assert calculate_next_run(frequency, 1, '02:20', 'UTC', 30).day == 1
+    assert calculate_next_run(frequency, 1, '02:20', 'UTC', 30, consumed_at=now).day == day

@@ -97,7 +97,9 @@ export function RecordDeletionDialog({ preview, subject, onClose, onDeleted, onA
       const result = await executeRecordDeletion(preview, approval.current)
       onDeleted(result)
       onClose()
-      if (result.files && !result.files.complete) {
+      if (result.files?.pending) {
+        toast.info('Records deleted. File cleanup is pending. Check the deletion receipt for updates.')
+      } else if (!result.files?.complete) {
         toast.error('Records deleted, but some files could not be erased. The deletion receipt lists them.')
       } else {
         toast.success('Deleted. Records and their files were erased.')

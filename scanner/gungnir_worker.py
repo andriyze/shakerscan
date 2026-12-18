@@ -85,7 +85,7 @@ async def store_subdomain(subdomain: str, root_domain: str) -> bool:
             result = await conn.execute("""
                 INSERT INTO targets (url, root_domain, is_root, discovery_source)
                 VALUES ($1, $2, false, 'gungnir-monitor')
-                ON CONFLICT (url) DO NOTHING
+                ON CONFLICT DO NOTHING
             """, f"https://{subdomain}", root_domain)
             # Check if row was inserted (not a conflict)
             return result == 'INSERT 0 1'

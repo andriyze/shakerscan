@@ -332,3 +332,15 @@ test('while the server is still ranking, exposure says so and refreshes once ran
   expect(calls).toBe(2)
   await expect(page.getByTestId('service-target').first()).toBeVisible()
 })
+
+test('Settings distinguishes an unavailable source configuration from a disabled source', async ({ page }) => {
+  const snapshot = { status: 'available', source: 'builtin', record_count: 23198, snapshot_sha256: 'abc' }
+  await mockPageApi(page, {
+    '/exposure/intel/status': () => ({ in_force: snapshot, sources_status: 'unavailable', sources: {} }),
+    '/exposure/briefings': () => ({ snapshot, sources: {}, briefings_available: 0, briefings: [] }),
+    '/exposure/advisories': () => ({ ...snapshot, total: 0, items: [] }),
+  })
+  await page.goto('/settings?section=intelligence')
+  await expect(page.getByText(/Source settings unavailable/)).toBeVisible()
+  await expect(page.getByText(/Matching off\./)).toHaveCount(0)
+})

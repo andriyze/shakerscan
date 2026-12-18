@@ -2371,7 +2371,7 @@ class _FakePlanConn:
         return []
 
     async def fetchrow(self, query, *args):
-        if "SELECT target_id, target_url, status FROM scans" in query:
+        if "SELECT target_id, target_url, status, scan_role, options FROM scans" in query:
             return {
                 "target_id": self.target_id,
                 "target_url": "https://example.test",

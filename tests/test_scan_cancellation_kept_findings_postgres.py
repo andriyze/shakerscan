@@ -295,3 +295,93 @@ def test_a_kept_report_without_a_ledger_keeps_the_rows_ledger(template_database)
                 ledger = await conn.fetchval("SELECT budget_used_json FROM scans WHERE id=$1", scan_id)
             assert kept is True and json.loads(ledger) == {"http_requests": 3}
     asyncio.run(run())
+
+
+def test_parallel_shard_redelivery_cannot_replace_a_newer_result(template_database, fixtures, monkeypatch):
+    async def run():
+        async with scan_database(template_database) as pool:
+            monkeypatch.setattr(worker, "db_pool", pool)
+            target = await _target(pool)
+            parent = await _scan_row(pool, target, status='running', role='parent')
+            shard = await _scan_row(pool, target, status='queued', role='shard', parent=parent, index=0)
+            entered, resume = asyncio.Event(), asyncio.Event()
+            executions = []
+
+            async def execute(*args, **kwargs):
+                executions.append(True)
+                first = len(executions) == 1
+                if first:
+                    entered.set()
+                    await resume.wait()
+                return {"target": URL, "result": {"score": 41 if first else 92, "grade": "A"}, "findings": []}
+
+            monkeypatch.setattr(worker, "_execute_reserved_deterministic_scan", execute)
+            job = {"job_id": str(uuid.uuid4()), "scan_id": str(shard), "parent_scan_id": str(parent),
+                   "target": URL, "target_id": str(target), "options": {}, "shard_index": 0, "shard_count": 1}
+            first = asyncio.create_task(worker.process_scan_shard_job(job))
+            await asyncio.wait_for(entered.wait(), 5)
+            await worker.process_scan_shard_job(job)
+            assert len(executions) == 1
+            token = worker._reclaimed_delivery.set(True)
+            try:
+                await worker.process_scan_shard_job(job)
+            finally:
+                worker._reclaimed_delivery.reset(token)
+                resume.set()
+            await first
+            await worker.process_scan_shard_job(job)
+            assert len(executions) == 2
+            assert await pool.fetchval('SELECT score FROM scans WHERE id=$1', shard) == 92
+    asyncio.run(run())
+
+
+def test_parent_cancel_wins_during_merge(template_database, fixtures, monkeypatch):
+    async def run():
+        async with scan_database(template_database) as pool:
+            monkeypatch.setattr(worker, "db_pool", pool)
+            target = await _target(pool)
+            parent = await _scan_row(pool, target, status='running', role='parent')
+            await _scan_row(pool, target, status='failed', role='shard', parent=parent, index=0, result={})
+
+            async def cancel(*args, **kwargs):
+                await _cancel(pool, parent)
+                return '/tmp/fixture.json'
+
+            monkeypatch.setattr(worker, 'persist_result_artifact', cancel)
+            await worker.process_scan_merge_job({"parent_scan_id": str(parent)})
+            assert await pool.fetchval('SELECT status FROM scans WHERE id=$1', parent) == 'cancelled'
+    asyncio.run(run())
+
+
+def test_merge_crash_releases_ownership_and_exhaustion_settles_only_running_parent(
+        template_database, fixtures, monkeypatch):
+    async def run():
+        async with scan_database(template_database) as pool:
+            monkeypatch.setattr(worker, 'db_pool', pool)
+            target = await _target(pool)
+            parent = await _scan_row(pool, target, status='running', role='parent')
+            job = {'type': parallel_scan.MERGE_JOB_TYPE, 'parent_scan_id': str(parent)}
+            started = asyncio.Event()
+
+            async def interrupted(_job):
+                started.set()
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr(worker, 'process_scan_merge_job', interrupted)
+            first = asyncio.create_task(worker._dispatch_parallel_merge(job))
+            await asyncio.wait_for(started.wait(), 5)
+            try:
+                with pytest.raises(RuntimeError, match='still in progress'):
+                    await asyncio.wait_for(worker._dispatch_parallel_merge(job), 5)
+                with pytest.raises(RuntimeError, match='still in progress'):
+                    await worker._fail_exhausted_queue_delivery(job, 5)
+            finally:
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            await worker._fail_exhausted_queue_delivery(job, 5)
+            assert await pool.fetchval('SELECT status FROM scans WHERE id=$1', parent) == 'failed'
+            await _cancel(pool, parent)
+            await worker._fail_exhausted_queue_delivery(job, 5)
+            assert await pool.fetchval('SELECT status FROM scans WHERE id=$1', parent) == 'cancelled'
+    asyncio.run(run())

@@ -31,6 +31,7 @@ export interface DeletionPreview {
 }
 
 export interface DeletionFileOutcome {
+  pending?: boolean
   complete: boolean
   files_erased?: number
   files_missing?: number

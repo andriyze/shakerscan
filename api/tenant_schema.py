@@ -395,10 +395,18 @@ async def ensure_tenant_schema(pool_or_conn: Any) -> None:
     acquire = getattr(pool_or_conn, "acquire", None)
     if callable(acquire):
         async with acquire() as conn:
-            await _ensure_on_conn(conn)
+            await _install_serialized(conn)
     else:
-        await _ensure_on_conn(pool_or_conn)
+        await _install_serialized(pool_or_conn)
     tenant_context.mark_rls_ready(True)
+
+
+async def _install_serialized(conn: Any) -> None:
+    # API and worker startup share the migration lock. Publish the policy
+    # changes together and let PostgreSQL release the lock on rollback.
+    async with conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock(8675309)")
+        await _ensure_on_conn(conn)
 
 
 async def _ensure_on_conn(conn: Any) -> None:

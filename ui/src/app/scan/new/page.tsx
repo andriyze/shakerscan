@@ -82,6 +82,7 @@ export default function NewScanPage() {
   const [target, setTarget] = useState('')
   const [batchMode, setBatchMode] = useState(false)
   const [batchTargets, setBatchTargets] = useState('')
+  const [batchResult, setBatchResult] = useState<Awaited<ReturnType<typeof submitBatchV2>> | null>(null)
   // Why the batch holds fewer targets than were asked for, or that a domain is still being read.
   const [batchNotice, setBatchNotice] = useState<string | null>(null)
   const [otherAddresses, setOtherAddresses] = useState<string[]>([])
@@ -472,6 +473,7 @@ export default function NewScanPage() {
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
     if (!canStartScan) return
+    setBatchResult(null)
     setError(null)
     setSlotsBusy(false)
     const submittedTargets = batchMode ? targets : [target.trim()]
@@ -640,7 +642,13 @@ export default function NewScanPage() {
 
       if (batchMode) {
         const result = await submitBatchV2({ targets: submittedTargets, ...common })
-        if (result.queued_count === 0) throw new Error(`No scans were queued (${result.failed_count} rejected).`)
+        if (result.failed_count) {
+          setBatchResult(result)
+          // Never put accepted or uncertain jobs back into the retry list.
+          setBatchTargets(result.errors.filter(item => item.status_code < 500).map(item => item.target).join('\n'))
+          setError(`${result.queued_count} of ${result.requested_count} scans queued. Review ${result.failed_count} submission issues below.`)
+          return
+        }
         toast.success(`${result.queued_count} scan${result.queued_count === 1 ? '' : 's'} queued`)
         router.push('/scans')
       } else {
@@ -975,6 +983,19 @@ export default function NewScanPage() {
 
         {error && <div ref={errorRef} tabIndex={-1} role="alert" data-testid="scan-submit-error" className="scroll-mb-24 rounded-lg border border-red-800 bg-red-950/30 p-3 text-sm text-red-300 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-red-500">
           <p>{error}</p>
+          {batchMode && batchResult && <div className="mt-2 space-y-2">
+            <p>Only rejected targets remain in the form. Check uncertain submissions on the <Link className="underline" href="/scans">Scans page</Link> before retrying.</p>
+            <ul className="max-h-60 list-disc overflow-auto pl-5">
+              {batchResult.errors.map(({target, status_code, error}) => {
+                const detail = typeof error === 'object' && error ? error as Record<string, unknown> : {}
+                const reason = typeof error === 'string' ? error : typeof detail.message === 'string' ? detail.message : typeof detail.error === 'string' ? detail.error : 'Submission failed'
+                return <li className="break-words" key={target}>{target} · HTTP {status_code} · {reason}
+                  {status_code >= 500 && ' · Check queue status'}
+                  {typeof detail.scan_id === 'string' && <Link className="ml-2 underline" href={`/scans/${encodeURIComponent(detail.scan_id)}`}>View scan</Link>}
+                </li>
+              })}
+            </ul>
+          </div>}
           {slotsBusy && <p className="mt-1 text-red-200">Scans already running or queued hold the available slots. This Scan was not queued; try again when one finishes (<Link href="/scans" className="underline hover:text-white">Scans page</Link>).</p>}
         </div>}
         <div className="flex items-center justify-end gap-3">

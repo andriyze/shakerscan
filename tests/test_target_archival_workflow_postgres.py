@@ -296,7 +296,7 @@ def test_an_upsert_on_an_archived_origin_spawns_no_active_host():
                 assert await conn.fetchval(hosts, "host://shop.zombie.invalid%") == 0
                 await conn.execute(
                     "INSERT INTO targets (url, name) VALUES ('https://shop.zombie.invalid', 'shop') "
-                    "ON CONFLICT (canonical_key) DO UPDATE SET url = targets.url")
+                    "ON CONFLICT (tenant_id, canonical_key) DO UPDATE SET url = targets.url")
                 assert await conn.fetchval(hosts, "host://shop.zombie.invalid%") == 0
                 assert await conn.fetchval("SELECT asset_owner_id FROM targets WHERE id = $1", app) == host
                 stored = await conn.fetchval(

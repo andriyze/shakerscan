@@ -45,7 +45,7 @@ DEFAULT_WORKER_TOOL_COMMANDS = {
 _HEARTBEAT_LEASE_LUA = """
 -- shakerscan:heartbeat-owned-lease
 local rows = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
-if #rows ~= 1 or tostring(rows[1][2]) ~= ARGV[3] then
+if #rows ~= 1 or tostring(rows[1][2]) ~= ARGV[3] or rows[1][4] ~= tonumber(ARGV[4]) then
   return 0
 end
 local claimed = redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[3], 0, ARGV[2], 'IDLE', 0, 'JUSTID')
@@ -57,6 +57,10 @@ return 0
 
 _ACK_DELETE_LUA = """
 -- shakerscan:ack-delete
+local rows = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
+if #rows ~= 1 or rows[1][2] ~= ARGV[4] or rows[1][4] ~= tonumber(ARGV[5]) then
+  return 0
+end
 local acknowledged = redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
 if acknowledged ~= 1 then
   return 0
@@ -72,6 +76,16 @@ return 1
 
 _ROUTED_ENQUEUE_LUA = """
 -- shakerscan:routed-enqueue
+-- A live Stream entry (including an entry leased by a consumer) is the
+-- receipt. An old boolean or a deleted entry cannot prove a live handoff.
+if KEYS[4] then
+  local id = redis.call('GET', KEYS[4])
+  if id == 'cancelled' then return '' end
+  if id and string.match(id, '^%d+%-%d+$') and #redis.call('XRANGE', KEYS[3], id, id, 'COUNT', 1) > 0 then
+    redis.call('EXPIRE', KEYS[4], 86400)
+    return ''
+  end
+end
 if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then
   if redis.call('SCARD', KEYS[1]) >= tonumber(ARGV[4]) then
     return redis.error_reply('SHAKERSCAN_ROUTE_CAPACITY_EXCEEDED')
@@ -79,7 +93,9 @@ if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then
   redis.call('SADD', KEYS[1], ARGV[1])
 end
 redis.call('SET', KEYS[2], ARGV[2])
-return redis.call('XADD', KEYS[3], '*', 'payload', ARGV[3])
+local id = redis.call('XADD', KEYS[3], '*', 'payload', ARGV[3])
+if KEYS[4] then redis.call('SET', KEYS[4], id, 'EX', 86400) end
+return id
 """
 
 _PRUNE_EMPTY_ROUTE_LUA = """
@@ -120,6 +136,7 @@ class QueueLease:
     message_id: str | None = None
     delivery_attempts: int = 1
     reclaimed: bool = False
+    consumer_name: str | None = None
 
     @property
     def legacy(self) -> bool:
@@ -335,7 +352,8 @@ def _refresh_groups_after_nogroup(redis_client: Any, queue_names: Iterable[str])
     ]
 
 
-def enqueue_job(redis_client: Any, queue_name: str, payload: str | dict[str, Any]) -> str:
+def enqueue_job(redis_client: Any, queue_name: str, payload: str | dict[str, Any], *,
+                receipt_key: str | None = None) -> str:
     routed_queue = queue_name
     normalized_payload: str | dict[str, Any] = payload
     if isinstance(payload, dict):
@@ -357,6 +375,9 @@ def enqueue_job(redis_client: Any, queue_name: str, payload: str | dict[str, Any
                 redis_client.sadd(route_set_key(queue_name), routed_queue)
                 redis_client.set(route_requirements_key(routed_queue), canonical)
     encoded = normalized_payload if isinstance(normalized_payload, str) else json.dumps(normalized_payload)
+    if receipt_key and (routed_queue == queue_name or not _has_streams(redis_client)
+                        or not callable(getattr(redis_client, "eval", None))):
+        raise ValueError("A queue receipt requires a routed Redis Stream")
     if not _has_streams(redis_client):
         redis_client.rpush(routed_queue, encoded)
         return "legacy-list"
@@ -364,10 +385,11 @@ def enqueue_job(redis_client: Any, queue_name: str, payload: str | dict[str, Any
         try:
             message_id = redis_client.eval(
                 _ROUTED_ENQUEUE_LUA,
-                3,
+                4 if receipt_key else 3,
                 route_set_key(queue_name),
                 route_requirements_key(routed_queue),
                 stream_key(routed_queue),
+                *([receipt_key] if receipt_key else []),
                 routed_queue,
                 canonical,
                 encoded,
@@ -492,6 +514,7 @@ def lease_job(
                 message_id=message_id,
                 delivery_attempts=_delivery_attempts(redis_client, key, message_id),
                 reclaimed=True,
+                consumer_name=consumer_name,
             )
 
     try:
@@ -552,12 +575,15 @@ def lease_job(
         stream_key=key,
         message_id=message_id,
         delivery_attempts=_delivery_attempts(redis_client, key, message_id),
+        consumer_name=consumer_name,
     )
 
 
 def heartbeat_lease(redis_client: Any, lease: QueueLease, consumer_name: str) -> bool:
     if lease.legacy or not lease.stream_key or not lease.message_id:
         return True
+    if lease.consumer_name != consumer_name:
+        return False
     evaluator = getattr(redis_client, "eval", None)
     if callable(evaluator):
         return bool(evaluator(
@@ -567,38 +593,26 @@ def heartbeat_lease(redis_client: Any, lease: QueueLease, consumer_name: str) ->
             CONSUMER_GROUP,
             lease.message_id,
             consumer_name,
+            lease.delivery_attempts,
         ))
-    rows = redis_client.xpending_range(
-        lease.stream_key,
-        CONSUMER_GROUP,
-        min=lease.message_id,
-        max=lease.message_id,
-        count=1,
-    )
-    if not rows or _text(rows[0].get("consumer") or rows[0].get(b"consumer")) != consumer_name:
-        return False
-    claimed = redis_client.xclaim(
-        lease.stream_key, CONSUMER_GROUP, consumer_name,
-        min_idle_time=0, message_ids=[lease.message_id], idle=0, justid=True,
-    )
-    return lease.message_id in {_text(item) for item in (claimed or [])}
+    raise RuntimeError("Stream heartbeats require atomic Redis scripting")
 
 
 def acknowledge_lease(redis_client: Any, lease: QueueLease) -> bool:
     if lease.legacy or not lease.stream_key or not lease.message_id:
         return True
+    if not lease.consumer_name:
+        return False
     evaluator = getattr(redis_client, "eval", None)
     base = _route_base(lease.queue_name)
     if callable(evaluator):
         keys = [lease.stream_key]
-        arguments = [CONSUMER_GROUP, lease.message_id, lease.queue_name]
+        arguments = [CONSUMER_GROUP, lease.message_id, lease.queue_name, lease.consumer_name, lease.delivery_attempts]
         if base:
             keys.extend([route_set_key(base), route_requirements_key(lease.queue_name), lease.queue_name])
         return bool(evaluator(_ACK_DELETE_LUA, len(keys), *keys, *arguments))
-    acknowledged = int(redis_client.xack(lease.stream_key, CONSUMER_GROUP, lease.message_id) or 0)
-    if acknowledged:
-        redis_client.xdel(lease.stream_key, lease.message_id)
-    return bool(acknowledged)
+    # A read followed by XACK cannot fence a concurrent reclaim.
+    raise RuntimeError("Stream acknowledgement requires atomic Redis scripting")
 
 
 def queue_payloads(redis_client: Any, queue_name: str, *, include_leased: bool = True) -> list[str]:
@@ -660,48 +674,76 @@ def _pending_depth_one(redis_client: Any, queue_name: str) -> int:
         return legacy
 
 
-def clear_unleased(redis_client: Any, queue_name: str) -> list[str]:
-    """Delete pending-but-not-leased work and return its JSON payloads."""
+_CLEAR_PAGE_LUA = """
+-- shakerscan:clear-page
+local removed = {}
+local function stage(payload)
+  if #KEYS == 2 then
+    local ok, job = pcall(cjson.decode, payload)
+    if ok and type(job) == 'table' and type(job.job_id) == 'string' and job.job_id ~= '' then
+      local verification = type(job.verification_id) == 'string' and job.verification_id or ''
+      redis.call('SADD', KEYS[2], cjson.encode({verification,job.job_id}))
+    end
+  end
+  table.insert(removed, payload)
+end
+if ARGV[1] == 'legacy' then
+  local items = redis.call('LRANGE', KEYS[1], 0, tonumber(ARGV[2])-1)
+  for _,payload in ipairs(items) do stage(payload) end
+  if #items > 0 then redis.call('LTRIM', KEYS[1], #items, -1) end
+  return removed
+end
+local rows = redis.call('XRANGE', KEYS[1], ARGV[2], ARGV[3], 'COUNT', 200)
+local last = ''
+for _,row in ipairs(rows) do
+  last = row[1]
+  if #redis.call('XPENDING', KEYS[1], ARGV[1], last, last, 1) == 0 then
+    for i=1,#row[2],2 do
+      if row[2][i] == ARGV[4] then
+        stage(row[2][i+1])
+        redis.call('XDEL', KEYS[1], last)
+        break
+      end
+    end
+  end
+end
+return {last,removed}
+"""
+
+
+def clear_unleased(redis_client: Any, queue_name: str, *, journal: str | None = None) -> list[str]:
+    """Clear only waiting deliveries. Retest IDs survive until DB settlement commits."""
     deleted: list[str] = []
-    variants = [queue_name, *_known_routes(redis_client, queue_name)]
-    for variant in variants:
-        deleted.extend(_clear_unleased_one(redis_client, variant))
+    for variant in [queue_name, *_known_routes(redis_client, queue_name)]:
+        deleted.extend(_clear_unleased_one(redis_client, variant, journal=journal))
         _prune_empty_route(redis_client, variant)
     return deleted
 
 
-def _clear_unleased_one(redis_client: Any, queue_name: str) -> list[str]:
+def _clear_unleased_one(redis_client: Any, queue_name: str, *, journal: str | None = None) -> list[str]:
     deleted: list[str] = []
+    extra = [journal] if journal else []
     if _has_streams(redis_client):
         key = stream_key(queue_name)
-        try:
-            rows = redis_client.xrange(key, min="-", max="+") or []
-            pending_rows = redis_client.xpending_range(
-                key,
-                CONSUMER_GROUP,
-                min="-",
-                max="+",
-                count=max(1, len(rows)),
-            ) if rows else []
-            leased_ids = {
-                _text(row.get("message_id") or row.get(b"message_id"))
-                for row in pending_rows
-            }
-            for message_id, fields in rows:
-                normalized_id = _text(message_id)
-                if normalized_id in leased_ids:
-                    continue
-                payload = {_text(k): _text(v) for k, v in fields.items()}.get(PAYLOAD_FIELD)
-                if payload and redis_client.xdel(key, normalized_id):
-                    deleted.append(payload)
-        except Exception:
-            raise
-    legacy_payloads = [_text(value) for value in (redis_client.lrange(queue_name, 0, -1) or [])]
-    if legacy_payloads:
-        redis_client.delete(queue_name)
-        deleted.extend(legacy_payloads)
+        tail = redis_client.xrevrange(key, count=1)
+        if tail:
+            ensure_consumer_group(redis_client, queue_name)
+            start, end = "-", _text(tail[0][0])
+            while True:
+                last, removed = redis_client.eval(
+                    _CLEAR_PAGE_LUA, 1 + len(extra), key, *extra, CONSUMER_GROUP, start, end, PAYLOAD_FIELD)
+                deleted.extend(map(_text, removed))
+                if not last or _text(last) == end:
+                    break
+                start = "(" + _text(last)
+    remaining = redis_client.llen(queue_name)
+    while remaining:
+        removed = redis_client.eval(_CLEAR_PAGE_LUA, 1 + len(extra), queue_name, *extra, "legacy", min(200, remaining))
+        if not removed:
+            break
+        deleted.extend(map(_text, removed))
+        remaining -= len(removed)
     return deleted
-
 
 # Bounded reads of the waiting work. ``queue_payloads`` returns every payload at once (one XRANGE
 # over the whole stream); background sweeps and status reads use these instead, so a large backlog

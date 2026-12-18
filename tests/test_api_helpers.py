@@ -17076,7 +17076,8 @@ def test_parallel_recovery_requeues_canonical_continuation_without_private_optio
     assert "private" not in json.dumps(queued[0])
 
 
-def test_parallel_recovery_opens_complete_fanout_after_marking_unconfirmed_handoff(monkeypatch):
+@pytest.mark.parametrize("visible", [False, True, None])
+def test_parallel_recovery_resolves_only_known_handoffs(monkeypatch, visible):
     parent_id = uuid.UUID("33333333-3333-4333-8333-333333333333")
     stale_started = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
 
@@ -17103,7 +17104,7 @@ def test_parallel_recovery_opens_complete_fanout_after_marking_unconfirmed_hando
             if "AND NOT EXISTS" in query and "c.status NOT IN" in query:
                 return []
             return [
-                {"id": uuid.uuid4(), "status": "pending", "options": {"queue_handoff_confirmed": False}},
+                {"id": uuid.uuid4(), "status": "pending", "job_id": "uncertain", "options": {"queue_handoff_confirmed": False}},
                 {"id": uuid.uuid4(), "status": "queued", "options": {"queue_handoff_confirmed": True}},
             ]
 
@@ -17114,6 +17115,12 @@ def test_parallel_recovery_opens_complete_fanout_after_marking_unconfirmed_hando
     class Redis:
         pass
 
+    class View:
+        def presence(self, job):
+            assert job == "uncertain"
+            return visible
+
+    monkeypatch.setattr(api_module, 'scan_queue_job_ids', lambda *args, **kwargs: View())
     reconciled = []
 
     async def reconcile(conn, scan_id, _redis, queue_name):
@@ -17126,8 +17133,12 @@ def test_parallel_recovery_opens_complete_fanout_after_marking_unconfirmed_hando
 
     repaired = asyncio.run(api_module.recover_parallel_orchestration(_FakePool(conn)))
 
+    if visible is None:
+        assert repaired == 0 and not conn.executions and not reconciled
+        return
     assert repaired == 1
-    assert any("queue_handoff_failed" in query for query, _args in conn.executions)
+    assert any("queue_handoff_failed" in query for query, _args in conn.executions) is not visible
+    assert any("SET status='queued'" in query for query, _args in conn.executions) is visible
     parent_updates = [args for query, args in conn.executions if "current_phase='parallel_execution'" in query]
     assert len(parent_updates) == 1
     recovered_options = json.loads(parent_updates[0][1])

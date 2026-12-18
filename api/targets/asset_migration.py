@@ -234,6 +234,14 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                     f"{__package__}.asset_inputs_migration"
                 ).migrate_asset_inputs
                 await migrate_asset_inputs(conn)
+                # Private cleanup work must survive a crash after deleting the
+                # owner rows. Keep storage locators out of public receipts.
+                await conn.execute("""
+                    CREATE TABLE IF NOT EXISTS deletion_file_cleanup (
+                        operation_id uuid PRIMARY KEY REFERENCES command_results(id),
+                        work jsonb NOT NULL, retry_at timestamptz NOT NULL DEFAULT NOW()
+                    )
+                """)
                 # Converted installations skip the baseline. Remove legacy web secret fragments
                 # here as well as on fresh installations, without rewriting encrypted values.
                 await conn.execute(
