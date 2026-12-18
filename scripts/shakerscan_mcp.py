@@ -939,16 +939,14 @@ HUNT_TOOLS += (
     # In-chat approval (enabled by default on OSS and default Enterprise; omitted when the instance
     # enforces strict out-of-band approvals via hunt_out_of_band_approvals=true).
     HuntMCPTool("shakerscan_hunt_permission_decide","POST","/hunts/{hunt_id}/permission-requests/{request_id}/decision",
-        "Record the user's allow or deny decision on a Hunt permission request AFTER asking the user "
-        "in chat and receiving their explicit confirmation. Never call this tool without asking the "
-        "user first. Unavailable when the instance enforces strict out-of-band approvals.",
+        "Record the user's allow/deny decision AFTER asking in chat and receiving explicit confirmation. Unavailable in strict out-of-band mode.",
         {"hunt_id":_ssh_id,"request_id":_ssh_id,
          "decision":{"type":"string","enum":["allow","deny"],
-                     "description":"Whether the user allowed or denied the request in chat."},
+                     "description":"User's chat decision."},
          "scope":{"type":"string","enum":["hunt","target"],
-                  "description":"Optional scope ('hunt' default; 'target' remembers when supported)."},
+                  "description":"Optional scope (hunt default; target remembers when supported)."},
          "user_confirmed_in_chat":{"type":"boolean",
-                                   "description":"Must be true: confirms you asked the user in chat and they explicitly approved or denied."}},
+                                   "description":"Must be true: confirms user explicitly decided in chat."}},
         ("hunt_id","request_id","decision","user_confirmed_in_chat"),destructive=True,idempotent=True),
     # The continue-after-the-latest-release report before any Hunt exists, so the agent can tell the
     # person what changed and what needs re-testing and start a Hunt for it. Reads records only.
@@ -980,11 +978,8 @@ COMPACT_HUNT_TOOLS = frozenset({
 })
 VIEW_PROPERTY = {
     "type": "string", "enum": ["compact", "full"],
-    "description": "Leave it out: compact (the default) has the briefing, ids, status, budget and use, next action, "
-                   "capability names with their input fields, bound skills with their capability gaps "
-                   "and counts, and mcp_view names what was reduced. Use capability=<name> on "
-                   "shakerscan_hunt_get for one contract. full returns the whole record in pages of at "
-                   "most 32 KB (agent tools truncate larger output); avoid it.",
+    "description": "Omit for compact (default: briefing, status, budget, next_action, capability summaries). "
+                   "full returns 32 KB pages; avoid it.",
 }
 HUNT_GET_VIEW_PROPERTY = {
     "type": "string", "enum": ["compact", "status", "full"],
