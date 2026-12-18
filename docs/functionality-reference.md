@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 442 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 369 | `api/**/*.py` |
+| Public REST operations | 443 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 370 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2252,6 +2252,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | `POST` | `/evidence/retention/sweep` | `evidence_retention_sweep` |
 | `GET` | `/evidence/{evidence_id}` | `get_evidence_object` |
 | `POST` | `/experiments/workflows/{workflow_id}/cancel` | `cancel_workflow_experiment` |
+| `GET` | `/exposure/advisories` | `exposure_advisories` |
 | `GET` | `/exposure/advisories/{cve_id}` | `exposure_advisory` |
 | `GET` | `/exposure/assets` | `exposure_assets` |
 | `GET` | `/exposure/briefings` | `exposure_briefings` |
