@@ -240,16 +240,23 @@ def test_without_launch_bounds_a_start_carries_no_allow_and_no_header(monkeypatc
     assert "allow" not in payload and headers == {}
 
 
-def test_a_start_with_proposed_bounds_tells_the_agent_which_approve_to_ask_for(monkeypatch):
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_start_with_proposed_bounds_tells_the_agent_which_approve_to_ask_for(monkeypatch, strict):
     monkeypatch.delenv("SHAKERSCAN_HUNT_ALLOW", raising=False)
     pending = [{"id": "req-1", "kind": "preauthorization", "title": "Pre-authorize the bounds the agent proposed",
                 "approve_command": "shakerscan approve req-1"}]
     client = Recorded({"hunt_id": HUNT, "status": "active", "capabilities": [],
                        "pending_permission_requests": pending,
                        "budget_warnings": [{"code": "budget_below_mapping_minimum", "message": "too small"}]})
+    client._out_of_band_approvals = strict
     result = _start(client, allow=["budget.raise:2x"])["structuredContent"]
-    assert "run `shakerscan approve req-1`" in result["mcp_permission_requests"]
-    assert "you cannot approve" in result["mcp_permission_requests"]
+    note = result["mcp_permission_requests"]
+    if strict:
+        assert "shakerscan approve req-1" in note
+        assert "shakerscan_hunt_permission_decide" not in note
+    else:
+        assert "shakerscan_hunt_permission_decide" in note
+        assert "once they confirm" in note
     assert result["budget_warnings"][0]["code"] == "budget_below_mapping_minimum", "warnings survive the compact view"
 
 
