@@ -403,10 +403,12 @@ def run_suite(
                         "method": "POST",
                         "path": "/login",
                         "form_prefetch": True,
-                        "request_bindings": {
-                            "form_body.email": {"profile_id": valid_cred_id, "field": "username"},
-                            "form_body.password": {"profile_id": valid_cred_id, "field": "secret"},
-                        },
+                        "form_body": {"email": "", "password": ""},
+                        "request_bindings": [
+                            {"saved_login": valid_cred_id, "credential_field": "username", "body_pointer": "/email"},
+                            {"saved_login": valid_cred_id, "credential_field": "secret", "body_pointer": "/password"},
+                        ],
+                        "capture": [{"name": "session", "header": "Set-Cookie"}],
                     },
                 },
             )

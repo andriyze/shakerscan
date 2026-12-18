@@ -102,3 +102,68 @@ def test_a_login_request_is_built_from_the_forms_own_field_names_only():
     # A form posting off the origin, or without a password field, gets no suggestion.
     assert login_request_for_form({**form, "action": "https://evil.example/x"}, PROFILE, "/") is None
     assert login_request_for_form({"fields": [{"name": "q", "type": "text"}]}, PROFILE, "/") is None
+
+
+def test_selected_credential_ref_grant_uses_valid_credential_use_source():
+    from hunt.credential_uses import CredentialUse, SOURCE_SELECTED
+    from hunt.saved_logins import LOGIN_SLOT, selected_credential_ref_grant
+
+    run = {
+        "policy_json": {"credential_access": True},
+        "context_pack": {"credential_refs": [{"profile_id": PROFILE, "profile_version": 2}]},
+    }
+    grant = selected_credential_ref_grant(run, PROFILE)
+    assert grant is not None
+    assert grant["source"] == SOURCE_SELECTED
+    # Must pass CredentialUse.__post_init__ (and match the hunt_credential_uses CHECK constraint).
+    use = CredentialUse(PROFILE, 2, grant["source"], LOGIN_SLOT)
+    assert use.source == "selected"
+
+
+@pytest.mark.asyncio
+async def test_admit_saved_login_for_selected_credential_ref_produces_valid_credential_use(monkeypatch):
+    import hunt.saved_logins as saved_logins
+
+    target_id = str(uuid.UUID(int=10))
+    home_target_id = str(uuid.UUID(int=20))
+    hunt_id = str(uuid.UUID(int=30))
+
+    async def _fake_attached(_conn, _consuming, _pid):
+        return {
+            "id": PROFILE,
+            "current_version": 1,
+            "auth_kind": "form_login",
+            "principal_label": "admin",
+            "principal_slot": "primary",
+            "name": "admin",
+            "home_target_id": home_target_id,
+            "allowed_capabilities": ["http.request"],
+        }
+
+    async def _fake_grants(_conn, _hunt_id, _pid=None):
+        return []
+
+    async def _fake_resolve_url(_conn, _run, _pid):
+        return "https://hub.example.test:443/login"
+
+    async def _fake_used(_conn, _hunt_id, _pid):
+        return 0
+
+    monkeypatch.setattr(saved_logins, "attached_profile", _fake_attached)
+    monkeypatch.setattr(saved_logins, "live_login_grants", _fake_grants)
+    monkeypatch.setattr(saved_logins, "resolve_login_url", _fake_resolve_url)
+    monkeypatch.setattr(saved_logins, "logins_used", _fake_used)
+
+    run = {
+        "id": hunt_id,
+        "target_id": target_id,
+        "policy_json": {"credential_access": True},
+        "context_pack": {"credential_refs": [{"profile_id": PROFILE, "profile_version": 1}]},
+    }
+    uses = await saved_logins.admit_saved_login(
+        None, run=run, values=login(), default_origin="https://hub.example.test",
+    )
+    assert len(uses) == 1
+    assert uses[0].profile_id == PROFILE
+    assert uses[0].source == f"selected_shared_from:{home_target_id}"
+    assert uses[0].slot == saved_logins.LOGIN_SLOT

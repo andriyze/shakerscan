@@ -40,7 +40,12 @@ from typing import Any
 import urllib.parse
 import uuid
 
-from .credential_uses import CredentialUse, hunt_consuming_target_id  # noqa: F401 - re-exported
+from .credential_uses import (
+    CredentialUse,
+    SOURCE_SELECTED,
+    hunt_consuming_target_id,
+    selected_source,
+)  # noqa: F401 - re-exported
 from .permission_reasons import KIND_LOGIN_USE, HuntRefusal
 
 SAVED_LOGIN_KINDS = frozenset({"form_login", "json_login"})
@@ -254,7 +259,7 @@ def selected_credential_ref_grant(run: Mapping[str, Any], profile_id: Any) -> di
             return {
                 "profile_id": pid,
                 "profile_version": ver,
-                "source": "hunt_credential_ref",
+                "source": SOURCE_SELECTED,
                 "max_logins": MAX_LOGINS,
             }
     return None
@@ -294,7 +299,10 @@ async def admit_saved_login(
                 "profile_version": subject["profile_version"],
                 "max_logins": MAX_LOGINS,
                 "login_url": resolved_url,
-                "source": selected["source"],
+                "source": selected_source(
+                    home_target_id=profile.get("home_target_id"),
+                    hunt_target_id=consuming,
+                ),
             }]
     if not grants:
         refusal = HuntRefusal("saved_login_not_attached", (
