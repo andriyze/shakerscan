@@ -446,16 +446,19 @@ async def query_hunt(hunt_id: str, request: HuntQueryRequest):
                 conn, target_id=run["device_target_id"] or run["target_id"],
                 device=bool(run["device_target_id"]), kind=request.kind,
                 filters=request.filter, limit=request.limit, cursor=request.cursor,
-                current_hunt_id=hunt_id,
+                current_hunt_id=hunt_id, render_service_row=_render_query_row,
             )
         except KnowledgeQueryError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-    result["rows"] = [
-        _arsenal_routes._redact_agent_payload(_json_safe_row(row)) for row in result["rows"]
-    ]
+    if request.kind != "service_intelligence":
+        result["rows"] = [_render_query_row(row) for row in result["rows"]]
     if request.kind in {"changes", "continue"}:
         result = _arsenal_routes._redact_agent_payload(_json_safe_row(result))
     return {"hunt_id": hunt_id, **result}
+
+
+def _render_query_row(row):
+    return _arsenal_routes._redact_agent_payload(_json_safe_row(row))
 
 
 async def _hunt_coverage_query(hunt_id: str, request: HuntQueryRequest) -> dict[str, Any]:
