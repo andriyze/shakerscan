@@ -2249,13 +2249,12 @@ def test_doctor_against_an_open_source_engine_prints_no_enterprise_lines(monkeyp
     assert decisions.touch_lines(gone) == []
 
 
-def test_the_homebrew_formula_says_at_install_that_it_cannot_touch():
+def test_the_homebrew_formula_omits_caveats_and_docs_explain_pipx_for_touch():
     formula = (ROOT / "client" / "homebrew" / "shakerscan.rb.in").read_text()
-    assert "def caveats" in formula
-    caveats = formula.split("def caveats", 1)[1]
-    assert "security key" in caveats and "pipx install shakerscan" in caveats
-    # `brew info` shows them too, with both installers that carry python-fido2 and the check.
-    assert "uv tool install shakerscan" in caveats and "shakerscan doctor" in caveats
+    assert "def caveats" not in formula
+    client_doc = (ROOT / "docs" / "client.md").read_text()
+    assert "Homebrew formula installs the client without python-fido2" in client_doc
+    assert "pipx install shakerscan" in client_doc and "uv tool install shakerscan" in client_doc
 
 
 # ---- one resend in every stack, quoted commands, the record, no side effect --------------------
