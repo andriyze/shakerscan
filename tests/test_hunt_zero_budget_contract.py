@@ -55,7 +55,7 @@ def test_api_ui_contract_generation_and_migration_defaults_stay_in_sync():
     hunt_table = initial_schema[initial_schema.index("CREATE TABLE hunt_runs ("):]
     hunt_table = hunt_table[:hunt_table.index("CREATE INDEX idx_hunt_runs_web")]
     assert '@router.get("/hunts/contract", tags=["Hunt"])' in router
-    assert "allow_oob_interactions: bool = False" in router
+    assert "allow_oob_interactions: bool | None = None" in router
     assert "hunt_start_public_contract()" in router
     assert "'{allow_oob_interactions}'" in migration
     assert "'false'::jsonb" in migration
