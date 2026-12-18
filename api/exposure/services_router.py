@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from datetime import date
 import logging
 import os
 import re
@@ -22,7 +23,7 @@ except ModuleNotFoundError:  # package import layout
     from ..list_compat import direct, mark_deprecated, v1_page, wants_list_v1
     from ..list_contract import CURSOR_MAX_LENGTH
     from ..request_guards import reraise_statement_timeout
-from .advisory_lookup import CVE_ID_PATTERN, list_briefings, lookup_advisory
+from .advisory_lookup import CVE_ID_PATTERN, catalog_page, list_briefings, lookup_advisory
 from .intel_sources import disabled as disabled_intel_sources, load_intel_sources
 from .service_actions import canonical_registry
 from . import service_intel
@@ -228,6 +229,35 @@ async def exposure_briefings(
         async with conn.transaction(isolation="repeatable_read", readonly=True):
             sources = await load_intel_sources(conn)
     return list_briefings(snapshot, sources, include_catalog=bool(direct(include_catalog)))
+
+
+@router.get("/exposure/advisories")
+async def exposure_advisories(
+    request: Request,
+    search: str = Query("", max_length=160),
+    product: str = Query("", max_length=120),
+    severity: Literal["critical", "high", "medium", "low", "unknown"] | None = None,
+    published_from: date | None = None,
+    published_to: date | None = None,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    """Browse distinct CVEs in the offline snapshot by publication date, newest first."""
+    if published_from and published_to and published_from > published_to:
+        raise HTTPException(422, "Publication start date must precede or equal the end date")
+    pool = getattr(request.app.state, "db_pool", None)
+    if pool is None:
+        raise HTTPException(503, "Database is not ready")
+    snapshot, _ = await asyncio.to_thread(load_service_intelligence)
+    if snapshot.get("status") != "available":
+        raise HTTPException(503, "No verified advisory snapshot is available")
+    async with pool.acquire() as conn:
+        sources = await load_intel_sources(conn)
+    return await asyncio.to_thread(
+        catalog_page, snapshot, sources, search=search, product=product, severity=severity,
+        published_from=published_from.isoformat() if published_from else None,
+        published_to=published_to.isoformat() if published_to else None, offset=offset, limit=limit,
+    )
 
 
 @router.get("/exposure/advisories/{cve_id}")

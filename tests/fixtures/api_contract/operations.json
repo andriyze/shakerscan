@@ -750,6 +750,11 @@
     "operation_id": "cancel_workflow_experiment_experiments_workflows__workflow_id__cancel_post"
   },
   {
+    "path": "/exposure/advisories",
+    "method": "get",
+    "operation_id": "exposure_advisories_exposure_advisories_get"
+  },
+  {
     "path": "/exposure/advisories/{cve_id}",
     "method": "get",
     "operation_id": "exposure_advisory_exposure_advisories__cve_id__get"

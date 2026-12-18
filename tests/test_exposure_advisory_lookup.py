@@ -354,6 +354,30 @@ def client(app):
 
 
 @pytest.mark.asyncio
+async def test_catalog_pages_distinct_cves_and_respects_source_settings(monkeypatch):
+    first, second = "CVE-2026-1000", "CVE-2026-1001"
+    snap = snapshot(record(first, known_exploited={"date_added": "2026-02-01"}),
+                    record(first, product="Other"), record(second, product="Hidden", range_source="cna"))
+    snap["_advisories_by_id"] = {first: snap["advisories"][:2], second: snap["advisories"][2:]}
+    path = "/exposure/advisories"
+    async with client(app_with(monkeypatch, Conn(settings={"intel_vendor_declared_ranges_enabled": "false"}), snap)) as http:
+        page = (await http.get(path, params={"limit": 1})).json()
+        assert page["unique_cves"] == page["total"] == 2
+        assert page["kev_count"] == 1 and len(page["items"]) == 1
+        assert page["items"][0]["id"] == first and page["items"][0]["records"] == 2
+        other = (await http.get(path, params={"offset": 1})).json()["items"][0]
+        assert other["withheld"] == 1 and other["products"] == [] and not other["title"]
+        filters = dict(search="cve-2026", product="OTHER", severity="high",
+                       published_from="2026-01-02", published_to="2026-01-02")
+        assert (await http.get(path, params=filters)).json()["total"] == 1
+        assert (await http.get(path, params={"product": "Hidden"})).json()["total"] == 0
+        filters["published_from"] = "2026-01-03"
+        assert (await http.get(path, params=filters)).status_code == 422
+    async with client(app_with(monkeypatch, Conn(settings={"intel_vendor_declared_ranges_enabled": "true"}), snap)) as http:
+        assert (await http.get(path, params={"product": "Hidden"})).json()["total"] == 1
+
+
+@pytest.mark.asyncio
 async def test_lookup_route_validates_the_id_and_reads_the_settings(monkeypatch):
     snap = snapshot(BOUNDED, record("CVE-2026-1000", range_source="cna", version_end_excluding="3.0"))
     conn = Conn(settings={"intel_vendor_declared_ranges_enabled": "true"})
