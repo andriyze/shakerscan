@@ -1636,8 +1636,13 @@ async def _ensure_baseline_scan_fk_set_null(pool) -> None:
 
 async def _run_unified_schema_migrations_once(pool, redis_provider=None) -> None:
     from targets.asset_migration import run_unified_startup
+    try:
+        from tenant_schema import ensure_tenant_schema
+    except ModuleNotFoundError:  # pragma: no cover - package import layout
+        from .tenant_schema import ensure_tenant_schema
     await run_unified_startup(pool, _run_schema_migrations_once, redis_provider=redis_provider)
     await _ensure_baseline_scan_fk_set_null(pool)
+    await ensure_tenant_schema(pool)
 
 
 async def run_schema_migrations(pool, redis_provider=None) -> None:

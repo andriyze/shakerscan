@@ -94,10 +94,10 @@ BEGIN
     IF TG_OP = 'UPDATE' AND NOT NEW.is_active THEN RETURN NEW; END IF;
     locator := target_asset_locator(NEW.url);
     IF locator IS NULL THEN RETURN NEW; END IF;
-    INSERT INTO targets(url,name,discovery_source,root_domain,metadata_json)
-    VALUES(target_asset_url(locator),locator,'host',NEW.root_domain,
+    INSERT INTO targets(tenant_id,url,name,discovery_source,root_domain,metadata_json)
+    VALUES(COALESCE(NEW.tenant_id,current_tenant_id()),target_asset_url(locator),locator,'host',NEW.root_domain,
            jsonb_build_object('environment',COALESCE(NEW.metadata_json->>'environment',NEW.metadata_json->>'cohort','production')))
-    ON CONFLICT(canonical_key) DO UPDATE SET url=targets.url
+    ON CONFLICT(tenant_id,canonical_key) DO UPDATE SET url=targets.url
     RETURNING id INTO owner_id;
     UPDATE targets SET asset_owner_id=owner_id WHERE id=NEW.id AND asset_owner_id IS DISTINCT FROM owner_id;
     RETURN NEW;
@@ -116,17 +116,18 @@ BEGIN
     IF locator IS NULL THEN RAISE EXCEPTION 'device locator is invalid' USING ERRCODE='22023'; END IF;
     IF TG_OP = 'INSERT' THEN
         SELECT id INTO owner_id FROM targets
-         WHERE canonical_key='host:' || target_asset_canonical_host(target_asset_url(locator)) FOR UPDATE;
+         WHERE tenant_id=current_tenant_id()
+           AND canonical_key='host:' || target_asset_canonical_host(target_asset_url(locator)) FOR UPDATE;
         IF owner_id IS NOT NULL AND EXISTS (SELECT 1 FROM target_device_profiles WHERE target_id=owner_id) THEN
             RAISE EXCEPTION 'device profile already exists for this target' USING ERRCODE='23505';
         END IF;
-        INSERT INTO targets (id,url,name,discovery_source,metadata_json,is_active,created_at,updated_at)
-        VALUES (COALESCE(owner_id,NEW.id,gen_random_uuid()),target_asset_url(locator),COALESCE(NEW.name,locator),
+        INSERT INTO targets (id,tenant_id,url,name,discovery_source,metadata_json,is_active,created_at,updated_at)
+        VALUES (COALESCE(owner_id,NEW.id,gen_random_uuid()),current_tenant_id(),target_asset_url(locator),COALESCE(NEW.name,locator),
                 'host',COALESCE(NEW.metadata_json,'{}'::jsonb) || jsonb_build_object(
                     'environment',COALESCE(NEW.environment,'production'),
                     'cohort',COALESCE(NEW.metadata_json->>'cohort',NEW.environment,'production')),
                 COALESCE(NEW.is_active,true),NOW(),NOW())
-        ON CONFLICT (canonical_key) DO UPDATE SET
+        ON CONFLICT (tenant_id,canonical_key) DO UPDATE SET
             name=EXCLUDED.name, metadata_json=targets.metadata_json || EXCLUDED.metadata_json,
             is_active=EXCLUDED.is_active,updated_at=NOW()
         RETURNING * INTO saved;
@@ -195,9 +196,9 @@ BEGIN
     IF NEW.web_origin IS NULL OR NEW.web_origin !~* '^https?://' THEN RETURN NEW; END IF;
     SELECT target_asset_canonical_host(url) INTO canon FROM targets WHERE id=NEW.device_target_id;
     IF canon IS NULL OR target_asset_canonical_host(NEW.web_origin) IS DISTINCT FROM canon THEN RETURN NEW; END IF;
-    INSERT INTO targets(url,name,discovery_source,asset_owner_id)
-    VALUES(NEW.web_origin,NEW.web_origin,'device-service',NEW.device_target_id)
-    ON CONFLICT(canonical_key) DO NOTHING;
+    INSERT INTO targets(tenant_id,url,name,discovery_source,asset_owner_id)
+    VALUES(COALESCE(NEW.tenant_id,current_tenant_id()),NEW.web_origin,NEW.web_origin,'device-service',NEW.device_target_id)
+    ON CONFLICT(tenant_id,canonical_key) DO NOTHING;
     RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER device_service_asset_origin

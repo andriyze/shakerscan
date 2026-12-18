@@ -116,6 +116,11 @@ async def migrate_target_assets(conn: Any) -> None:
         return
     await conn.execute(ASSET_SCHEMA_SQL)
     await _install_host_key(conn)
+    try:
+        from tenant_schema import ensure_tenant_bootstrap
+    except ModuleNotFoundError:
+        from api.tenant_schema import ensure_tenant_bootstrap
+    await ensure_tenant_bootstrap(conn)
     devices = await conn.fetch("SELECT * FROM device_targets ORDER BY created_at,id")
     for device in devices:
         locator = locator_from_url(host_url(str(device["primary_locator"])))
@@ -146,7 +151,7 @@ async def migrate_target_assets(conn: Any) -> None:
     await conn.execute("DROP TABLE device_targets")
     await conn.execute(ASSET_VIEW_SQL)
     origins = await conn.fetch("""
-        SELECT id,url,root_domain,metadata_json FROM targets
+        SELECT id,url,root_domain,metadata_json,tenant_id FROM targets
         WHERE url ~* '^https?://' AND discovery_source IS DISTINCT FROM 'model-intake'
         ORDER BY created_at,id
     """)
@@ -161,10 +166,10 @@ async def migrate_target_assets(conn: Any) -> None:
         except (ValueError, UnicodeError) as exc:
             raise RuntimeError(f"stored web origin is invalid for target {origin['id']}; migration rolled back") from exc
         owner = await conn.fetchval("""
-            INSERT INTO targets(url,name,discovery_source,root_domain,metadata_json)
-            VALUES($1,$2,'host',$3,$4)
-            ON CONFLICT(canonical_key) DO UPDATE SET url=targets.url RETURNING id
-        """, host_url(locator), locator, origin["root_domain"], origin["metadata_json"])
+            INSERT INTO targets(tenant_id,url,name,discovery_source,root_domain,metadata_json)
+            VALUES(COALESCE($5,current_tenant_id()),$1,$2,'host',$3,$4)
+            ON CONFLICT(tenant_id,canonical_key) DO UPDATE SET url=targets.url RETURNING id
+        """, host_url(locator), locator, origin["root_domain"], origin["metadata_json"], origin.get("tenant_id"))
         await conn.execute("UPDATE targets SET asset_owner_id=$2 WHERE id=$1", origin["id"], owner)
     await _canonical_device_references(conn)
     from .asset_compatibility import repair_candidate_target_constraint
@@ -212,6 +217,11 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                     await baseline(BoundConnectionPool(conn))
                     await migrate_target_assets(conn)
                 else:
+                    try:
+                        from tenant_schema import ensure_tenant_bootstrap
+                    except ModuleNotFoundError:
+                        from api.tenant_schema import ensure_tenant_bootstrap
+                    await ensure_tenant_bootstrap(conn)
                     # Keep target_asset_locator() current on upgraded databases (avoids per-row
                     # PL/pgSQL EXCEPTION subtransactions on hostnames).
                     await conn.execute(TARGET_ASSET_LOCATOR_SQL)

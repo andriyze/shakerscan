@@ -301,16 +301,21 @@ def detached_statements() -> Iterator[None]:
     whole life. Start such a task inside ``with detached_statements():`` (or from a background
     loop, which has no request class).
     """
+    try:
+        from tenant_context import unscoped_tenant
+    except ModuleNotFoundError:  # pragma: no cover - package import layout
+        from .tenant_context import unscoped_tenant
     token = _statement_timeout_ms.set(None)
     try:
-        yield
+        with unscoped_tenant():
+            yield
     finally:
         _statement_timeout_ms.reset(token)
 
 
 def statement_timeout_pool_options(default_timeout_ms: int) -> dict[str, Any]:
     """``create_pool`` options: a session default that survives the release reset, plus a
-    per-acquire override for the current request class.
+    per-acquire override for the current request class and tenant RLS context.
 
     The override is read from the acquiring task's context. Tasks spawned during a request
     inherit that request's class (contexts are copied into new tasks); see
@@ -322,6 +327,11 @@ def statement_timeout_pool_options(default_timeout_ms: int) -> dict[str, Any]:
         wanted = _statement_timeout_ms.get()
         if wanted is not None and wanted != default:
             await connection.execute(f"SET statement_timeout = {int(wanted)}")
+        try:
+            from tenant_context import apply_connection_tenant
+        except ModuleNotFoundError:  # pragma: no cover - package import layout
+            from .tenant_context import apply_connection_tenant
+        await apply_connection_tenant(connection)
 
     # JIT off: the planner prices correlated per-row subqueries high enough to cross the JIT
     # thresholds, and on the 2.11 scale seed compiling took 0.94 s of a 1.17 s inventory facet
