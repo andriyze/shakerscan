@@ -1024,7 +1024,7 @@ async def decided_summary(conn: Any, hunt_id: Any, *, limit: int = 20) -> list[d
             hunt_uuid, granted_ids,
         )
         later_rows = await conn.fetch(
-            """SELECT capability_name, MAX(created_at) AS latest_at
+            """SELECT capability_name, MAX(COALESCE(completed_at, started_at)) AS latest_at
                FROM hunt_actions
                WHERE hunt_run_id=$1 AND status <> 'awaiting_permission'
                GROUP BY capability_name""",
