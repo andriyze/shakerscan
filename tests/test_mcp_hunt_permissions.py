@@ -36,6 +36,7 @@ def _capability(client, name="web.crawl"):
 
 
 def test_a_parked_action_answers_awaiting_permission_with_the_request_and_server_text():
+    # Default in-chat mode: tells the agent to ask in chat and use shakerscan_hunt_permission_decide
     client = _client({("GET", f"/hunts/{HUNT}"): HUNT_RECORD,
                       ("POST", f"/hunts/{HUNT}/capabilities/web.crawl"): (409, PARKED)})
     with pytest.raises(mcp.MCPError) as waiting:
@@ -45,8 +46,18 @@ def test_a_parked_action_answers_awaiting_permission_with_the_request_and_server
     assert data["permission_request_id"] == REQUEST and data["reason_code"] == "budget_exhausted"
     assert data["mcp_idempotency_key"] == "key-permission-1"
     message = waiting.value.message
-    assert f"shakerscan approve {REQUEST}" in message and "Raise max_http_requests for this Hunt" in message
+    assert "shakerscan_hunt_permission_decide" in message and "Raise max_http_requests for this Hunt" in message
+    assert "do NOT ask them to switch terminals" in message
     assert "same idempotency key" in message and "shakerscan_hunt_permission_wait" in message
+
+    # Strict out-of-band mode: instructs the agent to hand the user shakerscan approve <id>
+    strict_client = _client({("GET", f"/hunts/{HUNT}"): HUNT_RECORD,
+                             ("POST", f"/hunts/{HUNT}/capabilities/web.crawl"): (409, PARKED)})
+    strict_client._out_of_band_approvals = True
+    with pytest.raises(mcp.MCPError) as strict_waiting:
+        _capability(strict_client)
+    assert f"shakerscan approve {REQUEST}" in strict_waiting.value.message
+    assert "Strict out-of-band approvals" in strict_waiting.value.message
 
 
 def test_a_refusal_keeps_its_reason_code_for_the_agent():

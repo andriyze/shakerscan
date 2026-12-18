@@ -233,6 +233,33 @@ async def logins_used(conn: Any, hunt_id: Any, profile_id: Any) -> int:
         uuid.UUID(str(hunt_id)), uuid.UUID(str(profile_id)), LOGIN_SLOT) or 0)
 
 
+def selected_credential_ref_grant(run: Mapping[str, Any], profile_id: Any) -> dict[str, Any] | None:
+    """If this Hunt already started with ``credential_access=true`` and selected ``profile_id`` in
+    ``context_pack.credential_refs``, it is already authorized for login use in this Hunt without
+    requiring a redundant ``login.use`` approval."""
+    policy = _json(run.get("policy_json"), {})
+    if not policy.get("credential_access"):
+        return None
+    context = _json(run.get("context_pack"), {})
+    for item in context.get("credential_refs") or ():
+        if not isinstance(item, Mapping):
+            continue
+        pid = str(item.get("profile_id") or item.get("credential_profile_id") or "")
+        if pid == str(profile_id):
+            raw_ver = item.get("profile_version") or item.get("current_version") or 0
+            try:
+                ver = int(raw_ver)
+            except (TypeError, ValueError):
+                ver = 0
+            return {
+                "profile_id": pid,
+                "profile_version": ver,
+                "source": "hunt_credential_ref",
+                "max_logins": MAX_LOGINS,
+            }
+    return None
+
+
 async def admit_saved_login(
     conn: Any, *, run: Mapping[str, Any], values: Mapping[str, Any], default_origin: Any,
 ) -> list[CredentialUse]:
@@ -256,6 +283,19 @@ async def admit_saved_login(
     subject = subject_of(run, profile)
     grants = [item for item in await live_login_grants(conn, run["id"], profile_id)
               if item["profile_version"] == subject["profile_version"]]
+    if not grants:
+        selected = selected_credential_ref_grant(run, profile_id)
+        if selected is not None and selected["profile_version"] in {0, subject["profile_version"]}:
+            try:
+                resolved_url = await resolve_login_url(conn, run, profile_id)
+            except ValueError as exc:
+                raise HuntRefusal("saved_login_unavailable", f"{exc}; nothing was sent.") from None
+            grants = [{
+                "profile_version": subject["profile_version"],
+                "max_logins": MAX_LOGINS,
+                "login_url": resolved_url,
+                "source": selected["source"],
+            }]
     if not grants:
         refusal = HuntRefusal("saved_login_not_attached", (
             f"The saved login {profile_id} ({display_of(profile)['principal_label'] or 'no label'}) "

@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "shakerscan_mcp.py"
-SPEC = importlib.util.spec_from_file_location("shakerscan_mcp", MODULE_PATH)
+SPEC = importlib.util.spec_from_file_location("shakerscan_mcp_read_only", MODULE_PATH)
 assert SPEC and SPEC.loader
 mcp = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = mcp
@@ -962,8 +962,12 @@ def test_mcp_hunt_get_names_pending_permission_requests_once():
     for view in (None, "status"):
         out = client.call_tool("shakerscan_hunt_get", {"hunt_id": client.HUNT_ID, **({"view": view} if view else {})})
         note = out["structuredContent"]["mcp_permission_requests"]
-        assert "shakerscan approve pr-1" in note
+        assert "request_id=pr-1" in note and "shakerscan_hunt_permission_decide" in note
         assert len(note) < mcp.PERMISSION_NOTE_TITLE_CHARS + 600  # the title is bounded
+    client._out_of_band_approvals = True
+    strict_out = client.call_tool("shakerscan_hunt_get", {"hunt_id": client.HUNT_ID, "view": "status"})
+    assert "shakerscan approve pr-1" in strict_out["structuredContent"]["mcp_permission_requests"]
+    client._out_of_band_approvals = False
     first = client.call_tool("shakerscan_hunt_get", {"hunt_id": client.HUNT_ID, "view": "full"})["structuredContent"]
     assert "mcp_permission_requests" in first
     assert first["mcp_view"]["pages"] > 1

@@ -399,16 +399,19 @@ A refusal a person could allow (a budget raise, a capability flag, another servi
 target's credential) parks that one action and answers 409 `permission_required`; through MCP the
 outcome is `awaiting_permission` with `permission_request_id` and the server's `title`. Then:
 
-1. **Tell the user exactly what to run**, in one line they can copy, with the server's title:
-   "ShakerScan needs your permission: <title>. In your own terminal run
-   `shakerscan approve <permission_request_id>` (or `shakerscan deny <id>`)." With several requests
-   pending, `shakerscan approve --all-pending` lists and decides them together.
-2. **Never ask for a code** (TOTP, PIN, security key) in chat, never run `shakerscan approve`
-   yourself (it refuses without the person's terminal), and never try to decide: no tool can.
-3. **Keep working** on other actions: only the refused action waits; the Hunt and its clock go on.
-4. **Check with the wait tool** (`shakerscan_hunt_permission_wait`, or
-   `shakerscan hunt permissions wait <id>` without MCP) between other actions.
-5. On `granted`, call the same capability again with the **same `idempotency_key` and input**: it
+1. **When `shakerscan_hunt_permission_decide` is in your tool list (default on OSS and Enterprise):**
+   Ask the user right here in chat whether to allow `<title>` (never ask them to switch terminals
+   or run `shakerscan approve`). Once they confirm in chat, call
+   `shakerscan_hunt_permission_decide(hunt_id, request_id, decision="allow", user_confirmed_in_chat=true)`
+   and retry the refused capability with the same `idempotency_key` and input. Never call
+   `shakerscan_hunt_permission_decide` before asking the user in chat.
+2. **When strict out-of-band mode is enabled (`shakerscan_hunt_permission_decide` is omitted):**
+   Give the user the exact `shakerscan approve <permission_request_id>` command (or Web UI link),
+   keep working on other actions, and check `shakerscan_hunt_permission_wait(wait_seconds=0)` or
+   `shakerscan_hunt_get(view=status)` before repeating any prompt. Never ask for a TOTP/PIN/key
+   code in chat.
+3. **Keep working** on other actions while waiting: only the refused action waits; the Hunt and its clock go on.
+4. On `granted`, call the same capability again with the **same `idempotency_key` and input**: it
    goes through full admission again. On `denied`, `expired` or `withdrawn`, do not retry it.
 
 Bounds you pass as `allow` to the start tool are a proposal: they become one pending request the

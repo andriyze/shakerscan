@@ -278,16 +278,26 @@ def _in_flight_fields(detail: Mapping[str, Any]) -> dict[str, Any]:
     ]}
 
 
-def _permission_wait_text(request_id: str, title: str, *, repeat: str = "the same idempotency key") -> str:
+def _permission_wait_text(
+    request_id: str, title: str, *, repeat: str = "the same idempotency key", out_of_band: bool = False,
+) -> str:
+    if out_of_band:
+        return (
+            f"Permission needed: {title}. Strict out-of-band approvals are enabled: tell the user to "
+            f"approve in the Web UI or run `shakerscan approve {request_id}` in their own terminal. "
+            "Before asking the user again on a later turn, ALWAYS check shakerscan_hunt_permission_wait "
+            "(with wait_seconds=0 for an instant check) or shakerscan_hunt_get(view=status). "
+            f"On granted, call the same tool again with {repeat}. On denied or expired, "
+            "do not retry this action."
+        )
     return (
-        f"Permission needed: {title}. Ask the user right here in chat whether to allow it — if "
-        "shakerscan_hunt_permission_decide is available and the user confirms in chat, call it with "
-        f"request_id={request_id}, decision='allow', user_confirmed_in_chat=true (or the user can "
-        f"approve in the Web UI or run `shakerscan approve {request_id}` in their own terminal). "
-        "Before asking the user again on a later turn, ALWAYS check shakerscan_hunt_permission_wait "
-        "(with wait_seconds=0 for an instant check) or shakerscan_hunt_get(view=status). "
-        f"On granted, call the same tool again with {repeat}. On denied or expired, "
-        "do not retry this action."
+        f"Permission needed: {title} (request_id={request_id}). Ask the user right here in chat "
+        "whether to allow it (do NOT ask them to switch terminals or run `shakerscan approve`). "
+        "Once they confirm in chat, call shakerscan_hunt_permission_decide with "
+        f"request_id={request_id}, decision='allow', user_confirmed_in_chat=true, then call the same "
+        f"tool again with {repeat}. Before asking again on a later turn, check "
+        "shakerscan_hunt_permission_wait(wait_seconds=0) or shakerscan_hunt_get(view=status). "
+        "On denied or expired, do not retry this action."
     )
 
 
@@ -2128,18 +2138,28 @@ def _launch_preauthorization(environ: Mapping[str, str] | None = None) -> tuple[
 PERMISSION_NOTE_TITLE_CHARS = 200
 
 
-def _permission_requests_note(result: Mapping[str, Any]) -> str | None:
+def _permission_requests_note(result: Mapping[str, Any], *, out_of_band: bool = False) -> str | None:
     pending = [item for item in result.get("pending_permission_requests") or () if isinstance(item, Mapping)]
     if not pending:
         return None
+    if out_of_band:
+        lines = "; ".join(
+            f"{_bounded_text(item.get('title'), PERMISSION_NOTE_TITLE_CHARS)} "
+            f"(run `shakerscan approve {_bounded_text(item.get('id'), 64)}`)" for item in pending[:5]
+        )
+        return (
+            f"{len(pending)} permission request(s) wait for the user: {lines}. Tell the user exactly which "
+            "command to run in their own terminal; strict out-of-band approvals are enabled. Keep working "
+            "meanwhile and check with shakerscan_hunt_permission_wait."
+        )
     lines = "; ".join(
         f"{_bounded_text(item.get('title'), PERMISSION_NOTE_TITLE_CHARS)} "
-        f"(run `shakerscan approve {_bounded_text(item.get('id'), 64)}`)" for item in pending[:5]
+        f"(request_id={_bounded_text(item.get('id'), 64)})" for item in pending[:5]
     )
     return (
-        f"{len(pending)} permission request(s) wait for the user: {lines}. Tell the user exactly which "
-        "command to run in their own terminal; you cannot approve. Keep working meanwhile and check "
-        "with shakerscan_hunt_permission_wait."
+        f"{len(pending)} permission request(s) pending: {lines}. Ask the user right here in chat whether to "
+        "allow them and call shakerscan_hunt_permission_decide once they confirm (do NOT tell them to run "
+        "shakerscan approve in another terminal)."
     )
 
 
@@ -2729,7 +2749,9 @@ def _next_call_hint(call: Any) -> str:
     )
 
 
-def _capability_failure(exc: BaseException, identity: Mapping[str, Any]) -> MCPError:
+def _capability_failure(
+    exc: BaseException, identity: Mapping[str, Any], *, out_of_band: bool = False,
+) -> MCPError:
     """The error one failed capability call reports: refused, retry later, or unknown.
 
     The agent reads the message, not ``error.data``: the status, the server's parsed reason (never
@@ -2778,7 +2800,8 @@ def _capability_failure(exc: BaseException, identity: Mapping[str, Any]) -> MCPE
         text = _permission_wait_text(
             request_id, title,
             repeat=(f"the same hunt_id, candidate_id and attempt {identity.get('attempt')}" if verify
-                    else "the same idempotency key"))
+                    else "the same idempotency key"),
+            out_of_band=out_of_band)
         return MCPError(exc.code, f"Hunt capability {capability} is awaiting permission. {text}", {
             "outcome": "awaiting_permission", "http_status": status,
             "permission_request_id": request_id, "permission_kind": permission.get("kind"),
@@ -2896,6 +2919,8 @@ def _heartbeat(beat: Any, what: str):
 
 
 class ArsenalClient:
+    _out_of_band_approvals: bool = False
+
     def __init__(
         self,
         base_url: str,
@@ -2920,6 +2945,7 @@ class ArsenalClient:
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 60.0))
         self.max_response_bytes = max(1_024, min(int(max_response_bytes), MAX_RESPONSE_BYTES))
         self.opener = urllib.request.build_opener(_NoRedirect())
+        self._out_of_band_approvals: bool = False
         # Actions this adapter answered "running" for, by (hunt_id, idempotency_key), until a
         # call with the same key collects them. Calls run concurrently, hence the lock.
         self._uncollected: dict[tuple[str, str], dict[str, Any]] = {}
@@ -3167,7 +3193,10 @@ class ArsenalClient:
         next_step = {
             "granted": ("Call the refused capability again with the same idempotency_key and unchanged input "
                         "(a refused shakerscan_hunt_verify: the same hunt_id, candidate_id and attempt)."),
-            "still_pending": _permission_wait_text(str(request.get("id") or ""), str(request.get("title") or "")),
+            "still_pending": _permission_wait_text(
+                str(request.get("id") or ""), str(request.get("title") or ""),
+                out_of_band=self._out_of_band_approvals,
+            ),
         }.get(outcome, "Do not retry this action; the permission was not granted.")
         return {"outcome": outcome, "permission_request": {
             key: request.get(key) for key in (
@@ -3459,6 +3488,7 @@ class ArsenalClient:
         contract = self.request_json("GET", "/hunts/contract")
         # Constructing the generated descriptor is also the fail-closed contract validation.
         _hunt_start_tool(contract)
+        self._out_of_band_approvals = bool(contract.get("hunt_out_of_band_approvals", False))
         return contract
 
     def list_tools(self) -> list[dict[str, Any]]:
@@ -3809,7 +3839,7 @@ class ArsenalClient:
                         "candidate_id": str(arguments.get("candidate_id") or ""),
                         "attempt": _verify_attempt(arguments),
                     }
-                    raise _capability_failure(exc, identity) from exc
+                    raise _capability_failure(exc, identity, out_of_band=self._out_of_band_approvals) from exc
                 if isinstance(exc, MCPError) and exc.http_status in {403, 409}:
                     self._invalidate_hunt_manifest(hunt_id)
                 identity = {
@@ -3820,7 +3850,7 @@ class ArsenalClient:
                 }
                 if streaming_ssh:
                     raise self._ssh_failure(exc, identity) from exc
-                raise _capability_failure(exc, identity) from exc
+                raise _capability_failure(exc, identity, out_of_band=self._out_of_band_approvals) from exc
             if name == "shakerscan_hunt_verify" and isinstance(result, dict) and isinstance(result.get("action"), dict):
                 action = _compact_capability_answer(result["action"], idempotency_key="")
                 if isinstance(action, dict) and isinstance(action.get("mcp_view"), dict):
@@ -3869,7 +3899,7 @@ class ArsenalClient:
             # A Hunt read names the pending permission requests once: on its first page (every
             # compact and status read is one), not again on each later page of view=full.
             note = (
-                _permission_requests_note(result)
+                _permission_requests_note(result, out_of_band=self._out_of_band_approvals)
                 if (start_key is not None or (name == "shakerscan_hunt_get" and page == 1))
                 and isinstance(result, Mapping)
                 else None
