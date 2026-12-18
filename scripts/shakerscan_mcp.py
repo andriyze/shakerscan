@@ -3646,12 +3646,27 @@ class ArsenalClient:
                 if not payload.get("goal") and not payload.get("seed_finding_ids") and not payload.get("seed_advisory_ids"):
                     payload["goal"] = "Investigate the authorized target."
                 raw_policy = dict(payload.get("policy") or {})
-                payload["policy"] = {
+                active_requested = bool(
+                    raw_policy.get("active_testing")
+                    or raw_policy.get("allow_state_changing_http")
+                    or raw_policy.get("network_discovery")
+                    or raw_policy.get("allow_oob_interactions")
+                    or raw_policy.get("allow_account_creation")
+                    or raw_policy.get("allow_identity_headers")
+                    or raw_policy.get("allow_direct_origin")
+                )
+                policy_defaults: dict[str, Any] = {
                     "active_testing": False,
-                    "allow_state_changing_http": False,
-                    "network_discovery": False,
-                    "allow_oob_interactions": False,
                     "authorization_confirmed": False,
+                }
+                if not active_requested:
+                    policy_defaults.update({
+                        "allow_state_changing_http": False,
+                        "network_discovery": False,
+                        "allow_oob_interactions": False,
+                    })
+                payload["policy"] = {
+                    **policy_defaults,
                     **raw_policy,
                 }
                 payload.setdefault("budgets", {})

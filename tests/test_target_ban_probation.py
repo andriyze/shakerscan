@@ -406,3 +406,43 @@ def test_a_ban_proven_on_root_still_probes_root_on_probation():
 
 def test_the_shared_backoff_feeds_target_frictions_hold():
     assert target_backoff.BACKOFF.held_for_host in target_friction._hold_sources
+
+
+def test_stealth_pinned_socks_proxy_keeps_browser_headers_on_detached_ban_probe():
+    """ban_probe runs from a detached backoff timer outside bound_run(); stealth mode captured
+    at proxy creation must still send a browser UA and zero X-ShakerScan-* headers."""
+    import pinned_socks_proxy
+    ta = pinned_socks_proxy._traffic_attribution
+    assert ta is not None
+
+    received: list[bytes] = []
+
+    async def handle(reader, writer):
+        received.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    async def scenario():
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = int(server.sockets[0].getsockname()[1])
+        try:
+            with ta.bound_run("hunt", "00000000-0000-0000-0000-000000000123", enabled=False):
+                proxy = pinned_socks_proxy.PinnedSocksProxy(
+                    hostname="stealth.ban.example.test", pinned_address="127.0.0.1", port=port, scheme="http",
+                )
+            # Now OUTSIDE bound_run(), simulating a detached backoff probation timer:
+            answer = await proxy.ban_probe("/")
+            return answer
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    status, _headers = asyncio.run(scenario())
+    assert status == 200
+    raw = received[0].decode("latin-1")
+    assert "x-shakerscan" not in raw.lower()
+    assert "Mozilla/5.0 (compatible)" not in raw
+    assert "Chrome/131.0.0.0" in raw
+    assert "Sec-Fetch-Mode: navigate" in raw

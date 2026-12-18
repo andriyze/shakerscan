@@ -277,6 +277,9 @@ class PinnedSocksProxy:
         self._run_label = (
             _traffic_attribution.current_label() if _traffic_attribution is not None else None
         )
+        self._stealth = (
+            _traffic_attribution.is_stealth() if _traffic_attribution is not None else False
+        )
         self._prober_token: int | None = None
         self.ban_probes = 0
 
@@ -302,21 +305,33 @@ class PinnedSocksProxy:
         host = self.hostname if self.port == 80 else f"{self.hostname}:{self.port}"
         if ":" in self.hostname and not self.hostname.startswith("["):
             host = f"[{self.hostname}]" if self.port == 80 else f"[{self.hostname}]:{self.port}"
+        stealth = bool(
+            _traffic_attribution is not None
+            and not self._run_label
+            and (self._stealth or _traffic_attribution.is_stealth())
+        )
         user_agent = (
             _traffic_attribution.browser_user_agent()
-            if (_traffic_attribution is not None and not self._run_label and _traffic_attribution.is_stealth())
+            if stealth
             else "Mozilla/5.0 (compatible)"
         )
         extra = ""
-        if _traffic_attribution is not None and self._run_label:
-            # Labelled exactly as the run that opened the tunnel; a run that sends no label
-            # (attribution off) sends none here either.
-            user_agent = _traffic_attribution.with_user_agent(user_agent) or user_agent
-            for name, value in _traffic_attribution.headers(self._run_label).items():
-                extra += f"{name}: {value}\r\n"
+        if stealth:
+            accept = _traffic_attribution.STEALTH_BROWSER_HEADERS.get("Accept", "*/*")
+            for name, value in _traffic_attribution.STEALTH_BROWSER_HEADERS.items():
+                if name.lower() not in {"user-agent", "accept", "connection", "host"}:
+                    extra += f"{name}: {value}\r\n"
+        else:
+            accept = "*/*"
+            if _traffic_attribution is not None and self._run_label:
+                # Labelled exactly as the run that opened the tunnel; a run that sends no label
+                # (attribution off) sends none here either.
+                user_agent = _traffic_attribution.with_user_agent(user_agent) or user_agent
+                for name, value in _traffic_attribution.headers(self._run_label).items():
+                    extra += f"{name}: {value}\r\n"
         request = (
             f"GET {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {user_agent}\r\n"
-            f"Accept: */*\r\n{extra}Connection: close\r\n\r\n"
+            f"Accept: {accept}\r\n{extra}Connection: close\r\n\r\n"
         ).encode("latin-1", "replace")
         for address in self.socket_factory.connection_addresses:
             try:

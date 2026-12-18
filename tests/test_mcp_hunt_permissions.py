@@ -250,3 +250,58 @@ def test_hunt_get_surfaces_recent_granted_permission_and_retry_next_action():
     status_view = mcp._status_hunt(record)
     assert status_view["recent_permission_decisions"][0]["retry_ready"] is True
     assert status_view["next_action"].startswith(f"Permission request {REQUEST} for http.request was ALREADY GRANTED;")
+
+
+def test_hunt_start_omits_false_active_subflags_when_active_testing_is_requested():
+    """Active Hunts must not have allow_state_changing_http/network_discovery/allow_oob_interactions
+    stomped to False by the MCP client, so the server's active-by-default contract applies."""
+    contract = {
+        "schema_version": "hunt-start/v2",
+        "target_kinds": ["web"],
+        "policy_fields": [
+            "active_testing",
+            "allow_state_changing_http",
+            "network_discovery",
+            "allow_oob_interactions",
+        ],
+        "credential_ref_fields": [],
+        "budget_profiles": {"fast": {"max_http_requests": 500}},
+        "budget_dimensions": [{"name": "max_http_requests", "minimum": 1}],
+    }
+    sent = []
+
+    class Client(mcp.ArsenalClient):
+        def hunt_contract(self):
+            return contract
+
+        def request_json(self, method, path, payload=None):
+            sent.append((method, path, payload))
+            return {"hunt_id": HUNT, "status": "active", "capabilities": []}
+
+    c = Client("http://127.0.0.1:8080")
+    c.call_tool("shakerscan_hunt_start", {
+        "target_id": "t1", "target_kind": "web", "goal": "g",
+        "budget_profile": "fast", "policy": {"active_testing": True},
+    })
+    active_policy = sent[-1][2]["policy"]
+    assert active_policy["active_testing"] is True
+    assert "allow_state_changing_http" not in active_policy
+    assert "network_discovery" not in active_policy
+    assert "allow_oob_interactions" not in active_policy
+
+    # Explicit False from the caller is still preserved verbatim.
+    c.call_tool("shakerscan_hunt_start", {
+        "target_id": "t1", "target_kind": "web", "goal": "g",
+        "budget_profile": "fast",
+        "policy": {"active_testing": True, "allow_state_changing_http": False},
+    })
+    assert sent[-1][2]["policy"]["allow_state_changing_http"] is False
+
+    # Passive Hunts still default sub-flags to False.
+    c.call_tool("shakerscan_hunt_start", {
+        "target_id": "t1", "target_kind": "web", "goal": "g",
+        "budget_profile": "fast", "policy": {},
+    })
+    passive_policy = sent[-1][2]["policy"]
+    assert passive_policy["active_testing"] is False
+    assert passive_policy["allow_state_changing_http"] is False
