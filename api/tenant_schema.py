@@ -545,12 +545,26 @@ async def _ensure_on_conn(conn: Any) -> None:
         await _restore_standalone_keys(conn, present_tables)
     # Early 2.24 converted standalone keys too. Startup reinstalls legacy
     # compaction SQL, so restore its tenant-aware version for scoped keys.
-    if multi_tenant or await conn.fetchval("""
+    scoped_summaries = await conn.fetchval("""
         SELECT EXISTS (SELECT FROM pg_index i JOIN pg_attribute a
             ON a.attrelid=i.indrelid AND a.attnum=ANY(i.indkey)
             WHERE i.indrelid IN (to_regclass('scan_summary_counts'), to_regclass('finding_summary_counts'))
               AND i.indisprimary AND a.attname='tenant_id')
-    """):
+    """)
+    if multi_tenant or scoped_summaries:
+        # 2.23 reinstalls its own compactor on rollback. Keep its conflict
+        # targets available only on standalone databases upgraded from 2.24.
+        for table, columns in (
+            ("scan_summary_counts", "status, run_kind, shard"),
+            ("finding_summary_counts", "target_id, status, severity, source, model_intake_tool, ai_target"),
+        ):
+            index = f"idx_{table}_standalone"
+            if multi_tenant:
+                if await _index_exists(conn, index):
+                    await conn.execute(f"DROP INDEX {index}")
+            elif table in present_tables and not await _index_exists(conn, index):
+                if not await conn.fetchval(f"SELECT EXISTS (SELECT FROM {table} WHERE tenant_id <> 'default')"):
+                    await conn.execute(f"CREATE UNIQUE INDEX {index} ON {table} ({columns})")
         await _upgrade_scan_summary_tenant_pk(conn)
     await _enable_security_invoker_views(conn)
 

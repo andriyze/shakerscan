@@ -258,5 +258,15 @@ def test_standalone_restart_after_early_tenant_schema(monkeypatch):
             await pool.execute("INSERT INTO scans(target_url,status) VALUES ('https://example.invalid','pending')")
             assert await pool.fetchval("SELECT summary_compact()") >= 1
             assert await pool.fetchval("SELECT count(*) FROM scan_summary_deltas") == 0
+            # Rollback reinstalls the pre-tenant compactor. Both conflict
+            # targets must still exist, even with tenant-scoped primary keys.
+            from api.targets.scale_summary import SUMMARY_SCHEMA_SQL
+            await pool.execute(SUMMARY_SCHEMA_SQL)
+            await pool.execute("INSERT INTO scans(target_url,status) VALUES ('https://example.invalid','pending')")
+            assert await pool.fetchval("SELECT summary_compact()") >= 1
+            monkeypatch.setenv("SHAKERSCAN_TRUST_TENANT_HEADER", "true")
+            await tenant_schema.ensure_tenant_schema(pool)
+            for name in ("idx_scan_summary_counts_standalone", "idx_finding_summary_counts_standalone"):
+                assert not await pool.fetchval("SELECT to_regclass($1)", name)
 
     asyncio.run(run())

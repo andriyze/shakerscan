@@ -365,3 +365,21 @@ def test_discovery_continuation_recovers_deleted_delivery(redis_client):
     assert len(clear_unleased(redis_client, queue)) == 1
     assert publish()
     assert not publish()
+
+
+def test_reclaim_transfers_live_shard_reservation(redis_client, monkeypatch):
+    monkeypatch.setattr(worker, "_parallel_shard_concurrency_limit", lambda *_: 1)
+    parent = str(uuid.uuid4())
+    job = str(uuid.uuid4())
+    first = worker._shard_attempt_id(job)
+    assert worker._try_acquire_parallel_shard_slot(redis_client, parent, slot_id=first)[0]
+    token = worker._reclaimed_delivery.set(True)
+    try:
+        replacement = worker._shard_attempt_id(job)
+        assert worker._try_acquire_parallel_shard_slot(redis_client, parent, slot_id=replacement)[0]
+    finally:
+        worker._reclaimed_delivery.reset(token)
+    worker._release_parallel_shard_slot(redis_client, parent, first)
+    assert not worker._refresh_parallel_shard_slot(redis_client, parent, first)
+    assert worker._refresh_parallel_shard_slot(redis_client, parent, replacement)
+    assert not worker._try_acquire_parallel_shard_slot(redis_client, parent, slot_id="other")[0]
