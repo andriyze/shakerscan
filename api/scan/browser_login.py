@@ -41,8 +41,8 @@ async def admit_scan_browser_login_profiles(conn, *, store, request, target_id, 
         return []
     # The scope ID is obtained by the existing approval validator immediately
     # after profile metadata admission; no decryption happens here.
-    if not policy.active_testing or not policy.allow_state_changing_http:
-        raise HTTPException(status_code=422, detail="browser login requires active_testing and allow_state_changing_http")
+    if not policy.active_testing:
+        raise HTTPException(status_code=422, detail="browser login requires active_testing")
     try:
         ids = [str(uuid.UUID(value)) for value in requested]
     except (TypeError, ValueError, AttributeError):

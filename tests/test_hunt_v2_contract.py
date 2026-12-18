@@ -21,6 +21,7 @@ def _contract(
     active: bool = False,
     credentials_requested: bool = False,
     budgets: dict[str, int] | None = None,
+    policy_overrides: dict[str, object] | None = None,
 ):
     return normalize_hunt_start_payload({
         "schema_version": "hunt-start/v2",
@@ -33,6 +34,7 @@ def _contract(
             "active_testing": active,
             "authorization_confirmed": active or credentials_requested,
             "approval_receipt_id": "receipt" if active or credentials_requested else None,
+            **(policy_overrides or {}),
         },
         "credential_refs": (
             {"ssh_credential_profile_id": "credential-1"}
@@ -62,6 +64,7 @@ def test_hunt_with_valid_receipt_gets_active_capabilities_but_never_mutation():
     contract = _contract(
         "device", budget_profile="thorough", active=True,
         credentials_requested=True,
+        policy_overrides={"allow_state_changing_http": False, "network_discovery": False},
     )
     capabilities = capability_manifest(contract, credentials_available=True)
     assert contract.policy.active_testing is True
@@ -93,7 +96,10 @@ def test_device_ssh_proposal_requires_bound_credentials():
 
 
 def test_known_ssh_service_does_not_require_or_enable_discovery():
-    contract = _contract("network", active=True, credentials_requested=True)
+    contract = _contract(
+        "network", active=True, credentials_requested=True,
+        policy_overrides={"network_discovery": False},
+    )
     names = {item["name"] for item in capability_manifest(contract, credentials_available=True)}
     assert {"ssh.connect", "ssh.exec"} <= names
     assert not names & {"ports.discover", "service.fingerprint", "service.nse_check", "device.scan"}
@@ -104,8 +110,10 @@ def test_known_ssh_service_does_not_require_or_enable_discovery():
 
 def test_non_ssh_credentials_never_retain_network_budgets_without_discovery():
     from dataclasses import replace
-    contract = replace(_contract("web", active=True, credentials_requested=True),
-                       credential_refs={"primary_credential_profile_id":"web-profile"})
+    contract = replace(
+        _contract("web", active=True, credentials_requested=True, policy_overrides={"network_discovery": False}),
+        credential_refs={"primary_credential_profile_id": "web-profile"},
+    )
     assert contract.resolved_budget["max_hosts"] == 0
     assert contract.resolved_budget["max_tcp_ports"] == 0
     assert contract.resolved_budget["max_udp_ports"] == 0

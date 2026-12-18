@@ -1875,7 +1875,7 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
             {"network_reachability": True, "browser_runtime": "playwright",
              "agent_tool_worker": True, "runtime_target_binding": True,
              "credentials_resolved_server_side": True, "durable_reservation": True,
-             "state_changing_http": True, "operator_saved_workflow": True,
+             "operator_saved_workflow": True,
              "local_worker_only": True},
             BROWSER_LOGIN_INPUT_SCHEMA, "browser-login-check/v1",
             ("browser_login_qa", "tool_receipt"),

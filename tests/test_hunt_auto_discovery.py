@@ -190,6 +190,22 @@ def test_discovery_stops_when_the_hunt_ends_and_skips_non_web_hunts():
     assert asyncio.run(_runner(device).run()) == {} and device.calls == []
 
 
+def test_stealth_hunt_auto_discovery_uses_non_dotfile_neutral_control_path():
+    auto_discovery._STATE.clear()
+    fake = _Fake({"/": _response(200, "<html>ok</html>")})
+    base_run = _run()
+    base_policy = json.loads(base_run["policy_json"])
+    base_policy["traffic_attribution"] = False
+    fake.run = {**base_run, "policy_json": json.dumps(base_policy)}
+    asyncio.run(_runner(fake).run())
+    http_calls = [values for cap, values, _key in fake.calls if cap == "http.request"]
+    assert http_calls, "expected at least the negative-control and root probes"
+    control_req_path = http_calls[0]["path"]
+    assert control_req_path.startswith("/not-found-"), control_req_path
+    assert "shakerscan" not in control_req_path.lower()
+    assert not control_req_path.startswith("/.")
+
+
 def test_start_is_switchable_and_never_raises(monkeypatch):
     monkeypatch.setenv(auto_discovery.SETTING, "false")
     assert auto_discovery.start(HUNT) is None

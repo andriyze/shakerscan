@@ -62,7 +62,7 @@ def browser_worker_policy(name: str, *, policy, target) -> ScanPolicy:
     result = ScanPolicy(
         active_testing=bool(policy.get("active_testing")),
         network_discovery=bool(policy.get("network_discovery")),
-        allow_state_changing_http=(name in {BROWSER_LOGIN_CAPABILITY,"browser.workflow"}
+        allow_state_changing_http=(name == "browser.workflow"
                                   and policy.get("allow_state_changing_http") is True),
         scope_receipt_id=target.scope_receipt_id,
         approval_receipt_id=policy.get("approval_receipt_id"),

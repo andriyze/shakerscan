@@ -28,7 +28,7 @@ from .redirect_evidence import REDIRECT_STATUSES, http_origin, redirect_destinat
 CONTROL_PATH_PREFIX = ".shakerscan-absent-"
 # Match the exact shape this module generates, so a target-supplied path that
 # merely starts with the prefix cannot pose as our own measurement.
-_CONTROL_SEGMENT = re.compile(r"(?:\.shakerscan-absent-|\.probe-absent-)[0-9a-f]{16}")
+_CONTROL_SEGMENT = re.compile(r"(?:not-found-|\.shakerscan-absent-|\.probe-absent-)[0-9a-f]{16}")
 # One absent path answering unusually is not a server-wide rule.
 _MIN_AGREEING_CONTROLS = 2
 # How the scanner projection marks a value it removed, raw and percent-encoded.

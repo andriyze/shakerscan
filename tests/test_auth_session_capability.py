@@ -441,3 +441,65 @@ def test_json_login_puts_a_non_email_identity_in_the_username_field():
     ))
     assert session.headers() == {"Authorization": "Bearer t.value"}
     assert captured["body"] == {"username": "operator", "password": "pw"}
+
+
+def test_form_login_supports_nextjs_multipart_server_action_with_origin():
+    calls = []
+    nextjs_login_html = (
+        '<html><body><form class="space-y-4" action="" encType="multipart/form-data" method="POST">'
+        '<input type="hidden" name="$ACTION_REF_1"/>'
+        '<input type="hidden" name="$ACTION_1:0" value=\'{"id":"abc123","bound":null}\'/>'
+        '<input type="hidden" name="$ACTION_1:1" value=\'["$K1"]\'/>'
+        '<input type="hidden" name="$ACTION_KEY" value="k123456"/>'
+        '<input type="hidden" name="next" value="/cabinet"/>'
+        '<input type="email" name="email"/>'
+        '<input type="password" name="password"/>'
+        '</form></body></html>'
+    )
+
+    async def request_executor(origin, args, **kwargs):
+        calls.append((origin, args, kwargs))
+        if args["method"] == "GET":
+            kwargs["private_response_sink"](_private_response(
+                200,
+                body=nextjs_login_html,
+                headers={"content-type": "text/html"},
+                final_url="https://app.example.test/login",
+            ))
+            return {"ok": True, "request": {"method": "GET", "path": args["path"]}, "response": {"status": 200}}
+        kwargs["private_response_sink"](_private_response(
+            303,
+            body="",
+            headers={"location": "/cabinet"},
+            cookies={"session": "next-session-token-999"},
+            final_url="https://app.example.test/login",
+        ))
+        return {"ok": True, "request": {"method": "POST", "path": args["path"]}, "response": {"status": 303}}
+
+    session = asyncio.run(establish_target_bound_http_session(
+        TargetBoundSessionCredential(
+            lane="primary",
+            auth_kind="form_login",
+            endpoint_url="/login",
+            binding_digest="e" * 64,
+            username="admin@example.test",
+            secret="NextSecret!2026",
+        ),
+        target=TARGET,
+        request_executor=request_executor,
+    ))
+    assert session.established is True
+    assert session.headers() == {"Cookie": "session=next-session-token-999"}
+    assert len(calls) == 2
+    post_args, post_kwargs = calls[1][1], calls[1][2]
+    assert "raw_body" in post_args and "form_body" not in post_args
+    raw_body = post_args["raw_body"]
+    assert 'name="$ACTION_REF_1"' in raw_body
+    assert 'name="$ACTION_1:0"' in raw_body
+    assert 'name="$ACTION_KEY"' in raw_body
+    assert 'name="email"' in raw_body and "admin@example.test" in raw_body
+    assert 'name="password"' in raw_body and "NextSecret!2026" in raw_body
+    trusted = post_kwargs["trusted_headers"]
+    assert trusted["Content-Type"].startswith("multipart/form-data; boundary=")
+    assert trusted["Origin"] == "https://app.example.test"
+    assert trusted["Referer"] == "https://app.example.test/login"

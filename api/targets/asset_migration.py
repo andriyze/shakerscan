@@ -23,23 +23,7 @@ from .asset_schema import (
     DEVICE_TARGET_WRITE_SQL, TARGET_ASSET_LOCATOR_SQL,
 )
 from .asset_invariants import _install_host_key
-
-
-def locator_from_url(value: str) -> str | None:
-    """Normalize a literal host, without resolving DNS or equating aliases."""
-    try:
-        parsed = urllib.parse.urlsplit(value)
-        if parsed.scheme.lower() not in {"http", "https", "host"} or parsed.username or parsed.password:
-            return None
-        host = str(parsed.hostname or "").lower().rstrip(".")
-        if not host:
-            return None
-        try:
-            return str(ipaddress.ip_address(host))
-        except ValueError:
-            return canonical_host(host)  # HostNameError is a ValueError: no locator
-    except (ValueError, UnicodeError):
-        return None
+from .locator import locator_from_url
 
 
 def host_url(locator: str) -> str:

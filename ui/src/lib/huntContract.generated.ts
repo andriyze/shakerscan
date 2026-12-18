@@ -342,6 +342,7 @@ export const HUNT_START_CONTRACT = {
     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     "purpose": "an id the sender chooses for this start, kept with the Hunt: a start a person sends from their own terminal is found again by it"
   },
+  "hunt_out_of_band_approvals": false,
   "limits": {
     "allow": 32,
     "capabilities": 128,

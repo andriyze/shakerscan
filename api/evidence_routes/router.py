@@ -428,6 +428,7 @@ async def get_evidence_object(evidence_id: str):
     return _finding_routes._public_evidence_object_row(row)
 def _public_evidence_instance_row(row: Any) -> dict[str, Any]:
     payload = row_to_dict(row)
+    payload.pop("tenant_id", None)
     payload["request_response_refs"] = _decode_json_value(payload.get("request_response_refs")) or []
     for key in ("principal_pair", "proof_observation", "metadata_json"):
         payload[key] = _redact_agent_payload(_decode_json_value(payload.get(key)) or {})

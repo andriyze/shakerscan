@@ -32,6 +32,14 @@ class _Conn:
     def is_in_transaction(self) -> bool:
         return self.in_transaction
 
+    @contextlib.asynccontextmanager
+    async def transaction(self):
+        yield
+
+    async def fetch(self, sql: str, *args):
+        self.sql.append(" ".join(sql.split()))
+        return []
+
     async def execute(self, sql: str, *args):
         self.sql.append(" ".join(sql.split()))
         return "OK"

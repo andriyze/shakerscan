@@ -248,3 +248,50 @@ def test_v2_contract_has_no_legacy_downgrade_path():
     contract = normalize_hunt_start_payload(_payload())
 
     assert not hasattr(contract, "legacy_payload")
+
+
+def test_active_testing_defaults_standard_active_capabilities_unless_opted_out(monkeypatch):
+    # Omitted sub-flags default to True when active_testing=True
+    active = normalize_hunt_start_payload(_payload(
+        policy={
+            "active_testing": True,
+            "authorization_confirmed": True,
+            "approval_receipt_id": "approval-1",
+        },
+    ))
+    assert active.policy.active_testing is True
+    assert active.policy.allow_state_changing_http is True
+    assert active.policy.network_discovery is True
+    assert active.policy.allow_oob_interactions is True
+    # High-risk / off-target authorities stay opt-in (False) by default
+    assert active.policy.allow_account_creation is False
+    assert active.policy.allow_identity_headers is False
+    assert active.policy.allow_direct_origin is False
+    assert active.resolved_budget["max_state_changing_requests"] > 0
+    assert active.resolved_budget["max_tcp_ports"] > 0
+    assert active.resolved_budget["max_oob_interactions"] > 0
+
+    # Explicit false is always honored
+    narrowed = normalize_hunt_start_payload(_payload(
+        policy={
+            "active_testing": True,
+            "allow_state_changing_http": False,
+            "network_discovery": False,
+            "allow_oob_interactions": False,
+            "authorization_confirmed": True,
+            "approval_receipt_id": "approval-1",
+        },
+    ))
+    assert narrowed.policy.active_testing is True
+    assert narrowed.policy.allow_state_changing_http is False
+    assert narrowed.policy.network_discovery is False
+    assert narrowed.policy.allow_oob_interactions is False
+    assert narrowed.resolved_budget["max_state_changing_requests"] == 0
+    assert narrowed.resolved_budget["max_oob_interactions"] == 0
+
+    # Out-of-band approvals default to False on OSS and flip with SHAKERSCAN_HUNT_OUT_OF_BAND_APPROVALS
+    from hunt.start_contract import hunt_start_public_contract
+    monkeypatch.delenv("SHAKERSCAN_HUNT_OUT_OF_BAND_APPROVALS", raising=False)
+    assert hunt_start_public_contract()["hunt_out_of_band_approvals"] is False
+    monkeypatch.setenv("SHAKERSCAN_HUNT_OUT_OF_BAND_APPROVALS", "true")
+    assert hunt_start_public_contract()["hunt_out_of_band_approvals"] is True

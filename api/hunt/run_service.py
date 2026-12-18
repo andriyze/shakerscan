@@ -29,7 +29,7 @@ from .start_contract import HANDOFF_ID_RE
 from .discovered_secrets import read_hunt_uses
 from .hypothesis_release import release_hunt_claims
 from .permission_grants import settle_for_ended_hunt
-from .permission_store import pending_summary
+from .permission_store import decided_summary, pending_summary
 from .finding_verifications import HUNT_FINDINGS_QUERY
 from .auto_discovery import (
     DEFERRED_FINISH_NOTE, deferred_finish_values, deferred_from_notes, deferred_note, engine_busy,
@@ -1249,6 +1249,7 @@ class HuntRunService:
             credential_uses = await read_credential_uses(connection, hunt_uuid, limit=use_limit + 1)
             secret_uses = await read_hunt_uses(connection, hunt_uuid, limit=use_limit + 1)
             pending_permissions = await pending_summary(connection, hunt_uuid)
+            recent_permission_decisions = await decided_summary(connection, hunt_uuid)
             from .saved_logins import safe_hunt_view as saved_login_view
             saved_logins = await saved_login_view(connection, row)
             result = await with_live_briefing(connection, public_hunt_run(row), row)
@@ -1314,6 +1315,9 @@ class HuntRunService:
         result["discovered_secret_uses_truncated"] = len(secret_uses) > use_limit
         # Requests waiting for a person; the Hunt's own status never changes because of them.
         result["pending_permission_requests"] = pending_permissions
+        # Recent allow/deny decisions so planners see UI/CLI approvals immediately and retry instead
+        # of repeating a stale approval prompt.
+        result["recent_permission_decisions"] = recent_permission_decisions
         # Saved logins attached to this Hunt (reference, label, login URL, logins left; never a value).
         result["saved_logins"] = saved_logins
         result["permission_requests_url"] = f"/hunts/{hunt_id}/permission-requests"

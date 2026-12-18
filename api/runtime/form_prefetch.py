@@ -20,7 +20,37 @@ import urllib.parse
 
 MAX_HIDDEN_FIELDS = 16
 MAX_FIELD_VALUE_CHARS = 4_000
-_FIELD_NAME = re.compile(r"^[A-Za-z0-9_.:\-\[\]]{1,128}$")
+_FIELD_NAME = re.compile(r"^[A-Za-z0-9_.$:\-\[\]]{1,128}$")
+
+
+def needs_multipart_form(enctype: str, fields: dict[str, str] | Any) -> bool:
+    """True for explicit multipart/form-data forms or Next.js App Router Server Action forms."""
+    if str(enctype or "").strip().lower().split(";", 1)[0].strip() == "multipart/form-data":
+        return True
+    if isinstance(fields, dict):
+        return any(str(name).startswith("$ACTION_") for name in fields)
+    return False
+
+
+def encode_multipart_form(fields: dict[str, str], *, boundary: str | None = None) -> tuple[str, str]:
+    """Encode string form fields as RFC 7578 ``multipart/form-data`` and return ``(content_type, body)``."""
+    import uuid
+    if not boundary:
+        try:
+            from scanner_tools import traffic_attribution as _ta
+        except ModuleNotFoundError:
+            from scanner.scanner_tools import traffic_attribution as _ta
+        boundary = _ta.multipart_boundary(uuid.uuid4().hex[:16])
+    parts: list[str] = []
+    for name, value in fields.items():
+        escaped = str(name).replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{escaped}"\r\n\r\n'
+            f"{value}\r\n"
+        )
+    parts.append(f"--{boundary}--\r\n")
+    return f"multipart/form-data; boundary={boundary}", "".join(parts)
 
 
 class _FormParser(HTMLParser):
@@ -32,8 +62,12 @@ class _FormParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {str(name).lower(): str(value or "") for name, value in attrs}
         if tag.lower() == "form" and self._current is None:
-            self._current = {"action": values.get("action", ""), "method": values.get("method", "GET").upper(),
-                             "inputs": []}
+            self._current = {
+                "action": values.get("action", ""),
+                "method": values.get("method", "GET").upper(),
+                "enctype": values.get("enctype", "").strip().lower(),
+                "inputs": [],
+            }
         elif tag.lower() == "input" and self._current is not None:
             self._current["inputs"].append({"name": values.get("name", ""),
                                             "type": values.get("type", "text").lower(),
@@ -49,15 +83,16 @@ def _path_of(url: str) -> str:
     return urllib.parse.urlsplit(url).path or "/"
 
 
-def hidden_fields(html: str, *, page_url: str, post_url: str) -> dict[str, str]:
-    """The hidden inputs (and the first named submit button) of the POST form on ``page_url`` that submits to ``post_url``'s path; when
-    no form names that action, the page's one POST form with a password input. Empty otherwise."""
+def form_details(html: str, *, page_url: str, post_url: str) -> tuple[dict[str, str], str]:
+    """The hidden inputs (and the first named submit button) plus ``enctype`` of the POST form on
+    ``page_url`` that submits to ``post_url``'s path; when no form names that action, the page's one
+    POST form with a password input. Empty dict and ``""`` otherwise."""
     parser = _FormParser()
     try:
         parser.feed(str(html or ""))
         parser.close()
     except Exception:  # noqa: BLE001 - a page that does not parse adds nothing
-        return {}
+        return {}, ""
     posting = [form for form in parser.forms if form["method"] == "POST"]
     target = _path_of(post_url)
 
@@ -73,7 +108,7 @@ def hidden_fields(html: str, *, page_url: str, post_url: str) -> dict[str, str]:
     if len(chosen) != 1:
         chosen = [form for form in posting if any(item["type"] == "password" for item in form["inputs"])]
     if len(chosen) != 1:
-        return {}
+        return {}, ""
     fields: dict[str, str] = {}
     # A browser sends the submit button it clicked; some applications act only when that field
     # arrives (DVWA processes its sign-in only when ``Login`` is posted).
@@ -89,4 +124,11 @@ def hidden_fields(html: str, *, page_url: str, post_url: str) -> dict[str, str]:
         fields[name] = value
         if len(fields) >= MAX_HIDDEN_FIELDS:
             break
+    return fields, str(chosen[0].get("enctype") or "").strip().lower()
+
+
+def hidden_fields(html: str, *, page_url: str, post_url: str) -> dict[str, str]:
+    """The hidden inputs (and the first named submit button) of the POST form on ``page_url`` that submits to ``post_url``'s path; when
+    no form names that action, the page's one POST form with a password input. Empty otherwise."""
+    fields, _enctype = form_details(html, page_url=page_url, post_url=post_url)
     return fields

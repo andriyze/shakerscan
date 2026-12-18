@@ -132,6 +132,7 @@ ALLOWED_PLAIN_DIGESTS = {
     ("api/capabilities/browser_login_action.py", "prepare"): "request",
     ("api/capabilities/browser_steps.py", "browser_surface"): "redacted",
     ("api/capabilities/http.py", "_read_bounded_response"): "integrity",
+    ("api/capabilities/stealth_http.py", "send_stealth_pinned_request"): "integrity",
     ("api/capabilities/injection_verify.py", "_marker"): "request",
     ("api/capabilities/injection_verify.py", "_numbers"): "request",
     ("api/capabilities/nosqli_verify.py", "execute"): "request",

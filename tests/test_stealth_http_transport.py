@@ -80,7 +80,11 @@ def test_send_stealth_pinned_request_enforces_resolve_pin_and_no_redirects(monke
     class _FakeResp:
         status_code = 200
         http_version = 3  # CURL_HTTP_VERSION_2_0
-        headers = {"Content-Type": "text/html", "Set-Cookie": "sid=abc; Path=/"}
+        headers = {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Encoding": "gzip",
+            "Set-Cookie": "sid=abc; Path=/",
+        }
         cookies = {"sid": "abc"}
 
         async def aiter_content(self, chunk_size: int = 8192):
@@ -139,9 +143,17 @@ def test_send_stealth_pinned_request_enforces_resolve_pin_and_no_redirects(monke
             body_limit=1024,
         )
     )
+    assert isinstance(resp, httpx.Response)
     assert resp.status_code == 200
     assert resp.http_version == "HTTP/2"
+    assert resp.encoding == "utf-8"
+    assert resp.headers.get("content-encoding") == "gzip"
     assert resp.cookies == {"sid": "abc"}
+    from http_experiment import response_summary
+
+    summary = response_summary(resp, body)
+    assert summary["status"] == 200
+    assert summary["body_sample"] == "hello stealth-world"
     assert body == b"hello stealth-world"
     assert total_bytes == len(b"hello stealth-world")
     assert truncated is False
@@ -151,7 +163,141 @@ def test_send_stealth_pinned_request_enforces_resolve_pin_and_no_redirects(monke
     assert captured["session_kwargs"]["impersonate"] == stealth_http.STEALTH_IMPERSONATE_PROFILE
     assert captured["session_kwargs"]["verify"] is False
     assert captured["session_kwargs"]["allow_redirects"] is False
-    assert captured["request_kwargs"]["curl_options"] == {10203: ["protected.example.test:443:198.51.100.42"]}
+    assert captured["session_kwargs"]["curl_options"] == {10203: ["protected.example.test:443:198.51.100.42"]}
+    assert "curl_options" not in captured["request_kwargs"]
+
+
+def test_send_stealth_pinned_request_live_curl_cffi_loopback():
+    import pytest
+    pytest.importorskip("curl_cffi")
+    import http.server
+    import threading
+    import time
+
+    seen_headers: dict[str, str] = {}
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            for k, v in self.headers.items():
+                seen_headers[k.lower()] = v
+            payload = b"ok-from-pinned-stealth"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        resp, body, sha, total_bytes, truncated, deadline_exceeded = asyncio.run(
+            stealth_http.send_stealth_pinned_request(
+                method="GET",
+                current_url=f"http://pinned-stealth.invalid:{port}/login",
+                candidate_address="127.0.0.1",
+                sni_hostname="pinned-stealth.invalid",
+                host_header=f"pinned-stealth.invalid:{port}",
+                headers={"User-Agent": traffic_attribution.browser_user_agent(), "Accept": "text/html"},
+                cookies=None,
+                query=None,
+                json_body=None,
+                form_body=None,
+                raw_body=None,
+                timeout=10,
+                deadline=time.perf_counter() + 10.0,
+                body_limit=4096,
+            )
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert isinstance(resp, httpx.Response)
+    assert resp.status_code == 200
+    assert resp.encoding is not None
+    assert body == b"ok-from-pinned-stealth"
+    assert total_bytes == len(b"ok-from-pinned-stealth")
+    assert truncated is False
+    assert deadline_exceeded is False
+    assert len(sha) == 64
+    assert not any(k.startswith("x-shakerscan") for k in seen_headers)
+    from http_experiment import response_summary
+
+    summary = response_summary(resp, body)
+    assert summary["status"] == 200
+    assert summary["body_sample"] == "ok-from-pinned-stealth"
+
+
+def test_execute_bound_http_request_stealth_end_to_end_live_curl_cffi():
+    import pytest
+    pytest.importorskip("curl_cffi")
+    import http.server
+    import threading
+    from capabilities import http as cap_http
+    from runtime.models import TargetBinding
+
+    seen_headers: dict[str, str] = {}
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            for k, v in self.headers.items():
+                seen_headers[k.lower()] = v
+            payload = b"<!DOCTYPE html><html><title>Stealth E2E</title></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Server", "cloudflare")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    recorded: list[dict] = []
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        binding = TargetBinding(
+            target_id="10000000-0000-4000-8000-000000000001",
+            target_kind="web",
+            canonical_host="127.0.0.1",
+            allowed_origins=(base_url,),
+            allowed_addresses=("127.0.0.1",),
+            allowed_root_domains=(),
+            scope_receipt_id="10000000-0000-4000-8000-000000000002",
+        )
+        with traffic_attribution.bound_run(
+            "hunt",
+            "stealth-e2e-hunt",
+            enabled=False,
+        ):
+            result = asyncio.run(
+                cap_http.execute_bound_http_request(
+                    base_url,
+                    {"method": "GET", "path": "/login"},
+                    target=binding,
+                    transaction_recorder=recorded.append,
+                )
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["ok"] is True, result
+    assert result["response"]["status"] == 200
+    assert "Stealth E2E" in result["response"]["body_sample"]
+    assert not any(k.startswith("x-shakerscan") for k in seen_headers)
+    assert len(recorded) == 1
+    assert recorded[0]["status_code"] == 200
+    assert not any("shakerscan" in k.lower() for k in recorded[0]["request_headers"])
 
 
 # ---------------------------------------------------------------------------

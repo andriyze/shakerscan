@@ -735,11 +735,22 @@ async def execute_bound_http_request(
             cookies=cookies, principal_slot=principal_slot, timeout_seconds=timeout_seconds,
             private_response_sink=keep, response_body_limit=MAX_PRIVATE_BODY_BYTES)
         page_url = urllib.parse.urljoin(request_origin + "/", page_path.lstrip("/"))
-        hidden = form_prefetch.hidden_fields(
+        hidden, prefetched_enctype = form_prefetch.form_details(
             bytes(seen.get("body") or b"").decode("utf-8", "replace"), page_url=page_url, post_url=url)
         added = {name: value for name, value in hidden.items() if name not in form_body}
         form_body = {**form_body, **added}
         cookies = {**dict(seen.get("cookies") or {}), **dict(cookies or {})}
+        lower_headers = {str(name).strip().lower() for name in headers}
+        if "origin" not in lower_headers:
+            headers["Origin"] = request_origin
+        if "referer" not in lower_headers:
+            headers["Referer"] = page_url
+        if form_prefetch.needs_multipart_form(prefetched_enctype, form_body):
+            content_type, raw_body = form_prefetch.encode_multipart_form(
+                {str(k): str(v) for k, v in form_body.items()}
+            )
+            form_body = None
+            headers["Content-Type"] = content_type
         prefetch_view = {"page": page_path, "status": (page.get("response") or {}).get("status"),
                          "hidden_fields": sorted(added), "cookies": sorted(dict(seen.get("cookies") or {}))}
     request_view = {

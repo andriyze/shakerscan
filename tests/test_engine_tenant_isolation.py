@@ -100,10 +100,11 @@ def test_detached_statements_clears_tenant_scope():
         assert tenant_context.active_tenant_id() == "tnt_1111111111111111"
 
 
-def test_postgres_rls_same_url_and_worker_propagation():
+def test_postgres_rls_same_url_and_worker_propagation(monkeypatch):
     dsn = os.environ.get("TENANT_TEST_DATABASE_URL")
     if not dsn:
         pytest.skip("PostgreSQL test database URL not configured")
+    monkeypatch.setenv("SHAKERSCAN_TRUST_TENANT_HEADER", "true")
     asyncpg = pytest.importorskip("asyncpg")
     from api.retest_contract import run_schema_migrations
     from tests.disposable_postgres import require_disposable_database

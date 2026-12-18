@@ -1,6 +1,5 @@
 import type { AutomationSettings } from '@/lib/api'
 import { CopyButton } from '@/components/CopyButton'
-import { ToggleField } from '@/components/ui'
 
 const toolNames: Record<string, string> = {
   nuclei: 'Nuclei', katana: 'Katana', katana_headless: 'Katana (headless)', dalfox: 'Dalfox',
@@ -15,34 +14,73 @@ export default function TrafficAttributionPanel({ status, loading, saving = fals
   onToggle?: (enabled: boolean) => void
 }) {
   const known = typeof status?.enabled === 'boolean'
-  const state = loading ? 'Loading…' : !known ? 'Unavailable' : status?.enabled ? 'Enabled' : 'Disabled'
+  const stealthOn = known && status?.enabled === false
+  const badgeText = loading ? 'Loading…' : !known ? 'Unavailable' : stealthOn ? 'Stealth mode · Active' : 'Identified · X-ShakerScan-Run'
   const color = !known || loading ? 'bg-gray-800 text-gray-300'
-    : status?.enabled ? 'bg-green-500/10 text-green-300' : 'bg-amber-500/10 text-amber-300'
+    : stealthOn ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30' : 'bg-blue-500/15 text-blue-300 ring-1 ring-blue-500/30'
 
   return (
     <section aria-labelledby="traffic-attribution" className="mt-4 rounded-lg border border-gray-800 bg-gray-950/30 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="traffic-attribution" className="text-sm font-medium text-gray-100">Traffic attribution</h3>
-        <span role="status" className={`rounded-full px-2.5 py-1 text-xs font-medium ${color}`}>Run header · {state}</span>
+        <h3 id="traffic-attribution" className="text-sm font-medium text-gray-100">Traffic mode &amp; stealth</h3>
+        <span role="status" className={`rounded-full px-2.5 py-1 text-xs font-medium ${color}`}>{badgeText}</span>
       </div>
       <p className="mt-1 text-xs leading-5 text-gray-400">
         {loading ? 'Reading API settings…' : !known ? 'The API did not report traffic attribution settings.'
-          : status?.enabled
-            ? 'Default for new scans and hunts: send X-ShakerScan-Run for log attribution. Turn off for Stealth mode (browser headers, no X-ShakerScan-* headers). Individual scans and hunts can override this.'
-            : 'Stealth mode is active by default: X-ShakerScan-* headers are omitted and HTTP probes use standard desktop browser headers. Individual scans and hunts can still override this.'}
+          : stealthOn
+            ? 'Stealth mode is active by default: omits X-ShakerScan-* headers, sends desktop Chrome browser headers & TLS, and neutralizes scanner probe paths. Individual scans and hunts can still override this.'
+            : 'Identified mode is active by default: outbound scans and hunts send X-ShakerScan-Run headers for log correlation and allowlisting. Slide right for Stealth mode. Individual scans and hunts can override this.'}
       </p>
       {known && status && !loading && onToggle && (
-        <div className="mt-3">
-          <ToggleField
-            label="Send X-ShakerScan-Run header (turn off for Stealth mode)"
-            description={status.enabled
-              ? 'Identified mode: outbound requests include X-ShakerScan-Run and scanner User-Agent tokens.'
-              : 'Stealth mode: omits X-ShakerScan-* headers, uses a standard browser User-Agent and Accept headers, and neutralizes scanner probe host/path names.'}
-            checked={status.enabled}
-            disabled={loading || saving}
-            onChange={onToggle}
-            className="p-3"
-          />
+        <div className="mt-3 rounded-lg border border-gray-800 bg-gray-900/60 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={loading || saving}
+                onClick={() => onToggle(true)}
+                className={`text-xs font-medium transition-colors ${!stealthOn ? 'text-blue-300' : 'text-gray-400 hover:text-gray-200'}`}
+              >
+                Identified <span className="font-mono text-[11px] opacity-80">(X-ShakerScan-Run)</span>
+              </button>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={stealthOn}
+                aria-label="Toggle Stealth mode"
+                disabled={loading || saving}
+                onClick={() => onToggle(stealthOn)}
+                className={`relative inline-flex h-7 w-14 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/60 disabled:cursor-not-allowed disabled:opacity-50 ${
+                  stealthOn
+                    ? 'border-emerald-400/50 bg-emerald-500/80'
+                    : 'border-blue-400/40 bg-blue-600/40'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition-transform duration-200 ${
+                    stealthOn ? 'translate-x-7' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+              <button
+                type="button"
+                disabled={loading || saving}
+                onClick={() => onToggle(false)}
+                className={`text-xs font-medium transition-colors ${stealthOn ? 'text-emerald-300' : 'text-gray-400 hover:text-gray-200'}`}
+              >
+                Stealth mode
+              </button>
+            </div>
+            <span className="text-[11px] text-gray-400">
+              {saving ? 'Saving…' : stealthOn ? 'Browser headers & TLS · no X-ShakerScan-*' : 'Attribution headers on'}
+            </span>
+          </div>
+          <p className="mt-2 text-xs leading-5 text-gray-400">
+            {stealthOn
+              ? 'Omits all X-ShakerScan-* headers, uses a coherent desktop Chrome User-Agent, Accept/Sec-Fetch headers, HTTP/2 TLS fingerprint, and neutral probe paths (not-found-…).'
+              : 'Sends X-ShakerScan-Run and scanner attribution tokens so WAFs, SIEMs, and origin logs can attribute authorized security tests.'}
+          </p>
         </div>
       )}
       {known && status && !loading && (

@@ -352,7 +352,7 @@ def _cursor_key():
 
 
 def _comparable(items):
-    return [{key: value for key, value in item.items()} for item in items]
+    return [{key: value for key, value in item.items() if key != "tenant_id"} for item in items]
 
 
 # --- parity with the previous implementation ---------------------------------------------------
