@@ -36,6 +36,7 @@ from typing import Any, Mapping
 from fastapi import HTTPException
 
 from .interpretations import _ran_actions, clean_text, unknown_records
+from .planner_slots import claim_owner, owner_hunt, owner_slot
 
 try:
     import hypothesis_scheduler
@@ -89,13 +90,20 @@ REASONS_BY_STATE: dict[str, tuple[str, ...]] = {
 #: A family is an identifier, not prose: it is shown to every Hunt and kept in the action ledger.
 FAMILY_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,39}")
 CWE_PATTERN = re.compile(r"CWE-[0-9]{1,6}")
-_HUNT_OWNER = re.compile(r"hunt:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_HUNT_OWNER = re.compile(r"hunt:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:/[a-z][a-z0-9_-]{0,31})?")
 #: Refutation bases a Hunt may cite. ``human_approved_review`` is a person's decision a Hunt never asserts.
 HUNT_REFUTATION_BASES = ("deterministic_replay", "parser_protocol", "cryptographic")
 
 
 def _owner(run: Mapping[str, Any]) -> str:
+    """The Hunt as an author: proposals, endorsements and test records are the Hunt's, whatever slot."""
     return f"hunt:{run['id']}"
+
+
+def _claimer(run: Mapping[str, Any]) -> str:
+    """The Hunt's planner slot as a lead-claim owner (``hunt:<id>`` for the lead, so a
+    single-planner Hunt claims exactly as before; ``hunt:<id>/<slot>`` for a sub-planner)."""
+    return claim_owner(run["id"])
 
 
 def _target(run: Mapping[str, Any]) -> uuid.UUID:
@@ -166,15 +174,19 @@ def _test_record(values: Mapping[str, Any]) -> dict[str, str]:
 def _holder(owner: Any) -> str | None:
     """Who holds a lead, as a Hunt may see it: a Hunt's server-built id, or just that someone does.
 
-    Arsenal callers name themselves in free text, which is not shown to a Hunt.
+    Arsenal callers name themselves in free text, which is not shown to a Hunt. A planner slot is
+    the holding Hunt's own business: another reader sees only the Hunt.
     """
     if not owner:
         return None
-    return str(owner) if _HUNT_OWNER.fullmatch(str(owner)) else "other"
+    return owner_hunt(owner) if _HUNT_OWNER.fullmatch(str(owner)) else "other"
 
 
-def hunt_view(row: Mapping[str, Any], *, owner: str | None = None) -> dict[str, Any]:
+def hunt_view(row: Mapping[str, Any], *, owner: str | None = None, claimer: str | None = None) -> dict[str, Any]:
     """What a Hunt sees of a lead: no description, no other caller's test text, withheld text hidden.
+
+    ``owner`` is the reading Hunt as an author; ``claimer`` its planner slot's claim owner (the
+    Hunt's own owner when omitted).
 
     A withheld lead (its writer's entries were retracted) shows no word its writer chose: not the
     title, and not the family or dimensions either.
@@ -223,7 +235,12 @@ def hunt_view(row: Mapping[str, Any], *, owner: str | None = None) -> dict[str, 
                               or (mine and mine.get("falsifier") and mine.get("expected_signal"))),
         "claim": {"owner": _holder(row.get("claim_owner")) if claim_active else None, "active": claim_active,
                   "lease_expires_at": expires.isoformat() if claim_active else None,
-                  "held_by_this_hunt": bool(owner and claim_active and row.get("claim_owner") == owner)},
+                  "held_by_this_hunt": bool(owner and claim_active
+                                            and owner_hunt(row.get("claim_owner")) == owner_hunt(owner)),
+                  "held_by_this_slot": bool((claimer or owner) and claim_active
+                                            and row.get("claim_owner") == (claimer or owner)),
+                  **({"slot": owner_slot(row.get("claim_owner"))}
+                     if owner and claim_active and owner_hunt(row.get("claim_owner")) == owner_hunt(owner) else {})},
         "claimable": effective in {"open", "claimed", "testing", "supported"} and not claim_active,
         "this_hunt_test": mine,
         "updated_at": row["updated_at"].isoformat() if isinstance(row.get("updated_at"), datetime) else row.get("updated_at"),
@@ -439,21 +456,21 @@ async def claim(conn: Any, run: Mapping[str, Any], values: Mapping[str, Any]) ->
             or not MIN_CLAIM_LEASE_SECONDS <= lease <= MAX_CLAIM_LEASE_SECONDS):
         raise _refused(422, "invalid_lease_seconds",
                        f"lease_seconds is {MIN_CLAIM_LEASE_SECONDS}-{MAX_CLAIM_LEASE_SECONDS}")
-    owner = _owner(run)
+    owner, claimer = _owner(run), _claimer(run)
     hypothesis_id = _hypothesis_id(values)
     expected_version = _version(values)
     target_uuid = _target(run)
     result = await _shared("claim")(
-        conn, hypothesis_id, expected_version=expected_version, owner=owner,
+        conn, hypothesis_id, expected_version=expected_version, owner=claimer,
         lease_seconds=lease, target_uuid=target_uuid, renewal_keeps_state=True)
     row = await conn.fetchrow("SELECT * FROM hypotheses WHERE id=$1", uuid.UUID(str(result["hypothesis"]["id"])))
-    return {"ok": True, "claimed": True, "hypothesis": hunt_view(row, owner=owner),
+    return {"ok": True, "claimed": True, "hypothesis": hunt_view(row, owner=owner, claimer=claimer),
             "is_proof": False, "authority_granted": False}
 
 
 async def transition(conn: Any, run: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
-    """Move a lead this Hunt holds through its lifecycle, citing what this Hunt ran."""
-    owner = _owner(run)
+    """Move a lead this Hunt's planner slot holds through its lifecycle, citing what this Hunt ran."""
+    owner, claimer = _owner(run), _claimer(run)
     target = _target(run)
     to_state = str(values.get("to") or "").strip().lower()
     if to_state not in HUNT_TARGET_STATES:
@@ -504,10 +521,10 @@ async def transition(conn: Any, run: Mapping[str, Any], values: Mapping[str, Any
     result = await _shared("transition")(
         conn, hypothesis_id, to_state=to_state, expected_version=_version(values),
         reason=reason_code, refuted_by=refuted_by, created_by=owner, target_uuid=target,
-        required_owner=owner, test_record=record, release_claim=to_state == "open")
+        required_owner=claimer, test_record=record, release_claim=to_state == "open")
     current = await conn.fetchrow("SELECT * FROM hypotheses WHERE id=$1", hypothesis_id)
     return {"ok": True, "transitioned": True, "from": result["from"], "to": result["to"],
-            "hypothesis": hunt_view(current, owner=owner), "is_proof": False, "authority_granted": False,
+            "hypothesis": hunt_view(current, owner=owner, claimer=claimer), "is_proof": False, "authority_granted": False,
             "note": ("supported is a lead, not a finding: verify it with candidate.verify or a registered verifier"
                      if to_state == "supported" else None)}
 
@@ -520,6 +537,7 @@ def rank_frontier(
     rows: list[Mapping[str, Any]],
     *,
     owner: str,
+    claimer: str | None = None,
     auth_available: bool,
     negative_pairs: frozenset[tuple[str, str]] = frozenset(),
     remaining_requests: int | None = None,
@@ -531,14 +549,15 @@ def rank_frontier(
     active authentication sessions, novelty from the latest coverage any Hunt on the target
     recorded for the same family at the same route (lost while that is ``negative``), prior
     failures from the tests on the lead that found no signal, and the remaining HTTP request budget
-    for cost deferral. No per-read hint is passed. Order: leads this Hunt holds, then claimable
-    leads by priority, then budget-deferred ones, then leads another holder is working.
+    for cost deferral. No per-read hint is passed. Order: leads this planner slot holds, then
+    claimable leads by priority, then budget-deferred ones, then leads another holder (another
+    Hunt, or another slot of this one) is working.
     """
     leads: list[dict[str, Any]] = []
     views: dict[str, dict[str, Any]] = {}
     completed: set[str] = set()
     for row in rows:
-        view = hunt_view(row, owner=owner)
+        view = hunt_view(row, owner=owner, claimer=claimer)
         views[view["id"]] = view
         metadata = dict(_loads(row.get("metadata_json"), {}) or {})
         tests = metadata.get("tests") if isinstance(metadata.get("tests"), dict) else {}
@@ -565,7 +584,7 @@ def rank_frontier(
         for entry in entries:
             view = views[str(entry["hypothesis_id"])]
             claim = view["claim"]
-            tier = (0 if claim["held_by_this_hunt"] else 3 if claim["active"]
+            tier = (0 if claim["held_by_this_slot"] else 3 if claim["active"]
                     else 1 if group == "scheduled" else 2)
             view["priority"] = entry["priority"]
             view["priority_breakdown"] = entry["breakdown"]
@@ -589,8 +608,8 @@ def _remaining_requests(run: Mapping[str, Any]) -> int | None:
 
 
 async def frontier(conn: Any, run: Mapping[str, Any], *, limit: int = MAX_FRONTIER) -> dict[str, Any]:
-    """The open work on this Hunt's target, ranked: leads this Hunt holds first, then by priority."""
-    owner = _owner(run)
+    """The open work on this Hunt's target, ranked: leads this planner slot holds first, then by priority."""
+    owner, claimer = _owner(run), _claimer(run)
     if not (run.get("device_target_id") or run.get("target_id")):
         return {"hypotheses": [], "total": 0, "truncated": False, "limit": limit, "supported": False}
     target = _target(run)
@@ -601,7 +620,7 @@ async def frontier(conn: Any, run: Mapping[str, Any], *, limit: int = MAX_FRONTI
            ORDER BY (h.claim_owner=$2 AND h.claim_lease_expires_at > NOW()) DESC NULLS LAST,
                     h.updated_at DESC, h.id DESC
            LIMIT $3""",
-        target, owner, MAX_RANKED)
+        target, claimer, MAX_RANKED)
     total = int(rows[0]["total_count"]) if rows else 0
     auth_available = bool(await conn.fetchval(
         """SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE owner_kind='hunt' AND owner_id=$1
@@ -620,7 +639,7 @@ async def frontier(conn: Any, run: Mapping[str, Any], *, limit: int = MAX_FRONTI
            LIMIT $2""",
         target, MAX_COVERAGE_PAIRS)
     ranked = rank_frontier(
-        list(rows), owner=owner, auth_available=auth_available,
+        list(rows), owner=owner, claimer=claimer, auth_available=auth_available,
         negative_pairs=frozenset((row["family"], _route_key(row["route"])) for row in settled),
         remaining_requests=_remaining_requests(run))
     page = ranked["hypotheses"][:limit]

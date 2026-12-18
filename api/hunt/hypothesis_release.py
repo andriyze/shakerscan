@@ -6,7 +6,8 @@ on the target was refused ``hypothesis_not_claimable`` until the lease ran out, 
 ``claimed`` or ``testing`` was never offered as an open lead again (the continue ranking and the
 briefing list open leads). Ending a Hunt now gives its claims back, in the same transaction:
 ``claimed`` and ``testing`` return to ``open`` (the lead was not settled), any other state keeps
-its status and only loses the claim. The Hunt's test records stay on the lead for the next one.
+its status and only loses the claim, for every planner slot of the Hunt (``hunt:<id>`` and
+``hunt:<id>/<slot>``). The Hunt's test records stay on the lead for the next one.
 Plain SQL over the ``hypotheses`` lead board.
 """
 from __future__ import annotations
@@ -43,7 +44,7 @@ async def _release(conn: Any, owner: str, note: str) -> Any:
                   metadata_json = COALESCE(metadata_json, '{}'::jsonb)
                                   || jsonb_build_object('released_at_hunt_end', $2::jsonb),
                   version = version + 1, updated_at = NOW()
-            WHERE claim_owner = $1
+            WHERE claim_owner = $1 OR starts_with(claim_owner, $1 || '/')
            RETURNING id""",
         owner, note)
 

@@ -2860,8 +2860,12 @@ class ArsenalClient:
         action_wait_seconds: float = DEFAULT_ACTION_WAIT_SECONDS,
         poll_seconds: float = ACTION_POLL_SECONDS,
         call_seconds: float = DEFAULT_CALL_SECONDS,
+        planner_slot: str | None = None,
     ) -> None:
         self.base_url = base_url
+        # Which planner session of a Hunt this server speaks for (attribution and lead claims only,
+        # never authority); sent on every /hunts/ call. None is the Hunt's lead planner.
+        self.planner_slot = planner_slot
         call_seconds = float(call_seconds)
         self.call_seconds = (
             max(1.0, min(call_seconds, MAX_CALL_SECONDS)) if math.isfinite(call_seconds) else DEFAULT_CALL_SECONDS
@@ -2952,6 +2956,8 @@ class ArsenalClient:
                 **({"Authorization": "Bearer " + self.api_token} if self.api_token else {}),
                 **({"Idempotency-Key": _IDEMPOTENCY_KEY.get()} if _IDEMPOTENCY_KEY.get() else {}),
                 **(_EXTRA_HEADERS.get() or {}),
+                **({"X-ShakerScan-Planner-Slot": self.planner_slot}
+                   if self.planner_slot and path.startswith("/hunts/") else {}),
                 **(KIT_HEADERS(self.base_url, body) if KIT_HEADERS and method == "POST" and path == "/hunts" and body else {}),
             },
         )
@@ -4203,6 +4209,22 @@ def api_token_from_env(environ: Mapping[str, str]) -> str | None:
     return token
 
 
+_PLANNER_SLOT = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+
+def planner_slot_from_env(environ: Mapping[str, str]) -> str | None:
+    """SHAKERSCAN_PLANNER_SLOT: the planner slot this MCP server's calls belong to, for a
+    sub-planner driving one Hunt beside its lead (docs/hunt-parallel-planners-rfc.md). Unset or
+    ``lead`` is the lead planner. A slot is attribution, never authority; the API validates it too."""
+    slot = environ.get("SHAKERSCAN_PLANNER_SLOT", "").strip().lower()
+    if not slot or slot == "lead":
+        return None
+    if slot == "engine" or not _PLANNER_SLOT.fullmatch(slot):
+        raise ValueError("SHAKERSCAN_PLANNER_SLOT is 1-32 characters: a lowercase letter, then lowercase "
+                         "letters, digits, '_' or '-' ('engine' is reserved)")
+    return slot
+
+
 def main() -> int:
     allow_remote = os.environ.get("SHAKERSCAN_MCP_ALLOW_REMOTE_API", "").strip().lower() in {"1", "true", "yes", "on"}
     try:
@@ -4218,6 +4240,7 @@ def main() -> int:
             api_token=api_token_from_env(os.environ),
             action_wait_seconds=action_wait,
             call_seconds=call_seconds,
+            planner_slot=planner_slot_from_env(os.environ),
         )
     except (TypeError, ValueError) as exc:
         print(f"shakerscan-mcp: {exc}", file=sys.stderr)

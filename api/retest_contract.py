@@ -4057,6 +4057,8 @@ async def _run_schema_migrations_once(pool) -> None:
             """)
             await conn.execute("""ALTER TABLE hunt_actions ADD COLUMN IF NOT EXISTS
                 private_http_result TEXT CHECK (private_http_result IS NULL OR private_http_result LIKE 'enc:fernet:%')""")
+            await conn.execute("""ALTER TABLE hunt_actions ADD COLUMN IF NOT EXISTS
+                planner_slot TEXT CHECK (planner_slot IS NULL OR planner_slot ~ '^[a-z][a-z0-9_-]{0,31}$')""")
             from hunt.budget_amendments import BUDGET_AMENDMENT_SCHEMA_SQL
             await conn.execute(BUDGET_AMENDMENT_SCHEMA_SQL)
             await conn.execute("""

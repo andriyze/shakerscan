@@ -291,6 +291,21 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                     END
                     $private_http_result$
                 """)
+                await conn.execute("""
+                    DO $planner_slot$
+                    BEGIN
+                        -- Catalog first, as above: a restart must not queue behind an index build.
+                        IF NOT EXISTS (
+                            SELECT 1 FROM pg_attribute
+                            WHERE attrelid = 'hunt_actions'::regclass AND attname = 'planner_slot'
+                              AND NOT attisdropped
+                        ) THEN
+                            ALTER TABLE hunt_actions ADD COLUMN planner_slot TEXT
+                                CHECK (planner_slot IS NULL OR planner_slot ~ '^[a-z][a-z0-9_-]{0,31}$');
+                        END IF;
+                    END
+                    $planner_slot$
+                """)
                 try:
                     from hunt.coverage_ledger import COVERAGE_LEDGER_SCHEMA_STATEMENTS
                 except ModuleNotFoundError:

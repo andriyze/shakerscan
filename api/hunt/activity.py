@@ -19,6 +19,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
+from .planner_slots import (
+    ACTION_SLOT_SQL, ENGINE, LEAD, PlannerSlotError, claim_owner, current_slot, owner_hunt, parse_slot,
+)
+
 SETTLED_STATES = ("completed", "partial", "failed", "blocked", "cancelled")
 IN_FLIGHT_STATES = ("reserved", "running")
 #: A row whose timestamp is its transaction's start can commit this long after a read and still be seen.
@@ -54,7 +58,7 @@ def decode_cursor(cursor: Any) -> tuple[datetime, frozenset[str]]:
 
 def parse_filters(filters: Mapping[str, Any] | None) -> tuple[str | None, int]:
     supplied = dict(filters or {})
-    unknown = set(supplied) - {"after", "wait_seconds"}
+    unknown = set(supplied) - {"after", "wait_seconds", "planner_slot"}
     if unknown:
         raise ActivityQueryError("Unsupported activity filters: " + ", ".join(sorted(unknown)))
     wait = supplied.get("wait_seconds", 0)
@@ -68,15 +72,38 @@ def parse_filters(filters: Mapping[str, Any] | None) -> tuple[str | None, int]:
     return after, wait
 
 
-async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -> dict[str, Any]:
-    """This Hunt's settled actions, decided permission requests and its target's moved leads since ``after``."""
+def slot_filter(filters: Mapping[str, Any] | None) -> str | None:
+    """``filter.planner_slot``: report only that slot's actions (``engine`` names the engine's own)."""
+    value = dict(filters or {}).get("planner_slot")
+    if value is None:
+        return None
+    if value == ENGINE:
+        return ENGINE
+    try:
+        return parse_slot(value)
+    except PlannerSlotError as exc:
+        raise ActivityQueryError(f"planner_slot: {exc}") from exc
+
+
+async def activity_since(
+    conn: Any, run: Mapping[str, Any], after: str | None, *, slot: str | None = None,
+) -> dict[str, Any]:
+    """This Hunt's settled actions, decided permission requests and its target's moved leads since ``after``.
+
+    With ``slot``, actions are only that planner slot's; permission requests and leads stay
+    Hunt-wide (a person decides a request once for the Hunt, and a lead moving is news to every
+    slot), and each lead also says whether that slot holds it.
+    """
     hunt = uuid.UUID(str(run["id"]))
-    owner = f"hunt:{run['id']}"
+    hunt_owner = claim_owner(run["id"], LEAD)
+    slot_owner = claim_owner(run["id"], slot or current_slot()) if slot != ENGINE else None
+    slot_clause = f" AND {ACTION_SLOT_SQL} = $3" if slot else ""
+    slot_args = [slot] if slot else []
     target = run.get("device_target_id") or run.get("target_id")
     now = await conn.fetchval("SELECT clock_timestamp()")
     in_flight = int(await conn.fetchval(
-        "SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1 AND status = ANY($2::text[])",
-        hunt, list(IN_FLIGHT_STATES)) or 0)
+        "SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1 AND status = ANY($2::text[])" + slot_clause,
+        hunt, list(IN_FLIGHT_STATES), *slot_args) or 0)
     actions: list[dict[str, Any]] = []
     permissions: list[dict[str, Any]] = []
     leads: list[dict[str, Any]] = []
@@ -88,11 +115,13 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
     # overlap so the next read does not present it as new.
     baseline = after is None
     since, seen = (horizon, frozenset()) if baseline else decode_cursor(after)
+    action_slot_clause = f" AND {ACTION_SLOT_SQL} = $5" if slot else ""
     rows = await conn.fetch(
             """SELECT id, capability_name, status, COALESCE(completed_at, started_at) AS at
                FROM hunt_actions
-               WHERE hunt_run_id=$1 AND status = ANY($2::text[]) AND COALESCE(completed_at, started_at) > $3
-               ORDER BY at, id LIMIT $4""", hunt, list(SETTLED_STATES), since, MAX_ITEMS)
+               WHERE hunt_run_id=$1 AND status = ANY($2::text[]) AND COALESCE(completed_at, started_at) > $3"""
+            + action_slot_clause + """
+               ORDER BY at, id LIMIT $4""", hunt, list(SETTLED_STATES), since, MAX_ITEMS, *slot_args)
     if len(rows) == MAX_ITEMS:
         held_back.append(rows[-1]["at"])
     for row in rows:
@@ -127,11 +156,12 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
             held_back.append(rows[-1]["updated_at"])
         for row in rows:
             token = f"l:{row['id']}:{row['version']}"
-            held = bool(row["claim_owner"] == owner and row["claim_lease_expires_at"]
-                        and row["claim_lease_expires_at"] > now)
+            live = bool(row["claim_lease_expires_at"] and row["claim_lease_expires_at"] > now)
+            held = live and owner_hunt(row["claim_owner"]) == hunt_owner
             if token not in seen and not baseline:
                 leads.append({"hypothesis_id": str(row["id"]), "status": row["status"],
                               "version": row["version"], "held_by_this_hunt": held,
+                              "held_by_this_slot": bool(live and slot_owner and row["claim_owner"] == slot_owner),
                               "at": row["updated_at"].isoformat()})
             if token not in seen or row["updated_at"] > horizon:
                 reported.append(token)

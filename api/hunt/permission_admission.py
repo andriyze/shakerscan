@@ -26,6 +26,7 @@ from .permission_store import (
     expire_due, load_request, public_request, raise_request, recent_denial, record_event,
 )
 from .permission_subjects import complete_destination_subject, credential_use_refusal
+from .planner_slots import record_action_slot
 from .recording import evidence_recording
 from .verification_budget import clock_exhausted, record_budget_shortage, reservation_exhausted
 
@@ -173,6 +174,7 @@ async def _store_refused_action(
            WHERE hunt_actions.status='awaiting_permission'""",
         action_id, run["id"], name, status, json.dumps(dict(input_summary)), json.dumps(dict(summary)),
     )
+    await record_action_slot(conn, action_id)
 
 
 async def settle_refusal(

@@ -1033,6 +1033,8 @@ CREATE TABLE hunt_actions (
     input_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
     result_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
     private_http_result TEXT CHECK (private_http_result IS NULL OR private_http_result LIKE 'enc:fernet:%'),
+    -- Which planner session of the Hunt made the call (api/hunt/planner_slots.py); NULL is the lead.
+    planner_slot TEXT CHECK (planner_slot IS NULL OR planner_slot ~ '^[a-z][a-z0-9_-]{0,31}$'),
     receipt_id UUID,
     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     timeline_at TIMESTAMPTZ DEFAULT clock_timestamp(),

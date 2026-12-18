@@ -1,8 +1,8 @@
 # RFC: Parallel sub-planners and other lessons from agentic attack harnesses
 
-**Status:** proposal (RFC), not implemented; drafted 2026-12-17 against `main` at `9d0cff9e7`.
-Nothing here changes behavior until a follow-up PR implements a phase and updates the owning
-documents. Code, migrations, tests and the live contracts stay authoritative.
+**Status:** proposal (RFC); phases 1 and 2 implemented in part (see "Implementation state");
+drafted 2026-12-17 against `main` at `9d0cff9e7`. Code, migrations, tests and the live contracts
+stay authoritative.
 
 ## Why this RFC
 
@@ -336,6 +336,42 @@ Each phase is one PR, with behavioral tests that fail without it.
    depend on the result.
 7. **Independent features:** Features 2, 3, 4 and 5 can ship in any order after Phase 1. Feature
    4 does not depend on slots at all.
+
+## Implementation state
+
+Implemented (`api/hunt/planner_slots.py`, tests `tests/test_hunt_planner_slots.py` and
+`tests/test_hunt_planner_slots_postgres.py`):
+
+- **Slot naming.** The `X-ShakerScan-Planner-Slot` header on `/hunts/...` requests, or the
+  `shakerscan.planner_slot` scope key an ingress sets, which wins. The MCP server sends the header
+  when `SHAKERSCAN_PLANNER_SLOT` is set. A malformed name or `engine` is refused with 422
+  `invalid_planner_slot`.
+- **Attribution.** `hunt_actions.planner_slot` (nullable) is written for sub-planner slots only,
+  in the admission transaction. Two deliberate differences from 1a:
+  - NULL means the lead, and the engine keeps its existing `input_summary.engine_work` marker
+    (`ACTION_SLOT_SQL` derives `lead`/`engine`), so the action INSERTs and the fixtures that define
+    `hunt_actions` are unchanged.
+  - Planner-written rows other than actions (candidates, coverage events, interpretations) are
+    not attributed yet.
+- **Claims per slot (1b).** Sub-planners claim as `hunt:<id>/<slot>`, and the lead keeps
+  `hunt:<id>`. Claim, transition and frontier ranking use the slot's owner, while authorship and
+  test records stay the Hunt's. A Hunt's views show `held_by_this_slot` and the holding `slot`, and
+  other Hunts see only `hunt:<id>`. Ending a Hunt releases every slot's claims.
+- **Waiting and merging (1d).** `query kind=activity` takes `filter.planner_slot`, and each lead
+  reports `held_by_this_slot`. `query kind=slots` reports actions by status, live claims and last
+  activity per slot.
+
+Not yet implemented:
+
+- Budget slices and the fair share of long slots (1c, phase 3).
+- Gateway slot leases (phase 4).
+- Ending a single slot. Today a slot's claims lapse with their lease or are released when the
+  Hunt ends.
+- `slots` in the checkpoint, and a per-slot breakdown in `/record`.
+- Features 2 to 6.
+
+Known gap: the shared claim refusal names the holder's owner text, so another Hunt refused a
+claim can read the holding slot's name. It contains a name, not authority or content.
 
 ## Open questions
 

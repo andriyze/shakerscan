@@ -342,6 +342,13 @@ Choose the next smallest action that can answer or falsify a useful hypothesis:
   settles, a permission request is decided or a lead on the target moves, with ids and states
   only; fetch the detail you need and continue from the returned `cursor`. `more: true` means
   read again at once. Do not poll status in a loop instead.
+- Several planner sessions may drive one Hunt (a lead and sub-planners). Each sub-planner names its
+  slot (`s1`, `authz`, ...) with the `X-ShakerScan-Planner-Slot` header, or runs its own MCP server
+  with `SHAKERSCAN_PLANNER_SLOT`; naming none is the lead. A slot is attribution and lead-claim
+  ownership, never authority: approvals, scope, budget and proof are the Hunt's. Claim a lead before
+  working it (another slot holding it answers `hypothesis_not_claimable`), wait with query
+  `kind=activity` and `filter.planner_slot`, and read query `kind=slots` for what each slot ran and
+  holds. Only the lead should finish the Hunt.
 - Browser capabilities return `browser_surface` observations containing safe CSS selectors,
   visible control structure, a redacted SPA route, and a `state_id`, not page text or secrets.
   `browser.interact` accepts either one `selector` or up to eight `steps` (`click` or non-secret
