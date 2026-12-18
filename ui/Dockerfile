@@ -6,10 +6,18 @@ WORKDIR /app
 # The immutable Node image can lag Alpine's security repository by a few days.
 # Pin the small security delta so a candidate cannot silently resolve different
 # package revisions, and retry only this network-bound repository operation.
+ARG TARGETARCH
 ARG APK_TOOLS_VERSION=3.0.8-r0
-ARG BUSYBOX_VERSION=1.37.0-r32
+# Alpine v3.24/main serves 1.37.0-r35 on x86_64 (dropping r32) while aarch64 still serves r32.
+ARG BUSYBOX_VERSION_AMD64=1.37.0-r35
+ARG BUSYBOX_VERSION_ARM64=1.37.0-r32
 ARG OPENSSL_VERSION=3.5.10-r0
 RUN set -eu; \
+    if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
+      BUSYBOX_VERSION="${BUSYBOX_VERSION_ARM64}"; \
+    else \
+      BUSYBOX_VERSION="${BUSYBOX_VERSION_AMD64}"; \
+    fi; \
     attempt=1; \
     until apk add --no-cache --upgrade \
       "apk-tools=${APK_TOOLS_VERSION}" \
@@ -52,10 +60,18 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 
+ARG TARGETARCH
 ARG APK_TOOLS_VERSION=3.0.8-r0
-ARG BUSYBOX_VERSION=1.37.0-r32
+# Alpine v3.24/main serves 1.37.0-r35 on x86_64 (dropping r32) while aarch64 still serves r32.
+ARG BUSYBOX_VERSION_AMD64=1.37.0-r35
+ARG BUSYBOX_VERSION_ARM64=1.37.0-r32
 ARG OPENSSL_VERSION=3.5.10-r0
 RUN set -eu; \
+    if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
+      BUSYBOX_VERSION="${BUSYBOX_VERSION_ARM64}"; \
+    else \
+      BUSYBOX_VERSION="${BUSYBOX_VERSION_AMD64}"; \
+    fi; \
     attempt=1; \
     until apk add --no-cache --upgrade \
       "apk-tools=${APK_TOOLS_VERSION}" \

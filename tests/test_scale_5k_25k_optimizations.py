@@ -139,10 +139,7 @@ def test_service_rank_watermark_fast_path_caches_and_invalidates():
     wm1 = {"t_max": 1, "s_max": 1, "f_max": 1, "h_max": 1, "ds_max": 1, "ds_cnt": 5}
     conn = FakeConn(wm1)
     sig = (
-        json.dumps(("all", (), None, ""), sort_keys=True, default=str),
-        json.dumps(context, sort_keys=True, default=str),
-        len(targets),
-        service_rank._scope_membership(targets),
+        *service_rank._scope_base_signature(("all", (), None, ""), context, targets),
         (1, 1, 1, 1, 1, 5),
     )
     cached_rows = [{"kind": "web", "kev": 1, "briefed": 0, "services": 1, "severity_counts": {}}] * len(targets)

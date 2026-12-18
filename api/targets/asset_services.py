@@ -1,6 +1,6 @@
 """Bounded shared service evidence from existing Scan, device and Hunt stores."""
 from typing import Any
-from .asset_migration import locator_from_url
+from .locator import locator_from_url
 try:
     from exposure.intel_sources import load_intel_sources
     from exposure.service_store import target_inventory

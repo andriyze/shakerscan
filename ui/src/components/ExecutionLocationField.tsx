@@ -109,6 +109,12 @@ export function ExecutionLocationField({
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {
+    if (
+      typeof document === 'undefined' ||
+      !document.querySelector('script[src*="/_enterprise/"]')
+    ) {
+      return
+    }
     let active = true
     fetch('/_enterprise/execution-locations', {
       credentials: 'same-origin',
