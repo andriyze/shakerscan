@@ -215,6 +215,7 @@ def test_the_agent_cannot_attach_a_saved_login_at_start():
 def test_hunt_get_surfaces_recent_granted_permission_and_retry_next_action():
     record = {
         **HUNT_RECORD,
+        "next_action": "Continue investigating with shakerscan_hunt_query.",
         "pending_permission_requests": [],
         "recent_permission_decisions": [
             {
@@ -233,8 +234,8 @@ def test_hunt_get_surfaces_recent_granted_permission_and_retry_next_action():
     }
     compact = mcp._compact_hunt(record)
     assert compact["recent_permission_decisions"][0]["status"] == "granted"
-    assert "ALREADY GRANTED" in compact["next_action"]
-    assert "http.request" in compact["next_action"]
+    assert compact["next_action"].startswith(f"Permission request {REQUEST} for http.request was ALREADY GRANTED;")
+    assert "Continue investigating" in compact["next_action"]
     status_view = mcp._status_hunt(record)
     assert status_view["recent_permission_decisions"][0]["retry_ready"] is True
-    assert "ALREADY GRANTED" in status_view["next_action"]
+    assert status_view["next_action"].startswith(f"Permission request {REQUEST} for http.request was ALREADY GRANTED;")

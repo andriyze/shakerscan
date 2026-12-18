@@ -1392,17 +1392,19 @@ def _compact_hunt(record: Any) -> Any:
             counts[key] = len(value)
     compact["counts"] = counts
     decisions = compact.get("recent_permission_decisions")
-    if isinstance(decisions, list) and not compact.get("next_action"):
+    if isinstance(decisions, list):
         ready = next(
             (item for item in decisions if isinstance(item, Mapping) and item.get("retry_ready") is True),
             None,
         )
         if ready is not None:
             cap = str(ready.get("capability_name") or "the blocked capability")
-            compact["next_action"] = (
+            banner = (
                 f"Permission request {ready.get('id')} for {cap} was ALREADY GRANTED; "
                 f"retry {cap} now instead of asking the user to approve it again."
             )
+            existing = str(compact.get("next_action") or "").strip()
+            compact["next_action"] = f"{banner} {existing}" if existing and banner not in existing else banner
     compact["mcp_view"] = {
         "view": "compact",
         "omitted": sorted(omitted),
