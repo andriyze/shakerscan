@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+import json
 import re
 import sqlite3
 import uuid
@@ -21,6 +22,16 @@ class KnowledgeDB:
         self.db = sqlite3.connect(":memory:", check_same_thread=check_same_thread)
         self.db.row_factory = sqlite3.Row
         self.calls = []
+        # SQLite adapter for PostgreSQL's JSONB array expansion in the review predicate.
+        def citations(refs, subject):
+            ids = json.loads(refs or "[]")
+            record = json.loads(subject or "{}") or {}
+            if record.get("type") == "interpretation":
+                ids.append(record.get("id"))
+            return json.dumps(ids)
+
+        self.db.create_function("citations", 2, citations)
+        self.db.create_function("target_asset_access_owner", 1, lambda target: target)
         self.db.execute('CREATE TABLE targets (id TEXT PRIMARY KEY, asset_owner_id TEXT)')
         self.db.executemany('INSERT INTO targets VALUES (?,NULL)',[(str(TARGET),),(str(OTHER),)])
         for table in {s.table for s in QUERIES.values()}:
@@ -32,13 +43,19 @@ class KnowledgeDB:
                 fields.update({"last_http_status", "param_location"})  # grouped projection
             self.db.execute(f"CREATE TABLE {table} ({', '.join(fields)})")
 
-    def insert(self, kind, **values):
+    def insert(self, table_kind, **values):
         if values.get('device_target_id') and not values.get('target_id'):
             values['target_id']=values['device_target_id']  # canonical alias populated by migration
-        self.db.execute(f"INSERT INTO {QUERIES[kind].table} ({', '.join(values)}) VALUES ({','.join('?' for _ in values)})", list(values.values()))
+        self.db.execute(f"INSERT INTO {QUERIES[table_kind].table} ({', '.join(values)}) VALUES ({','.join('?' for _ in values)})", list(values.values()))
 
     async def fetch(self, sql, *args):
         self.calls.append((sql, args))
+        if "WITH RECURSIVE lineage" in sql:
+            sql = sql.replace("'[]'::jsonb", "'[]'")
+            start = sql.index("CROSS JOIN LATERAL jsonb_array_elements_text")
+            end = sql.index("THEN citation.ref::uuid END", start) + len("THEN citation.ref::uuid END")
+            sql = (sql[:start] + "JOIN json_each(citations(node.evidence_refs,node.subject)) citation "
+                   "JOIN target_interpretations parent ON parent.id=citation.value" + sql[end:])
         sql = re.sub(r"TIMESTAMPTZ '([^']*)'", r"'\1'", sql).replace(" ILIKE ", " LIKE ")
         params = {str(i): v.isoformat() if isinstance(v, datetime) else str(v) if isinstance(v, uuid.UUID) else v for i, v in enumerate(args, 1)}
         return self.db.execute(sql, params).fetchall()
@@ -349,3 +366,13 @@ def test_device_history_includes_child_services_but_not_a_different_asset():
     db.insert('scans',id='child-scan',target_id=child,status='completed',created_at=STAMP)
     db.insert('scans',id='foreign-scan',target_id=str(OTHER),status='completed',created_at=STAMP)
     assert {row['id'] for row in page(db,'scans',device=True)['rows']}=={'root-scan','child-scan'}
+
+
+def test_withdrawn_citation_is_filtered_before_page_limit():
+    db = KnowledgeDB()
+    for i, status, refs in ((1, "active", []), (2, "retracted", []), (3, "active", [str(uuid.UUID(int=2))])):
+        db.insert("interpretations", id=str(uuid.UUID(int=i)), target_id=str(TARGET),
+                  created_at=STAMP, title=f"Note {i}", body="", kind="note", status=status,
+                  written_by="hunt:a", evidence_refs=json.dumps(refs), conditions="{}")
+    result = page(db, "interpretations", filters={"status": "active"}, limit=1)
+    assert [item["id"] for item in result["rows"]] == [str(uuid.UUID(int=1))]
