@@ -122,12 +122,24 @@ def test_the_continue_report_says_when_it_was_served_from_the_cache(monkeypatch)
     monkeypatch.setattr(knowledge_continue, "_continue_report", build)
     knowledge_continue._cache.clear()
 
+    class ReviewConnection:
+        revision = "original"
+
+        async def fetchval(self, sql, target_id):
+            assert str(target_id) == TARGET
+            return self.revision
+
     async def run():
-        first = await knowledge_continue.continue_report(None, TARGET, device=True)
-        second = await knowledge_continue.continue_report(None, TARGET, device=True)
-        return first, second
-    first, second = asyncio.run(run())
-    assert built == [TARGET]
+        conn = ReviewConnection()
+        first = await knowledge_continue.continue_report(conn, TARGET, device=True)
+        second = await knowledge_continue.continue_report(conn, TARGET, device=True)
+        assert built == [TARGET]
+        conn.revision = "withdrawn"
+        third = await knowledge_continue.continue_report(conn, TARGET, device=True)
+        return first, second, third
+    first, second, third = asyncio.run(run())
+    assert built == [TARGET, TARGET]
+    assert third["cache"]["cached"] is False
     assert first["cache"]["cached"] is False and first["cache"]["age_seconds"] == 0.0
     assert second["cache"]["cached"] is True and 0 <= second["cache"]["age_seconds"] < 10
     assert second["cache"]["max_age_seconds"] == knowledge_continue.REPORT_CACHE_SECONDS
