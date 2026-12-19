@@ -586,7 +586,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
             who = ""
     if token is not None:
         verify_token(url, token, timeout=float(args.timeout or 20.0), workspace=selected_workspace)
-    directory = save_profile(url, token, workspace=selected_workspace)
+    directory = save_profile(url, token, workspace=selected_workspace) if selected_workspace else save_profile(url, token)
     if token is None:
         print(f"saved:     {_shown(url)}{who}\n           address in {directory / 'config.json'}; no token file")
     else:
