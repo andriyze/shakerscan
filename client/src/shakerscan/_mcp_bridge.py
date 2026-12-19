@@ -48,7 +48,8 @@ def _error(ident: Any, message: str) -> dict[str, Any]:
 
 def serve(endpoint: str, token: str, stdin: BinaryIO, stdout: BinaryIO,
           post: Callable[..., tuple[int, dict[str, str], bytes]] | None = None,
-          timeout: float = CALL_SECONDS) -> int:
+          timeout: float = CALL_SECONDS,
+          workspace: str | None = None) -> int:
     post = post or http_post
     session = ""
     protocol = PROTOCOL_VERSION
@@ -68,6 +69,8 @@ def serve(endpoint: str, token: str, stdin: BinaryIO, stdout: BinaryIO,
         ident = message.get("id") if isinstance(message, dict) else None
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "Authorization": f"Bearer {token}", "MCP-Protocol-Version": protocol}
+        if workspace:
+            headers["X-ShakerScan-Tenant"] = workspace
         if session:
             headers["Mcp-Session-Id"] = session
         try:
