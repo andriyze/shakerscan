@@ -161,7 +161,7 @@ Reusable secrets belong only in encrypted credential profiles or request collect
 
 ## Deterministic Scan
 
-There is one Scan. `fast`, `balanced`, and `thorough` select hard ceilings; they are not identities.
+There is one Scan. `fast`, `balanced`, `thorough`, and `deep` select hard ceilings via `budget_profile`.
 Historical rows may display `quick`, `standard`, `deep`, `full`, `aggressive`, or `smart`, but new
 work must not submit legacy `scan_type` or call removed `scan-full`/`scan-smart` shims.
 
