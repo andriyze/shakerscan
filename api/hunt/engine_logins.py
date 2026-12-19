@@ -274,6 +274,49 @@ class EngineLogins:
                                               "primary_bindings": first["bindings"],
                                               "secondary_bindings": second["bindings"]},
                              self._key("engine-authz", *chunk))
+        await self._compare_own_objects(items, derived, first, second)
+
+    async def _compare_own_objects(self, items: Sequence[Mapping[str, Any]], derived: Sequence[Mapping[str, Any]],
+                                   first: Mapping[str, Any], second: Mapping[str, Any]) -> None:
+        """Each account's own object of one collection, compared (``authz.verify`` mode
+        ``selected_object``): the second account's own object is the baseline, then the first's
+        object is read as the first, as the second, and as the first again.
+
+        The listing comparison above cannot judge these: both accounts read the same producer
+        route, so the object's id is never one the second account has not seen. Cross access is
+        recorded as an unverified ``bola`` candidate: whether the second account is entitled to the
+        object is not established (the capability never claims it)."""
+        pairs: list[tuple[str, str, str]] = []
+        for item in [*items, *derived]:
+            method, _, route = str(item.get("endpoint") or "").partition(" ")
+            if method != "GET" or route.count("{") != 1:
+                continue
+            mine, theirs = ea.own_id(route, first["refs"]), ea.own_id(route, second["refs"])
+            pair = (route, ea.concrete_for(route, first["refs"]), ea.concrete_for(route, second["refs"]))
+            if mine and theirs and mine != theirs and pair not in pairs:
+                pairs.append(pair)
+        for route, selected, own in pairs[:ea.MAX_OBJECT_ROUTES]:
+            result = await self._safe("authz.verify", {
+                "mode": "selected_object", "routes": [selected, own],
+                "primary_bindings": first["bindings"], "secondary_bindings": second["bindings"]},
+                self._key("engine-authz-selected", selected, own))
+            action = self._action_of(result)
+            observed = [o for o in ea.observations_of(result)
+                        if o.get("mode") == "selected_object" and o.get("cross_access_observed") is True]
+            self._count("own_object_comparisons")
+            if not (action and observed):
+                continue
+            await self._candidate_and_verify({
+                "family": "bola",
+                "title": f"{route}: one engine account read another's object",
+                "claim": (f"Two accounts the engine registered: GET {selected} (the first account's own "
+                          f"object) answered the second account exactly as it answered the first, stable "
+                          f"over a re-read, with the second account's own object ({own}) as its baseline. "
+                          "Whether the second account is entitled to the object is not established."),
+                "severity": "high",
+                "locus": {"method": "GET", "path": selected},
+                "evidence_refs": [f"action:{action}"],
+            }, verify=False)
 
 
 __all__ = ["EngineLogins"]

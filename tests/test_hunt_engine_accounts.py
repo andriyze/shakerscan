@@ -135,9 +135,14 @@ def test_the_engine_signs_up_twice_signs_in_uses_the_app_as_each_and_compares_th
     # ProductId: no answer of the account named one, so it is left out (never a guessed 1).
     assert all("ProductId" not in v["json_body"] for v in items)
     assert all(entry.get("omitted") == ["ProductId"] for entry in state["engine_writes"])
-    authz = [v for cap, v, _ in shop.calls if cap == "authz.verify"]
+    authz = [v for cap, v, _ in shop.calls if cap == "authz.verify" and v["mode"] == "object"]
     assert len(authz) == 1 and authz[0]["routes"] == ["/rest/basket/11"]
     assert authz[0]["primary_bindings"] != authz[0]["secondary_bindings"]
+    # Each account's own basket, compared: the first's object, then the second's own as baseline.
+    selected = [v for cap, v, _ in shop.calls if cap == "authz.verify" and v["mode"] == "selected_object"]
+    assert [v["routes"] for v in selected] == [["/rest/basket/11", "/rest/basket/12"]]
+    assert selected[0]["primary_bindings"] == authz[0]["primary_bindings"]
+    assert not shop.candidates  # nothing observed crossing: no candidate
     assert all(b[0]["header"] == "Authorization" and b[0]["prefix"] == "Bearer "
                for b in (authz[0]["primary_bindings"], authz[0]["secondary_bindings"]))
     # The operator's clean-up list: each account (never its password) and each write it sent.
@@ -273,8 +278,34 @@ def test_an_id_the_sign_in_names_and_a_mapped_collection_route_give_the_object_r
                        for item in REPORT["open"]]}
     asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state={}, live=shop.live)
                 .run(_run(["http.request", "authz.verify"]), report))
-    authz = [v for cap, v, _ in shop.calls if cap == "authz.verify"]
+    authz = [v for cap, v, _ in shop.calls if cap == "authz.verify" and v["mode"] == "object"]
     assert len(authz) == 1 and authz[0]["routes"] == ["/rest/basket/11"]
+
+
+def test_an_own_object_another_engine_account_reads_is_an_unverified_bola_candidate():
+    """Signed in as two accounts, the second reads the first's basket unchanged: the selected-object
+    comparison observes the crossing, and the sweep records it as a bola candidate it never verifies
+    (whether the second account is entitled is not established)."""
+    class _Crossing(_Shop):
+        async def call(self, capability, values, key):
+            if capability == "authz.verify" and values.get("mode") == "selected_object":
+                self.calls.append((capability, json.loads(json.dumps(values)), key))
+                return {"action_id": "11111111-1111-4111-8111-111111111111", "action_result": {
+                    "status": "success", "observations": [{
+                        "kind": "authz_differential", "mode": "selected_object", "proof_state": "inconclusive",
+                        "cross_access_observed": True,
+                        "reason": "selected_object_cross_access_observed_entitlement_unproven"}]}}
+            return await super().call(capability, values, key)
+
+    shop = _Crossing()
+    asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state={}, live=shop.live)
+                .run(_run(["http.request", "authz.verify"]), REPORT))
+    bola = [c for c in shop.candidates if c["family"] == "bola"]
+    assert len(bola) == 1
+    assert bola[0]["locus"] == {"method": "GET", "path": "/rest/basket/11"}
+    assert bola[0]["evidence_refs"] == ["action:11111111-1111-4111-8111-111111111111"]
+    assert "not established" in bola[0]["claim"]
+    assert not [cap for cap, v, _ in shop.calls if cap == "candidate.verify"]
 
 
 def test_a_sign_in_outside_an_api_prefix_is_a_login_the_engine_signs_in_with():

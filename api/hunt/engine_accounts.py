@@ -315,6 +315,20 @@ def derived_object_routes(items: Sequence[Mapping[str, Any]], refs: Mapping[str,
     return found[:MAX_OBJECT_ROUTES]
 
 
+def observations_of(result: Any) -> list[Mapping[str, Any]]:
+    """The observations a capability call answered with (directly or in its action result)."""
+    if not isinstance(result, Mapping):
+        return []
+    action = result.get("action_result")
+    sources = [result.get("observations"), action.get("observations") if isinstance(action, Mapping) else None]
+    found: list[Mapping[str, Any]] = []
+    for source in sources:
+        for item in source or ():
+            if isinstance(item, Mapping):
+                found.append(item.get("observation") if isinstance(item.get("observation"), Mapping) else item)
+    return found
+
+
 def concrete_for(route: str, refs: Mapping[str, str]) -> str:
     """A requestable path: the account's own id where the route names its collection, else 1."""
     own = own_id(route, refs)
