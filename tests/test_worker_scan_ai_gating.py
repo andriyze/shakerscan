@@ -6959,3 +6959,32 @@ def test_retired_shard_attempt_cannot_release_or_refresh_replacement(monkeypatch
     assert not worker._refresh_parallel_shard_slot(r, "parent", old)
     assert worker._refresh_parallel_shard_slot(r, "parent", replacement)
     assert not worker._try_acquire_parallel_shard_slot(r, "parent", slot_id="job-2")[0]
+
+
+@pytest.mark.parametrize("updated", [True, False])
+def test_reclaimed_shard_requeues_only_after_returning_its_claim(monkeypatch, updated):
+    from unittest.mock import AsyncMock, MagicMock
+
+    scan_id = uuid.uuid4()
+    started = datetime.now(timezone.utc)
+    pool = MagicMock()
+    conn = pool.acquire.return_value.__aenter__.return_value
+    conn.fetchrow = AsyncMock(return_value={
+        "status": "running", "started_at": started, "parent_status": "running",
+    })
+    conn.execute = AsyncMock(return_value="UPDATE 1" if updated else "UPDATE 0")
+    publish = MagicMock()
+    monkeypatch.setattr(worker, "db_pool", pool)
+    monkeypatch.setattr(worker, "get_redis", MagicMock())
+    monkeypatch.setattr(worker, "_try_acquire_parallel_shard_slot", lambda *a, **k: (False, 1))
+    monkeypatch.setattr(worker, "enqueue_job", publish)
+    monkeypatch.setattr(worker, "PARALLEL_SHARD_REQUEUE_DELAY_SECONDS", 0)
+    token = worker._reclaimed_delivery.set(True)
+    try:
+        asyncio.run(worker.process_scan_shard_job({
+            "job_id": "retry", "scan_id": str(scan_id), "parent_scan_id": str(uuid.uuid4()),
+        }))
+    finally:
+        worker._reclaimed_delivery.reset(token)
+    assert conn.execute.await_args.args[1:] == (scan_id, started)
+    assert publish.call_count == int(updated)

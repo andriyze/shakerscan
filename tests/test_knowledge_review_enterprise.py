@@ -294,8 +294,9 @@ def _run(gateway: FakeGateway, terminal: Terminal, *argv: str, monkeypatch: pyte
     return v2_cli.main(["--api-url", url, "knowledge", *argv])
 
 
-def test_an_enterprise_accept_takes_the_persons_code_for_that_proposal(monkeypatch):
-    gateway = FakeGateway(_proposal(methodology_sha256="f" * 64))
+@pytest.mark.parametrize("strict", [True, False])
+def test_an_enterprise_accept_takes_the_persons_code_for_that_proposal(monkeypatch, strict):
+    gateway = FakeGateway(_proposal(methodology_sha256="f" * 64), strict_stepup=strict)
     terminal = Terminal("y")
     assert _run(gateway, terminal, "review", "--note", "covers 8443", monkeypatch=monkeypatch) == 0
     (begin,) = gateway.begins()
@@ -315,9 +316,10 @@ def test_an_enterprise_accept_takes_the_persons_code_for_that_proposal(monkeypat
     assert CODE not in text
 
 
-def test_enterprise_confirm_also_takes_the_step_up_and_reject_does_not(monkeypatch):
+@pytest.mark.parametrize("strict", [True, False])
+def test_enterprise_confirm_also_takes_the_step_up_and_reject_does_not(monkeypatch, strict):
     item = {**UNCONFIRMED}
-    gateway = FakeGateway(_proposal(methodology_sha256="f" * 64), unconfirmed=[item])
+    gateway = FakeGateway(_proposal(methodology_sha256="f" * 64), unconfirmed=[item], strict_stepup=strict)
     terminal = Terminal("r", "c")
     assert _run(gateway, terminal, "review", monkeypatch=monkeypatch) == 0
     (begin,) = gateway.begins()
@@ -374,8 +376,9 @@ def test_a_proposal_without_the_digest_of_its_text_is_not_sent(monkeypatch):
 # --- knowledge allow-changes ---------------------------------------------------------------------
 
 
-def test_allow_changes_on_enterprise_steps_up_for_that_target_and_revision(monkeypatch):
-    gateway = FakeGateway()
+@pytest.mark.parametrize("strict", [True, False])
+def test_allow_changes_on_enterprise_steps_up_for_that_target_and_revision(monkeypatch, strict):
+    gateway = FakeGateway(strict_stepup=strict)
     terminal = Terminal("y")
     assert _run(gateway, terminal, "allow-changes", TARGET, monkeypatch=monkeypatch) == 0
     (begin,) = gateway.begins()
