@@ -126,6 +126,7 @@ install_bootstrap_deps() {
     esac
 }
 
+download_count=0
 download() {
     src="$1"
     dst="$2"
@@ -156,6 +157,12 @@ download() {
     # installed and supported. Only paths a previous installer wrote are ever removed, so operator
     # data in the same tree (results, .env, backups) is never touched.
     printf '%s\n' "$relative" >> "$INSTALL_STAGE/$OWNED_MANIFEST_NAME"
+    download_count=$((download_count + 1))
+    if [ "$download_count" -eq 1 ]; then
+        say "  Downloaded the release manifest."
+    elif [ $((download_count % 20)) -eq 0 ]; then
+        say "  Downloaded $download_count files (latest: $relative)"
+    fi
 }
 
 cleanup_install_stage() {
@@ -878,6 +885,7 @@ chmod +x "$INSTALL_STAGE/.claude/hooks/session-start.sh"
 # to share it (the installer run over a checkout used to keep local-build mode and rebuild the
 # 5.7 GB scanner image), and so `./scanner.sh` run directly here resolves the same mode.
 printf 'prebuilt\n' > "$INSTALL_STAGE/.shakerscan-local-build"
+say "Downloaded $download_count files. Installing ShakerScan..."
 commit_staged_downloads
 
 install_command
