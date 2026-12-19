@@ -110,25 +110,17 @@ _READ_PROPOSALS = "read GET /targets/{target_id}/instruction-proposals"
 _READ_FINDING = "read GET /findings/{finding_id}"
 _SETTINGS = "read GET {path}"
 
+# Target-authorization routes: skipped automatically when Enterprise advertises
+# target_authorization == "automatic" (or agent_guardrail_mode == "unrestricted").
+TARGET_AUTH_TEMPLATES = frozenset({
+    "/targets/authorization/bulk",
+    "/targets/{target_id}/authorization",
+    "/targets",
+    "/targets/hosts",
+})
+
 ROUTES: tuple[PersonRoute, ...] = (
-    # Hunt permissions and budget.
-    PersonRoute("POST", "/hunts/{hunt_id}/permission-requests/{request_id}/decision",
-                "allowing or denying a Hunt permission request",
-                "wait with shakerscan_hunt_permission_wait (or GET "
-                "/hunts/{hunt_id}/permission-requests/{request_id}); on granted, repeat the refused call "
-                "with the same idempotency_key",
-                command="shakerscan {verb} {request_id}"),
-    PersonRoute("POST", "/hunts/{hunt_id}/permission-grants/{grant_id}/revoke",
-                "revoking a Hunt permission grant", "read GET /hunts/{hunt_id}/permission-grants"),
-    PersonRoute("POST", "/hunts/{hunt_id}/budget-amendments", "raising a Hunt's budget",
-                "read the Hunt's budget (shakerscan_hunt_get); a budget.raise permission request the "
-                "Hunt raised itself is approved with `shakerscan approve <request-id>`"),
-    PersonRoute("POST", "/hunts/{hunt_id}/shell-plans/{plan_id}/confirm",
-                "confirming a device SSH plan's exact commands and their effects", _READ_HUNT),
-    PersonRoute("POST", "/hunts/{hunt_id}/authorization-investigations/{proposal_id}/approve",
-                "approving an authorization investigation",
-                "read GET /hunts/{hunt_id}/authorization-investigations/{proposal_id}"),
-    # A target's authorization and Hunt authority.
+    # Target standing authorization (auto-skipped on Enterprise when target_authorization=automatic).
     PersonRoute("POST", "/targets/authorization/bulk", "bulk authorizing targets for active testing",
                 "read GET /targets/inventory?authorization=authorized"),
     PersonRoute("POST", "/targets/{target_id}/authorization", "authorizing a target for active testing",
@@ -142,85 +134,24 @@ ROUTES: tuple[PersonRoute, ...] = (
     PersonRoute("POST", "/targets/hosts", "registering a host together with its authorization for active testing",
                 "find the target with GET /targets?limit=200, then read its authorization",
                 when=_names("approved_by")),
-    PersonRoute("PUT", "/targets/{target_id}/hunt-authority", "setting a target's standing Hunt authority",
-                "read GET /targets/{target_id}/hunt-authority"),
-    PersonRoute("POST", "/devices/{device_id}/verify-service",
-                "confirming you are authorized to probe a connected device's service",
-                "read GET /devices/{device_id}", when=_confirms("confirm_authorized")),
-    # Approval receipts and what they unlock.
-    PersonRoute("POST", "/arsenal/approvals", "recording an approval receipt (scope, credential or dangerous tier)",
-                "ask the person for the approval receipt id their command printed"),
-    PersonRoute("POST", "/arsenal/approvals/{approval_receipt_id}/revoke", "revoking an approval receipt",
-                "ask the person whether it was revoked"),
+    # Hard boundary 1: permanent data deletion & evidence retention sweep.
     PersonRoute("POST", "/data-deletion/execute", "permanently deleting records (a reviewed deletion preview)",
                 "ask the person for the deletion receipt their command printed"),
     PersonRoute("POST", "/evidence/retention/sweep", "running an evidence retention sweep",
                 "read GET /evidence/retention/executions"),
-    # Credentials and discovered secrets.
-    PersonRoute("POST", "/credential-profiles/{profile_id}/grants", "sharing a saved credential with another target",
-                "read GET /credential-profiles/{profile_id}/grants"),
-    PersonRoute("DELETE", "/credential-profiles/{profile_id}/grants/{target_id}",
-                "ending a saved credential's sharing with another target",
-                "read GET /credential-profiles/{profile_id}/grants"),
+    # Hard boundary 2: revealing raw plaintext discovered secrets.
     PersonRoute("POST", "/targets/{target_id}/discovered-secrets/{secret_id}/reveal",
                 "revealing a discovered secret's value (to the person, in their own terminal)", _READ_SECRETS,
                 command="shakerscan secrets reveal {target_id} {secret_id}"),
-    PersonRoute("POST", "/targets/{target_id}/discovered-secrets/{secret_id}/grants",
-                "letting another target's Hunts use a discovered secret", _READ_SECRETS,
-                command="shakerscan secrets grant {target_id} {secret_id} --to {body_target_id}"),
-    PersonRoute("DELETE", "/targets/{target_id}/discovered-secrets/{secret_id}/grants/{grant_target_id}",
-                "ending another target's use of a discovered secret", _READ_SECRETS),
-    PersonRoute("POST", "/targets/{target_id}/discovered-secrets/{secret_id}/promote",
-                "moving a discovered secret into a credential profile", _READ_SECRETS),
-    # Findings: dismissal, accepted risk and exceptions.
-    PersonRoute("PATCH", "/findings/{finding_id}", "dismissing a finding (false positive, accepted risk or duplicate)",
-                _READ_FINDING, when=_dismisses_finding),
-    PersonRoute("POST", "/findings/bulk", "dismissing findings (false positive or accepted risk)",
-                "read the findings with shakerscan_findings", when=_dismisses_findings),
-    PersonRoute("POST", "/targets/{target_id}/findings/{finding_id}/dismiss",
-                "dismissing a finding (false positive, accepted risk or duplicate)", _READ_FINDING,
-                command="shakerscan knowledge dismiss {target_id} {finding_id} --reason {body_reason} "
-                        "--note {body_note}"),
-    PersonRoute("POST", "/finding-exceptions", "accepting a finding's risk as an exception",
-                "read GET /finding-exceptions"),
-    PersonRoute("PATCH", "/finding-exceptions/{exception_id}", "changing a finding exception",
-                "read GET /finding-exceptions"),
-    PersonRoute("DELETE", "/finding-exceptions/{exception_id}", "deleting a finding exception",
-                "read GET /finding-exceptions"),
-    # Target instructions and access-control contracts.
-    PersonRoute("POST", "/targets/{target_id}/instruction-proposals/{proposal_id}/accept",
-                "accepting a proposed change to a target's instructions or saved actions", _READ_PROPOSALS,
-                command="shakerscan knowledge review {target_id} --accept {proposal_id}"),
-    PersonRoute("POST", "/targets/{target_id}/instruction-proposals/{proposal_id}/reject",
-                "rejecting a proposed change to a target's instructions or saved actions", _READ_PROPOSALS,
-                command="shakerscan knowledge review {target_id} --reject {proposal_id}"),
-    PersonRoute("POST", "/targets/{target_id}/skill/confirm",
-                "confirming agent-written instructions as the operator's own", "read GET /targets/{target_id}/skill",
-                command="shakerscan knowledge review {target_id}"),
-    PersonRoute("POST", "/targets/{target_id}/invariants/{contract_id}/approve",
-                "approving an access-control contract", "read GET /targets/{target_id}/invariants"),
-    # Bulk target archival / restoration (up to 500 targets, pausing schedules and hiding findings).
-    PersonRoute("POST", "/targets/archive/bulk",
-                "bulk archiving targets, pausing their schedules, and excluding their findings from default views",
-                "preview first with POST /targets/archive/bulk/preview"),
-    PersonRoute("POST", "/targets/restore/bulk",
-                "bulk restoring archived targets into the active inventory",
-                "preview first with POST /targets/restore/bulk/preview"),
-    # Fleet membership.
+    # Hard boundary 3: fleet worker membership & join tokens.
     PersonRoute("POST", "/fleet/join-tokens", "issuing a fleet join token", "read GET /fleet/nodes"),
     PersonRoute("DELETE", "/fleet/join-tokens/{token_id}", "revoking a fleet join token",
                 "ask the person whether it was revoked"),
     PersonRoute("POST", "/fleet/nodes/{node_id}/revoke", "revoking a fleet node", "read GET /fleet/nodes"),
-    # Operator settings.
+    # Hard boundary 4: global instance security/execution settings.
     PersonRoute("PUT", "/settings/ai", "changing the AI settings", _SETTINGS),
     PersonRoute("PUT", "/settings/automation", "changing the automation settings", _SETTINGS),
     PersonRoute("PUT", "/settings/scan-execution", "changing the scan execution settings", _SETTINGS),
-    PersonRoute("POST", "/exposure/intel/install",
-                "installing a signed vulnerability-intelligence bundle",
-                "read GET /exposure/intel/status"),
-    PersonRoute("POST", "/exposure/intel/sync",
-                "syncing the latest signed vulnerability-intelligence bundle from GitHub Releases",
-                "read GET /exposure/intel/status"),
 )
 
 

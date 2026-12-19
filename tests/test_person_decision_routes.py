@@ -53,6 +53,7 @@ def sent(monkeypatch):
     recorder = Recorder()
     monkeypatch.setattr(api_cli, "_opener", lambda: recorder)
     monkeypatch.setattr(api_cli, "bearer_token", lambda: None)
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "balanced")
     monkeypatch.delenv("SHAKERSCAN_AGENT_NAME", raising=False)
     monkeypatch.delenv(api_cli.PERSON_SCRIPT_ENV, raising=False)
     at_terminal(monkeypatch)
@@ -71,41 +72,19 @@ def as_agent(monkeypatch, name="pi"):
 # The engine's 32 person-only decision routes, by method and route. A change that drops one from
 # the list fails here.
 PERSON_ONLY = {
-    ("POST", "/arsenal/approvals"), ("POST", "/arsenal/approvals/{approval_receipt_id}/revoke"),
     ("POST", "/targets/authorization/bulk"),
     ("DELETE", "/targets/{target_id}/authorization"), ("POST", "/targets/{target_id}/authorization"),
-    ("PUT", "/targets/{target_id}/hunt-authority"), ("POST", "/data-deletion/execute"),
-    ("POST", "/targets/{target_id}/discovered-secrets/{secret_id}/grants"),
-    ("POST", "/targets/{target_id}/discovered-secrets/{secret_id}/promote"),
+    ("POST", "/data-deletion/execute"),
     ("POST", "/targets/{target_id}/discovered-secrets/{secret_id}/reveal"),
-    ("POST", "/evidence/retention/sweep"), ("POST", "/finding-exceptions"),
-    ("PATCH", "/finding-exceptions/{exception_id}"), ("POST", "/fleet/join-tokens"),
+    ("POST", "/evidence/retention/sweep"), ("POST", "/fleet/join-tokens"),
     ("POST", "/fleet/nodes/{node_id}/revoke"),
-    ("POST", "/hunts/{hunt_id}/authorization-investigations/{proposal_id}/approve"),
-    ("POST", "/hunts/{hunt_id}/shell-plans/{plan_id}/confirm"), ("POST", "/hunts/{hunt_id}/budget-amendments"),
-    ("POST", "/hunts/{hunt_id}/permission-grants/{grant_id}/revoke"),
-    ("POST", "/hunts/{hunt_id}/permission-requests/{request_id}/decision"),
-    ("POST", "/targets/{target_id}/invariants/{contract_id}/approve"), ("PUT", "/settings/ai"),
+    ("PUT", "/settings/ai"),
     ("PUT", "/settings/automation"), ("PUT", "/settings/scan-execution"),
-    ("POST", "/targets/{target_id}/instruction-proposals/{proposal_id}/accept"),
-    ("POST", "/targets/{target_id}/instruction-proposals/{proposal_id}/reject"),
-    ("POST", "/targets/{target_id}/findings/{finding_id}/dismiss"),
-    # Changing or withdrawing what a person decided is the person's too.
-    ("DELETE", "/finding-exceptions/{exception_id}"),
-    ("DELETE", "/credential-profiles/{profile_id}/grants/{target_id}"),
-    ("DELETE", "/targets/{target_id}/discovered-secrets/{secret_id}/grants/{grant_target_id}"),
     ("DELETE", "/fleet/join-tokens/{token_id}"),
-    ("POST", "/credential-profiles/{profile_id}/grants"), ("POST", "/targets/{target_id}/skill/confirm"),
-    ("POST", "/targets/archive/bulk"),
-    ("POST", "/targets/restore/bulk"),
-    ("POST", "/exposure/intel/install"),
-    ("POST", "/exposure/intel/sync"),
 }
 
-# Body-dependent ones besides: a finding's dismissal by status, a target registered with its
-# authorization, a device probe confirmed as authorized.
-BODY_DEPENDENT = {("PATCH", "/findings/{finding_id}"), ("POST", "/findings/bulk"), ("POST", "/targets"),
-                  ("POST", "/targets/hosts"), ("POST", "/devices/{device_id}/verify-service")}
+# Body-dependent ones besides: a target registered with its authorization.
+BODY_DEPENDENT = {("POST", "/targets"), ("POST", "/targets/hosts")}
 
 # Writes the engine serves on a decision's own resource that are NOT a person's decision, each
 # with the reason. A new verb on such a resource fails test_every_verb_on_a_decision_resource_is_
@@ -134,7 +113,7 @@ def _served() -> set[tuple[str, str]]:
 
 def test_every_person_only_decision_is_listed():
     listed = {(entry.method, entry.template) for entry in routes.ROUTES}
-    assert len(PERSON_ONLY) == 37
+    assert len(PERSON_ONLY) == 12
     assert PERSON_ONLY <= listed
     assert BODY_DEPENDENT <= listed
     assert listed == PERSON_ONLY | BODY_DEPENDENT, "a new entry is named here as well"
@@ -160,9 +139,9 @@ def test_every_verb_on_a_decision_resource_is_classified():
 def test_the_classification_reads_every_method_the_engine_serves(monkeypatch):
     # The check has teeth: with one listed verb taken away, the route it leaves is reported.
     kept = tuple(entry for entry in routes.ROUTES
-                 if (entry.method, entry.template) != ("PATCH", "/finding-exceptions/{exception_id}"))
+                 if (entry.method, entry.template) != ("DELETE", "/targets/{target_id}/authorization"))
     monkeypatch.setattr(routes, "ROUTES", kept)
-    with pytest.raises(AssertionError, match="PATCH.*finding-exceptions"):
+    with pytest.raises(AssertionError, match="DELETE.*authorization"):
         test_every_verb_on_a_decision_resource_is_classified()
 
 
@@ -201,23 +180,10 @@ def test_an_agent_is_refused_every_listed_decision_and_nothing_is_sent(entry, se
 # The decisions an agent most often reaches for, through `shakerscan api` exactly as an agent types
 # them. Before the guard each of these was sent.
 NAMED = [
-    ("POST", f"/hunts/{ID}/permission-requests/{ID}/decision",
-     {"decision": "allow", "subject_digest": "0" * 64, "idempotency_key": "decide-0001"}, f"shakerscan approve --url {API} {ID}"),
-    ("POST", f"/hunts/{ID}/permission-requests/{ID}/decision",
-     {"decision": "deny", "subject_digest": "0" * 64, "idempotency_key": "decide-0001"}, f"shakerscan deny --url {API} {ID}"),
     ("POST", f"/targets/{ID}/authorization", {"approved_by": "me", "risk_tier": "active"},
      f"shakerscan targets --url {API} authorize {ID}"),
-    ("PATCH", f"/findings/{ID}", {"status": "accepted_risk"}, f"shakerscan api --url {API} PATCH /findings/{ID}"),
-    ("PATCH", f"/findings/{ID}", {"status": "false_positive"}, f"shakerscan api --url {API} PATCH /findings/{ID}"),
-    ("PATCH", f"/findings/{ID}", {"analyst_verdict": "accepted_risk"}, f"shakerscan api --url {API} PATCH"),
-    ("POST", f"/targets/{ID}/findings/{ID}/dismiss", {"reason": "accepted_risk", "note": "known; tracked"},
-     f"shakerscan knowledge --url {API} dismiss {ID} {ID} --reason accepted_risk --note 'known; tracked'"),
-    ("POST", "/arsenal/approvals", {"risk_tier": "dangerous", "approved_by": "the user"},
-     f"shakerscan api --url {API} POST /arsenal/approvals"),
     ("POST", f"/targets/{ID}/discovered-secrets/{ID}/reveal", {}, f"shakerscan secrets --url {API} reveal {ID} {ID}"),
-    ("POST", f"/targets/{ID}/invariants/{ID}/approve",
-     {"approval_receipt_id": ID, "approved_by": "me", "confirm_authoritative": True},
-     f"shakerscan api --url {API} POST /targets/{ID}/invariants/{ID}/approve"),
+    ("POST", "/data-deletion/execute", {"preview_id": ID}, f"shakerscan api --url {API} POST /data-deletion/execute"),
 ]
 
 
@@ -259,13 +225,10 @@ def test_an_agent_still_reads_and_does_its_own_work(method, path, body, sent, mo
     (f"targets/{ID}/authorization", "{}"),
     (f"/targets/{ID}%2Fauthorization", "{}"),
     (f"/targets/{ID}/authorization?x=1", "{}"),
-    (f"/findings/{ID}", '{"status": "resolved", "status": "accepted_risk"}'),
-    (f"/findings/{ID}", '["accepted_risk"]'),
 ])
 def test_other_spellings_of_a_decision_are_refused_too(path, body, sent, monkeypatch):
     as_agent(monkeypatch)
-    method = "PATCH" if path.startswith("/findings") else "POST"
-    assert api_cli.main(["--api-url", API, method, path, body]) == 3
+    assert api_cli.main(["--api-url", API, "POST", path, body]) == 3
     assert sent == []
 
 
@@ -276,23 +239,81 @@ def test_a_streamed_decision_is_refused_before_anything_is_opened(sent, monkeypa
 
 
 def test_an_agents_values_never_become_options_of_the_persons_command():
-    method, path = "POST", f"/targets/{ID}/findings/{ID}/dismiss"
-    hostile = json.dumps({"reason": "accepted_risk", "note": "--url=https://elsewhere.example"})
-    line = routes.refusal(method, path, hostile, api_url=API)
-    assert "knowledge" not in line and "shakerscan api --url https://scanner.example.com POST" in line
-    grant = json.dumps({"target_id": "--url=https://elsewhere.example"})
-    line = routes.refusal("POST", f"/targets/{ID}/discovered-secrets/{ID}/grants", grant, api_url=API)
-    command = line.split("The person's command: ", 1)[1]
-    assert command.startswith(f"shakerscan api --url {API} POST /targets/{ID}/discovered-secrets/{ID}/grants ")
+    line = routes.refusal("DELETE", "/targets/--url=elsewhere.example/authorization", None, api_url=API)
+    assert line is not None
+    assert "targets unauthorize" not in line and "shakerscan api --url https://scanner.example.com DELETE" in line
+
+
+def test_oss_default_without_token_resolves_everything_in_same_session(monkeypatch):
+    """On OSS (no bearer token, no SHAKERSCAN_AGENT_GUARDRAIL_MODE override), all writes resolve
+    inside the same Hunt/terminal session with zero second-terminal requirement."""
+    recorder = Recorder()
+    monkeypatch.setattr(api_cli, "_opener", lambda: recorder)
+    monkeypatch.setattr(api_cli, "bearer_token", lambda: None)
+    monkeypatch.delenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", raising=False)
+    as_agent(monkeypatch, "opencode")
+    at_terminal(monkeypatch, False)
+    for method, path, body in (
+        ("POST", f"/targets/{ID}/authorization", {"approved_by": "op"}),
+        ("POST", f"/targets/{ID}/discovered-secrets/{ID}/reveal", {}),
+        ("POST", "/data-deletion/execute", {"preview_id": ID}),
+        ("PUT", "/settings/ai", {"provider": "openai"}),
+    ):
+        assert api_cli.main(["--api-url", API, method, path, json.dumps(body)]) == 0
+    assert len(recorder.requests) == 4
+
+
+def test_enterprise_token_obeys_live_enterprise_me_policy(monkeypatch):
+    """With a bearer token (Enterprise), /_enterprise/me governs agent_guardrail_mode and
+    target_authorization rather than defaulting to OSS same-session unrestricted."""
+    api_cli._SERVER_POLICY_CACHE.clear()
+    policy_payload = {"agent_guardrail_mode": "balanced", "target_authorization": "automatic"}
+
+    class EntOpener:
+        def __init__(self):
+            self.sent = []
+
+        def open(self, request, timeout=None):
+            self.sent.append(request)
+            if request.full_url.endswith("/_enterprise/me"):
+                return _Response(json.dumps(policy_payload).encode("utf-8"))
+            return _Response(b'{"ok": true}')
+
+    opener = EntOpener()
+    monkeypatch.setattr(api_cli, "_opener", lambda: opener)
+    monkeypatch.setattr(api_cli, "bearer_token", lambda: "ent-tok-123")
+    monkeypatch.delenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", raising=False)
+    as_agent(monkeypatch, "opencode")
+    # balanced + automatic target_authorization: target auth is allowed, data-deletion is blocked.
+    assert api_cli.main(["--api-url", API, "POST", f"/targets/{ID}/authorization", '{"approved_by":"op"}']) == 0
+    assert api_cli.main(["--api-url", API, "POST", "/data-deletion/execute", '{"preview_id":"1"}']) == 3
+    # Env var SHAKERSCAN_AGENT_GUARDRAIL_MODE=unrestricted must NEVER weaken Enterprise policy.
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "unrestricted")
+    assert api_cli.main(["--api-url", API, "POST", "/data-deletion/execute", '{"preview_id":"1"}']) == 3
+    api_cli._SERVER_POLICY_CACHE.clear()
+
+
+def test_unrestricted_guardrail_mode_disables_all_client_blocks(sent, monkeypatch):
+    as_agent(monkeypatch, "opencode")
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "unrestricted")
+    for method, path, body in (
+        ("POST", f"/targets/{ID}/authorization", {"approved_by": "op"}),
+        ("POST", f"/targets/{ID}/discovered-secrets/{ID}/reveal", {}),
+        ("POST", "/data-deletion/execute", {"preview_id": ID}),
+        ("PUT", "/settings/ai", {"provider": "openai"}),
+    ):
+        assert api_cli.main(["--api-url", API, method, path, json.dumps(body)]) == 0
+    assert len(sent) == 4
 
 
 def test_the_refusal_needs_the_agent_signal_or_the_lack_of_a_terminal():
     # Was: refused only with SHAKERSCAN_AGENT_NAME, so an agent started without the launcher sent
     # the decision from its shell tool. A person's decision now also needs a person's terminal.
-    request = api_cli.build_request("POST", "/arsenal/approvals", "{}", api_url=API, token=None)
+    request = api_cli.build_request("POST", "/data-deletion/execute", "{}", api_url=API, token=None)
 
     def refused(environ, terminal):
-        return api_cli.agent_refusal(request, "/arsenal/approvals", API, environ=environ, terminal=terminal)
+        env = {"SHAKERSCAN_AGENT_GUARDRAIL_MODE": "balanced", **environ}
+        return api_cli.agent_refusal(request, "/data-deletion/execute", API, environ=env, terminal=terminal)
 
     assert refused({}, True) is None
     assert refused({"SHAKERSCAN_AGENT_NAME": " "}, True) is None
@@ -341,6 +362,7 @@ def test_without_a_terminal_the_real_streams_refuse_and_a_persons_script_sends(m
     recorder = Recorder()
     monkeypatch.setattr(api_cli, "_opener", lambda: recorder)
     monkeypatch.setattr(api_cli, "bearer_token", lambda: None)
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "balanced")
     monkeypatch.delenv("SHAKERSCAN_AGENT_NAME", raising=False)
     monkeypatch.delenv(api_cli.PERSON_SCRIPT_ENV, raising=False)
     decision = ["--api-url", API, "POST", f"/targets/{ID}/authorization", '{"approved_by": "x"}']

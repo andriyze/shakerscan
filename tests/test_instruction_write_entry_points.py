@@ -101,8 +101,11 @@ def test_letting_hunts_edit_instructions_from_the_cli_takes_a_keypress_and_on_en
     assert body.index("terminal.require(") < body.index("terminal.key(")
     writes = [match.start() for match in re.finditer(r'send\("PUT"|apply_knowledge_decision\(', body)]
     assert writes and body.index("terminal.key(") < min(writes)
-    # The server says whether it is an Enterprise gateway; turning it on there takes the step-up.
-    assert 'if want and approval.instance_kind(send) == "enterprise":' in body
+    # The server says whether Enterprise strict step-up applies; turning it on takes step-up there.
+    assert "if want and _needs_knowledge_stepup(approval, send):" in body
+    stepup_check = source[source.index("def _needs_knowledge_stepup"):]
+    stepup_check = stepup_check[:stepup_check.index("\ndef ", 1)]
+    assert 'approval.instance_kind(send) != "enterprise"' in stepup_check
     helper = source[source.index("def apply_knowledge_decision"):]
     helper = helper[:helper.index("\ndef ", 1)]
     assert helper.index("decide_knowledge(stepup, entry)") < helper.index("send(method, path, payload)")
@@ -117,7 +120,7 @@ def test_a_finding_decision_from_the_cli_takes_a_keypress_before_any_write():
     assert body.index("terminal.require(") < body.index("terminal.key(")
     writes = [match.start() for match in re.finditer(r'send\("POST"|apply_knowledge_decision\(|decide_knowledge\(', body)]
     assert writes and body.index("terminal.key(") < min(writes)
-    assert 'approval.instance_kind(send) == "enterprise"' in body
+    assert "_needs_knowledge_stepup(approval, send)" in body
 
 
 def test_no_agent_entry_point_reaches_the_terminal_step_up():

@@ -133,7 +133,7 @@ def test_person_decisions_are_the_routes_shakerscan_api_refuses():
         assert (entry.method, entry.template) in routes, "every person route is an engine route"
     requested = {row["route"].split(" ")[1]: row["request"] for row in answer["decisions"]}
     assert "request_authorization" in requested["/targets/{target_id}/authorization"]
-    assert "triage" in requested["/findings/{finding_id}"]
+    assert "/findings/{finding_id}" not in requested, "finding triage/dismissals are no longer blocked client-side"
 
 
 def test_the_cli_section_lists_every_client_command():

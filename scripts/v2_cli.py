@@ -2480,6 +2480,19 @@ UNKNOWN_OUTCOME = ("  outcome unknown: {}. It may have been applied: check with 
                    "review` (or the target) before deciding again.")
 
 
+def _needs_knowledge_stepup(approval: Any, send: Any) -> bool:
+    """True only when connected to an Enterprise gateway with strict terminal step-up enabled
+    (or a legacy gateway that predates the person_decision_proof flag)."""
+    if approval.instance_kind(send) != "enterprise":
+        return False
+    features = approval.gateway_features(send)
+    return (
+        bool(features.get("touch_required"))
+        or features.get("guardrail_mode") == "strict"
+        or not bool(features.get("names_approver"))
+    )
+
+
 def apply_knowledge_decision(send: Any, stepup: Any, entry: Mapping[str, Any], method: str, path: str,
                              payload: Any) -> tuple[int, Any]:
     """Make one knowledge decision: through the gateway's step-up on Enterprise (``stepup``), as
@@ -2620,9 +2633,10 @@ def _run_knowledge_review(args: argparse.Namespace, client: ApiClient) -> int:
                      "or applies the saved-action change, for future Hunts; nothing here grants testing authority.")
         if unconfirmed:
             terminal.say(f"{len(unconfirmed)} target(s) have agent-written, unconfirmed instructions.")
-        if approval.instance_kind(send) == "local":
-            terminal.say("This engine has no accounts: anyone who can reach its API could decide. "
-                         "The keypress below is the only check.")
+        if not _needs_knowledge_stepup(approval, send):
+            if approval.instance_kind(send) == "local":
+                terminal.say("This engine has no accounts: anyone who can reach its API could decide. "
+                             "The keypress below is the only check.")
         else:
             stepup = approval.StepUp(send, client.base_url, terminal, account=args.account, method=args.method)
             terminal.say("Accepting or confirming one also asks for your step-up (a TOTP code or your security "
@@ -3034,7 +3048,7 @@ def _run_knowledge_release(args: argparse.Namespace, client: ApiClient) -> int:
             terminal.say("  nothing changed")
             return 0
         stepup = (approval.StepUp(send, client.base_url, terminal, account=args.account, method=args.method)
-                  if approval.instance_kind(send) == "enterprise" else None)
+                  if _needs_knowledge_stepup(approval, send) else None)
         status, body = apply_knowledge_decision(
             send, stepup, approval.knowledge_entry("release_marker", args.target_id,
                 release_label=args.label, released_at=args.at) if stepup is not None else {},
@@ -3098,7 +3112,7 @@ def _run_knowledge_decision(args: argparse.Namespace, client: ApiClient) -> int:
             return 0
         payload = ({"reason": args.reason, "note": args.note} if action == "dismiss" else {"note": args.note})
         stepup = (approval.StepUp(send, client.base_url, terminal, account=args.account, method=args.method)
-                  if approval.instance_kind(send) == "enterprise" else None)
+                  if _needs_knowledge_stepup(approval, send) else None)
         try:
             status, body = apply_knowledge_decision(send, stepup, approval.knowledge_entry(
                 action, args.target_id, subject_id=args.finding_id, reason=getattr(args, 'reason', None),
@@ -3232,7 +3246,15 @@ def _run_secrets(args: argparse.Namespace, client: ApiClient) -> int:
     try:
         terminal.require(touch_required=approval.touch_switch(send))
         terminal.say(approval._knowledge_summary(approval.reference_decision(action, target, ref_id, payload)))
-        if approval.instance_kind(send) == "enterprise":
+        features = approval.gateway_features(send) if approval.instance_kind(send) == "enterprise" else {}
+        needs_secret_stepup = (
+            approval.instance_kind(send) == "enterprise"
+            and (
+                (command == "reveal" and features.get("guardrail_mode") != "unrestricted")
+                or _needs_knowledge_stepup(approval, send)
+            )
+        )
+        if needs_secret_stepup:
             stepup = approval.StepUp(send, client.base_url, terminal, account=args.account, method=args.method)
             status, body = approval.decide_knowledge(stepup, approval.reference_decision(action, target, ref_id, payload))
         else:
@@ -3315,7 +3337,7 @@ def _run_allow_changes(args: argparse.Namespace, client: ApiClient) -> int:
             terminal.say("  nothing was changed")
             return 1
         stepup = None
-        if want and approval.instance_kind(send) == "enterprise":
+        if want and _needs_knowledge_stepup(approval, send):
             stepup = approval.StepUp(send, client.base_url, terminal, account=args.account, method=args.method)
         try:
             status, body = apply_knowledge_decision(

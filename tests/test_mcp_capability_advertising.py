@@ -130,7 +130,8 @@ def test_initialize_instructions_advertise_all_grouped_domains():
     assert "shakerscan_hunt_skill_suggestions" in instructions
 
 
-def test_new_grouped_mcp_actions_and_auth_guards():
+def test_new_grouped_mcp_actions_and_auth_guards(monkeypatch):
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "balanced")
     engine = StubEngine(authorized=False)
     # System analytics uses window_days and wraps target text inside untrusted_data.
     analytics = _call(engine, "shakerscan_system", action="analytics", cohort="non_operational", window_days=30)
