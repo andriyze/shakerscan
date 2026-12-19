@@ -192,3 +192,27 @@ def test_the_cli_retry_key_matches_the_servers_key_rule():
 def test_the_scan_batch_route_is_covered_by_the_servers_retry_store():
     from api.public_api_contract import public_v2_surface
     assert public_v2_surface("/scans/batch") == "scan"
+
+
+def test_strict_step_up_403_exits_with_refused_code_3(monkeypatch, capsys):
+    """Enterprise strict mode returns HTTP 403 + X-ShakerScan-Step-Up: required with a
+    plain-string detail on operational routes like finding dismissal; CLI must exit 3."""
+    def fake_call(request, *, timeout=60.0, headers_out=None, opener=None):
+        if headers_out is not None:
+            headers_out["x-shakerscan-step-up"] = "required"
+        return 403, json.dumps({
+            "detail": "dismissing a finding cannot be done with a service token alone: "
+                      "run `shakerscan knowledge dismiss t1 f1` in your own terminal"
+        })
+
+    monkeypatch.setattr(api_cli, "call", fake_call)
+    monkeypatch.setattr(api_cli, "bearer_token", lambda: "tok_strict")
+    monkeypatch.setattr(api_cli, "agent_refusal", lambda *a, **k: None)
+    code = api_cli.main([
+        "--api-url", "https://ent.example",
+        "POST", "/targets/t1/findings/f1/dismiss",
+        '{"reason":"false_positive","note":"x"}',
+    ])
+    assert code == 3
+    err = capsys.readouterr().err
+    assert "shakerscan knowledge dismiss t1 f1" in err
