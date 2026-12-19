@@ -67,3 +67,34 @@ def test_continued_work_is_counted_once_and_missing_required_work_remains_visibl
     assert summary["required_actions"] == {
         "total": 2, "succeeded": 1, "blocked": 0, "not_applicable": 0, "unresolved": 1,
     }
+
+
+def test_frozen_plan_counts_missing_actions_and_checks_digest():
+    from api.scan.action_plan import ScanAction, ScanActionPlan
+    from api.scan.plan_accounting import plan_accounting
+
+    scan_id = "00000000-0000-4000-8000-000000000001"
+    binding = "a" * 64
+    actions = tuple(
+        ScanAction(
+            action_id=name, stage="verify", ordinal=i, capability_name="test.verify",
+            capability_args={"extends": "first"} if name == "extension" else {"private": "secret"},
+            target_binding_digest=binding, input_binding_digest=binding, requested_budget={},
+            placement={}, dependencies=(), required=name != "optional", supporting=False,
+            output_schema="result/v1",
+        )
+        for i, name in enumerate(("first", "extension", "absent", "optional"))
+    )
+    plan = ScanActionPlan(scan_id, binding, binding, actions).canonical_dict()
+    rows = [{"action_id": "first", "status": "timed_out"},
+            {"action_id": "extension", "status": "success"}]
+    snapshot = plan_accounting(scan_id, plan, rows)
+    assert snapshot["required_checks"]["total"] == 2
+    assert snapshot["required_checks"]["succeeded"] == 1
+    assert snapshot["required_checks"]["unresolved"] == 1
+    assert snapshot["checks"][1]["occurrences"] == 0
+    assert "secret" not in json.dumps(snapshot)
+    assert plan_accounting(scan_id, {}, rows)["state"] == "unavailable"
+    assert plan_accounting("other", plan, rows)["state"] == "invalid"
+    plan["actions"][0]["required"] = False
+    assert plan_accounting(scan_id, plan, rows)["state"] == "invalid"

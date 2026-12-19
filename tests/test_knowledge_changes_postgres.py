@@ -481,8 +481,12 @@ def test_refresh_is_bounded_lock_guarded_and_never_revives_inactive_entries(monk
                 hunt = (await _hunt(operator, target)).hunt
                 evidence = await _request(conn, hunt.id)
                 entry = (await hunt.ok('knowledge.record', _negative(evidence)))['result']['interpretation']
+                from hunt.knowledge_continue import _review_revision
+                before = await _review_revision(conn, target, device=False)
+                assert before
                 retracted = await operator.post(f'/targets/{target}/interpretations/{entry["id"]}/retract',
                                                 json={'note': 'Wrong account used'})
+                assert before != await _review_revision(conn, target, device=False)
                 assert retracted.status_code == 200
                 # A retracted (or superseded) entry is never applicable and never reused.
                 assert retracted.json()['applicability']['state'] == 'historical'
