@@ -97,13 +97,24 @@ def planner_slot(environ=None) -> str | None:
     return slot
 
 
+def active_workspace(explicit: str | None = None, environ: dict[str, str] | None = None) -> str | None:
+    """Optional Enterprise workspace (tenant slug or ID): explicit flag > SHAKERSCAN_WORKSPACE > SHAKERSCAN_TENANT."""
+    env = os.environ if environ is None else environ
+    raw = str(explicit or env.get("SHAKERSCAN_WORKSPACE") or env.get("SHAKERSCAN_TENANT") or "").strip()
+    if not raw:
+        return None
+    if any(ord(ch) < 0x21 or ord(ch) > 0x7E for ch in raw):
+        raise ApiCliError("the workspace name must be printable ASCII without spaces")
+    return raw
+
+
 #: The public API's retry key (api/public_api_contract.py): 8-200 safe characters.
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,199}$")
 
 
 def build_request(
     method: str, path: str, body: str | None, *, api_url: str, token: str | None,
-    idempotency_key: str | None = None, slot: str | None = None,
+    idempotency_key: str | None = None, slot: str | None = None, workspace: str | None = None,
 ) -> urllib.request.Request:
     method = method.upper()
     if method not in METHODS:
@@ -153,6 +164,9 @@ def build_request(
         headers["X-ShakerScan-Planner-Slot"] = slot
     if token:
         headers["Authorization"] = "Bearer " + token
+        ws = active_workspace(workspace)
+        if ws:
+            headers["X-ShakerScan-Tenant"] = ws
     return urllib.request.Request(api_url + path, data=data, headers=headers, method=method)
 
 
@@ -336,10 +350,14 @@ def _server_guardrail_policy(api_url: str, token: str | None, environ: dict[str,
     else:
         policy = {"mode": "balanced", "target_authorization": "manual"}
         try:
+            me_headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
+            ws = active_workspace(environ=env)
+            if ws:
+                me_headers["X-ShakerScan-Tenant"] = ws
             req = urllib.request.Request(
                 f"{api_url.rstrip('/')}/_enterprise/me",
                 method="GET",
-                headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+                headers=me_headers,
             )
             status, text = call(req, timeout=5.0)
             if 200 <= status < 300:
@@ -433,6 +451,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Call the ShakerScan API: METHOD PATH [JSON body]. Prints the JSON answer.",
     )
     parser.add_argument("--api-url", "--url", dest="api_url", help=argparse.SUPPRESS)
+    parser.add_argument("--workspace", "--tenant", dest="workspace", help="Enterprise workspace slug or ID")
     parser.add_argument("--timeout", type=float, default=60.0, help="seconds (default 60)")
     parser.add_argument("--stream", action="store_true", help="print SSE events as they arrive; never retry")
     parser.add_argument("--idempotency-key", metavar="KEY",
@@ -446,7 +465,8 @@ def main(argv: list[str] | None = None) -> int:
         api_url = base_url(args.api_url)
         token = bearer_token()
         request = build_request(args.method, args.path, args.body, api_url=api_url, token=token,
-                                idempotency_key=args.idempotency_key, slot=planner_slot())
+                                idempotency_key=args.idempotency_key, slot=planner_slot(),
+                                workspace=args.workspace)
         refused = agent_refusal(request, args.path, api_url, token=token)
         if refused is not None:
             print(f"shakerscan api: {refused}", file=sys.stderr)

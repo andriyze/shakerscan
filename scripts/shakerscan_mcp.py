@@ -2929,6 +2929,7 @@ class ArsenalClient:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
         api_token: str | None = None,
+        workspace: str | None = None,
         action_wait_seconds: float = DEFAULT_ACTION_WAIT_SECONDS,
         poll_seconds: float = ACTION_POLL_SECONDS,
         call_seconds: float = DEFAULT_CALL_SECONDS,
@@ -2947,6 +2948,14 @@ class ArsenalClient:
         if api_token and not base_url.startswith("https://"):
             raise ValueError("Authenticated remote APIs require HTTPS")
         self.api_token = api_token
+        raw_ws = (
+            workspace
+            if workspace is not None
+            else (os.environ.get("SHAKERSCAN_WORKSPACE") or os.environ.get("SHAKERSCAN_TENANT") or "")
+        )
+        self.workspace: str | None = (
+            str(raw_ws).strip() if api_token and str(raw_ws).strip() else None
+        )
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 60.0))
         self.max_response_bytes = max(1_024, min(int(max_response_bytes), MAX_RESPONSE_BYTES))
         self.opener = urllib.request.build_opener(_NoRedirect())
@@ -3027,6 +3036,7 @@ class ArsenalClient:
                 "Content-Type": "application/json",
                 "User-Agent": "ShakerScan-MCP/" + SERVER_VERSION,
                 **({"Authorization": "Bearer " + self.api_token} if self.api_token else {}),
+                **({"X-ShakerScan-Tenant": self.workspace} if self.api_token and self.workspace else {}),
                 **({"Idempotency-Key": _IDEMPOTENCY_KEY.get()} if _IDEMPOTENCY_KEY.get() else {}),
                 **(_EXTRA_HEADERS.get() or {}),
                 **({"X-ShakerScan-Planner-Slot": self.planner_slot}
@@ -3532,6 +3542,7 @@ class ArsenalClient:
                 "Accept": "application/json", "Content-Type": "text/plain",
                 "User-Agent": "ShakerScan-MCP/" + SERVER_VERSION,
                 **({"Authorization": "Bearer " + self.api_token} if self.api_token else {}),
+                **({"X-ShakerScan-Tenant": self.workspace} if self.api_token and self.workspace else {}),
             },
         )
         try:

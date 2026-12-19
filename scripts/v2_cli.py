@@ -210,7 +210,14 @@ def _launch_bounds() -> tuple[list[str], str | None]:
 
 
 class ApiClient:
-    def __init__(self, base_url: str, *, timeout: float = 60.0, api_token: str | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 60.0,
+        api_token: str | None = None,
+        workspace: str | None = None,
+    ) -> None:
         self.base_url = str(base_url or "").rstrip("/")
         self.timeout = timeout
         parsed = urllib.parse.urlsplit(self.base_url)
@@ -221,9 +228,20 @@ class ApiClient:
         if api_token and parsed.scheme != "https":
             raise CliError("SHAKERSCAN_API_TOKEN requires an https:// API URL")
         self.api_token = api_token or None
+        raw_ws = (
+            workspace
+            if workspace is not None
+            else (os.environ.get("SHAKERSCAN_WORKSPACE") or os.environ.get("SHAKERSCAN_TENANT") or "")
+        )
+        self.workspace = str(raw_ws).strip() if self.api_token and str(raw_ws).strip() else None
 
     def _auth_headers(self) -> dict[str, str]:
-        return {"Authorization": "Bearer " + self.api_token} if self.api_token else {}
+        if not self.api_token:
+            return {}
+        headers = {"Authorization": "Bearer " + self.api_token}
+        if self.workspace:
+            headers["X-ShakerScan-Tenant"] = self.workspace
+        return headers
 
     def request(
         self,

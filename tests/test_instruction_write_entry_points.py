@@ -102,7 +102,7 @@ def test_letting_hunts_edit_instructions_from_the_cli_takes_a_keypress_and_on_en
     writes = [match.start() for match in re.finditer(r'send\("PUT"|apply_knowledge_decision\(', body)]
     assert writes and body.index("terminal.key(") < min(writes)
     # The server says whether Enterprise strict step-up applies; turning it on takes step-up there.
-    assert "if want and _needs_knowledge_stepup(approval, send):" in body
+    assert "if want and _needs_knowledge_stepup(approval, send, instructions=True):" in body
     stepup_check = source[source.index("def _needs_knowledge_stepup"):]
     stepup_check = stepup_check[:stepup_check.index("\ndef ", 1)]
     assert 'approval.instance_kind(send) != "enterprise"' in stepup_check

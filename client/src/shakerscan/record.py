@@ -103,8 +103,6 @@ def add_parser(commands: Any, connection: Any) -> None:
                         help="also keep images, fonts, media and stylesheets (dropped by default)")
     record.add_argument("--ignore-https-errors", action="store_true",
                         help="allow untrusted/self-signed HTTPS certificates on the recorded target")
-    record.add_argument("--tenant",
-                        help="Enterprise customer workspace/tenant ID or slug (default: $SHAKERSCAN_TENANT)")
     record.add_argument("--json", action="store_true", help="print the summary as JSON")
     # For tests and acceptance only: no window, and a script that drives the page.
     record.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
@@ -552,7 +550,12 @@ def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) ->
     if os.environ.get("SHAKERSCAN_HOMEBREW") == "1":
         ensure_homebrew_chromium()
     remove_stale_profiles()
-    tenant = getattr(args, "tenant", None) or os.environ.get("SHAKERSCAN_TENANT") or None
+    tenant = (
+        getattr(args, "tenant", None)
+        or os.environ.get("SHAKERSCAN_WORKSPACE")
+        or os.environ.get("SHAKERSCAN_TENANT")
+        or None
+    )
     api = ApiClient(base_url, token, timeout=float(args.timeout or 60.0), tenant=tenant)
     capture = create_capture(api, args.target, args.name)
     progress = None if args.json else sys.stderr.write
