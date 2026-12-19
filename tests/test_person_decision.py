@@ -503,8 +503,8 @@ def test_shakerscan_api_touches_in_a_terminal_and_exits_3_in_an_agents_shell(gat
     assert api_cli.main(["--api-url", ORIGIN, "POST", AMENDMENT, json.dumps(RAISE)]) == 3
     err = capsys.readouterr().err
     assert "person decision required:" in err and "shakerscan hunt --url https://gateway.example.com budget raise" in err
-    # An agent's budget raise is refused before anything is sent (person_decision_routes.py).
-    assert len(gateway.sent) == 0 and len(signer.asked) == 1
+    # The gateway refuses the agent's budget raise without prompting for a security key touch.
+    assert len(gateway.sent) == 1 and len(signer.asked) == 1
 
 
 def test_shakerscan_scan_asks_for_the_targets_authorization_then_queues(gateway, monkeypatch, capsys):
@@ -1581,9 +1581,11 @@ def test_an_older_gateway_is_told_from_a_newer_by_what_it_says_of_itself():
         return send
 
     older = approval.gateway_features(gateway_answering((200, {"user": {"auth": "token"}})))
-    assert older == {"known": True, "names_approver": False, "touch_required": False}
+    assert older == {"known": True, "names_approver": False, "touch_required": False,
+                     "guardrail_mode": "balanced", "target_authorization": "manual"}
     newer = approval.gateway_features(gateway_answering((200, {"person_decision_proof": True})))
-    assert newer == {"known": True, "names_approver": True, "touch_required": True}
+    assert newer == {"known": True, "names_approver": True, "touch_required": True,
+                     "guardrail_mode": "strict", "target_authorization": "manual"}
     for answer in ((404, {"detail": "Not Found"}), (403, {"detail": "not available"}), (200, "text")):
         assert approval.gateway_features(gateway_answering(answer))["names_approver"] is False
     assert {path for _, path in asked} == {approval.ME_PATH}

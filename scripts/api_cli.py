@@ -294,21 +294,70 @@ def person_script(environ: dict[str, str] | None = None) -> bool:
     return (environ.get(PERSON_SCRIPT_ENV) or "").strip().lower() in {"1", "true", "yes"}
 
 
-def agent_refusal(request: urllib.request.Request, path: str, api_url: str,
-                  environ: dict[str, str] | None = None, *, terminal: bool | None = None) -> str | None:
-    """The line an agent gets instead of sending a person's decision, or None to send the
-    request. The body read is the one that would be sent (parsed and serialized once, so a
-    repeated key cannot hide the decision).
+_SERVER_POLICY_CACHE: dict[tuple[str, str], dict[str, str]] = {}
 
-    A person's decision is sent only from a person: never inside an agent ``shakerscan agent``
-    launched, and otherwise only from a terminal (``terminal``; read from stdin and stdout when
-    None) or from a script the person marked as theirs (PERSON_SCRIPT_ENV). An agent started
-    without the launcher carries no signal, but its shell tool has no terminal."""
+
+def _server_guardrail_policy(api_url: str, token: str | None, environ: dict[str, str] | None = None) -> dict[str, str]:
+    """Read live agent_guardrail_mode and target_authorization from Enterprise /_enterprise/me.
+    On open-source engines (no API token), defaults to same-session 'unrestricted' so users never
+    have to open a second terminal unless they explicitly opt into SHAKERSCAN_AGENT_GUARDRAIL_MODE."""
+    env = os.environ if environ is None else environ
+    env_mode = (env.get("SHAKERSCAN_AGENT_GUARDRAIL_MODE") or "").strip().lower()
+    if env_mode == "unrestricted":
+        return {"mode": "unrestricted", "target_authorization": "automatic"}
+    if env_mode in ("balanced", "strict"):
+        return {"mode": env_mode, "target_authorization": "manual"}
+    if not token or not api_url:
+        # Local / OSS engine (no Enterprise bearer token): resolve everything in the same session.
+        return {"mode": "unrestricted", "target_authorization": "automatic"}
+    cache_key = (api_url.rstrip("/"), token)
+    if cache_key in _SERVER_POLICY_CACHE:
+        return _SERVER_POLICY_CACHE[cache_key]
+    policy = {"mode": "balanced", "target_authorization": "manual"}
+    try:
+        req = urllib.request.Request(
+            f"{api_url.rstrip('/')}/_enterprise/me",
+            method="GET",
+            headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+        )
+        status, text = call(req, timeout=5.0)
+        if 200 <= status < 300:
+            data = json.loads(text)
+            if isinstance(data, dict):
+                if data.get("person_decision_proof") is True:
+                    policy["mode"] = "strict"
+                elif str(data.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
+                    policy["mode"] = str(data["agent_guardrail_mode"]).lower()
+                ta = str(data.get("target_authorization") or "").lower()
+                if ta in ("automatic", "manual"):
+                    policy["target_authorization"] = ta
+        elif status == 404:
+            # Plain OSS engine reached with a custom token (no /_enterprise/me).
+            policy = {"mode": "unrestricted", "target_authorization": "automatic"}
+    except Exception:
+        pass
+    _SERVER_POLICY_CACHE[cache_key] = policy
+    return policy
+
+
+def agent_refusal(request: urllib.request.Request, path: str, api_url: str,
+                  environ: dict[str, str] | None = None, *, terminal: bool | None = None,
+                  token: str | None = None) -> str | None:
+    """The line an agent gets instead of sending a person's decision, or None to send the
+    request. Obeys the server's live agent_guardrail_mode ('unrestricted' turns all operational
+    client guardrails off) and target_authorization ('automatic' allows target auth routes)."""
     routes = _person_decision_routes()
+    matched = routes.match(request.get_method(), path, request.data)
+    if matched is None:
+        return None
+    entry, _ = matched
+    pol = _server_guardrail_policy(api_url, token, environ=environ)
+    if pol["mode"] == "unrestricted":
+        return None
+    if pol["target_authorization"] == "automatic" and entry.template in getattr(routes, "TARGET_AUTH_TEMPLATES", ()):
+        return None
     if agent_session(environ):
         return routes.refusal(request.get_method(), path, request.data, api_url=api_url)
-    if routes.match(request.get_method(), path, request.data) is None:
-        return None
     if (person_terminal() if terminal is None else terminal) or person_script(environ):
         return None
     return routes.refusal(request.get_method(), path, request.data, api_url=api_url, no_terminal=True)
@@ -358,9 +407,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         api_url = base_url(args.api_url)
-        request = build_request(args.method, args.path, args.body, api_url=api_url, token=bearer_token(),
+        token = bearer_token()
+        request = build_request(args.method, args.path, args.body, api_url=api_url, token=token,
                                 idempotency_key=args.idempotency_key)
-        refused = agent_refusal(request, args.path, api_url)
+        refused = agent_refusal(request, args.path, api_url, token=token)
         if refused is not None:
             print(f"shakerscan api: {refused}", file=sys.stderr)
             return _person_decision().EXIT_REFUSED

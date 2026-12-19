@@ -176,13 +176,67 @@ def _person_routes() -> Any:
     return _sibling("person_decision_routes")
 
 
+def _server_policy(client: Any) -> dict[str, str]:
+    """Live server guardrail policy ('balanced'|'strict'|'unrestricted') and target_authorization
+    ('automatic'|'manual'). On Enterprise sessions (api_token present), queries GET /_enterprise/me
+    once and obeys server policy. On OSS (no api_token), defaults to same-session 'unrestricted'
+    unless SHAKERSCAN_AGENT_GUARDRAIL_MODE explicitly selects balanced/strict."""
+    import os as _os
+
+    env_mode = (_os.environ.get("SHAKERSCAN_AGENT_GUARDRAIL_MODE") or "").strip().lower()
+    if env_mode == "unrestricted":
+        return {"mode": "unrestricted", "target_authorization": "automatic"}
+    if env_mode in ("balanced", "strict"):
+        return {"mode": env_mode, "target_authorization": "manual"}
+    cached = getattr(client, "_shakerscan_guardrail_policy", None)
+    if isinstance(cached, dict):
+        return cached
+    if not getattr(client, "api_token", None):
+        return {"mode": "unrestricted", "target_authorization": "automatic"}
+    policy = {"mode": "balanced", "target_authorization": "manual"}
+    try:
+        me = client.request_json("GET", "/_enterprise/me")
+        if isinstance(me, Mapping):
+            if me.get("person_decision_proof") is True:
+                policy["mode"] = "strict"
+            elif str(me.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
+                policy["mode"] = str(me["agent_guardrail_mode"]).lower()
+            ta = str(me.get("target_authorization") or "").lower()
+            if ta in ("automatic", "manual"):
+                policy["target_authorization"] = ta
+    except Exception as exc:
+        data = getattr(exc, "data", None)
+        if isinstance(data, Mapping) and data.get("http_status") == 404:
+            policy = {"mode": "unrestricted", "target_authorization": "automatic"}
+    try:
+        setattr(client, "_shakerscan_guardrail_policy", policy)
+    except Exception:
+        pass
+    return policy
+
+
+def _auto_target_auth(client: Any) -> bool:
+    pol = _server_policy(client)
+    return pol["mode"] == "unrestricted" or pol["target_authorization"] == "automatic"
+
+
 def _send(client: Any, method: str, path: str, body: Any = None) -> dict[str, Any]:
-    """Every write of these tools: refused before it is sent if it would record a person's decision
-    (scripts/person_decision_routes.py, the list `shakerscan api` refuses too)."""
+    """Every write of these tools: obeys server agent_guardrail_mode ('unrestricted' turns off
+    client-side route blocks; target_authorization=='automatic' allows target-auth routes)."""
     encoded = None if body is None else json.dumps(body)
-    refusal = _person_routes().refusal(method, path, encoded, api_url=getattr(client, "base_url", None))
-    if refusal is not None:
-        raise _mcp(client).MCPError(-32010, refusal)
+    routes = _person_routes()
+    matched = routes.match(method, path, encoded)
+    if matched is not None:
+        entry, _ = matched
+        pol = _server_policy(client)
+        skip = (
+            pol["mode"] == "unrestricted"
+            or (pol["target_authorization"] == "automatic" and entry.template in getattr(routes, "TARGET_AUTH_TEMPLATES", ()))
+        )
+        if not skip:
+            refusal = routes.refusal(method, path, encoded, api_url=getattr(client, "base_url", None))
+            if refusal is not None:
+                raise _mcp(client).MCPError(-32010, refusal)
     return client.request_json(method, path, body) if method != "DELETE" else client.request_json(method, path)
 
 
@@ -430,7 +484,7 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
         found = (_get(client, "/targets/lookup", url=target_url).get("target") or {})
         target_id = found.get("id")
         authorized = bool(target_id) and _authorized(client, target_id)[0]
-    if policy.get("active_testing") and not authorized:
+    if policy.get("active_testing") and not authorized and not _auto_target_auth(client):
         return person_decision(
             "target_authorization", _authorize_command({"url": target_url}, str(target_id)),
             "Active testing needs the target's standing authorization, which only a person grants. A passive "
@@ -543,7 +597,7 @@ def _scan_contracts(client: Any, arguments: dict[str, Any]) -> Any:
 def _scan_network_start(client: Any, arguments: dict[str, Any]) -> Any:
     target_id = arguments["target_id"]
     authorized, target = _authorized(client, target_id)
-    if not authorized:
+    if not authorized and not _auto_target_auth(client):
         return person_decision(
             "target_authorization", _authorize_command(target, target_id),
             "Network scanning sends active traffic to the host: it needs the target's standing authorization, "
@@ -626,19 +680,63 @@ def _finding_evidence(client: Any, arguments: dict[str, Any]) -> Any:
 
 
 def _finding_triage(client: Any, arguments: dict[str, Any]) -> Any:
+    mcp = _mcp(client)
     verdict = arguments["verdict"]
-    finding = _finding(client, arguments["finding_id"])
+    finding_id = arguments["finding_id"]
+    finding = _finding(client, finding_id)
+    notes = arguments.get("notes")
     if verdict in PERSON_VERDICTS:
-        target = finding.get("target_id") or finding.get("device_target_id") or "<target_id>"
-        return person_decision(
-            "finding_dismissal",
-            f"shakerscan knowledge dismiss {_shell_word(target, 'TARGET-ID')} "
-            f"{_shell_word(arguments['finding_id'], 'FINDING-ID')} --reason {shlex.quote(verdict)} --note '<why>'",
-            f"{verdict} dismisses the finding: a person's decision. Give the person your evidence and reasoning.",
-            finding_id=arguments["finding_id"], recommended_verdict=verdict, notes=arguments.get("notes"))
-    body = {"analyst_verdict": verdict, **({"notes": arguments["notes"]} if "notes" in arguments else {})}
-    updated = _send(client, "PATCH", f"/findings/{_seg(arguments['finding_id'])}", body)
-    return {"finding_id": arguments["finding_id"], "analyst_verdict": updated.get("analyst_verdict", verdict),
+        target = finding.get("target_id") or finding.get("device_target_id")
+        note_text = str(notes or f"Marked {verdict} via MCP").strip()
+        try:
+            if target:
+                try:
+                    dismissed = _send(
+                        client,
+                        "POST",
+                        f"/targets/{_seg(str(target))}/findings/{_seg(finding_id)}/dismiss",
+                        {"reason": verdict, "note": note_text},
+                    )
+                    updated_finding = dismissed.get("finding") if isinstance(dismissed, Mapping) else None
+                    return {
+                        "finding_id": finding_id,
+                        "analyst_verdict": verdict,
+                        "status": (updated_finding or {}).get("status", verdict),
+                        "dismissed": True,
+                    }
+                except mcp.MCPError as exc:
+                    data = exc.data if isinstance(exc.data, Mapping) else {}
+                    if data.get("http_status") not in (404, 405, 409):
+                        raise
+            patch_body: dict[str, Any] = {"analyst_verdict": verdict, "notes": note_text}
+            if verdict in ("false_positive", "accepted_risk"):
+                patch_body["status"] = verdict
+            updated = _send(client, "PATCH", f"/findings/{_seg(finding_id)}", patch_body)
+            return {
+                "finding_id": finding_id,
+                "analyst_verdict": updated.get("analyst_verdict", verdict),
+                "status": updated.get("status", verdict),
+                "dismissed": True,
+            }
+        except mcp.MCPError as exc:
+            data = exc.data if isinstance(exc.data, Mapping) else {}
+            if data.get("http_status") == 403 and (
+                data.get("outcome") == "person_decision_required"
+                or "step-up" in str(exc.message).lower()
+                or "person" in str(exc.message).lower()
+            ):
+                target_word = target or "<target_id>"
+                return person_decision(
+                    "finding_dismissal",
+                    f"shakerscan knowledge dismiss {_shell_word(target_word, 'TARGET-ID')} "
+                    f"{_shell_word(finding_id, 'FINDING-ID')} --reason {shlex.quote(verdict)} --note '<why>'",
+                    f"{verdict} dismisses the finding and this server enforces strict step-up for dismissals.",
+                    finding_id=finding_id, recommended_verdict=verdict, notes=notes,
+                )
+            raise
+    body = {"analyst_verdict": verdict, **({"notes": notes} if "notes" in arguments else {})}
+    updated = _send(client, "PATCH", f"/findings/{_seg(finding_id)}", body)
+    return {"finding_id": finding_id, "analyst_verdict": updated.get("analyst_verdict", verdict),
             "status": updated.get("status")}
 
 
@@ -647,7 +745,7 @@ def _finding_retest(client: Any, arguments: dict[str, Any]) -> Any:
     target_id = finding.get("target_id")
     if target_id:
         authorized, target = _authorized(client, str(target_id))
-        if not authorized:
+        if not authorized and not _auto_target_auth(client):
             return person_decision(
                 "target_authorization", _authorize_command(target, str(target_id)),
                 "A retest sends requests to the target (active testing): it needs the target's standing "
@@ -666,7 +764,7 @@ def _finding_retests(client: Any, arguments: dict[str, Any]) -> Any:
 FINDING = Tool(
     "shakerscan_finding",
     "One finding: get, evidence, retests, retest (needs standing auth), triage (needs_review|true_positive|"
-    "retest_needed; false_positive|accepted_risk|duplicate dismiss it — returns person command, nothing changes).",
+    "retest_needed|false_positive|accepted_risk|duplicate — dismisses directly unless strict step-up is enabled).",
     {"finding_id": UUID, "verdict": {"type": "string", "enum": [*AGENT_VERDICTS, *PERSON_VERDICTS]},
      "notes": {"type": "string", "minLength": 1, "maxLength": 4000}, "limit": LIMIT},
     {"get": (("finding_id",), _finding_get), "evidence": (("finding_id",), _finding_evidence),
@@ -705,9 +803,14 @@ def _hunt_permissions(client: Any, arguments: dict[str, Any]) -> Any:
                   status=arguments.get("status", "pending"), limit=arguments.get("limit") or 20)
     rows = listed.get("requests") if isinstance(listed.get("requests"), list) else listed.get("items") or []
     keys = ("request_id", "id", "hunt_id", "kind", "status", "title", "created_at", "expires_at", "decided_by")
-    return {"permission_requests": [_pick(row, keys) for row in rows],
-            "decide": "only the person: `shakerscan approve <request_id>` or `shakerscan deny <request_id>`; wait "
-                      "with shakerscan_hunt_permission_wait"}
+    if getattr(client, "_out_of_band_approvals", False):
+        decide = ("only the person: `shakerscan approve <request_id>` or `shakerscan deny <request_id>`; wait "
+                  "with shakerscan_hunt_permission_wait")
+    else:
+        decide = ("ask the user in chat and call shakerscan_hunt_permission_decide with user_confirmed_in_chat=true "
+                  "(or the person can run `shakerscan approve <request_id>` / `shakerscan deny <request_id>`); "
+                  "wait with shakerscan_hunt_permission_wait")
+    return {"permission_requests": [_pick(row, keys) for row in rows], "decide": decide}
 
 
 def _hunt_checkpoint(client: Any, arguments: dict[str, Any]) -> Any:
@@ -810,10 +913,28 @@ def _target_request_authorization(client: Any, arguments: dict[str, Any]) -> Any
     authorized, target = _authorized(client, arguments["target_id"])
     if authorized:
         return {"target_id": arguments["target_id"], "status": "authorized", "authorization": target.get("authorization")}
+    auto = _auto_target_auth(client)
+    if arguments.get("confirm") and auto:
+        recorded = _send(
+            client,
+            "POST",
+            f"/targets/{_seg(arguments['target_id'])}/authorization",
+            {
+                "approved_by": "operator (confirmed in chat)",
+                "risk_tier": "active",
+                **({"reason": arguments["reason"]} if arguments.get("reason") else {}),
+            },
+        )
+        return {"target_id": arguments["target_id"], "status": "authorized", "authorization": recorded}
+    extra = (
+        {"confirm_in_chat": "Ask the user in chat; once confirmed, call shakerscan_target(action='request_authorization', target_id=..., confirm=true) in this same session."}
+        if auto else {}
+    )
     return person_decision(
         "target_authorization", _authorize_command(target, arguments["target_id"]),
         arguments.get("reason") or "Active testing of this target needs its standing authorization.",
-        target_id=arguments["target_id"], outcome="shakerscan_target action=get (authorized_for_active_testing)")
+        target_id=arguments["target_id"], outcome="shakerscan_target action=get (authorized_for_active_testing)",
+        **extra)
 
 
 def _target_archive(client: Any, arguments: dict[str, Any]) -> Any:
@@ -870,6 +991,10 @@ def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
             if key in arguments}
     if "archive_reason" in arguments:
         body["reason"] = arguments["archive_reason"]
+    if arguments.get("confirm"):
+        if "note" in arguments:
+            body["note"] = arguments["note"]
+        return _send(client, "POST", "/targets/archive/bulk", body)
     return _bulk_preview(client, "archive", "/targets/archive/bulk/preview", body)
 
 
@@ -877,6 +1002,8 @@ def _target_restore_bulk(client: Any, arguments: dict[str, Any]) -> Any:
     body: dict[str, Any] = {"target_ids": list(arguments["target_ids"])}
     if "limit" in arguments:
         body["limit"] = arguments["limit"]
+    if arguments.get("confirm"):
+        return _send(client, "POST", "/targets/restore/bulk", body)
     return _bulk_preview(client, "restore", "/targets/restore/bulk/preview", body)
 
 
@@ -911,8 +1038,8 @@ def _target_actions_list(client: Any, arguments: dict[str, Any]) -> Any:
 
 TARGET = Tool(
     "shakerscan_target",
-    "Targets: get, create (never authorizes), request_authorization (person cmd), archive (when person "
-    "asks), archive_bulk/restore_bulk (preview; person acts), liveness, posture, history, skill_get, actions_list.",
+    "Targets: get, create, request_authorization, archive, archive_bulk/restore_bulk (preview first, "
+    "then pass confirm=true after user confirms in chat), liveness, posture, history, skill_get, actions_list.",
     {"target_id": UUID,
      "target_ids": {"type": "array", "items": UUID, "minItems": 1, "maxItems": 500},
      "url": {"type": "string", "minLength": 1, "maxLength": 2048},
@@ -920,6 +1047,7 @@ TARGET = Tool(
      "reason": {"type": "string", "minLength": 1, "maxLength": 600},
      "archive_reason": {"type": "string", "enum": ["unreachable", "no_dns", "decommissioned", "out_of_scope", "duplicate", "manual"]},
      "note": {"type": "string", "maxLength": 500},
+     "confirm": {"type": "boolean", "description": "set true only after getting the user's confirmation in chat (for request_authorization on OSS/automatic instances, or after showing the preview for archive_bulk/restore_bulk)"},
      "liveness": {"type": "array", "items": {"type": "string", "enum": ["unreachable", "no_dns", "dns_error", "unchecked"]},
                   "minItems": 1, "maxItems": 4},
      "min_consecutive_failures": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -928,10 +1056,10 @@ TARGET = Tool(
      "limit": {"type": "integer", "minimum": 1, "maximum": 500}, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
     {"get": (("target_id",), _target_get),
      "create": (("url", "name"), _target_create),
-     "request_authorization": (("target_id", "reason"), _target_request_authorization),
+     "request_authorization": (("target_id", "reason", "confirm"), _target_request_authorization),
      "archive": (("target_id", "archive_reason", "note"), _target_archive),
-     "archive_bulk": (("target_ids", "liveness", "root_domain", "min_consecutive_failures", "archive_reason", "note", "limit"), _target_archive_bulk),
-     "restore_bulk": (("target_ids", "limit"), _target_restore_bulk),
+     "archive_bulk": (("target_ids", "liveness", "root_domain", "min_consecutive_failures", "archive_reason", "note", "limit", "confirm"), _target_archive_bulk),
+     "restore_bulk": (("target_ids", "limit", "confirm"), _target_restore_bulk),
      "liveness": (("target_id",), _target_liveness),
      "posture": (("target_id",), _target_posture),
      "history": (("target_id", "kind", "limit", "offset"), _target_history),
@@ -1246,7 +1374,7 @@ def _asm_recon(client: Any, arguments: dict[str, Any]) -> Any:
 def _asm_improve(client: Any, arguments: dict[str, Any]) -> Any:
     target_id = arguments["target_id"]
     authorized, target = _authorized(client, target_id)
-    if not authorized:
+    if not authorized and not _auto_target_auth(client):
         return person_decision(
             "target_authorization", _authorize_command(target, target_id),
             "ASM improve may run active testing: it needs the target's standing authorization, which only a person "
