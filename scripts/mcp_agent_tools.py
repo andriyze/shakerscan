@@ -477,7 +477,8 @@ class Tool:
 
 SCAN_SUMMARY_KEYS = ("id", "status", "current_phase", "progress", "target_id", "target_url", "budget_profile",
                      "created_at", "started_at", "completed_at", "finding_count", "findings_count",
-                     "severity_counts", "score", "grade", "error_message", "coverage_summary", "degraded")
+                     "severity_counts", "score", "grade", "grade_reliable", "assurance_score", "assurance_band",
+                     "risk_assessment_state", "application_observed", "error_message", "coverage_summary", "degraded")
 
 
 def _counts(value: Any) -> bool:
@@ -493,6 +494,13 @@ def _scan_row(row: Any) -> Any:
     picked = _pick(row, SCAN_SUMMARY_KEYS)
     if not isinstance(picked, Mapping):
         return picked
+    # Start responses carry the profile directly. Stored scans keep it in
+    # options, which also holds sensitive fields and must never be copied wholesale.
+    options = row.get("options")
+    if picked.get("budget_profile") is None and isinstance(options, Mapping):
+        profile = options.get("budget_profile")
+        if isinstance(profile, str) and _plain(profile):
+            picked["budget_profile"] = profile
     text = frozenset(key for key, value in picked.items()
                      if key in {"error_message", "coverage_summary"} or not (_plain(value) or _counts(value)))
     return envelope(picked, text)
