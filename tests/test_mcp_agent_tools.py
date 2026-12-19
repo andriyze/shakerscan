@@ -32,7 +32,7 @@ PERSON_ROUTES = (
     ("POST", r"/targets/[^/]+/authorization"), ("DELETE", r"/targets/[^/]+/authorization"),
     ("POST", r"/hunts/[^/]+/permission-requests/[^/]+/decision"), ("POST", r"/hunts/[^/]+/budget-amendments"),
     ("POST", r"/targets/[^/]+/invariants/[^/]+/(approve|retire)"), ("POST", r"/targets/[^/]+/invariants"),
-    ("POST", r"/targets/[^/]+/findings/[^/]+/(dismiss|reopen)"), ("POST", r"/findings/bulk"),
+    ("POST", r"/findings/bulk"),
     ("POST", r"/arsenal/approvals"), ("POST|PATCH|DELETE", r"/finding-exceptions.*"),
     ("POST", r"/targets/[^/]+/knowledge/decisions.*"), ("PUT", r"/settings/.*"), ("PUT", r"/targets/[^/]+/hunt-authority"),
     ("POST", r"/targets/[^/]+/discovered-secrets/.*"), ("POST", r"/targets/(archive|restore)/bulk"),
@@ -101,7 +101,8 @@ def test_scan_start_passive_submits_with_the_idempotency_key():
     assert post[0][4] == "scan-key-0001"
 
 
-def test_active_scan_of_an_unauthorized_target_answers_the_persons_command_and_sends_nothing():
+def test_active_scan_of_an_unauthorized_target_answers_the_persons_command_and_sends_nothing(monkeypatch):
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "balanced")
     engine = Engine(authorized=False)
     answer = call(engine, "shakerscan_scans", action="start", target_id=TARGET, policy={"active_testing": True})
     assert answer["status"] == "person_decision_required" and answer["nothing_changed"] is True
@@ -133,6 +134,14 @@ def test_the_persons_dismiss_command_quotes_each_word():
     import shlex
 
     engine = Engine(finding={"id": FINDING, "target_id": "t;rm -rf ~", "title": HOSTILE, "status": "active"})
+    orig_request = engine.request_json
+
+    def strict_request(method, path, payload=None):
+        if method == "POST" and path.endswith("/dismiss"):
+            raise mcp.MCPError(-32010, "step-up required", {"http_status": 403, "outcome": "person_decision_required"})
+        return orig_request(method, path, payload=payload)
+
+    engine.request_json = strict_request
     answer = call(engine, "shakerscan_finding", action="triage", finding_id=FINDING, verdict="false_positive")
     words = shlex.split(answer["ask_the_person_to_run"])
     assert words[:5] == ["shakerscan", "knowledge", "dismiss", "t;rm -rf ~", FINDING], words
@@ -179,16 +188,33 @@ def test_triage_records_the_agents_verdicts_and_answers_the_persons_command_for_
     assert done["analyst_verdict"] == "true_positive"
     patch = [c for c in engine.calls if c[0] == "PATCH"]
     assert patch[0][3] == {"analyst_verdict": "true_positive", "notes": "reproduced"}
+    # Default mode: false_positive / accepted_risk / duplicate dismiss directly via POST .../dismiss.
     for verdict in ("false_positive", "accepted_risk", "duplicate"):
         engine = Engine()
+        answer = call(engine, "shakerscan_finding", action="triage", finding_id=FINDING, verdict=verdict,
+                      notes="confirmed fp")
+        assert answer["dismissed"] is True and answer["analyst_verdict"] == verdict
+        posts = [c for c in engine.calls if c[0] == "POST" and c[1].endswith("/dismiss")]
+        assert len(posts) == 1 and posts[0][3] == {"reason": verdict, "note": "confirmed fp"}
+    # Strict mode: when server returns 403 step-up required, returns person_decision_required command.
+    for verdict in ("false_positive", "accepted_risk", "duplicate"):
+        engine = Engine()
+        orig_request = engine.request_json
+
+        def strict_request(method, path, payload=None, _orig=orig_request):
+            if method == "POST" and path.endswith("/dismiss"):
+                raise mcp.MCPError(-32010, "step-up required", {"http_status": 403, "outcome": "person_decision_required"})
+            return _orig(method, path, payload=payload)
+
+        engine.request_json = strict_request
         answer = call(engine, "shakerscan_finding", action="triage", finding_id=FINDING, verdict=verdict)
         assert answer["status"] == "person_decision_required"
         assert answer["ask_the_person_to_run"].startswith(f"shakerscan knowledge dismiss {TARGET} {FINDING} "
                                                           f"--reason {verdict}")
-        assert sent(engine, "PATCH") == [] and sent(engine, "POST") == []
 
 
-def test_retest_needs_the_targets_standing_authorization():
+def test_retest_needs_the_targets_standing_authorization(monkeypatch):
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "balanced")
     engine = Engine(authorized=False)
     answer = call(engine, "shakerscan_finding", action="retest", finding_id=FINDING)
     assert answer["status"] == "person_decision_required" and sent(engine, "POST") == []
@@ -481,14 +507,105 @@ def test_the_dismissing_verdicts_are_the_shared_person_decision_list():
     assert not set(tools.AGENT_VERDICTS) & set(person_decision_routes.DISMISSING_VERDICTS)
 
 
-def test_a_write_that_would_record_a_persons_decision_is_refused_before_it_is_sent():
+def test_a_write_that_would_record_a_persons_decision_is_refused_before_it_is_sent(monkeypatch):
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "balanced")
     engine = Engine()
     with pytest.raises(mcp.MCPError, match="person decision required") as refused:
         tools._send(engine, "POST", f"/targets/{TARGET}/authorization", {"approved_by": "agent"})
     assert refused.value.code == -32010 and engine.calls == []
     with pytest.raises(mcp.MCPError, match="person decision required"):
-        tools._send(engine, "PATCH", f"/findings/{FINDING}", {"analyst_verdict": "duplicate"})
+        tools._send(engine, "POST", f"/targets/{TARGET}/discovered-secrets/{FINDING}/reveal", {})
     assert engine.calls == []
+
+
+def test_oss_same_session_defaults_allow_target_auth_active_scan_retest_and_bulk_confirm(monkeypatch):
+    """On OSS (no api_token, no SHAKERSCAN_AGENT_GUARDRAIL_MODE override), all actions resolve
+    inside the same Hunt terminal/chat session without requiring a second terminal."""
+    monkeypatch.delenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", raising=False)
+    # 1. Target authorization with confirm=True records authorization directly with valid schema
+    #    (TargetAuthorizationRequest forbids extra fields such as 'reason').
+    engine = Engine(authorized=False)
+    auth = call(engine, "shakerscan_target", action="request_authorization", target_id=TARGET,
+                reason="confirmed by operator", confirm=True)
+    assert auth["status"] == "authorized"
+    auth_posts = [c for c in engine.calls if c[0] == "POST" and c[1] == f"/targets/{TARGET}/authorization"]
+    assert len(auth_posts) == 1
+    assert set(auth_posts[0][3].keys()) == {"approved_by", "risk_tier"}
+    assert "reason" not in auth_posts[0][3]
+    # 2. Active scan and retest proceed without client-side second-terminal block.
+    engine = Engine(authorized=False)
+    started = call(engine, "shakerscan_scans", action="start", target_id=TARGET, policy={"active_testing": True})
+    assert started["scan_id"] == SCAN
+    call(engine, "shakerscan_finding", action="retest", finding_id=FINDING)
+    assert ("POST", f"/findings/{FINDING}/retest") in sent(engine, "POST")
+    # 3. Bulk archive confirm=True requires a preview first, then pins exact previewed target_ids.
+    engine = Engine(authorized=False)
+    unreviewed = call(engine, "shakerscan_target", action="archive_bulk", liveness=["unreachable"], confirm=True)
+    assert unreviewed["status"] == "person_decision_required"
+    assert sent(engine, "POST") == [("POST", "/targets/archive/bulk/preview")]
+    call(engine, "shakerscan_target", action="archive_bulk", liveness=["unreachable"], confirm=True)
+    exec_calls = [c for c in engine.calls if c[0] == "POST" and c[1] == "/targets/archive/bulk"]
+    assert len(exec_calls) == 1
+    assert exec_calls[0][3] == {"target_ids": [TARGET]}
+    # 4. Direct writes (e.g. secret reveal) are not blocked client-side on OSS.
+    engine = Engine(authorized=False)
+    tools._send(engine, "POST", f"/targets/{TARGET}/discovered-secrets/{FINDING}/reveal", {})
+    assert ("POST", f"/targets/{TARGET}/discovered-secrets/{FINDING}/reveal") in sent(engine, "POST")
+
+
+def test_real_mcp_error_http_status_and_policy_ttl_and_enterprise_env_lock(monkeypatch):
+    """Contract-backed regression guards:
+    - Real MCPError(http_status=403/404, data=<str>) works in _server_policy and _finding_triage.
+    - Enterprise policy cache respects TTL and env var cannot weaken Enterprise policy.
+    """
+    monkeypatch.delenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", raising=False)
+    # 1. Real MCPError with http_status=403 and string data on dismiss triggers person_decision cleanly.
+    engine = Engine(authorized=True)
+    orig = engine.request_json
+
+    def strict_dismiss(method, path, payload=None):
+        if method == "POST" and path.endswith("/dismiss"):
+            raise mcp.MCPError(-32010, "step-up required", "person_decision_required", http_status=403)
+        return orig(method, path, payload=payload)
+
+    engine.request_json = strict_dismiss
+    ans = call(engine, "shakerscan_finding", action="triage", finding_id=FINDING, verdict="false_positive")
+    assert ans["status"] == "person_decision_required"
+    assert f"shakerscan knowledge dismiss {TARGET} {FINDING}" in ans["ask_the_person_to_run"]
+
+    # 2. Custom token against OSS (404 via real MCPError.http_status=404) detects OSS cleanly.
+    oss_tok_engine = Engine()
+    oss_tok_engine.api_token = "custom-oss-token"
+    orig_oss = oss_tok_engine.request_json
+
+    def oss_404(method, path, payload=None):
+        if path == "/_enterprise/me":
+            raise mcp.MCPError(-32000, "Not Found", "Not Found", http_status=404)
+        return orig_oss(method, path, payload=payload)
+
+    oss_tok_engine.request_json = oss_404
+    assert tools._server_policy(oss_tok_engine) == {"mode": "unrestricted", "target_authorization": "automatic"}
+
+    # 3. Enterprise policy TTL expires and env=unrestricted cannot weaken Enterprise server policy.
+    ent = Engine()
+    ent.api_token = "ent-token"
+    me_state = {"agent_guardrail_mode": "balanced", "target_authorization": "automatic"}
+    orig_ent = ent.request_json
+
+    def ent_me(method, path, payload=None):
+        if path == "/_enterprise/me":
+            return dict(me_state)
+        return orig_ent(method, path, payload=payload)
+
+    ent.request_json = ent_me
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "unrestricted")
+    assert tools._server_policy(ent)["mode"] == "balanced", "env cannot weaken Enterprise policy"
+    # Tighten server policy and age cache past TTL -> client picks up strict without restart.
+    me_state["agent_guardrail_mode"] = "strict"
+    me_state["target_authorization"] = "manual"
+    ent._shakerscan_guardrail_policy = (0.0, {"mode": "balanced", "target_authorization": "automatic"})
+    pol = tools._server_policy(ent)
+    assert pol == {"mode": "strict", "target_authorization": "manual"}
 
 
 # --- nested target text stays inside untrusted_data ------------------------------------------------

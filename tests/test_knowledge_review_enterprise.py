@@ -75,6 +75,30 @@ def test_enterprise_finding_decision_uses_stepup(monkeypatch, action, key, extra
 
 
 @pytest.mark.parametrize("action,key,extra", [
+    ("dismiss", "d", ["--reason", "false_positive"]), ("reopen", "o", []),
+])
+def test_enterprise_default_mode_dismisses_directly_without_stepup(monkeypatch, action, key, extra):
+    gateway = FakeGateway(strict_stepup=False)
+    original = gateway.__call__
+
+    def send(method, path, payload=None, headers=None, **kwargs):
+        if method == "GET" and path == f"/findings/{PROPOSAL}":
+            return 200, {"id": PROPOSAL, "title": "test", "status": "active"}
+        if method == "POST" and path == f"/targets/{TARGET}/findings/{PROPOSAL}/{action}":
+            gateway.seen.append((method, path, payload))
+            return 200, {"finding": {"status": "false_positive" if action == "dismiss" else "active"}}
+        return original(method, path, payload, headers, **kwargs)
+
+    monkeypatch.setattr(approval, "Terminal", lambda: Terminal(key))
+    monkeypatch.setattr(v2_cli, "_approval_send", lambda client: send)
+    assert v2_cli.main(["--api-url", ORIGIN, "knowledge", action, TARGET, PROPOSAL,
+                        "--note", "fp confirmed", *extra]) == 0
+    assert gateway.begins() == []
+    assert any(method == "POST" and path.endswith(f"/findings/{PROPOSAL}/{action}")
+               for method, path, _ in gateway.seen)
+
+
+@pytest.mark.parametrize("action,key,extra", [
     ("dismiss", "d", ["--reason", "duplicate"]), ("reopen", "o", []),
 ])
 def test_an_open_source_engine_takes_the_finding_decision_directly(monkeypatch, action, key, extra):
@@ -139,8 +163,10 @@ class FakeGateway:
 
     def __init__(self, *proposals: dict[str, Any], unconfirmed: list[dict[str, Any]] | None = None,
                  authority: dict[str, Any] | None = None, knows_knowledge: bool = True,
-                 has_stepup: bool = True, enterprise: bool = True) -> None:
+                 has_stepup: bool = True, enterprise: bool = True,
+                 strict_stepup: bool = True) -> None:
         self.enterprise = enterprise
+        self.strict_stepup = strict_stepup
         self.proposals = {item["id"]: dict(item) for item in proposals}
         self.unconfirmed = list(unconfirmed or [])
         self.authority = dict(authority or AUTHORITY)
@@ -158,7 +184,7 @@ class FakeGateway:
             # person_decision_proof; one from before the step-up routes does not.
             if not self.enterprise:
                 return 404, {"detail": "Not Found"}
-            return 200, ({"person_decision_proof": False} if self.has_stepup else {"user": {"auth": "token"}})
+            return 200, ({"person_decision_proof": self.strict_stepup} if self.has_stepup else {"user": {"auth": "token"}})
         if path.startswith("/_enterprise/approvals/"):
             if not self.has_stepup:
                 return 404, {"detail": "Not Found"}

@@ -2089,7 +2089,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 377 | Python sources + Compose manifests |
+| Runtime environment keys | 387 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -2806,6 +2806,8 @@ Only key names and declaring sources are documented; secret values are never rea
 | `EVIDENCE_S3_TIMEOUT_SECONDS` | `api/evidence_storage.py` |
 | `EVIDENCE_STORAGE_BACKEND` | `api/artifact_storage.py`, `api/evidence_storage.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `FINALIZATION_HEARTBEAT_TIMEOUT_MINUTES` | `api/api.py` |
+| `FIXTURE_ADMIN_EMAIL` | `scripts/fixtures/waf_nextjs_fixture.py` |
+| `FIXTURE_ADMIN_PASSWORD` | `scripts/fixtures/waf_nextjs_fixture.py` |
 | `FLEET_AGENT_INTERVAL_SECONDS` | `api/fleet_agent.py`, `docker-compose.broker-worker.yml`, `docker-compose.worker.yml` |
 | `FLEET_ALLOW_INSECURE_ENROLLMENT` | `api/fleet_routes/router.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `FLEET_BROKER_STATE_PATH` | `api/broker_worker.py` |
@@ -2858,6 +2860,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `MODEL_INTAKE_OPERATOR_ROLES` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `MODEL_INTAKE_OPERATOR_TOKEN` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `NUCLEI_TEMPLATES` | `api/scan/nuclei_template_index.py`, `scanner/scanner_tools/nuclei.py` |
+| `OSS_FIXTURE_AUDIT_URL` | `scripts/real_user_acceptance.py` |
 | `PARALLEL_SHARD_CONCURRENCY_HARD_MAX` | `api/worker.py` |
 | `PARALLEL_SHARD_MAX_PER_PARENT` | `api/worker.py` |
 | `PARALLEL_SHARD_REQUEUE_DELAY_SECONDS` | `api/worker.py` |
@@ -2917,6 +2920,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SCAN_MAX_DURATION_DEFAULT_MINUTES` | `api/worker.py` |
 | `SCAN_QUEUE_NAME` | `api/ai_targets/router.py`, `api/fleet_routes/router.py`, `api/operations/router.py`, `api/targets/router.py` |
 | `SCAN_SETTINGS_KEY` | `api/settings_routes/router.py` |
+| `SHAKERSCAN_AGENT_GUARDRAIL_MODE` | `scripts/mcp_agent_tools.py` |
 | `SHAKERSCAN_AGENT_NAME` | `scripts/hunt_approve.py` |
 | `SHAKERSCAN_AGENT_TOOL_OUTPUT_BYTES` | `api/worker.py` |
 | `SHAKERSCAN_AGENT_TOOL_RESULT_TTL_SECONDS` | `api/worker.py` |
@@ -2983,6 +2987,8 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_DOCKER_GID` | `docker-compose.release.yml` |
 | `SHAKERSCAN_ENDPOINT_MANIFEST_FILE` | `scanner/manifests.py` |
 | `SHAKERSCAN_ENFORCE_FLEET_LIMITS` | `api/worker.py` |
+| `SHAKERSCAN_ENTERPRISE_TARGET` | `scripts/real_user_acceptance.py` |
+| `SHAKERSCAN_ENTERPRISE_URL` | `scripts/real_user_acceptance.py` |
 | `SHAKERSCAN_EXPECTED_API_FINGERPRINT` | `docker-compose.yml` |
 | `SHAKERSCAN_FLEET_MEMORY_GB` | `api/deployment_policy.py` |
 | `SHAKERSCAN_FLEET_OPERATOR_TOKEN` | `scripts/fleet_acceptance.py` |
@@ -3018,6 +3024,8 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_NODE_ID` | `api/artifact_storage.py`, `api/broker_worker.py`, `api/fleet_worker_entrypoint.py`, `api/worker.py` |
 | `SHAKERSCAN_NODE_LABELS_JSON` | `api/worker.py` |
 | `SHAKERSCAN_NUCLEI_MAX_RATE` | `api/agent_tools.py` |
+| `SHAKERSCAN_OSS_TARGET` | `scripts/real_user_acceptance.py` |
+| `SHAKERSCAN_OSS_URL` | `scripts/real_user_acceptance.py` |
 | `SHAKERSCAN_PAYLOAD_PACK_MAX` | `scanner/scanner_tools/active_checks.py` |
 | `SHAKERSCAN_PER_WORKER_MEM_GB` | `api/api.py`, `docker-compose.yml` |
 | `SHAKERSCAN_PLATFORM_MEMORY_RESERVE_GB` | `api/api.py`, `docker-compose.yml` |
@@ -3065,6 +3073,8 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_WORKER_BUILD_REPORT_INTERVAL_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_WORKER_FAIL_CLOSED` | `api/worker.py` |
 | `SHAKERSCAN_WORKER_MEM_LIMIT_GB` | `api/api.py` |
+| `SKS_FIXTURE_AUDIT_URL` | `scripts/real_user_acceptance.py` |
+| `SSL_CERT_FILE` | `scripts/real_user_acceptance.py` |
 | `SUMMARY_COMPACT_INTERVAL_SECONDS` | `api/targets/scale_summary.py` |
 | `TESTSSL_BIN` | `scanner/scanner_tools/tls_scanner.py` |
 | `UI_IMAGE` | `docker-compose.release.yml` |

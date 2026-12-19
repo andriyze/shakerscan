@@ -223,9 +223,29 @@ def gateway_features(send: Send) -> dict[str, bool]:
     except ApprovalError:
         status, body = None, None
     if not isinstance(status, int) or not _ok(status) or not isinstance(body, Mapping):
-        return {"known": False, "names_approver": False, "touch_required": False}
-    return {"known": True, "names_approver": "person_decision_proof" in body,
-            "touch_required": body.get("person_decision_proof") is True}
+        return {
+            "known": False,
+            "names_approver": False,
+            "touch_required": False,
+            "guardrail_mode": "balanced",
+            "target_authorization": "manual",
+        }
+    touch = body.get("person_decision_proof") is True
+    raw_mode = str(body.get("agent_guardrail_mode") or "").strip().lower()
+    if touch:
+        mode = "strict"
+    elif raw_mode in ("balanced", "strict", "unrestricted"):
+        mode = raw_mode
+    else:
+        mode = "balanced"
+    target_auth = str(body.get("target_authorization") or "manual").strip().lower()
+    return {
+        "known": True,
+        "names_approver": "person_decision_proof" in body,
+        "touch_required": touch,
+        "guardrail_mode": mode,
+        "target_authorization": target_auth if target_auth in ("automatic", "manual") else "manual",
+    }
 
 
 # --- reading requests --------------------------------------------------------------------------
@@ -841,12 +861,12 @@ class StepUp:
     def _account(self) -> str:
         if not self.account:
             self.terminal.say(
-                f"Note: this terminal's token on {self.origin} is not bound to a personal user account.\n"
-                "Enter your exact local Enterprise sign-in name (from Console -> Users, not role/display name),\n"
-                f"or approve in the browser at {self.origin}/_enterprise/#hunt-requests "
-                "(or run `shakerscan connect` with your user account to skip this prompt)."
+                f"Note: strict terminal step-up is enabled on {self.origin}, and this API token is not bound to a personal user account.\n"
+                "Enter your personal Enterprise sign-in username from Console -> People (NOT your API token name or role),\n"
+                f"or complete this in the browser at {self.origin}/_enterprise/ "
+                "(or bind this token's 'Acts for' person in Console -> API access to skip this prompt)."
             )
-            self.account = self.terminal.line("Your ShakerScan Enterprise sign-in name: ").strip()
+            self.account = self.terminal.line("Your ShakerScan Enterprise sign-in username: ").strip()
         if not self.account or len(self.account) > 200:
             raise ApprovalError("an account name is needed: the person who approves proves who they are")
         return self.account
