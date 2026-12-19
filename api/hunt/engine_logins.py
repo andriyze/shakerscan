@@ -25,6 +25,19 @@ class EngineLogins:
         self.login_reads_done: set[tuple[str, str]] = set()
         self.feature_writes_done: set[tuple[str, str, str]] = set()
         self.object_authz_done = False
+        # Routes whose field probe (an empty JSON POST) was refused signed out, and those probed
+        # again as a login.
+        self.shape_refused: set[str] = set()
+        self.shape_reprobed: set[str] = set()
+
+    def _login_identity(self) -> dict[str, Any]:
+        """The identity a check on a signed-in-only route is sent as when the Hunt has no principal:
+        the first account the engine made (never a default-credential login, which may be a real
+        user's), or nobody."""
+        for login in self.engine_logins:
+            if login["label"].startswith("account"):
+                return {"request_bindings": [dict(entry) for entry in login["bindings"]]}
+        return {}
 
     def _record(self, key: str, entry: Mapping[str, Any], limit: int = 200) -> None:
         """Append to a clean-up list in the discovery state (the coverage report and debrief show it)."""
@@ -156,10 +169,12 @@ class EngineLogins:
         return None
 
     async def _use_as_logins(self, items: Sequence[Mapping[str, Any]], *, writes: bool,
-                             allowed: set[str]) -> None:
-        """Read the mapped routes and send the mapped writes as each engine login; then compare two."""
+                             allowed: set[str]) -> list[str]:
+        """Read the mapped routes and send the mapped writes as each engine login; then compare two.
+        Returns the inputs found by probing, as a login, the writes that refused a signed-out probe."""
         if not self.engine_logins:
-            return
+            return []
+        found = await self._reprobe_as_login() if writes else []
         gate = asyncio.Semaphore(READ_CONCURRENCY)
         reads = []
         for item in items:
@@ -212,6 +227,27 @@ class EngineLogins:
         await asyncio.gather(*jobs)
         if "authz.verify" in allowed:
             await self._compare_logins(items)
+        return found
+
+    async def _reprobe_as_login(self) -> list[str]:
+        """A write that refused the signed-out field probe (401/403) is probed once more as an account
+        the engine made: its validation answer names the fields, so the write is mapped with its inputs
+        and tested as the login (``_identity``)."""
+        identity = self._login_identity()
+        if not identity:
+            return []
+        found: list[str] = []
+        for route in sorted(self.shape_refused - self.shape_reprobed)[:ea.MAX_REPROBES]:
+            self.shape_reprobed.add(route)
+            self.signed_in_only.add(route)
+            result = await self._safe("http.request", {"method": "POST", "path": ea.concrete_for(route, {}),
+                                                       "json_body": {}, "follow_redirects": False, **identity},
+                                      self._key("shape-login", route))
+            response = self._response_of(result)
+            entries = self._shape_from(route, response, "POST")
+            found.extend(entries)
+            self._count("shape_login_probes")
+        return found
 
     async def _compare_logins(self, items: Sequence[Mapping[str, Any]]) -> None:
         """authz.verify on the routes that name each account's own object, the two logins compared."""

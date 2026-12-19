@@ -409,3 +409,42 @@ def test_a_sign_in_token_without_a_withheld_reference_is_captured_by_its_place_i
     assert bearer and all(b.get("capture_name") == "token" and b.get("source_action_id") for b in bearer)
     assert ea.token_pointer({"body_sample": '{"data":{"jwt":"x"},"token":5}'}) == "/data/jwt"
     assert ea.token_pointer({"body_sample": "<html>"}) is None
+
+
+class _SignedInWrite(_Shop):
+    """A shop whose voucher check answers GET with 405 and refuses a signed-out caller; signed in, an
+    empty body gets a Spring validation answer naming the field it needs."""
+
+    async def call(self, capability, values, key):
+        if capability == "http.request" and values.get("path") == "/api/voucher/validate":
+            self.calls.append((capability, json.loads(json.dumps(values)), key))
+            if values["method"] == "GET":
+                return self._answer(405, "")
+            if not values.get("request_bindings"):
+                return self._answer(401, '{"message":"unauthorized"}')
+            return self._answer(400, '{"message":"Validation failed","details":"Field error in object '
+                                     "'voucherForm' on field 'voucher_code': rejected value [null]\"}")
+        return await super().call(capability, values, key)
+
+
+def test_a_write_that_refuses_a_signed_out_caller_is_mapped_and_checked_as_an_engine_account():
+    shop = _SignedInWrite()
+    state, recorded = {}, []
+    report = {"open": [*REPORT["open"], {"endpoint": "GET /api/voucher/validate", "untested": ["review"], "params": []}]}
+
+    async def record(found):
+        recorded.extend(found)
+        return len(found)
+
+    sweep = Sweep(call=shop.call, create_candidate=shop.create, state=state, live=shop.live)
+    asyncio.run(sweep.run(_run(["http.request", "request.verify", "authz.verify"]), report, record=record))
+    posts = [v for cap, v, _ in shop.calls if cap == "http.request" and v.get("path") == "/api/voucher/validate"
+             and v["method"] == "POST"]
+    assert [bool(v.get("request_bindings")) for v in posts] == [False, True]
+    assert 'POST /api/voucher/validate json:{"voucher_code":"1"}' in recorded
+    queued = []
+    sweep._queue_request_check = lambda values, **_: queued.append(values)
+    sweep._request_checks([{"endpoint": "POST /api/voucher/validate", "untested": ["sqli"],
+                            "params": ["voucher_code"]}], writes=True, slots=())
+    assert queued and all(values["request_bindings"][0]["header"] == "Authorization" for values in queued)
+    assert {values["parameter"] for values in queued} == {"voucher_code"}

@@ -35,6 +35,7 @@ MAX_SIGNUP_ROUTES = 4
 MAX_LOGIN_READS = 150
 MAX_FEATURE_WRITES = 40
 MAX_OBJECT_ROUTES = 10
+MAX_REPROBES = 20
 
 _SIGNUP = re.compile(r"(?:^|/)(?:register|registration|signup|sign-up|sign_up|join|create-?account|"
                      r"accounts?/new|users?/new|enrol+)(?:/|$|\.)", re.I)
@@ -51,6 +52,9 @@ _FIELD_ERRORS = (
     re.compile(r"on field '([A-Za-z_][A-Za-z0-9_.-]{0,63})'"),
     re.compile(r'"(?:field|param|property|path)"\s*:\s*\[?\s*"([A-Za-z_][A-Za-z0-9_.-]{0,63})"'),
     re.compile(r'"loc"\s*:\s*\[\s*"(?:body|form)"\s*,\s*"([A-Za-z_][A-Za-z0-9_.-]{0,63})"'),
+    # Django REST framework: {"name": ["This field is required."]}
+    re.compile(r'"([A-Za-z_][A-Za-z0-9_.-]{0,63})"\s*:\s*\[\s*"This field (?:is required|may not be (?:null|blank))', re.I),
+    re.compile(r"\bfield is (?:null|missing|required)\s*:\s*([A-Za-z_][A-Za-z0-9_.-]{0,63})", re.I),
 )
 MAX_NAMED_FIELDS = 12
 _PHONE_FIELD = re.compile(r"phone|mobile|^tel(?:ephone)?$|msisdn|^number$|^phone_?number$", re.I)

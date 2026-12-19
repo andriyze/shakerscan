@@ -888,7 +888,7 @@ class Sweep(EngineLogins):
                     # next round.
                     if await self._accounts_allowed(policy) or await self._ask_for_accounts(items):
                         await step("engine_accounts", self._make_accounts(items))
-                    await step("engine_logins", self._use_as_logins(items, writes=writes, allowed=allowed))
+                    found += await step("engine_logins", self._use_as_logins(items, writes=writes, allowed=allowed), [])
                 if "request.verify" in allowed:
                     await step("request_checks", self._queue_round_checks(
                         fresh, writes=writes, slots=slots, first=rounds == 1))
@@ -999,6 +999,8 @@ class Sweep(EngineLogins):
         bindings = item.get("identity")
         if isinstance(bindings, list) and bindings and all(isinstance(entry, Mapping) for entry in bindings):
             return {"request_bindings": [dict(entry) for entry in bindings[:4]]}
+        if route in self.signed_in_only:
+            return self._login_identity()  # no principal: an account the engine made, if any
         return {}
 
     def _new_params(self, item: Mapping[str, Any]) -> bool:
@@ -1117,7 +1119,9 @@ class Sweep(EngineLogins):
                 self.logins.setdefault(route, (route, "username", "password", True))
             if response.get("status") == 401 and "basic" in (response.get("challenge_schemes") or ()):
                 self.basic_logins.setdefault(path.split("/")[1] if path.count("/") else "", path)
-            if response.get("status") in {401, 403} and slots:
+            if response.get("status") in {401, 403}:
+                # Signed-in only: read as each principal now, and as the engine's own logins once
+                # it holds any (engine_logins), whose checks then go as one of them.
                 self.signed_in_only.add(route)
                 for slot in slots:
                     response = await look(path, slot)
@@ -1513,6 +1517,10 @@ class Sweep(EngineLogins):
     def _shape_from(self, route: str, response: Mapping[str, Any], method: str) -> list[str]:
         """Inventory entries for the inputs a validation answer says ``route`` requires."""
         inputs = required_inputs(response)
+        if not inputs and method != "GET":
+            # Framework validation formats the generic parser does not read (Spring's "on field
+            # 'x'", Django REST's {"x": ["This field is required."]}): body fields.
+            inputs = [("body", name) for name in engine_accounts.named_fields(response)]
         if not inputs:
             return []
         query = [name for location, name in inputs if location == "query"]
@@ -1536,6 +1544,8 @@ class Sweep(EngineLogins):
                   **({"as_principal": slots[0]} if slots else {})}
         result = await self._safe("http.request", values, sweep_key("shape", route))
         response = _response(result)
+        if response.get("status") in {401, 403} and not slots:
+            self.shape_refused.add(route)  # probed again as an engine login (engine_logins)
         entries = self._shape_from(route, response, "POST")
         if not entries and isinstance(response.get("status"), int) and response["status"] < 400:
             entries.append(f"POST {route}")
