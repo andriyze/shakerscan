@@ -2480,15 +2480,15 @@ UNKNOWN_OUTCOME = ("  outcome unknown: {}. It may have been applied: check with 
                    "review` (or the target) before deciding again.")
 
 
-def _needs_knowledge_stepup(approval: Any, send: Any) -> bool:
-    """True only when connected to an Enterprise gateway with strict terminal step-up enabled
-    (or a legacy gateway that predates the person_decision_proof flag)."""
+def _needs_knowledge_stepup(approval: Any, send: Any, *, instructions: bool = False) -> bool:
+    """Balanced gateways still require approval for instruction changes."""
     if approval.instance_kind(send) != "enterprise":
         return False
     features = approval.gateway_features(send)
     return (
         bool(features.get("touch_required"))
         or features.get("guardrail_mode") == "strict"
+        or (instructions and features.get("guardrail_mode") != "unrestricted")
         or not bool(features.get("names_approver"))
     )
 
@@ -2633,7 +2633,7 @@ def _run_knowledge_review(args: argparse.Namespace, client: ApiClient) -> int:
                      "or applies the saved-action change, for future Hunts; nothing here grants testing authority.")
         if unconfirmed:
             terminal.say(f"{len(unconfirmed)} target(s) have agent-written, unconfirmed instructions.")
-        if not _needs_knowledge_stepup(approval, send):
+        if not _needs_knowledge_stepup(approval, send, instructions=True):
             if approval.instance_kind(send) == "local":
                 terminal.say("This engine has no accounts: anyone who can reach its API could decide. "
                              "The keypress below is the only check.")
@@ -3337,7 +3337,7 @@ def _run_allow_changes(args: argparse.Namespace, client: ApiClient) -> int:
             terminal.say("  nothing was changed")
             return 1
         stepup = None
-        if want and _needs_knowledge_stepup(approval, send):
+        if want and _needs_knowledge_stepup(approval, send, instructions=True):
             stepup = approval.StepUp(send, client.base_url, terminal, account=args.account, method=args.method)
         try:
             status, body = apply_knowledge_decision(
