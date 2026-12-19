@@ -1088,3 +1088,26 @@ def test_a_later_rounds_inputs_still_get_their_sql_screen_when_generic_probes_fi
     assert all(("sql_injection", "/a", f"p{index}") in checks for index in range(10))
     assert sum(1 for check, _path, name in checks if name and check != "sql_injection") <= 20
     assert state["sweep_counts"]["request.verify:generic_share_spent"] > 0
+
+
+def test_a_bundle_call_enters_the_map_with_its_method_and_body_fields():
+    """A call the application's JavaScript makes is mapped as that call: a write keeps its method and
+    its body field names (so the sweep can send it as a login), not only a GET of its path."""
+    class _Bundle(_Engine):
+        async def call(self, capability, values, key):
+            if capability == "javascript.analyze":
+                return {"action_id": "js", "action_result": {"observations": [{
+                    "kind": "javascript_analysis", "routes": ["/rest/cart/{e}"],
+                    "request_shapes": [
+                        {"method": "GET", "url": "/rest/cart/{e}"},
+                        {"method": "POST", "url": "/rest/cart/{e}/order", "body_parameter_names": ["voucher", "details"]},
+                        {"method": "DELETE", "url": "/rest/cart/{e}"},
+                        {"method": "POST", "url": "https://elsewhere.test/x", "body_parameter_names": ["a"]},
+                        {"method": "POST", "url": "/api/[withheld:1]", "body_parameter_names": ["a"]}]}]}}
+            return await super().call(capability, values, key)
+
+    engine = _Bundle()
+    sweep = Sweep(call=engine.call, create_candidate=engine.create, state={}, live=engine.live)
+    found = asyncio.run(sweep._javascript([{"endpoint": "GET /main.js"}]))
+    assert found == ["GET /rest/cart/{e}", 'POST /rest/cart/{e}/order json:{"voucher":"","details":""}',
+                     "DELETE /rest/cart/{e}"]

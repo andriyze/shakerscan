@@ -578,6 +578,26 @@ def _default_credential_request(path: str, user: str, secret: str, pair: str, *,
     }
 
 
+def _shape_endpoints(shapes: Sequence[Any]) -> list[str]:
+    """The calls a bundle makes, with their method and body field names (``POST /rest/cart/{e}/
+    items json:{...}``): a write keeps its method and inputs in the map, so it is mapped as one."""
+    found: list[str] = []
+    for shape in shapes:
+        if not isinstance(shape, Mapping):
+            continue
+        method = str(shape.get("method") or "GET").upper()
+        path = str(shape.get("url") or "")
+        if not path.startswith("/") or path.startswith("//") or "[withheld" in path:
+            continue
+        names = [str(name) for name in shape.get("body_parameter_names") or () if str(name)
+                 and "[withheld" not in str(name)][:20]
+        if method in {"POST", "PUT", "PATCH"} and names:
+            found.append(f"{method} {path} json:" + json.dumps({name: "" for name in names}, separators=(",", ":")))
+        elif method != "GET":
+            found.append(f"{method} {path}")
+    return found
+
+
 class Sweep(EngineLogins):
     """One Hunt's sweep. ``call`` runs one capability call; ``create_candidate`` records one.
 
@@ -1182,6 +1202,7 @@ class Sweep(EngineLogins):
                         text = str(found)
                         if text.startswith("/") and not text.startswith("//") and "[withheld" not in text:
                             routes.append(f"GET {text}")
+                    routes.extend(_shape_endpoints(observation.get("request_shapes") or ()))
         return routes
 
     async def _default_credentials(self, *, request_checks: bool = False) -> None:

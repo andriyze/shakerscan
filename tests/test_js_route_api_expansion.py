@@ -197,3 +197,19 @@ def test_extracts_config_style_frontend_requests():
     assert report_request["params"] == ["locale"]
     assert by_request[("PATCH", "/api/profile")]["body_params"] == ["displayName"]
     assert not any(item["url"] == "/route-only" for item in requests)
+
+
+def test_an_injected_http_client_call_with_a_runtime_base_is_a_request_shape():
+    """Angular-style services call ``this.http.<method>(`${this.apiBase}/path/${id}`)`` or join a base
+    to a literal path; both name a route, its method and body field names."""
+    bundle = (
+        "class S{find(e){return this.http.get(`${this.apiBase}/rest/cart/${e}`).pipe(x=>x)}"
+        "pay(e,i,n){return this.http.post(`${this.apiBase}/rest/cart/${e}/order`,{voucher:i,details:n})}"
+        "apply(e){return this.http.put(this.host+\"/rest/code/apply/\"+e,{})}"
+        "all(){return this.http.get(this.host+\"/\")}"
+        "other(){return this.store.get(`${this.apiBase}/rest/not-a-call`)}}"
+    )
+    shapes = {(shape["method"], shape["url"]): shape for shape in extract_frontend_http_requests(bundle)}
+    assert set(shapes) == {("GET", "/rest/cart/{e}"), ("POST", "/rest/cart/{e}/order"),
+                           ("PUT", "/rest/code/apply/{e}")}
+    assert shapes[("POST", "/rest/cart/{e}/order")]["body_params"] == ["voucher", "details"]
