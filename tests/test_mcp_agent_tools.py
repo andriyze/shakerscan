@@ -522,26 +522,90 @@ def test_oss_same_session_defaults_allow_target_auth_active_scan_retest_and_bulk
     """On OSS (no api_token, no SHAKERSCAN_AGENT_GUARDRAIL_MODE override), all actions resolve
     inside the same Hunt terminal/chat session without requiring a second terminal."""
     monkeypatch.delenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", raising=False)
-    # 1. Target authorization with confirm=True records authorization directly.
+    # 1. Target authorization with confirm=True records authorization directly with valid schema
+    #    (TargetAuthorizationRequest forbids extra fields such as 'reason').
     engine = Engine(authorized=False)
     auth = call(engine, "shakerscan_target", action="request_authorization", target_id=TARGET,
                 reason="confirmed by operator", confirm=True)
     assert auth["status"] == "authorized"
-    assert ("POST", f"/targets/{TARGET}/authorization") in sent(engine, "POST")
+    auth_posts = [c for c in engine.calls if c[0] == "POST" and c[1] == f"/targets/{TARGET}/authorization"]
+    assert len(auth_posts) == 1
+    assert set(auth_posts[0][3].keys()) == {"approved_by", "risk_tier"}
+    assert "reason" not in auth_posts[0][3]
     # 2. Active scan and retest proceed without client-side second-terminal block.
     engine = Engine(authorized=False)
     started = call(engine, "shakerscan_scans", action="start", target_id=TARGET, policy={"active_testing": True})
     assert started["scan_id"] == SCAN
     call(engine, "shakerscan_finding", action="retest", finding_id=FINDING)
     assert ("POST", f"/findings/{FINDING}/retest") in sent(engine, "POST")
-    # 3. Bulk archive with confirm=True executes directly.
+    # 3. Bulk archive confirm=True requires a preview first, then pins exact previewed target_ids.
     engine = Engine(authorized=False)
+    unreviewed = call(engine, "shakerscan_target", action="archive_bulk", liveness=["unreachable"], confirm=True)
+    assert unreviewed["status"] == "person_decision_required"
+    assert sent(engine, "POST") == [("POST", "/targets/archive/bulk/preview")]
     call(engine, "shakerscan_target", action="archive_bulk", liveness=["unreachable"], confirm=True)
-    assert ("POST", "/targets/archive/bulk") in sent(engine, "POST")
+    exec_calls = [c for c in engine.calls if c[0] == "POST" and c[1] == "/targets/archive/bulk"]
+    assert len(exec_calls) == 1
+    assert exec_calls[0][3] == {"target_ids": [TARGET]}
     # 4. Direct writes (e.g. secret reveal) are not blocked client-side on OSS.
     engine = Engine(authorized=False)
     tools._send(engine, "POST", f"/targets/{TARGET}/discovered-secrets/{FINDING}/reveal", {})
     assert ("POST", f"/targets/{TARGET}/discovered-secrets/{FINDING}/reveal") in sent(engine, "POST")
+
+
+def test_real_mcp_error_http_status_and_policy_ttl_and_enterprise_env_lock(monkeypatch):
+    """Contract-backed regression guards:
+    - Real MCPError(http_status=403/404, data=<str>) works in _server_policy and _finding_triage.
+    - Enterprise policy cache respects TTL and env var cannot weaken Enterprise policy.
+    """
+    monkeypatch.delenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", raising=False)
+    # 1. Real MCPError with http_status=403 and string data on dismiss triggers person_decision cleanly.
+    engine = Engine(authorized=True)
+    orig = engine.request_json
+
+    def strict_dismiss(method, path, payload=None):
+        if method == "POST" and path.endswith("/dismiss"):
+            raise mcp.MCPError(-32010, "step-up required", "person_decision_required", http_status=403)
+        return orig(method, path, payload=payload)
+
+    engine.request_json = strict_dismiss
+    ans = call(engine, "shakerscan_finding", action="triage", finding_id=FINDING, verdict="false_positive")
+    assert ans["status"] == "person_decision_required"
+    assert f"shakerscan knowledge dismiss {TARGET} {FINDING}" in ans["ask_the_person_to_run"]
+
+    # 2. Custom token against OSS (404 via real MCPError.http_status=404) detects OSS cleanly.
+    oss_tok_engine = Engine()
+    oss_tok_engine.api_token = "custom-oss-token"
+    orig_oss = oss_tok_engine.request_json
+
+    def oss_404(method, path, payload=None):
+        if path == "/_enterprise/me":
+            raise mcp.MCPError(-32000, "Not Found", "Not Found", http_status=404)
+        return orig_oss(method, path, payload=payload)
+
+    oss_tok_engine.request_json = oss_404
+    assert tools._server_policy(oss_tok_engine) == {"mode": "unrestricted", "target_authorization": "automatic"}
+
+    # 3. Enterprise policy TTL expires and env=unrestricted cannot weaken Enterprise server policy.
+    ent = Engine()
+    ent.api_token = "ent-token"
+    me_state = {"agent_guardrail_mode": "balanced", "target_authorization": "automatic"}
+    orig_ent = ent.request_json
+
+    def ent_me(method, path, payload=None):
+        if path == "/_enterprise/me":
+            return dict(me_state)
+        return orig_ent(method, path, payload=payload)
+
+    ent.request_json = ent_me
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "unrestricted")
+    assert tools._server_policy(ent)["mode"] == "balanced", "env cannot weaken Enterprise policy"
+    # Tighten server policy and age cache past TTL -> client picks up strict without restart.
+    me_state["agent_guardrail_mode"] = "strict"
+    me_state["target_authorization"] = "manual"
+    ent._shakerscan_guardrail_policy = (0.0, {"mode": "balanced", "target_authorization": "automatic"})
+    pol = tools._server_policy(ent)
+    assert pol == {"mode": "strict", "target_authorization": "manual"}
 
 
 # --- nested target text stays inside untrusted_data ------------------------------------------------

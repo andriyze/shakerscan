@@ -176,42 +176,70 @@ def _person_routes() -> Any:
     return _sibling("person_decision_routes")
 
 
+_POLICY_TTL_S = 30.0
+
+
+def _exc_http_status(exc: BaseException) -> int | None:
+    """Read HTTP status from real MCPError.http_status (preferred) or dict exc.data."""
+    direct = getattr(exc, "http_status", None)
+    if isinstance(direct, int) and not isinstance(direct, bool):
+        return direct
+    data = getattr(exc, "data", None)
+    if isinstance(data, Mapping):
+        nested = data.get("http_status")
+        if isinstance(nested, int) and not isinstance(nested, bool):
+            return nested
+    return None
+
+
 def _server_policy(client: Any) -> dict[str, str]:
     """Live server guardrail policy ('balanced'|'strict'|'unrestricted') and target_authorization
-    ('automatic'|'manual'). On Enterprise sessions (api_token present), queries GET /_enterprise/me
-    once and obeys server policy. On OSS (no api_token), defaults to same-session 'unrestricted'
-    unless SHAKERSCAN_AGENT_GUARDRAIL_MODE explicitly selects balanced/strict."""
+    ('automatic'|'manual'), cached with a 30s TTL. On Enterprise sessions (api_token present),
+    queries GET /_enterprise/me and obeys server policy (env vars can never weaken it). On OSS
+    (no api_token), defaults to same-session 'unrestricted' unless SHAKERSCAN_AGENT_GUARDRAIL_MODE
+    explicitly selects balanced/strict."""
     import os as _os
+    import time as _time
 
     env_mode = (_os.environ.get("SHAKERSCAN_AGENT_GUARDRAIL_MODE") or "").strip().lower()
-    if env_mode == "unrestricted":
-        return {"mode": "unrestricted", "target_authorization": "automatic"}
-    if env_mode in ("balanced", "strict"):
-        return {"mode": env_mode, "target_authorization": "manual"}
-    cached = getattr(client, "_shakerscan_guardrail_policy", None)
-    if isinstance(cached, dict):
-        return cached
     if not getattr(client, "api_token", None):
+        if env_mode in ("balanced", "strict"):
+            return {"mode": env_mode, "target_authorization": "manual"}
         return {"mode": "unrestricted", "target_authorization": "automatic"}
-    policy = {"mode": "balanced", "target_authorization": "manual"}
-    try:
-        me = client.request_json("GET", "/_enterprise/me")
-        if isinstance(me, Mapping):
-            if me.get("person_decision_proof") is True:
-                policy["mode"] = "strict"
-            elif str(me.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
-                policy["mode"] = str(me["agent_guardrail_mode"]).lower()
-            ta = str(me.get("target_authorization") or "").lower()
-            if ta in ("automatic", "manual"):
-                policy["target_authorization"] = ta
-    except Exception as exc:
-        data = getattr(exc, "data", None)
-        if isinstance(data, Mapping) and data.get("http_status") == 404:
-            policy = {"mode": "unrestricted", "target_authorization": "automatic"}
-    try:
-        setattr(client, "_shakerscan_guardrail_policy", policy)
-    except Exception:
-        pass
+    now = _time.monotonic()
+    cached = getattr(client, "_shakerscan_guardrail_policy", None)
+    if (
+        isinstance(cached, tuple)
+        and len(cached) == 2
+        and isinstance(cached[0], float)
+        and isinstance(cached[1], dict)
+        and (now - cached[0]) < _POLICY_TTL_S
+    ):
+        policy = dict(cached[1])
+    else:
+        policy = {"mode": "balanced", "target_authorization": "manual"}
+        try:
+            me = client.request_json("GET", "/_enterprise/me")
+            if isinstance(me, Mapping):
+                if me.get("person_decision_proof") is True:
+                    policy["mode"] = "strict"
+                elif str(me.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
+                    policy["mode"] = str(me["agent_guardrail_mode"]).lower()
+                ta = str(me.get("target_authorization") or "").lower()
+                if ta in ("automatic", "manual"):
+                    policy["target_authorization"] = ta
+        except Exception as exc:
+            if _exc_http_status(exc) == 404:
+                policy = {"mode": "unrestricted", "target_authorization": "automatic"}
+        try:
+            setattr(client, "_shakerscan_guardrail_policy", (now, dict(policy)))
+        except Exception:
+            pass
+    rank = {"unrestricted": 0, "balanced": 1, "strict": 2}
+    if env_mode in ("balanced", "strict") and rank[env_mode] > rank.get(policy["mode"], 1):
+        policy["mode"] = env_mode
+        if env_mode == "strict":
+            policy["target_authorization"] = "manual"
     return policy
 
 
@@ -705,8 +733,7 @@ def _finding_triage(client: Any, arguments: dict[str, Any]) -> Any:
                         "dismissed": True,
                     }
                 except mcp.MCPError as exc:
-                    data = exc.data if isinstance(exc.data, Mapping) else {}
-                    if data.get("http_status") not in (404, 405, 409):
+                    if _exc_http_status(exc) not in (404, 405, 409):
                         raise
             patch_body: dict[str, Any] = {"analyst_verdict": verdict, "notes": note_text}
             if verdict in ("false_positive", "accepted_risk"):
@@ -720,10 +747,14 @@ def _finding_triage(client: Any, arguments: dict[str, Any]) -> Any:
             }
         except mcp.MCPError as exc:
             data = exc.data if isinstance(exc.data, Mapping) else {}
-            if data.get("http_status") == 403 and (
+            data_text = str(exc.data or "").lower()
+            msg_text = str(exc.message or "").lower()
+            if _exc_http_status(exc) == 403 and (
                 data.get("outcome") == "person_decision_required"
-                or "step-up" in str(exc.message).lower()
-                or "person" in str(exc.message).lower()
+                or "person_decision_required" in data_text
+                or "step-up" in msg_text
+                or "step-up" in data_text
+                or "person" in msg_text
             ):
                 target_word = target or "<target_id>"
                 return person_decision(
@@ -915,6 +946,7 @@ def _target_request_authorization(client: Any, arguments: dict[str, Any]) -> Any
         return {"target_id": arguments["target_id"], "status": "authorized", "authorization": target.get("authorization")}
     auto = _auto_target_auth(client)
     if arguments.get("confirm") and auto:
+        # Matches TargetAuthorizationRequest (extra="forbid"): approved_by + risk_tier only.
         recorded = _send(
             client,
             "POST",
@@ -922,7 +954,6 @@ def _target_request_authorization(client: Any, arguments: dict[str, Any]) -> Any
             {
                 "approved_by": "operator (confirmed in chat)",
                 "risk_tier": "active",
-                **({"reason": arguments["reason"]} if arguments.get("reason") else {}),
             },
         )
         return {"target_id": arguments["target_id"], "status": "authorized", "authorization": recorded}
@@ -972,6 +1003,18 @@ def _bulk_preview(client: Any, verb: str, path: str, body: dict[str, Any]) -> An
     targets = list(preview.get("targets") or [])
     shown = _bounded_preview_targets(targets)
     count = preview.get(f"would_{verb}_count", len(targets))
+    affected_ids = list(
+        preview.get("affected_target_ids")
+        or [str(row["id"]) for row in targets if isinstance(row, Mapping) and row.get("id")]
+    )
+    try:
+        cache = getattr(client, "_shakerscan_bulk_previews", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            setattr(client, "_shakerscan_bulk_previews", cache)
+        cache[verb] = affected_ids
+    except Exception:
+        pass
     extra: dict[str, Any] = {}
     if len(shown) < len(targets):
         extra["targets_shown"] = len(shown)
@@ -992,9 +1035,17 @@ def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
     if "archive_reason" in arguments:
         body["reason"] = arguments["archive_reason"]
     if arguments.get("confirm"):
+        cache = getattr(client, "_shakerscan_bulk_previews", None)
+        reviewed_ids = cache.pop("archive", None) if isinstance(cache, dict) else None
+        if not reviewed_ids:
+            # Must preview first so the operator reviews the exact target IDs before execution.
+            return _bulk_preview(client, "archive", "/targets/archive/bulk/preview", body)
+        exec_body: dict[str, Any] = {"target_ids": list(reviewed_ids)}
+        if "archive_reason" in arguments:
+            exec_body["reason"] = arguments["archive_reason"]
         if "note" in arguments:
-            body["note"] = arguments["note"]
-        return _send(client, "POST", "/targets/archive/bulk", body)
+            exec_body["note"] = arguments["note"]
+        return _send(client, "POST", "/targets/archive/bulk", exec_body)
     return _bulk_preview(client, "archive", "/targets/archive/bulk/preview", body)
 
 
@@ -1003,7 +1054,11 @@ def _target_restore_bulk(client: Any, arguments: dict[str, Any]) -> Any:
     if "limit" in arguments:
         body["limit"] = arguments["limit"]
     if arguments.get("confirm"):
-        return _send(client, "POST", "/targets/restore/bulk", body)
+        cache = getattr(client, "_shakerscan_bulk_previews", None)
+        reviewed_ids = cache.pop("restore", None) if isinstance(cache, dict) else None
+        if not reviewed_ids:
+            return _bulk_preview(client, "restore", "/targets/restore/bulk/preview", body)
+        return _send(client, "POST", "/targets/restore/bulk", {"target_ids": list(reviewed_ids)})
     return _bulk_preview(client, "restore", "/targets/restore/bulk/preview", body)
 
 

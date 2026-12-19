@@ -287,6 +287,9 @@ def test_enterprise_token_obeys_live_enterprise_me_policy(monkeypatch):
     # balanced + automatic target_authorization: target auth is allowed, data-deletion is blocked.
     assert api_cli.main(["--api-url", API, "POST", f"/targets/{ID}/authorization", '{"approved_by":"op"}']) == 0
     assert api_cli.main(["--api-url", API, "POST", "/data-deletion/execute", '{"preview_id":"1"}']) == 3
+    # Env var SHAKERSCAN_AGENT_GUARDRAIL_MODE=unrestricted must NEVER weaken Enterprise policy.
+    monkeypatch.setenv("SHAKERSCAN_AGENT_GUARDRAIL_MODE", "unrestricted")
+    assert api_cli.main(["--api-url", API, "POST", "/data-deletion/execute", '{"preview_id":"1"}']) == 3
     api_cli._SERVER_POLICY_CACHE.clear()
 
 

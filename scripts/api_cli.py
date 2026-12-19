@@ -30,6 +30,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -294,49 +295,57 @@ def person_script(environ: dict[str, str] | None = None) -> bool:
     return (environ.get(PERSON_SCRIPT_ENV) or "").strip().lower() in {"1", "true", "yes"}
 
 
-_SERVER_POLICY_CACHE: dict[tuple[str, str], dict[str, str]] = {}
+_SERVER_POLICY_CACHE: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
+_SERVER_POLICY_TTL_S = 30.0
 
 
 def _server_guardrail_policy(api_url: str, token: str | None, environ: dict[str, str] | None = None) -> dict[str, str]:
-    """Read live agent_guardrail_mode and target_authorization from Enterprise /_enterprise/me.
-    On open-source engines (no API token), defaults to same-session 'unrestricted' so users never
-    have to open a second terminal unless they explicitly opt into SHAKERSCAN_AGENT_GUARDRAIL_MODE."""
+    """Read live agent_guardrail_mode and target_authorization from Enterprise /_enterprise/me
+    (cached for 30s). On open-source engines (no API token), defaults to same-session
+    'unrestricted' unless SHAKERSCAN_AGENT_GUARDRAIL_MODE opts into balanced/strict.
+    An environment variable can never weaken an authenticated Enterprise server's policy."""
     env = os.environ if environ is None else environ
     env_mode = (env.get("SHAKERSCAN_AGENT_GUARDRAIL_MODE") or "").strip().lower()
-    if env_mode == "unrestricted":
-        return {"mode": "unrestricted", "target_authorization": "automatic"}
-    if env_mode in ("balanced", "strict"):
-        return {"mode": env_mode, "target_authorization": "manual"}
     if not token or not api_url:
-        # Local / OSS engine (no Enterprise bearer token): resolve everything in the same session.
+        if env_mode in ("balanced", "strict"):
+            return {"mode": env_mode, "target_authorization": "manual"}
         return {"mode": "unrestricted", "target_authorization": "automatic"}
     cache_key = (api_url.rstrip("/"), token)
-    if cache_key in _SERVER_POLICY_CACHE:
-        return _SERVER_POLICY_CACHE[cache_key]
-    policy = {"mode": "balanced", "target_authorization": "manual"}
-    try:
-        req = urllib.request.Request(
-            f"{api_url.rstrip('/')}/_enterprise/me",
-            method="GET",
-            headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
-        )
-        status, text = call(req, timeout=5.0)
-        if 200 <= status < 300:
-            data = json.loads(text)
-            if isinstance(data, dict):
-                if data.get("person_decision_proof") is True:
-                    policy["mode"] = "strict"
-                elif str(data.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
-                    policy["mode"] = str(data["agent_guardrail_mode"]).lower()
-                ta = str(data.get("target_authorization") or "").lower()
-                if ta in ("automatic", "manual"):
-                    policy["target_authorization"] = ta
-        elif status == 404:
-            # Plain OSS engine reached with a custom token (no /_enterprise/me).
-            policy = {"mode": "unrestricted", "target_authorization": "automatic"}
-    except Exception:
-        pass
-    _SERVER_POLICY_CACHE[cache_key] = policy
+    now = time.monotonic()
+    cached = _SERVER_POLICY_CACHE.get(cache_key)
+    if cached is not None and (now - cached[0]) < _SERVER_POLICY_TTL_S:
+        policy = dict(cached[1])
+    else:
+        policy = {"mode": "balanced", "target_authorization": "manual"}
+        try:
+            req = urllib.request.Request(
+                f"{api_url.rstrip('/')}/_enterprise/me",
+                method="GET",
+                headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+            )
+            status, text = call(req, timeout=5.0)
+            if 200 <= status < 300:
+                data = json.loads(text)
+                if isinstance(data, dict):
+                    if data.get("person_decision_proof") is True:
+                        policy["mode"] = "strict"
+                    elif str(data.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
+                        policy["mode"] = str(data["agent_guardrail_mode"]).lower()
+                    ta = str(data.get("target_authorization") or "").lower()
+                    if ta in ("automatic", "manual"):
+                        policy["target_authorization"] = ta
+            elif status == 404:
+                # Plain OSS engine reached with a custom token (no /_enterprise/me).
+                policy = {"mode": "unrestricted", "target_authorization": "automatic"}
+        except Exception:
+            pass
+        _SERVER_POLICY_CACHE[cache_key] = (now, dict(policy))
+    # Env override may only tighten an Enterprise policy, never weaken it.
+    rank = {"unrestricted": 0, "balanced": 1, "strict": 2}
+    if env_mode in ("balanced", "strict") and rank[env_mode] > rank.get(policy["mode"], 1):
+        policy["mode"] = env_mode
+        if env_mode == "strict":
+            policy["target_authorization"] = "manual"
     return policy
 
 
