@@ -42,6 +42,7 @@ except ModuleNotFoundError:
     from ..runtime.hunt_http_contract import require_http_request_authority, redact_http_request_body
 from .worker_accounting import worker_replay_settlement_matches
 from .boundary_context import BoundaryContextError, inspect_candidate_boundary_context
+from .sweep_markers import keep_markers
 from .candidate_evidence import (
     CandidateEvidenceError, evidence_principals, record_evidence_principals, resolve_candidate_evidence,
 )
@@ -4787,6 +4788,7 @@ def _hunt_redacted_capability_input(
 ) -> dict[str, Any]:
     """Return the bounded planner/audit projection of one capability input."""
     values = dict(capability_input or {})
+    sent_path = values.get("path")
     if capability_name == "ssh.exec":
         from .ssh_command_audit import redact_ssh_command
         values = redact_ssh_command(values)
@@ -4825,6 +4827,9 @@ def _hunt_redacted_capability_input(
     redacted = _arsenal_routes._redact_agent_payload(values)
     if isinstance(redacted, dict) and redacted.get("path"):
         redacted["path"] = _devices._redact_hunt_path_query(redacted["path"])
+        if capability_name in {"http.request", "request.verify"}:
+            # The sweep's guessed names stay recognisable to the coverage fold (sweep_markers).
+            redacted["path"] = keep_markers(sent_path, redacted["path"])
     return redacted if isinstance(redacted, dict) else {}
 
 

@@ -252,6 +252,37 @@ def test_the_names_the_sweep_guesses_never_become_the_routes_inputs():
     assert params["GET /rest/products/search"] == ["q"]
 
 
+def test_the_guessed_names_stay_guesses_in_the_input_a_hunt_stores(monkeypatch):
+    # The fold reads each action's stored input, whose query values the Hunt redacts. Measured in
+    # the lab (2026-12): with every value "<redacted>" the markers were gone, every route the
+    # sweep mined gained its first 50 guessed names, and 95% of the sweep's request checks then
+    # tested names the application never reads.
+    from urllib.parse import urlencode
+    from api.hunt.server_sweep import COMMON_PARAMETERS
+    from api.hunt.sweep_markers import mining_marker, reflection_marker
+    from hunt import interaction_router
+
+    monkeypatch.setattr(interaction_router._arsenal_routes, "_redact_agent_payload", lambda value: value)
+
+    def stored(capability, **values):
+        return interaction_router._hunt_redacted_capability_input(capability, values)
+
+    guesses = urlencode({name: mining_marker(index, "a1b2c3") for index, name in enumerate(COMMON_PARAMETERS)})
+    screen = urlencode({"q": reflection_marker(0, "a1b2c3") + "\"'<"})
+    mined = stored("http.request", method="GET", path=f"/rest/languages?{guesses}")
+    screened = stored("http.request", method="GET", path=f"/rest/products/search?{screen}")
+    real = stored("http.request", method="GET", path="/rest/track-order?id=apple")
+    # Stored values stay masked except the engine's own markers.
+    assert "apple" not in real["path"]
+    assert "zsp0ma1b2c3" in mined["path"]
+    report = build_coverage(endpoints=[], actions=[
+        _action("http.request", **mined), _action("http.request", **screened), _action("http.request", **real)])
+    params = {item["endpoint"]: item["params"] for item in report["open"]}
+    assert params.get("GET /rest/languages", []) == []
+    assert params.get("GET /rest/products/search", []) == []
+    assert params["GET /rest/track-order"] == ["id"]
+
+
 def test_a_following_sweep_is_not_pending_discovery():
     running = build_coverage(endpoints=[], actions=[], discovery={"running": True, "sweep": "running"})
     following = build_coverage(endpoints=[], actions=[], discovery={"running": True, "sweep": "following"})
