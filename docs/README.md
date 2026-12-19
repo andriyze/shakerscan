@@ -56,6 +56,7 @@ contracts and release notes describe what ships.
 - [AI-native architecture](ai-native-architecture-rfc.md) — Scan/Hunt architecture direction.
 - [Agent authorization direction](agent-authorization-workflow-direction.md) — proposed AI Gate/Hunt direction.
 - [Agent boundary discovery](agent-boundary-discovery.md) — evidence-driven topology and hypothesis phase.
+- [Hunt parallel sub-planners](hunt-parallel-planners-rfc.md) — proposed planner slots inside one Hunt, plus other lessons from agentic attack harnesses.
 - [Hunt permission requests](hunt-permission-requests.md) — live permission requests, pre-authorization and terminal approval (`shakerscan approve|deny`).
 - [Hunt saved logins](hunt-saved-logins.md) — sign in by reference with a login a person attached (`login.use`); the agent never sees the values.
 

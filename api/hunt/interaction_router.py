@@ -42,6 +42,7 @@ except ModuleNotFoundError:
     from ..runtime.hunt_http_contract import require_http_request_authority, redact_http_request_body
 from .worker_accounting import worker_replay_settlement_matches
 from .boundary_context import BoundaryContextError, inspect_candidate_boundary_context
+from .sweep_markers import keep_markers
 from .candidate_evidence import (
     CandidateEvidenceError, evidence_principals, record_evidence_principals, resolve_candidate_evidence,
 )
@@ -95,6 +96,9 @@ from .sqli_target import sqli_injection_point_refusal
 from .scanner_identity import scanner_admission
 from .agent_job_concurrency import lane_queue, live_agent_tool_workers, require_long_action_slot
 from .engine_context import is_engine_work
+from .attempts import require_not_attempted
+from .planner_slices import call_principals, require_slice
+from .planner_slots import record_action_slot
 from .service_binding import (
     ARTIFACT_READ_CAPABILITIES, artifact_origin_required, collection_uses_service_origin,
     service_origin_changed,
@@ -321,6 +325,9 @@ class HuntQueryRequest(BaseModel):
         # This web Hunt's open coverage: discovery steps, known endpoints and the test classes not
         # yet run on them, untested first (filter: class; cursor: the next offset).
         "coverage",
+        # Per planner slot of this Hunt: its actions by status, live lead claims and last activity
+        # (attribution only, docs/hunt-parallel-planners-rfc.md).
+        "slots",
     ] = "summary"
     filter: dict[str, Any] = Field(default_factory=dict)
     limit: int = Field(default=100, ge=1, le=500)
@@ -428,6 +435,12 @@ async def query_hunt(hunt_id: str, request: HuntQueryRequest):
         return await _hunt_activity(hunt_id, request)
     if request.kind == "coverage":
         return await _hunt_coverage_query(hunt_id, request)
+    if request.kind == "slots":
+        from .planner_slots import slot_report
+        if request.filter or request.cursor is not None:
+            raise HTTPException(status_code=422, detail="slots takes no filter or cursor")
+        async with _pool().acquire() as conn:
+            return {"hunt_id": hunt_id, **await slot_report(conn, await _hunt_run_or_404(conn, hunt_id))}
     async with _pool().acquire() as conn:
         run = await _hunt_run_or_404(conn, hunt_id)
         if request.kind == "summary":
@@ -519,10 +532,11 @@ async def _with_open_coverage(hunt_id: str, result: Any) -> Any:
 
 async def _hunt_activity(hunt_id: str, request: HuntQueryRequest) -> dict[str, Any]:
     """query kind=activity: one read, or a bounded wait that holds no connection between looks."""
-    from .activity import ActivityQueryError, activity_since, parse_filters
+    from .activity import ActivityQueryError, activity_since, parse_filters, slot_filter
     from .permission_grants import hunt_finished
     try:
         after, wait_seconds = parse_filters(request.filter)
+        slot = slot_filter(request.filter)
     except ActivityQueryError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if request.cursor is not None:
@@ -531,7 +545,7 @@ async def _hunt_activity(hunt_id: str, request: HuntQueryRequest) -> dict[str, A
     while True:
         async with _pool().acquire() as conn:
             run = await _hunt_run_or_404(conn, hunt_id)
-            report = await activity_since(conn, run, after)
+            report = await activity_since(conn, run, after, slot=slot)
         # A Hunt that ended has nothing left to wait for.
         ended = hunt_finished(run)
         if after is None and wait_seconds and not ended:
@@ -914,6 +928,7 @@ async def confirm_hunt_shell_plan(
                             "budget_reservation_state": released.status,
                         }),
                     )
+                    await record_action_slot(conn, action_id)
                     admission_error = HTTPException(
                         status_code=409,
                         detail=f"Hunt budget does not cover this queue: {dimension}",
@@ -971,6 +986,7 @@ async def confirm_hunt_shell_plan(
                         capability_name,
                         json.dumps(capability_input),
                     )
+                    await record_action_slot(conn, action_id)
             budget = _hunt_json(run["budget_json"], {})
             limits = _hunt_ledger_limits(budget)
             device_target_id = run["device_target_id"]
@@ -1686,6 +1702,10 @@ class HuntCapabilityRequest(BaseModel):
         pattern=HUNT_CAPABILITY_IDEMPOTENCY_PATTERN,
     )
     input: dict[str, Any] = Field(default_factory=dict)
+    skip_if_attempted: bool = Field(default=False, description=(
+        "Refuse, reserving and recording nothing (409 attempt_already_made), when this Hunt already "
+        "completed or has in flight the same capability with the same input, in any planner slot or "
+        "the engine's own work. Failed or refused attempts do not count."))
 
 
 def _hunt_confirmed_shell_capability_input(
@@ -2638,6 +2658,14 @@ async def _execute_hunt_capability_lifecycle(
                     await require_long_action_slot(conn, run, name, charges.get("tool_wall_seconds"),
                                                    workers=live_agent_tool_workers(get_redis),
                                                    engine_work=is_engine_work())
+                    # A sub-planner's own slot: open, its principals, its budget slice, under the
+                    # same row lock (planner_slices).
+                    await require_slice(conn, run, charges,
+                                        call_principals(name, request.input, principal_slot))
+                    if getattr(request, "skip_if_attempted", False):
+                        # Opt-in: the same capability and input already ran or runs in this Hunt,
+                        # in any slot or the engine's own work (attempts.require_not_attempted).
+                        await require_not_attempted(conn, run["id"], name, capability_input_digest, action_id)
                     if durable_budget:
                         durable_action_digest = hunt_capability_action_digest(
                             hunt_id=run["id"],
@@ -2739,6 +2767,7 @@ async def _execute_hunt_capability_lifecycle(
                         }),
                         json.dumps(admission_result_summary),
                     )
+                    await record_action_slot(conn, action_id)
                     if admission_action_status != "failed":
                         await record_credential_uses(
                             conn, hunt_id=run["id"], action_id=action_id, uses=credential_uses,
@@ -4759,6 +4788,7 @@ def _hunt_redacted_capability_input(
 ) -> dict[str, Any]:
     """Return the bounded planner/audit projection of one capability input."""
     values = dict(capability_input or {})
+    sent_path = values.get("path")
     if capability_name == "ssh.exec":
         from .ssh_command_audit import redact_ssh_command
         values = redact_ssh_command(values)
@@ -4797,6 +4827,9 @@ def _hunt_redacted_capability_input(
     redacted = _arsenal_routes._redact_agent_payload(values)
     if isinstance(redacted, dict) and redacted.get("path"):
         redacted["path"] = _devices._redact_hunt_path_query(redacted["path"])
+        if capability_name in {"http.request", "request.verify"}:
+            # The sweep's guessed names stay recognisable to the coverage fold (sweep_markers).
+            redacted["path"] = keep_markers(sent_path, redacted["path"])
     return redacted if isinstance(redacted, dict) else {}
 
 

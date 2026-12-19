@@ -153,6 +153,13 @@ PYTHONPATH=api:scanner python -m hunt.planner_lease \
   --token-file /secure-transfer/planner-token
 ```
 
+For several planners in one Hunt (`docs/hunt-parallel-planners-rfc.md`), add
+`--slots N` (2 to 8). The grant file then lists one lease per planner slot, `lead`
+and `s1` onward, and each bearer is written to `<token-file>.<slot>`. The gateway
+names the slot from the bearer's lease and ignores any slot header, so only the
+lead's bearer can set a sub-planner's budget slice. Revoke one slot by rewriting
+the grant file without it.
+
 Start the optional listener in the API environment with trusted TLS material:
 
 ```bash

@@ -117,6 +117,20 @@ REASON_CODES: Mapping[str, ReasonSpec] = {
     # The Hunt already has the most long worker actions in flight (hunt/agent_job_concurrency.py):
     # "not now", so nothing is recorded under the key, which the agent sends again later.
     "long_actions_in_flight": ReasonSpec(429, recorded=False),
+    # Planner slots (hunt/planner_slices.py): a sub-planner's slice is used up, or the slot holds its
+    # fair share of long slots while other slots have long work. Coordination between planners, not
+    # a person's decision: nothing is recorded and the same key is sent again later.
+    "planner_slot_slice_exhausted": ReasonSpec(409, recorded=False),
+    "planner_slot_long_share": ReasonSpec(429, recorded=False),
+    # A lead closed the slot (POST .../planner-slots/{slot}/close): it admits nothing more.
+    "planner_slot_closed": ReasonSpec(409, recorded=False),
+    # The lead limited the slot to some principals (its slice's ``principals``); this call uses another.
+    "planner_slot_principal_outside_affinity": ReasonSpec(403, recorded=False),
+    # A budget raise a sub-planner's call would have opened: only the lead asks a person for more.
+    "planner_slot_not_lead": ReasonSpec(403, recorded=False),
+    # ``skip_if_attempted``: this Hunt already ran (or is running) the same capability with the same
+    # input, in any slot or the engine's own work. Nothing was reserved or recorded.
+    "attempt_already_made": ReasonSpec(409, recorded=False),
     # The Hunt's status could not be read during that wait: refused before traffic, not cancelled.
     "cancellation_state_unavailable": ReasonSpec(503),
     # SSH: codes now, requests in a later release (REQUESTABLE_KINDS).

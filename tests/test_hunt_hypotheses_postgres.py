@@ -351,7 +351,7 @@ def test_renewing_a_lease_keeps_the_state_and_releasing_frees_the_lead(monkeypat
                     'hypothesis_id': second['id'], 'expected_version': current['version'], 'to': 'open',
                     'reason_code': 'released'}))['result']['hypothesis']
                 assert released['claim'] == {'owner': None, 'active': False, 'lease_expires_at': None,
-                                             'held_by_this_hunt': False}
+                                             'held_by_this_hunt': False, 'held_by_this_slot': False}
                 assert released['claimable'] is True
                 taken = (await other.ok('hypothesis.claim', {
                     'hypothesis_id': second['id'], 'expected_version': released['version']}))['result']

@@ -131,6 +131,7 @@ CHILD_TENANT_TABLES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("hunt_permission_baselines", (("hunt_run_id", "hunt_runs"),)),
     ("hunt_permission_events", (("hunt_run_id", "hunt_runs"),)),
     ("hunt_coverage_angle_events", (("hunt_run_id", "hunt_runs"),)),
+    ("hunt_planner_slices", (("hunt_run_id", "hunt_runs"),)),
     ("knowledge_continue_events", (("target_id", "targets"),)),
     ("model_intake_submissions", (("scan_id", "scans"),)),
     ("model_intake_submission_events", (("submission_id", "model_intake_submissions"),)),

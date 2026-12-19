@@ -3,7 +3,7 @@
     "title": "ShakerScan API",
     "version": "1.0.0"
   },
-  "component_schema_count": 200,
+  "component_schema_count": 201,
   "component_schema_sha256": {
     "AIBoundaryHypothesisCompileRequest": "9fc66853c38cd5c7986bffcadb1d610d7d24551ee7560ed819e6ea24c29b2e62",
     "AIBoundaryMaterializeRequest": "53e02c19ac64c4a42b004a4030ae13c198b427419a1e30842e692522a726d39b",
@@ -115,10 +115,10 @@
     "HuntCandidateRequest": "7a890f858641b412dd5b74a13342c278a09b816d10c4980b8225c58994231972",
     "HuntCandidateUpdateRequest": "d8bf357f06e099fa5b57be30706a1bc654509f14c1c01f3281f9e22a86ab8568",
     "HuntCandidateVerifyRequest": "112cf562326c66072257c087dc2226b394ac6b7379296d3c3e5ad125a59847aa",
-    "HuntCapabilityRequest": "0048d34cbebc4635761f66c0b54ca394a513e170ad6b043fc394ed4b4398414b",
+    "HuntCapabilityRequest": "f3dc1950091387570d465a62cba8fe836a6dc897040a15c62f83903f972171ab",
     "HuntCoverageAngleRequest": "5eaaf84f357a8edfd4aee9b03494cdcf2d02c594b2bb95fc136f99b7b5f8f45d",
     "HuntFinishRequest": "fa30ec855178d031bdca313c1cadbeaa351d5491693698ad35130f22a38bb766",
-    "HuntQueryRequest": "a57e7dc9da28e0f5bc3c5a10d966e5142f18b275b848c647755df49250245804",
+    "HuntQueryRequest": "a3d18ea0687a3a6d7f476181e0d1e18784b2b198ad9201a7361d3f220555ceec",
     "HuntSkillBindRequest": "89c12e18f3f55a126cb209590bca6163c97e3300b987c1173fafeff762ed13ac",
     "HuntSkillSuggestionRequest": "12f4bced74b87bcfaa23c429aaa6c8851a80d6325a57706dafb2614952e49487",
     "HuntSkillUsageRequest": "9a1b268fd05dfd816f0295f80103c06e6e6b0f52104085cbacba08ccdb88e5af",
@@ -171,6 +171,7 @@
     "SessionActionRequest": "4f6d384ac03d0b3f64e4d68b866f76125457e865dceb0637ed91e73ab52aee98",
     "SessionFindingCreate": "c6f7e1d0cbe91306da47b3706b686c6e1a2055d0c4b4f54c6bdf12300342ddd0",
     "SessionStartRequest": "3ba5b96c9a0935a8640f50459338df4b864061011cda33a22385a5a0753b57ec",
+    "SliceRequest": "d33aa113bcb003d2414b5c7b9e7f58ef099698a70a050be4d1f86e85ff355334",
     "SourceIngestFile": "24261cf6ca1c44f52d7de7c6214924abaf037935db22f36d7a2bcf833f7ce51d",
     "SourceIngestHint": "94e5d153a90162f75eaf9fc8318ac6c2311212f5731ba588e6ece3c516b5e462",
     "SourceIngestRequest": "242f6d3897985daa37e86f8ddf10f8c479e7a55d62061ac26a0c4cc7f6d8afa3",
@@ -206,9 +207,9 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "1a0bd15f466c85a631f20cd520b2e72eb89845a830472c38706d2e7f2f93d1b2",
+  "contract_sha256": "305ff028b83dbd8044345d3f12ae6e97827c8115e127b44c34f19055c8d6aa4a",
   "openapi": "3.1.0",
-  "operation_count": 442,
+  "operation_count": 445,
   "operations": {
     "DELETE /ai/scans/{scan_id}/transcript": {
       "deprecated": false,
@@ -377,6 +378,21 @@
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": "hunt",
+      "tags": [
+        "Hunt"
+      ]
+    },
+    "DELETE /hunts/{hunt_id}/planner-slots/{slot_name}/slice": {
+      "deprecated": false,
+      "operation_id": "delete_planner_slice_hunts__hunt_id__planner_slots__slot_name__slice_delete",
+      "parameters_sha256": "0d3683e1aa474e99bd002cd176b4c45920ae0f784e195a9981b4e1fba736c7ec",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "da1c753143e21258c2a023c591fa093743c7ed1b2cb459bbe3fa63dee69a54af",
         "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
       },
       "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
@@ -4927,6 +4943,21 @@
         "Hunt"
       ]
     },
+    "POST /hunts/{hunt_id}/planner-slots/{slot_name}/close": {
+      "deprecated": false,
+      "operation_id": "close_planner_slot_hunts__hunt_id__planner_slots__slot_name__close_post",
+      "parameters_sha256": "0d3683e1aa474e99bd002cd176b4c45920ae0f784e195a9981b4e1fba736c7ec",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "e31d8e7313efa9444aed43c2dce005a63c60531f8384dff2a4769241a5e48e5c",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": "hunt",
+      "tags": [
+        "Hunt"
+      ]
+    },
     "POST /hunts/{hunt_id}/query": {
       "deprecated": false,
       "operation_id": "query_hunt_hunts__hunt_id__query_post",
@@ -6068,6 +6099,21 @@
       "surface": null,
       "tags": []
     },
+    "PUT /hunts/{hunt_id}/planner-slots/{slot_name}/slice": {
+      "deprecated": false,
+      "operation_id": "set_planner_slice_hunts__hunt_id__planner_slots__slot_name__slice_put",
+      "parameters_sha256": "0d3683e1aa474e99bd002cd176b4c45920ae0f784e195a9981b4e1fba736c7ec",
+      "request_schema_sha256": "f185ce7e5f9ef7b0408beb352ae5b05da80d9cc6dcd5ccce78d46812f5efcb31",
+      "response_schema_sha256": {
+        "200": "f55d50808f77ecc7e09e1fb2acffe94feffddc4ddec79dc07a8ef1d2edaa476b",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": "hunt",
+      "tags": [
+        "Hunt"
+      ]
+    },
     "PUT /settings/ai": {
       "deprecated": false,
       "operation_id": "update_ai_settings_settings_ai_put",
@@ -6217,6 +6263,7 @@
     "hunt": [
       "DELETE /hunts/{hunt_id}/candidates/{candidate_id}",
       "DELETE /hunts/{hunt_id}/http-transactions",
+      "DELETE /hunts/{hunt_id}/planner-slots/{slot_name}/slice",
       "DELETE /hunts/{hunt_id}/skills/{skill_id}",
       "GET /hunts",
       "GET /hunts/contract",
@@ -6255,6 +6302,7 @@
       "POST /hunts/{hunt_id}/finish",
       "POST /hunts/{hunt_id}/permission-grants/{grant_id}/revoke",
       "POST /hunts/{hunt_id}/permission-requests/{request_id}/decision",
+      "POST /hunts/{hunt_id}/planner-slots/{slot_name}/close",
       "POST /hunts/{hunt_id}/query",
       "POST /hunts/{hunt_id}/resume",
       "POST /hunts/{hunt_id}/shell-plans/{plan_id}/confirm",
@@ -6263,7 +6311,8 @@
       "POST /hunts/{hunt_id}/skills/{skill_id}/read",
       "POST /hunts/{hunt_id}/skills/{skill_id}/usage",
       "POST /hunts/{hunt_id}/ssh/actions/{action_id}/cancel",
-      "POST /hunts/{hunt_id}/ssh/exec"
+      "POST /hunts/{hunt_id}/ssh/exec",
+      "PUT /hunts/{hunt_id}/planner-slots/{slot_name}/slice"
     ],
     "scan": [
       "DELETE /scans/{scan_id}/http-transactions",

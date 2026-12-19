@@ -135,9 +135,14 @@ def test_the_engine_signs_up_twice_signs_in_uses_the_app_as_each_and_compares_th
     # ProductId: no answer of the account named one, so it is left out (never a guessed 1).
     assert all("ProductId" not in v["json_body"] for v in items)
     assert all(entry.get("omitted") == ["ProductId"] for entry in state["engine_writes"])
-    authz = [v for cap, v, _ in shop.calls if cap == "authz.verify"]
+    authz = [v for cap, v, _ in shop.calls if cap == "authz.verify" and v["mode"] == "object"]
     assert len(authz) == 1 and authz[0]["routes"] == ["/rest/basket/11"]
     assert authz[0]["primary_bindings"] != authz[0]["secondary_bindings"]
+    # Each account's own basket, compared: the first's object, then the second's own as baseline.
+    selected = [v for cap, v, _ in shop.calls if cap == "authz.verify" and v["mode"] == "selected_object"]
+    assert [v["routes"] for v in selected] == [["/rest/basket/11", "/rest/basket/12"]]
+    assert selected[0]["primary_bindings"] == authz[0]["primary_bindings"]
+    assert not shop.candidates  # nothing observed crossing: no candidate
     assert all(b[0]["header"] == "Authorization" and b[0]["prefix"] == "Bearer "
                for b in (authz[0]["primary_bindings"], authz[0]["secondary_bindings"]))
     # The operator's clean-up list: each account (never its password) and each write it sent.
@@ -273,8 +278,34 @@ def test_an_id_the_sign_in_names_and_a_mapped_collection_route_give_the_object_r
                        for item in REPORT["open"]]}
     asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state={}, live=shop.live)
                 .run(_run(["http.request", "authz.verify"]), report))
-    authz = [v for cap, v, _ in shop.calls if cap == "authz.verify"]
+    authz = [v for cap, v, _ in shop.calls if cap == "authz.verify" and v["mode"] == "object"]
     assert len(authz) == 1 and authz[0]["routes"] == ["/rest/basket/11"]
+
+
+def test_an_own_object_another_engine_account_reads_is_an_unverified_bola_candidate():
+    """Signed in as two accounts, the second reads the first's basket unchanged: the selected-object
+    comparison observes the crossing, and the sweep records it as a bola candidate it never verifies
+    (whether the second account is entitled is not established)."""
+    class _Crossing(_Shop):
+        async def call(self, capability, values, key):
+            if capability == "authz.verify" and values.get("mode") == "selected_object":
+                self.calls.append((capability, json.loads(json.dumps(values)), key))
+                return {"action_id": "11111111-1111-4111-8111-111111111111", "action_result": {
+                    "status": "success", "observations": [{
+                        "kind": "authz_differential", "mode": "selected_object", "proof_state": "inconclusive",
+                        "cross_access_observed": True,
+                        "reason": "selected_object_cross_access_observed_entitlement_unproven"}]}}
+            return await super().call(capability, values, key)
+
+    shop = _Crossing()
+    asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state={}, live=shop.live)
+                .run(_run(["http.request", "authz.verify"]), REPORT))
+    bola = [c for c in shop.candidates if c["family"] == "bola"]
+    assert len(bola) == 1
+    assert bola[0]["locus"] == {"method": "GET", "path": "/rest/basket/11"}
+    assert bola[0]["evidence_refs"] == ["action:11111111-1111-4111-8111-111111111111"]
+    assert "not established" in bola[0]["claim"]
+    assert not [cap for cap, v, _ in shop.calls if cap == "candidate.verify"]
 
 
 def test_a_sign_in_outside_an_api_prefix_is_a_login_the_engine_signs_in_with():
@@ -299,3 +330,173 @@ def test_a_sign_in_outside_an_api_prefix_is_a_login_the_engine_signs_in_with():
                 .run(_run(["http.request", "authz.verify"]), report))
     assert len(shop.users) == 2
     assert len(state["sweep_stats"]["engine_logins"]) == 2
+
+
+def test_a_validation_answer_names_the_fields_a_sign_up_still_needs():
+    spring = ("{\"message\":\"Validation failed\",\"details\":\"BeanPropertyBindingResult: 1 errors\\n"
+              "Field error in object 'signUpForm' on field 'number': rejected value [null]\"}")
+    assert ea.named_fields({"status": 400, "body_sample": spring}) == ["number"]
+    express = '{"errors":[{"msg":"Invalid value","param":"phone"},{"msg":"Required","path":"terms"}]}'
+    assert ea.named_fields({"status": 422, "body_sample": express}) == ["phone", "terms"]
+    fastapi = '{"detail":[{"loc":["body","mobile"],"msg":"field required"}]}'
+    assert ea.named_fields({"status": 422, "body_sample": fastapi}) == ["mobile"]
+    assert ea.named_fields({"status": 500, "body_sample": spring}) == []
+    account = ea.new_account()
+    assert ea.signup_value("number", account) == account["phone"]
+    assert account["phone"].isdigit() and len(account["phone"]) == 10
+    # Outside a registration, "number" is still a count.
+    assert ea.field_value("number", account) == 1
+
+
+class _PhoneSignUp(_Shop):
+    """crAPI's shape: registration and sign-in seen only as GET routes (each answers 405), and a
+    registration that refuses a body without a phone number, naming the field."""
+
+    async def call(self, capability, values, key):
+        if capability == "http.request":
+            method, path = values["method"], values["path"]
+            body = values.get("json_body") or {}
+            if (method, path) == ("GET", "/identity/api/auth/signup") or (method, path) == ("GET", "/identity/api/auth/login"):
+                return self._answer(405, "")
+            if (method, path) == ("POST", "/identity/api/auth/signup"):
+                if "json_body" not in values:
+                    return self._answer(415, "")
+                if not str(body.get("number") or "").isdigit():
+                    return self._answer(400, "{\"message\":\"Validation failed\",\"details\":\"Field error in "
+                                             "object 'signUpForm' on field 'number': rejected value [null]\"}")
+                self.users[body["email"]] = (len(self.users) + 1, body["password"])
+                return self._answer(200, '{"message":"User registered successfully!"}')
+            if (method, path) == ("POST", "/identity/api/auth/login"):
+                values = {**values, "path": "/rest/user/login"}
+        return await super().call(capability, values, key)
+
+
+def test_a_sign_up_that_names_a_missing_field_is_retried_with_it():
+    shop = _PhoneSignUp()
+    state = {}
+    report = {"open": [
+        {"endpoint": "GET /identity/api/auth/signup", "untested": ["review"], "params": []},
+        {"endpoint": "GET /identity/api/auth/login", "untested": ["review"], "params": []},
+    ]}
+    asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state=state, live=shop.live)
+                .run(_run(["http.request", "authz.verify"]), report))
+    assert len(shop.users) == 2
+    assert len(state["sweep_stats"]["engine_logins"]) == 2
+
+
+class _CrashingLogin(_Shop):
+    """Juice Shop's shape: the sign-in route answers a GET with 500 (its handler reads a body)."""
+
+    async def call(self, capability, values, key):
+        if capability == "http.request" and (values["method"], values["path"]) == ("GET", "/rest/user/login") \
+                and not values.get("request_bindings"):
+            return self._answer(500, "TypeError: Cannot read properties of undefined (reading 'email')")
+        return await super().call(capability, values, key)
+
+
+def test_a_sign_in_route_that_answers_get_with_500_is_a_login_the_engine_signs_in_with():
+    shop = _CrashingLogin()
+    state = {}
+    report = {"open": [
+        {"endpoint": "POST /api/Users", "untested": ["sqli"], "params": []},
+        {"endpoint": "GET /api/Products", "untested": ["review"], "params": []},
+        {"endpoint": "GET /rest/user/login", "untested": ["review"], "params": []},
+    ]}
+    asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state=state, live=shop.live)
+                .run(_run(["http.request", "authz.verify"]), report))
+    assert len(shop.users) == 2
+    assert len(state["sweep_stats"]["engine_logins"]) == 2
+
+
+class _MaskedToken(_Shop):
+    """A sign-in whose token reaches the sweep masked, with no withheld reference (Juice Shop's long
+    token in the 2026-12 lab runs); a sign-in that asks to capture it gets it captured."""
+
+    async def call(self, capability, values, key):
+        if capability == "http.request" and (values["method"], values["path"]) == ("POST", "/rest/user/login"):
+            result = await super().call(capability, values, key)
+            response = result["action_result"]["observations"][0]["response"]
+            if response["status"] == 200:
+                body = json.loads(response["body_sample"])
+                body["authentication"]["token"] = "***"
+                response["body_sample"] = json.dumps(body)
+                response.pop("withheld_values", None)
+                if values.get("capture"):
+                    result["action_id"] = f"77777777-7777-4777-8777-{len(self.calls):012d}"
+            return result
+        return await super().call(capability, values, key)
+
+
+def test_a_sign_in_token_without_a_withheld_reference_is_captured_by_its_place_in_the_answer():
+    shop = _MaskedToken()
+    state = {}
+    asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state=state, live=shop.live)
+                .run(_run(["http.request", "authz.verify"]), REPORT))
+    assert len(state["sweep_stats"]["engine_logins"]) == 2
+    captures = [v["capture"] for cap, v, _ in shop.calls if v.get("path") == "/rest/user/login" and v.get("capture")]
+    assert captures and all(c == [{"name": "token", "json_pointer": "/authentication/token"}] for c in captures)
+    bearer = [b for cap, v, _ in shop.calls if cap == "http.request" for b in v.get("request_bindings") or ()
+              if b.get("header") == "Authorization"]
+    assert bearer and all(b.get("capture_name") == "token" and b.get("source_action_id") for b in bearer)
+    assert ea.token_pointer({"body_sample": '{"data":{"jwt":"x"},"token":5}'}) == "/data/jwt"
+    assert ea.token_pointer({"body_sample": "<html>"}) is None
+
+
+class _SignedInWrite(_Shop):
+    """A shop whose voucher check answers GET with 405 and refuses a signed-out caller; signed in, an
+    empty body gets a Spring validation answer naming the field it needs."""
+
+    async def call(self, capability, values, key):
+        if capability == "http.request" and values.get("path") == "/api/voucher/validate":
+            self.calls.append((capability, json.loads(json.dumps(values)), key))
+            if values["method"] == "GET":
+                return self._answer(405, "")
+            if not values.get("request_bindings"):
+                return self._answer(401, '{"message":"unauthorized"}')
+            return self._answer(400, '{"message":"Validation failed","details":"Field error in object '
+                                     "'voucherForm' on field 'voucher_code': rejected value [null]\"}")
+        return await super().call(capability, values, key)
+
+
+def test_a_write_that_refuses_a_signed_out_caller_is_mapped_and_checked_as_an_engine_account():
+    shop = _SignedInWrite()
+    state, recorded = {}, []
+    report = {"open": [*REPORT["open"], {"endpoint": "GET /api/voucher/validate", "untested": ["review"], "params": []}]}
+
+    async def record(found):
+        recorded.extend(found)
+        return len(found)
+
+    sweep = Sweep(call=shop.call, create_candidate=shop.create, state=state, live=shop.live)
+    asyncio.run(sweep.run(_run(["http.request", "request.verify", "authz.verify"]), report, record=record))
+    posts = [v for cap, v, _ in shop.calls if cap == "http.request" and v.get("path") == "/api/voucher/validate"
+             and v["method"] == "POST"]
+    assert [bool(v.get("request_bindings")) for v in posts] == [False, True]
+    assert 'POST /api/voucher/validate json:{"voucher_code":"1"}' in recorded
+    queued = []
+    sweep._queue_request_check = lambda values, **_: queued.append(values)
+    sweep._request_checks([{"endpoint": "POST /api/voucher/validate", "untested": ["sqli"],
+                            "params": ["voucher_code"]}], writes=True, slots=())
+    assert queued and all(values["request_bindings"][0]["header"] == "Authorization" for values in queued)
+    assert {values["parameter"] for values in queued} == {"voucher_code"}
+
+
+def test_checks_sent_as_an_engine_account_touch_only_its_own_objects_and_never_a_destructive_route():
+    """Lab run swa1-lc (2026-12-19): request checks on POST /rest/basket/{id}/checkout went 74 times as an
+    engine account to basket 1, another user's. A write check as an engine account now goes only to
+    the account's own object, and never to a destructive route."""
+    shop = _Shop()
+    sweep = Sweep(call=shop.call, create_candidate=shop.create, state={}, live=shop.live)
+    asyncio.run(sweep.run(_run(["http.request", "authz.verify"]), REPORT))
+    routes = ["/rest/basket/{id}/checkout", "/rest/basket/{id}/note", "/api/Notes/{id}", "/api/Feedbacks"]
+    sweep.signed_in_only.update(routes)
+    queued = []
+    sweep._queue_request_check = lambda values, **_: queued.append(values)
+    sweep._request_checks([{"endpoint": f"POST {route}", "untested": ["sqli"], "params": ["text"]} for route in routes],
+                          writes=True, slots=())
+    paths = {values["path"] for values in queued}
+    assert paths == {"/rest/basket/11/note", "/api/Feedbacks"}
+    assert all(values["request_bindings"][0]["header"] == "Authorization" for values in queued)
+    # A planner's own login (not an account the engine made) keeps the route as mapped.
+    planner = [{"withheld_ref": "withheld://hunt/p/1", "header": "Authorization", "prefix": "Bearer "}]
+    assert sweep._engine_write_path({"request_bindings": planner}, "/api/Notes/{id}") == ""

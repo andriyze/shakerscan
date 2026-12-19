@@ -38,6 +38,7 @@ import urllib.parse
 from .auto_discovery import COVERAGE_TARGET_KINDS, discovery_state, key_digest, probe_key_digests
 from .route_paths import _ID_SEGMENT, _TEMPLATE_SEGMENT, normalize_path  # noqa: F401 - re-exported
 from .seed_findings import targeted_seed_routes  # noqa: F401 - re-exported
+from .sweep_markers import is_engine_marker
 
 SCHEMA = "hunt-open-coverage/v1"
 # Bounds: the inventory read, the routes kept (inventory first, then this Hunt's own), one listed page.
@@ -135,7 +136,10 @@ def _query_names(path: Any) -> set[str]:
     if "?" not in text:
         return set()
     query = text.split("?", 1)[1].split("#", 1)[0]
-    return {name for name, _ in urllib.parse.parse_qsl(query, keep_blank_values=True) if name}
+    # A name carrying the sweep's own marker is a guess (parameter discovery, the reflection
+    # screen), not an input the route has: hunt/sweep_markers.
+    return {name for name, value in urllib.parse.parse_qsl(query, keep_blank_values=True)
+            if name and not is_engine_marker(value)}
 
 
 _INPUT_NAME = re.compile(r"[A-Za-z0-9_.\[\]-]{1,64}")
@@ -152,7 +156,8 @@ def _request_inputs(values: Mapping[str, Any]) -> set[str]:
     for key in ("query", "params", "json_body", "form_body"):
         value = values.get(key)
         if isinstance(value, Mapping):
-            names += [str(name) for name in value if isinstance(name, str) and _INPUT_NAME.fullmatch(name)]
+            names += [str(name) for name, sent in value.items()
+                      if isinstance(name, str) and _INPUT_NAME.fullmatch(name) and not is_engine_marker(sent)]
     return set(names[:MAX_REQUEST_INPUTS])
 
 

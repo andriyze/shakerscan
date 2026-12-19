@@ -171,8 +171,20 @@ def _static_js_call_config(content: str, after_url: int) -> str | None:
     return None
 
 
+# An HTTP client injected under its conventional name (Angular's ``this.http``, ``httpClient``,
+# AngularJS ``$http``): its calls are recognised as calls, like axios's.
+_CONVENTIONAL_CLIENTS = frozenset({"http", "httpclient", "$http", "_http"})
+# A base the application joins at runtime, leading a template URL (``${this.apiBase}/rest/x``).
+_LEADING_BASE = re.compile(r"^\$\{\s*[A-Za-z_$][\w$.]*\s*\}(?=/)")
+
+
+def _without_runtime_base(url: str) -> str:
+    """``${this.apiBase}/rest/cart/${e}`` -> ``/rest/cart/${e}``: the path the call names."""
+    return _LEADING_BASE.sub("", url, count=1)
+
+
 def _normalize_frontend_request_url(raw_url: str) -> str | None:
-    url = str(raw_url or "").strip()
+    url = _without_runtime_base(str(raw_url or "").strip())
     if not url or url.startswith(("data:", "javascript:")):
         return None
     if "${" in url:
@@ -223,6 +235,8 @@ def extract_frontend_http_requests(content: str, *, max_requests: int = 500) -> 
     client_bases = extract_frontend_http_client_bases(content)
 
     def add_request(url: str, method: str, *, body_params=None, query_params=None, content_type=None):
+        if re.match(r"^/+(?:\$\{|$)", _without_runtime_base(str(url or "").strip())):
+            return  # nothing but a base or a variable: no route
         normalized_url = _normalize_frontend_request_url(url)
         method = str(method or "GET").upper()
         if not normalized_url or method not in _FRONTEND_HTTP_METHODS:
@@ -246,12 +260,23 @@ def extract_frontend_http_requests(content: str, *, max_requests: int = 500) -> 
         r"\b(axios|[A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*(['\"`])([^'\"`\s]+)\3",
         re.IGNORECASE,
     )
-    for match in method_call_re.finditer(content or ""):
+    # A call whose URL is a base variable joined to a literal path, optionally followed by one id
+    # (``this.http.put(this.host + "/rest/x/apply/" + e, ...)``).
+    joined_call_re = re.compile(
+        r"\b([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*[A-Za-z_$][\w$.]*\s*\+\s*"
+        r"(['\"`])(/[^'\"`\s]*)\3(\s*\+\s*([A-Za-z_$][\w$]*))?",
+        re.IGNORECASE,
+    )
+    calls = [(match, match.group(4)) for match in method_call_re.finditer(content or "")]
+    calls += [(match, match.group(4) + ("${" + match.group(6) + "}" if match.group(6) else ""))
+              for match in joined_call_re.finditer(content or "")]
+    for match, raw_url in calls:
         client = match.group(1)
-        if client.lower() != "axios" and client not in client_bases:
+        conventional = client.lower() in _CONVENTIONAL_CLIENTS
+        if client.lower() != "axios" and client not in client_bases and not conventional:
             continue
         method = match.group(2).upper()
-        request_url = _compose_frontend_client_url(client_bases.get(client), match.group(4))
+        request_url = _compose_frontend_client_url(client_bases.get(client), raw_url)
         config = _static_js_call_config(content, match.end())
         if method == "GET":
             params_value = _js_object_property_value(config or "", "params")

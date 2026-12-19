@@ -35,6 +35,7 @@ MAX_SIGNUP_ROUTES = 4
 MAX_LOGIN_READS = 150
 MAX_FEATURE_WRITES = 40
 MAX_OBJECT_ROUTES = 10
+MAX_REPROBES = 20
 
 _SIGNUP = re.compile(r"(?:^|/)(?:register|registration|signup|sign-up|sign_up|join|create-?account|"
                      r"accounts?/new|users?/new|enrol+)(?:/|$|\.)", re.I)
@@ -44,6 +45,19 @@ _SECRET_FIELD = re.compile(r"pass(?:word|wd)?|pwd", re.I)
 _TOKEN_KEY = re.compile(
     r'"(?:token|access_?token|accessToken|id_?token|idToken|jwt|auth_?token|authToken|bearer|session_?token)"'
     r'\s*:\s*"(\[withheld:\d+\])"', re.I)
+# The fields a validation answer names (a registration that wants more than the common fields):
+# Spring's "on field 'x'", a JSON error's "field"/"param"/"property"/"path" (express-validator,
+# class-validator, zod, joi), FastAPI's "loc": ["body", "x"].
+_FIELD_ERRORS = (
+    re.compile(r"on field '([A-Za-z_][A-Za-z0-9_.-]{0,63})'"),
+    re.compile(r'"(?:field|param|property|path)"\s*:\s*\[?\s*"([A-Za-z_][A-Za-z0-9_.-]{0,63})"'),
+    re.compile(r'"loc"\s*:\s*\[\s*"(?:body|form)"\s*,\s*"([A-Za-z_][A-Za-z0-9_.-]{0,63})"'),
+    # Django REST framework: {"name": ["This field is required."]}
+    re.compile(r'"([A-Za-z_][A-Za-z0-9_.-]{0,63})"\s*:\s*\[\s*"This field (?:is required|may not be (?:null|blank))', re.I),
+    re.compile(r"\bfield is (?:null|missing|required)\s*:\s*([A-Za-z_][A-Za-z0-9_.-]{0,63})", re.I),
+)
+MAX_NAMED_FIELDS = 12
+_PHONE_FIELD = re.compile(r"phone|mobile|^tel(?:ephone)?$|msisdn|^number$|^phone_?number$", re.I)
 _ID_KEYS = re.compile(r'"((?:[A-Za-z]+_?)?[iI][dD])"\s*:\s*(\d{1,12})\b')
 _DESTRUCTIVE = re.compile(
     r"(?:delete|remove|destroy|drop|purge|wipe|truncate|shutdown|restart|reboot|reset|restore|revoke|"
@@ -56,7 +70,8 @@ def new_account() -> dict[str, str]:
     """Fresh values for one account the engine makes (never reused across Hunts)."""
     tag = secrets.token_hex(5)
     return {"email": f"shakerscan-{tag}@example.invalid", "username": f"shakerscan{tag}",
-            "name": f"ShakerScan {tag}", "password": "Ss-" + secrets.token_urlsafe(14) + "9!"}
+            "name": f"ShakerScan {tag}", "password": "Ss-" + secrets.token_urlsafe(14) + "9!",
+            "phone": "9" + "".join(secrets.choice("0123456789") for _ in range(9))}
 
 
 def signup_routes(items: Sequence[Mapping[str, Any]]) -> list[tuple[str, list[str]]]:
@@ -93,8 +108,29 @@ def signup_body(params: Sequence[str], account: Mapping[str, str]) -> dict[str, 
     """A registration body: the route's own inputs filled by name, else the common fields."""
     names = [str(name) for name in params if str(name)] or [
         "email", "username", "name", "password", "passwordRepeat", "password_confirmation", "confirmPassword"]
-    body = {name: field_value(name, account) for name in names[:20]}
+    body = {name: signup_value(name, account) for name in names[:20]}
     return {name: value for name, value in body.items() if value is not None}
+
+
+def signup_value(name: str, account: Mapping[str, str]) -> Any:
+    """A registration field's value: a phone-shaped string for a phone field (a registration's
+    "number" is the account's phone), else ``field_value``."""
+    if _PHONE_FIELD.search(name.split(".")[-1]):
+        return account.get("phone", "9876543210")
+    return field_value(name, account)
+
+
+def named_fields(response: Mapping[str, Any]) -> list[str]:
+    """The input names a 400/422 validation answer names, in order, without repeats."""
+    if response.get("status") not in {400, 422}:
+        return []
+    text = str(response.get("body_sample") or "")
+    names: list[str] = []
+    for pattern in _FIELD_ERRORS:
+        for name in pattern.findall(text):
+            if name not in names:
+                names.append(name)
+    return names[:MAX_NAMED_FIELDS]
 
 
 def field_value(name: str, account: Mapping[str, str], refs: Mapping[str, str] | None = None) -> Any:
@@ -149,6 +185,35 @@ def token_ref(response: Mapping[str, Any]) -> str | None:
     return None
 
 
+_TOKEN_NAMES = frozenset({"token", "access_token", "accesstoken", "id_token", "idtoken", "jwt", "auth_token",
+                          "authtoken", "bearer", "session_token", "sessiontoken"})
+
+
+def token_pointer(response: Mapping[str, Any]) -> str | None:
+    """The JSON pointer of the token a sign-in answer carries (``/authentication/token``), read
+    from its key names alone: the value itself may be masked. None when the answer is not JSON."""
+    try:
+        document = json.loads(str(response.get("body_sample") or ""))
+    except ValueError:
+        return None
+
+    def find(node: Any, path: str, depth: int) -> str | None:
+        if depth > 4:
+            return None
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                pointer = f"{path}/" + str(key).replace("~", "~0").replace("/", "~1")
+                if str(key).lower() in _TOKEN_NAMES and isinstance(value, str) and value:
+                    return pointer
+            for key, value in node.items():
+                found = find(value, f"{path}/" + str(key).replace("~", "~0").replace("/", "~1"), depth + 1)
+                if found:
+                    return found
+        return None
+
+    return find(document, "", 0)
+
+
 def own_refs(response: Mapping[str, Any]) -> dict[str, str]:
     """Integer ids an answer names by key (the account's own user, basket, cart ...)."""
     found: dict[str, str] = {}
@@ -181,10 +246,15 @@ def own_id(route: str, refs: Mapping[str, str]) -> str | None:
     return None
 
 
-def bindings_for(*, token: str | None, cookie_action: str | None) -> list[dict[str, str]] | None:
-    """The request bindings that send one login: its token as a bearer, else its session cookie."""
+def bindings_for(*, token: str | None, cookie_action: str | None,
+                 token_action: str | None = None) -> list[dict[str, str]] | None:
+    """The request bindings that send one login: its token as a bearer (by its withheld reference,
+    or as the token a sign-in captured), else its session cookie."""
     if token:
         return [{"withheld_ref": token, "header": "Authorization", "prefix": "Bearer "}]
+    if token_action:
+        return [{"source_action_id": token_action, "capture_name": "token", "header": "Authorization",
+                 "prefix": "Bearer "}]
     if cookie_action:
         return [{"source_action_id": cookie_action, "capture_name": "session", "header": "Cookie"}]
     return None
@@ -203,6 +273,11 @@ def own_path(route: str, refs: Mapping[str, str]) -> str | None:
     if own is None or route.count("{") > 1:
         return None
     return re.sub(r"\{[^/{}]*\}", own, route)
+
+
+def destructive(route: str) -> bool:
+    """Whether a route's name says it destroys, moves money, changes access or signs in or up."""
+    return bool(_DESTRUCTIVE.search(route))
 
 
 def feature_writes(items: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, list[str]]]:
@@ -243,6 +318,20 @@ def derived_object_routes(items: Sequence[Mapping[str, Any]], refs: Mapping[str,
                 "user", "account", "customer", "member", "profile"}:
             found.append(candidate)
     return found[:MAX_OBJECT_ROUTES]
+
+
+def observations_of(result: Any) -> list[Mapping[str, Any]]:
+    """The observations a capability call answered with (directly or in its action result)."""
+    if not isinstance(result, Mapping):
+        return []
+    action = result.get("action_result")
+    sources = [result.get("observations"), action.get("observations") if isinstance(action, Mapping) else None]
+    found: list[Mapping[str, Any]] = []
+    for source in sources:
+        for item in source or ():
+            if isinstance(item, Mapping):
+                found.append(item.get("observation") if isinstance(item.get("observation"), Mapping) else item)
+    return found
 
 
 def concrete_for(route: str, refs: Mapping[str, str]) -> str:

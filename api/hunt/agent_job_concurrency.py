@@ -325,7 +325,8 @@ async def require_long_action_slot(
     allowed = long_actions_per_hunt(workers)
     rows = await conn.fetch(
         """SELECT r.capability_name, r.action_id,
-                  a.input_summary->>'engine_work' AS engine_work
+                  a.input_summary->>'engine_work' AS engine_work,
+                  to_jsonb(a)->>'planner_slot' AS planner_slot
            FROM budget_reservations r
            LEFT JOIN hunt_actions a ON a.id::text=r.action_id AND a.hunt_run_id=$1::text::uuid
            WHERE r.owner_kind='hunt' AND r.owner_id=$1 AND r.capability_name = ANY($2::text[])
@@ -342,12 +343,14 @@ async def require_long_action_slot(
     engine_limit = max(1, allowed - 1)
     engines = sum(row.get("engine_work") in {True, "true"} for row in rows)
     engine_full = engine_work and engines >= engine_limit
-    if len(rows) < allowed and not engine_full:
-        return
     try:
         from hunt.permission_reasons import HuntRefusal
     except ModuleNotFoundError:  # package import in host-side tests
         from .permission_reasons import HuntRefusal
+    if not engine_work and len(rows) < allowed:
+        _require_planner_share(rows, allowed=allowed, engines=engines, refusal=HuntRefusal)
+    if len(rows) < allowed and not engine_full:
+        return
     names = ", ".join(str(row["capability_name"]) for row in rows)
     raise HuntRefusal(
         "long_actions_in_flight",
@@ -364,6 +367,32 @@ async def require_long_action_slot(
             "max_long_actions_in_flight": allowed,
         },
         headers={"Retry-After": "60"},
+    )
+
+
+def _require_planner_share(rows: Any, *, allowed: int, engines: int, refusal: Any) -> None:
+    """While several planner slots have long work in flight, each holds at most an equal share of
+    what the engine leaves free (hunt/planner_slices.py); a single planner is never affected. The
+    slot is read with ``to_jsonb`` so a ledger without the column reads every action as the lead's."""
+    # Relative, so the slot is read from the same module the request bound it in.
+    from .planner_slices import long_share
+    from .planner_slots import current_slot
+    caller = current_slot()
+    planner = [str(row.get("planner_slot") or "lead") for row in rows
+               if row.get("engine_work") not in {True, "true"}]
+    share = long_share(caller=caller, planner_slots_in_flight=planner, allowed=allowed, engines=engines)
+    held = planner.count(caller)
+    if share is None or held < share:
+        return
+    raise refusal(
+        "planner_slot_long_share",
+        f"Planner slot {caller} already holds {held} long actions in flight, its share while "
+        f"{len(set(planner) | {caller})} planner slots run long work. Nothing was reserved or recorded. "
+        "Collect one of them or work with short capabilities, then send this call again with the "
+        "same idempotency_key.",
+        extra={"planner_slot": caller, "long_share": share, "held": held,
+               "max_long_actions_in_flight": allowed},
+        headers={"Retry-After": "30"},
     )
 
 

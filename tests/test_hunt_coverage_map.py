@@ -229,6 +229,60 @@ def test_the_inputs_a_hunt_request_carried_become_the_routes_inputs():
     assert {"sqli", "xss"} <= set(track["untested"])
 
 
+def test_the_names_the_sweep_guesses_never_become_the_routes_inputs():
+    # Parameter discovery sends every common name in one query; a route that answers 200 to any
+    # query (a REST framework, a single-page app) must not gain them all as inputs, or each later
+    # round runs injection checks on every guessed name of every route.
+    from urllib.parse import urlencode
+    from api.hunt.server_sweep import COMMON_PARAMETERS
+    from api.hunt.sweep_markers import mining_marker, reflection_marker
+
+    guesses = urlencode({name: mining_marker(index, "a1b2c3") for index, name in enumerate(COMMON_PARAMETERS)})
+    report = build_coverage(endpoints=[_endpoint("/api/Products")], actions=[
+        _action("http.request", method="GET", path=f"/api/Products?{guesses}"),
+        # The reflection screen's form body on a route whose inputs are known already.
+        _action("http.request", method="POST", path="/api/Feedbacks",
+                form_body={"comment": reflection_marker(0, "a1b2c3") + "\"'<", "q": reflection_marker(1, "a1b2c3")}),
+        # A request that names a real input (its own value) still maps it.
+        _action("http.request", method="GET", path="/rest/products/search?q=apple"),
+    ])
+    params = {item["endpoint"]: item["params"] for item in report["open"]}
+    assert params.get("GET /api/Products", []) == []
+    assert params.get("POST /api/Feedbacks", []) == []
+    assert params["GET /rest/products/search"] == ["q"]
+
+
+def test_the_guessed_names_stay_guesses_in_the_input_a_hunt_stores(monkeypatch):
+    # The fold reads each action's stored input, whose query values the Hunt redacts. Measured in
+    # the lab (2026-12): with every value "<redacted>" the markers were gone, every route the
+    # sweep mined gained its first 50 guessed names, and 95% of the sweep's request checks then
+    # tested names the application never reads.
+    from urllib.parse import urlencode
+    from api.hunt.server_sweep import COMMON_PARAMETERS
+    from api.hunt.sweep_markers import mining_marker, reflection_marker
+    from hunt import interaction_router
+
+    monkeypatch.setattr(interaction_router._arsenal_routes, "_redact_agent_payload", lambda value: value)
+
+    def stored(capability, **values):
+        return interaction_router._hunt_redacted_capability_input(capability, values)
+
+    guesses = urlencode({name: mining_marker(index, "a1b2c3") for index, name in enumerate(COMMON_PARAMETERS)})
+    screen = urlencode({"q": reflection_marker(0, "a1b2c3") + "\"'<"})
+    mined = stored("http.request", method="GET", path=f"/rest/languages?{guesses}")
+    screened = stored("http.request", method="GET", path=f"/rest/products/search?{screen}")
+    real = stored("http.request", method="GET", path="/rest/track-order?id=apple")
+    # Stored values stay masked except the engine's own markers.
+    assert "apple" not in real["path"]
+    assert "zsp0ma1b2c3" in mined["path"]
+    report = build_coverage(endpoints=[], actions=[
+        _action("http.request", **mined), _action("http.request", **screened), _action("http.request", **real)])
+    params = {item["endpoint"]: item["params"] for item in report["open"]}
+    assert params.get("GET /rest/languages", []) == []
+    assert params.get("GET /rest/products/search", []) == []
+    assert params["GET /rest/track-order"] == ["id"]
+
+
 def test_a_following_sweep_is_not_pending_discovery():
     running = build_coverage(endpoints=[], actions=[], discovery={"running": True, "sweep": "running"})
     following = build_coverage(endpoints=[], actions=[], discovery={"running": True, "sweep": "following"})

@@ -34,6 +34,7 @@ from .coverage_ledger import COVERAGE_LOCUS_KEYS, CoverageLedgerError
 from .skills import HuntSkillError, skill_library
 from .start_guidance import with_start_guidance
 from .permission_bounds import MAX_BOUNDS
+from .planner_slots import require_lead
 from .seed_advisories import MAX_SEED_ADVISORIES
 from .seed_findings import MAX_SEED_FINDINGS
 from .start_contract import (
@@ -725,6 +726,7 @@ async def finish_hunt(hunt_id: str, request: HuntFinishRequest):
     """Finish with a debrief. A web Hunt with open coverage and time and budget left is refused
     (409, naming what is open) unless ``force`` with a ``force_reason``; the debrief records the
     coverage at finish."""
+    require_lead("finish the Hunt")
     effective_force = bool(request.force or (request.force_reason and request.force_reason.strip()))
     return await _service().finish(
         hunt_id, summary=request.summary, next_actions=request.next_actions,
@@ -746,11 +748,13 @@ async def get_hunt_coverage(
 
 @router.post("/hunts/{hunt_id}/cancel")
 async def cancel_hunt(hunt_id: str):
+    require_lead("cancel the Hunt")
     return await _service().cancel(hunt_id)
 
 
 @router.post("/hunts/{hunt_id}/resume")
 async def resume_hunt(hunt_id: str):
+    require_lead("resume the Hunt")
     return await _service().resume(hunt_id)
 
 

@@ -247,6 +247,7 @@ def admission(store, **overrides):
         "ARTIFACT_READ_CAPABILITIES", "artifact_origin_required", "service_origin_changed",
         "sqli_injection_point_refusal", "web_hunt_target", "urllib", "require_long_action_slot",
         "artifact_read_identity", "scanner_admission", "live_agent_tool_workers", "is_engine_work",
+        "require_slice", "record_action_slot", "call_principals", "require_not_attempted",
     ):
         context.setdefault(helper, getattr(real_router, helper))
     # No Redis here: the worker registry reads as one live worker (the single-worker bound).
@@ -263,7 +264,7 @@ async def call(store, name="authz.verify", key="attempt-0001", values=None, **ov
         {"candidate_id": str(uuid.UUID(int=3))} if name == "candidate.verify" else
         {"method": "GET", "path": "/"} if name == "http.request" else {})
     result = await admission(store, **overrides)(str(HUNT), name,
-        SimpleNamespace(input=inputs, idempotency_key=key), lifecycle)
+        SimpleNamespace(input=inputs, idempotency_key=key, skip_if_attempted=False), lifecycle)
     return result, lifecycle
 
 

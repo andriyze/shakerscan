@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 443 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 370 | `api/**/*.py` |
+| Public REST operations | 446 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 372 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2096,7 +2096,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Canonical slash commands | 14 | `.claude/commands/` |
 | Deprecated Scan-name slash shims | 0 | `.claude/commands/` |
 | Specialized subagents | 3 | `.claude/agents/` |
-| Durable tables | 122 | `db/init.sql` + migrations |
+| Durable tables | 123 | `db/init.sql` + migrations |
 
 ### Public REST Operations
 
@@ -2349,6 +2349,9 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/hunts/{hunt_id}/permission-requests` | `list_hunt_permission_requests` |
 | `GET` | `/hunts/{hunt_id}/permission-requests/{request_id}` | `get_hunt_permission_request` |
 | `POST` | `/hunts/{hunt_id}/permission-requests/{request_id}/decision` | `decide_hunt_permission_request` |
+| `POST` | `/hunts/{hunt_id}/planner-slots/{slot_name}/close` | `close_planner_slot` |
+| `DELETE` | `/hunts/{hunt_id}/planner-slots/{slot_name}/slice` | `delete_planner_slice` |
+| `PUT` | `/hunts/{hunt_id}/planner-slots/{slot_name}/slice` | `set_planner_slice` |
 | `GET` | `/hunts/{hunt_id}/preauthorization` | `get_hunt_preauthorization` |
 | `POST` | `/hunts/{hunt_id}/query` | `query_hunt` |
 | `GET` | `/hunts/{hunt_id}/record` | `export_hunt_record` |
@@ -3234,6 +3237,7 @@ Scan feature or a second orchestration engine.
 | `hunt_permission_events` | `db/init.sql` |
 | `hunt_permission_grants` | `db/init.sql` |
 | `hunt_permission_requests` | `db/init.sql` |
+| `hunt_planner_slices` | `db/init.sql` |
 | `hunt_preauthorizations` | `db/init.sql` |
 | `hunt_runs` | `db/init.sql` |
 | `hunt_skill_archive` | `db/init.sql` |

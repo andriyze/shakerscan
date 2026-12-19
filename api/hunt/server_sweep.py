@@ -69,6 +69,7 @@ from .engine_logins import EngineLogins
 from . import graphql_sweep
 from . import engine_accounts
 from .route_words import API_ROUTE_WORDS, MAX_API_PREFIXES
+from .sweep_markers import mining_marker, reflection_marker
 try:
     from capabilities.product_api import product_api_for
 except ModuleNotFoundError:  # package import in host-side tests
@@ -106,6 +107,11 @@ MAX_FIELDS_PER_BODY = 12
 MAX_AUTHZ_ROUTES = 50
 # request.verify calls one sweep may queue (measured: about 3-40 requests and 1-20 s each).
 MAX_REQUEST_CHECKS = 1_200
+# Of those, the generic probes every input gets whatever its name (``input_checks`` rank 2) take at
+# most half: they are queued round by round as routes are mapped, and with no share of their own
+# the first rounds' generic probes filled the whole allowance (measured: 1200 of 1200 on a 260-route
+# application) and a later round's inputs got no SQL injection screen and no check named for them.
+MAX_GENERIC_REQUEST_CHECKS = MAX_REQUEST_CHECKS // 2
 REQUEST_CONCURRENCY = 4
 # CORS is usually one policy per origin: the root and a few API answers show it.
 MAX_HEADER_CHECK_ROUTES = 20
@@ -572,6 +578,26 @@ def _default_credential_request(path: str, user: str, secret: str, pair: str, *,
     }
 
 
+def _shape_endpoints(shapes: Sequence[Any]) -> list[str]:
+    """The calls a bundle makes, with their method and body field names (``POST /rest/cart/{e}/
+    items json:{...}``): a write keeps its method and inputs in the map, so it is mapped as one."""
+    found: list[str] = []
+    for shape in shapes:
+        if not isinstance(shape, Mapping):
+            continue
+        method = str(shape.get("method") or "GET").upper()
+        path = str(shape.get("url") or "")
+        if not path.startswith("/") or path.startswith("//") or "[withheld" in path:
+            continue
+        names = [str(name) for name in shape.get("body_parameter_names") or () if str(name)
+                 and "[withheld" not in str(name)][:20]
+        if method in {"POST", "PUT", "PATCH"} and names:
+            found.append(f"{method} {path} json:" + json.dumps({name: "" for name in names}, separators=(",", ":")))
+        elif method != "GET":
+            found.append(f"{method} {path}")
+    return found
+
+
 class Sweep(EngineLogins):
     """One Hunt's sweep. ``call`` runs one capability call; ``create_candidate`` records one.
 
@@ -625,6 +651,7 @@ class Sweep(EngineLogins):
         self._request_gate = PriorityGate(REQUEST_CONCURRENCY)
         self.request_checks_queued = 0
         self.request_checks_done = 0
+        self.generic_request_checks = 0
         self.request_checks_sent: set[str] = set()
         self.shape_probed: set[str] = set()
         self.signin_checked: set[str] = set()
@@ -861,7 +888,7 @@ class Sweep(EngineLogins):
                     # next round.
                     if await self._accounts_allowed(policy) or await self._ask_for_accounts(items):
                         await step("engine_accounts", self._make_accounts(items))
-                    await step("engine_logins", self._use_as_logins(items, writes=writes, allowed=allowed))
+                    found += await step("engine_logins", self._use_as_logins(items, writes=writes, allowed=allowed), [])
                 if "request.verify" in allowed:
                     await step("request_checks", self._queue_round_checks(
                         fresh, writes=writes, slots=slots, first=rounds == 1))
@@ -972,6 +999,8 @@ class Sweep(EngineLogins):
         bindings = item.get("identity")
         if isinstance(bindings, list) and bindings and all(isinstance(entry, Mapping) for entry in bindings):
             return {"request_bindings": [dict(entry) for entry in bindings[:4]]}
+        if route in self.signed_in_only:
+            return self._login_identity()  # no principal: an account the engine made, if any
         return {}
 
     def _new_params(self, item: Mapping[str, Any]) -> bool:
@@ -1083,12 +1112,16 @@ class Sweep(EngineLogins):
             html = response.get("html") if isinstance(response.get("html"), Mapping) else {}
             self.answers[route] = (response.get("status"), len(str(response.get("body_sample") or "")),
                                    str(html.get("title") or "")[:200])
-            if _LOGIN_PATH.search(route) and response.get("status") in {405, 400} and (
+            # A sign-in route that refuses GET: 405, 400 (no body), or 500 (a handler that reads the
+            # body it was not sent; Express apps answer so).
+            if _LOGIN_PATH.search(route) and response.get("status") in {405, 400, 500} and (
                     "/api" in route or api_root(route)):
                 self.logins.setdefault(route, (route, "username", "password", True))
             if response.get("status") == 401 and "basic" in (response.get("challenge_schemes") or ()):
                 self.basic_logins.setdefault(path.split("/")[1] if path.count("/") else "", path)
-            if response.get("status") in {401, 403} and slots:
+            if response.get("status") in {401, 403}:
+                # Signed-in only: read as each principal now, and as the engine's own logins once
+                # it holds any (engine_logins), whose checks then go as one of them.
                 self.signed_in_only.add(route)
                 for slot in slots:
                     response = await look(path, slot)
@@ -1173,6 +1206,7 @@ class Sweep(EngineLogins):
                         text = str(found)
                         if text.startswith("/") and not text.startswith("//") and "[withheld" not in text:
                             routes.append(f"GET {text}")
+                    routes.extend(_shape_endpoints(observation.get("request_shapes") or ()))
         return routes
 
     async def _default_credentials(self, *, request_checks: bool = False) -> None:
@@ -1377,7 +1411,7 @@ class Sweep(EngineLogins):
         self.reflection_probed.add(key)
         names = list(params[:10]) if method == "GET" else list(params[:MAX_FIELDS_PER_BODY])
         tag = secrets.token_hex(3)
-        prefixes = {name: f"zsk{index}r{tag}" for index, name in enumerate(names)}
+        prefixes = {name: reflection_marker(index, tag) for index, name in enumerate(names)}
         marks = {name: f"{prefix}\"'<" for name, prefix in prefixes.items()}
 
         async def probe() -> None:
@@ -1418,7 +1452,7 @@ class Sweep(EngineLogins):
                 return
             names = list(COMMON_PARAMETERS)
             tag = secrets.token_hex(3)
-            marks = {name: f"zsp{index}m{tag}" for index, name in enumerate(names)}
+            marks = {name: mining_marker(index, tag) for index, name in enumerate(names)}
             sent = 0
 
             async def ask(subset: Sequence[str]) -> Mapping[str, Any]:
@@ -1483,6 +1517,10 @@ class Sweep(EngineLogins):
     def _shape_from(self, route: str, response: Mapping[str, Any], method: str) -> list[str]:
         """Inventory entries for the inputs a validation answer says ``route`` requires."""
         inputs = required_inputs(response)
+        if not inputs and method != "GET":
+            # Framework validation formats the generic parser does not read (Spring's "on field
+            # 'x'", Django REST's {"x": ["This field is required."]}): body fields.
+            inputs = [("body", name) for name in engine_accounts.named_fields(response)]
         if not inputs:
             return []
         query = [name for location, name in inputs if location == "query"]
@@ -1506,6 +1544,8 @@ class Sweep(EngineLogins):
                   **({"as_principal": slots[0]} if slots else {})}
         result = await self._safe("http.request", values, sweep_key("shape", route))
         response = _response(result)
+        if response.get("status") in {401, 403} and not slots:
+            self.shape_refused.add(route)  # probed again as an engine login (engine_logins)
         entries = self._shape_from(route, response, "POST")
         if not entries and isinstance(response.get("status"), int) and response["status"] < 400:
             entries.append(f"POST {route}")
@@ -1531,6 +1571,11 @@ class Sweep(EngineLogins):
             params = [str(name) for name in item.get("params") or () if str(name)]
             path = concrete(route)
             identity = self._identity(item, route, slots)
+            if method != "GET" and identity.get("request_bindings"):
+                login_path = self._engine_write_path(identity, route)
+                if login_path is None:
+                    continue  # never another user's object, never a destructive route
+                path = login_path or path
             if identity.get("request_bindings") and method == "GET":
                 # The first route reached with a login the planner made: its bearer token gets the
                 # JWT check once (one request when the login is not a bearer JWT).
@@ -1616,6 +1661,7 @@ class Sweep(EngineLogins):
         """Run one request.verify call from the short queue (REQUEST_CONCURRENCY at a time, lowest
         ``rank`` first; a check sent as a signed-in identity goes before every anonymous one); a
         ``follow_up`` long verifier is queued when the check's answer says the tool should look."""
+        generic = rank >= 2 and bool(values.get("parameter"))
         if values.get("request_bindings") or values.get("as_principal"):
             rank = -1
         identity = json.dumps(
@@ -1624,6 +1670,11 @@ class Sweep(EngineLogins):
             sort_keys=True)
         if identity in self.request_checks_sent or len(self.request_checks_sent) >= MAX_REQUEST_CHECKS:
             return
+        if generic:
+            if self.generic_request_checks >= MAX_GENERIC_REQUEST_CHECKS:
+                self._count("request.verify:generic_share_spent")
+                return
+            self.generic_request_checks += 1
         self.request_checks_sent.add(identity)
 
         async def one() -> None:

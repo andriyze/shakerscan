@@ -6215,6 +6215,14 @@ configure_hunt_interaction_router(
 )
 app.include_router(hunt_interaction_router)
 try:
+    from hunt.planner_slots import configure_planner_slots
+    from hunt.planner_slices import router as hunt_planner_slice_router
+except ModuleNotFoundError:  # package import in host-side tests
+    from api.hunt.planner_slots import configure_planner_slots
+    from api.hunt.planner_slices import router as hunt_planner_slice_router
+configure_planner_slots(app)
+app.include_router(hunt_planner_slice_router)
+try:
     from hunt.auto_discovery import configure_auto_discovery
 except ModuleNotFoundError:  # package import in host-side tests
     from api.hunt.auto_discovery import configure_auto_discovery

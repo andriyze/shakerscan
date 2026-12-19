@@ -110,6 +110,38 @@ def group_attempts(rows: list[Mapping[str, Any]], *, current_hunt_id: Any = None
             "has_more": len(ordered) > limit}
 
 
+#: What counts as already tried for ``skip_if_attempted``: it succeeded, or it is still running.
+DUPLICATE_STATES = ("completed", "partial", "reserved", "running")
+
+
+async def require_not_attempted(conn: Any, hunt_id: Any, capability: str, input_digest: str, action_id: Any) -> None:
+    """Refuse a call this Hunt already made with the same capability and input (``skip_if_attempted``).
+
+    Two planner slots, or a slot and the engine's sweep, can send the same test under different
+    idempotency keys. An identical input is the same test, so the second is refused before it
+    reserves anything, naming the action that already holds the answer. A failed, blocked or
+    cancelled attempt does not count: trying again is legitimate. Runs under the Hunt row lock.
+    """
+    from .planner_slots import ACTION_SLOT_SQL
+    row = await conn.fetchrow(
+        f"""SELECT id, status, {ACTION_SLOT_SQL} AS slot FROM hunt_actions
+            WHERE hunt_run_id=$1 AND capability_name=$2 AND input_summary->>'input_digest' = $3
+              AND status = ANY($4::text[]) AND ($5::uuid IS NULL OR id <> $5::uuid)
+            ORDER BY started_at DESC NULLS LAST LIMIT 1""",
+        uuid.UUID(str(hunt_id)), capability, input_digest, list(DUPLICATE_STATES), action_id)
+    if row is None:
+        return
+    from .permission_reasons import HuntRefusal
+    raise HuntRefusal(
+        "attempt_already_made",
+        f"This Hunt already {'ran' if row['status'] in ('completed', 'partial') else 'is running'} "
+        f"{capability} with this exact input (action {row['id']}, slot {row['slot']}). Nothing was "
+        "reserved or recorded: read that action's result instead, or send without skip_if_attempted "
+        "to test again on purpose.",
+        extra={"duplicate_of_action_id": str(row["id"]), "duplicate_status": row["status"],
+               "duplicate_planner_slot": row["slot"]})
+
+
 async def target_attempts(conn: Any, target_id: Any, *, filters: Mapping[str, Any] | None = None,
                           limit: int = MAX_GROUPS, current_hunt_id: Any = None) -> dict[str, Any]:
     """Attempts on this target's asset by any Hunt, newest first, as one bounded report."""

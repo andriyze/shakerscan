@@ -240,7 +240,7 @@ def test_every_hunt_route_the_skill_tells_the_planner_to_call_is_delegated():
     assert not re.search(r'\b(?:GET|POST|PUT|PATCH|DELETE) /ai/targets', skill)
     samples = {'{hunt_id}': HUNT, '{candidate_id}': str(uuid4()), '{draft_id}': DRAFT,
                '{skill_id}': 'web-authz', '{capability_name}': 'http.request', '{plan_id}': str(uuid4()),
-               '{request_id}': str(uuid4())}
+               '{request_id}': str(uuid4()), '{slot_name}': 's1'}
     for method, template in sorted(named - OPERATOR_ONLY_SKILL_ROUTES):
         path = template
         for placeholder, value in samples.items():
@@ -250,3 +250,85 @@ def test_every_hunt_route_the_skill_tells_the_planner_to_call_is_delegated():
     for method, template in OPERATOR_ONLY_SKILL_ROUTES & named:
         path = template.replace('{hunt_id}', HUNT).replace('{plan_id}', str(uuid4()))
         assert not route_allowed(method, path, HUNT)
+
+
+# Planner slot leases (RFC phase 4): the lease, not a header, names the slot.
+
+def slot_record(slot, token, **changes):
+    return record(planner_slot=slot, token_sha256=hashlib.sha256(token.encode()).hexdigest(), **changes)
+
+
+def test_each_slot_lease_names_its_own_slot_and_a_forged_header_changes_nothing(tmp_path):
+    lead_token, s1_token = 'L' * 43, 'S' * 43
+    grant = tmp_path / 'lease.json'
+    save(grant, [slot_record('lead', lead_token), slot_record('s1', s1_token)])
+    backend = Backend()
+    async def run():
+        app = HuntPlannerGateway(backend, grant)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='https://gateway') as client:
+            for token, forged in ((s1_token, 'lead'), (lead_token, 's1')):
+                response = await client.post(f'/hunts/{HUNT}/query', json={'kind': 'slots'},
+                    headers={'Authorization': f'Bearer {token}', 'X-ShakerScan-Planner-Slot': forged})
+                assert response.status_code == 200
+            # A sub-planner's bearer reaches the slice route as itself; the server decides lead-only.
+            response = await client.put(f'/hunts/{HUNT}/planner-slots/s1/slice', json={'limits': {}},
+                                        headers={'Authorization': f'Bearer {s1_token}'})
+            assert response.status_code == 200
+            assert (await client.post(f'/hunts/{HUNT}/query', json={},
+                    headers={'Authorization': f'Bearer {"x" * 43}'})).status_code == 401
+    asyncio.run(run())
+    slots = [scope['shakerscan.planner_slot'] for scope, _ in backend.requests]
+    assert slots == ['s1', 'lead', 's1']
+    assert not any(name.lower() == b'x-shakerscan-planner-slot'
+                   for scope, _ in backend.requests for name, _ in scope['headers'])
+
+
+def test_a_single_lease_is_the_lead_as_before(tmp_path):
+    grant = tmp_path / 'lease.json'; save(grant, record())
+    backend = Backend()
+    async def run():
+        app = HuntPlannerGateway(backend, grant)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='https://gateway') as client:
+            await client.post(f'/hunts/{HUNT}/query', json={}, headers={
+                'Authorization': f'Bearer {TOKEN}', 'X-ShakerScan-Planner-Slot': 's1'})
+    asyncio.run(run())
+    assert backend.requests[0][0]['shakerscan.planner_slot'] == 'lead'
+
+
+@pytest.mark.parametrize('leases', [
+    [],
+    [slot_record('lead', 'L' * 43), slot_record('lead', 'S' * 43)],          # a slot twice
+    [slot_record('lead', 'L' * 43), slot_record('s1', 'L' * 43)],            # one bearer, two slots
+    [slot_record('lead', 'L' * 43), slot_record('s1', 'S' * 43, hunt_id=fixed_id('other'))],
+    [slot_record('engine', 'L' * 43)],
+    [slot_record('Bad Slot', 'L' * 43)],
+    [slot_record(f's{index}', chr(65 + index) * 43) for index in range(9)],  # past 8 slots
+])
+def test_an_invalid_slot_lease_file_fails_closed(leases):
+    from api.hunt.planner_lease import parse_leases
+    with pytest.raises((ValueError, TypeError)):
+        parse_leases(leases, now=time.time())
+
+
+def test_slot_leases_write_one_owner_only_bearer_per_slot(tmp_path):
+    from api.hunt.planner_lease import load_leases, slot_names, slot_token_path
+    grant, token = tmp_path / 'grant.json', tmp_path / 'token'
+    write_lease(HUNT, grant, token, slots=slot_names(3))
+    leases = load_leases(grant)
+    assert [lease.slot for lease in leases] == ['lead', 's1', 's2']
+    for lease in leases:
+        path = slot_token_path(token, lease.slot)
+        assert path.stat().st_mode & 0o777 == 0o600
+        bearer = path.read_text().strip()
+        assert [other.slot for other in leases if other.accepts(bearer)] == [lease.slot]
+        assert bearer not in grant.read_text()
+    assert not token.exists()
+    with pytest.raises(ValueError):
+        load_lease(grant)  # a slot grant is never read as one planner's lease
+    with pytest.raises(ValueError):
+        slot_names(1)
+    # A clash on any one bearer file leaves nothing new behind.
+    again = tmp_path / 'grant2.json'
+    with pytest.raises(FileExistsError):
+        write_lease(HUNT, again, token, slots=('s3', 's1'))
+    assert not again.exists() and not slot_token_path(token, 's3').exists()

@@ -114,3 +114,54 @@ def test_scoped_planner_learns_updates_deletes_and_cannot_self_authorize(monkeyp
                     assert (await planner.get(f'/hunts/{hunt_id}')).status_code == 401
                     assert await conn.fetchval("SELECT count(*) FROM scans WHERE target_id=$1", target) == 0
     asyncio.run(run())
+
+
+def test_slot_leases_bind_each_bearer_to_its_slot_on_the_real_routes(monkeypatch, tmp_path):
+    """RFC phase 4: through the gateway, a sub-planner's bearer is that slot whatever header it
+    sends, so only the lead's bearer sets slices and each slot's actions are attributed to it."""
+    from hunt.planner_lease import slot_names, slot_token_path
+
+    async def run():
+        app_module = importlib.import_module('api')
+        if not hasattr(app_module, '_start_hunt_v2'):
+            app_module = importlib.import_module('api.api')
+        async with startup_database() as conn:
+            migrations = importlib.import_module('retest_contract')
+            pool = BoundConnectionPool(conn)
+            await migrations.run_schema_migrations(pool)
+            monkeypatch.setattr(app_module, 'db_pool', pool)
+            async def addresses(*args, **kwargs): return ['192.0.2.10']
+            monkeypatch.setattr(app_module, '_resolve_agent_target_addresses', addresses)
+            target = await conn.fetchval("INSERT INTO targets(url) VALUES('host://slots.test') RETURNING id")
+            contract = {'target_id': str(target), 'target_kind': 'network', 'goal': 'Split the work',
+                        'policy': {'active_testing': False}, 'budgets': {'max_active_actions': 0}}
+            async with AsyncClient(transport=ASGITransport(app_module.app), base_url='http://operator') as operator:
+                admitted = await operator.post('/hunts', json=contract)
+                assert admitted.status_code in {200, 201}, admitted.text
+                hunt_id = admitted.json()['hunt_id']
+            grant, token = tmp_path / 'grant.json', tmp_path / 'token'
+            write_lease(hunt_id, grant, token, slots=slot_names(2))
+            gateway = HuntPlannerGateway(app_module.app, grant)
+
+            def planner(slot):
+                bearer = slot_token_path(token, slot).read_text().strip()
+                return AsyncClient(transport=ASGITransport(gateway), base_url='https://planner',
+                                   headers={'Authorization': 'Bearer ' + bearer,
+                                            'X-ShakerScan-Planner-Slot': 'lead'})  # forged; stripped
+            slice_path = f'/hunts/{hunt_id}/planner-slots/s1/slice'
+            async with planner('s1') as s1, planner('lead') as lead:
+                refused = await s1.put(slice_path, json={'limits': {'agent_actions': 5}})
+                assert refused.status_code == 403, refused.text
+                assert refused.json()['detail']['error'] == 'planner_slot_not_lead'
+                assert (await lead.put(slice_path, json={'limits': {'agent_actions': 5}})).status_code == 200
+                for client, key in ((s1, 'slot-s1-01'), (lead, 'slot-lead-01')):
+                    response = await client.post(f'/hunts/{hunt_id}/capabilities/hypothesis.propose', json={
+                        'idempotency_key': key, 'input': {
+                            'family': 'bola', 'title': f'Lead {key}', 'dedupe_dimensions': {'route': f'/{key}'}}})
+                    assert response.status_code == 200, response.text
+                report = await lead.post(f'/hunts/{hunt_id}/query', json={'kind': 'slots'})
+                assert report.status_code == 200, report.text
+            slots = {item['slot']: item for item in report.json()['slots']}
+            assert slots['s1']['action_count'] == 1 and slots['lead']['action_count'] >= 1
+            assert slots['s1']['slice']['agent_actions'] == {'limit': 5, 'used': 1, 'remaining': 4}
+    asyncio.run(run())

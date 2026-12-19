@@ -21,11 +21,12 @@ import uuid
 from fastapi import HTTPException
 
 from .permission_grants import LEDGER_TO_BUDGET, hunt_finished, try_preauthorized_grant
-from .permission_reasons import PERMISSION_REQUIRED, HuntRefusal, refusal_summary
+from .permission_reasons import KIND_BUDGET_RAISE, PERMISSION_REQUIRED, HuntRefusal, refusal_summary
 from .permission_store import (
-    expire_due, load_request, public_request, raise_request, recent_denial, record_event,
+    expire_due, load_request, pending_request, public_request, raise_request, recent_denial, record_event,
 )
 from .permission_subjects import complete_destination_subject, credential_use_refusal
+from .planner_slots import current_slot, is_sub_planner, record_action_slot
 from .recording import evidence_recording
 from .verification_budget import clock_exhausted, record_budget_shortage, reservation_exhausted
 
@@ -184,6 +185,7 @@ async def _store_refused_action(
            WHERE hunt_actions.status='awaiting_permission'""",
         action_id, run["id"], name, status, json.dumps(dict(input_summary)), json.dumps(dict(summary)),
     )
+    await record_action_slot(conn, action_id)
 
 
 async def settle_refusal(
@@ -223,6 +225,16 @@ async def settle_refusal(
                     f"not asked again before {denied['ask_again_after'].isoformat()}; continue other "
                     "work, or change what the action needs."
                 ), extra=refusal.extra)
+                kind = None
+            if (kind == KIND_BUDGET_RAISE and is_sub_planner()
+                    and await pending_request(conn, run["id"], kind, refusal.subject) is None):
+                # A sub-planner may wait on a raise already pending, never open one: asking a person
+                # for a larger Hunt budget is the lead's decision (planner_slots.require_lead).
+                refusal = HuntRefusal("planner_slot_not_lead", (
+                    "This call needs more of the Hunt's budget than is left, and only the lead planner "
+                    "asks a person to raise it. Nothing was reserved or recorded: tell the lead what this "
+                    "call needs, or continue with work that fits."
+                ), extra={**refusal.extra, "planner_slot": current_slot()})
                 kind = None
             if kind and str(run["status"]) in PARKABLE_RUN_STATUSES and not hunt_finished(run):
                 request, _created = await raise_request(

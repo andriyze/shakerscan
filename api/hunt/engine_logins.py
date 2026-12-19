@@ -25,6 +25,19 @@ class EngineLogins:
         self.login_reads_done: set[tuple[str, str]] = set()
         self.feature_writes_done: set[tuple[str, str, str]] = set()
         self.object_authz_done = False
+        # Routes whose field probe (an empty JSON POST) was refused signed out, and those probed
+        # again as a login.
+        self.shape_refused: set[str] = set()
+        self.shape_reprobed: set[str] = set()
+
+    def _login_identity(self) -> dict[str, Any]:
+        """The identity a check on a signed-in-only route is sent as when the Hunt has no principal:
+        the first account the engine made (never a default-credential login, which may be a real
+        user's), or nobody."""
+        for login in self.engine_logins:
+            if login["label"].startswith("account"):
+                return {"request_bindings": [dict(entry) for entry in login["bindings"]]}
+        return {}
 
     def _record(self, key: str, entry: Mapping[str, Any], limit: int = 200) -> None:
         """Append to a clean-up list in the discovery state (the coverage report and debrief show it)."""
@@ -86,19 +99,28 @@ class EngineLogins:
     async def _sign_up(self, path: str, params: Sequence[str], account: Mapping[str, str]) -> dict[str, Any] | None:
         body = ea.signup_body(params, account)
         for kind in ("json_body", "form_body"):
-            # No capture here: a captured answer is hidden from its reader, and the token a sign-up
-            # answer carries is read by its withheld reference.
-            values = {"method": "POST", "path": path, kind: body, "follow_redirects": False}
-            result = await self._safe("http.request", values,
-                                      self._key("signup", path, kind, account["email"]))
-            response = self._response_of(result)
-            status = response.get("status")
-            if isinstance(status, int) and 200 <= status < 400:
-                token = ea.token_ref(response)
-                return {"bindings": ea.bindings_for(token=token, cookie_action=None) if token else None,
-                        "refs": ea.own_refs(response)}
-            if status not in {400, 415, 422}:
-                return None
+            # One retry when the validation answer names fields the body left out (a phone number,
+            # a terms checkbox): the same body with those fields filled by name.
+            for attempt in ("", "named"):
+                # No capture here: a captured answer is hidden from its reader, and the token a
+                # sign-up answer carries is read by its withheld reference.
+                values = {"method": "POST", "path": path, kind: body, "follow_redirects": False}
+                result = await self._safe("http.request", values,
+                                          self._key("signup", path, kind, attempt, account["email"]))
+                response = self._response_of(result)
+                status = response.get("status")
+                if isinstance(status, int) and 200 <= status < 400:
+                    token = ea.token_ref(response)
+                    return {"bindings": ea.bindings_for(token=token, cookie_action=None) if token else None,
+                            "refs": ea.own_refs(response)}
+                if status not in {400, 415, 422}:
+                    return None
+                missing = {name: ea.signup_value(name, account) for name in ea.named_fields(response)
+                           if name not in body}
+                missing = {name: value for name, value in missing.items() if value is not None}
+                if attempt or not missing:
+                    break
+                body = {**body, **missing}
         return None
 
     async def _sign_in(self, account: Mapping[str, str]) -> dict[str, Any] | None:
@@ -126,6 +148,17 @@ class EngineLogins:
         token = ea.token_ref(response)
         if token:
             return {"bindings": ea.bindings_for(token=token, cookie_action=None), "refs": ea.own_refs(response)}
+        pointer = ea.token_pointer(response)
+        if pointer:
+            # A token the answer names but that has no withheld reference (masked outright): sign in
+            # again, capturing it by its place in the answer.
+            captured = await self._safe("http.request", {**values, "capture": [
+                {"name": "token", "json_pointer": pointer}]}, self._key("signin-token", path, user, account["email"]))
+            action = self._action_of(captured)
+            status = self._response_of(captured).get("status")
+            if action and isinstance(status, int) and 200 <= status < 300:
+                return {"bindings": ea.bindings_for(token=None, cookie_action=None, token_action=action),
+                        "refs": ea.own_refs(response)}
         if response.get("set_cookie_metadata"):
             # A cookie session: sign in again, capturing it (a captured answer shows no body).
             captured = await self._safe("http.request", {**values, "capture": [
@@ -136,10 +169,12 @@ class EngineLogins:
         return None
 
     async def _use_as_logins(self, items: Sequence[Mapping[str, Any]], *, writes: bool,
-                             allowed: set[str]) -> None:
-        """Read the mapped routes and send the mapped writes as each engine login; then compare two."""
+                             allowed: set[str]) -> list[str]:
+        """Read the mapped routes and send the mapped writes as each engine login; then compare two.
+        Returns the inputs found by probing, as a login, the writes that refused a signed-out probe."""
         if not self.engine_logins:
-            return
+            return []
+        found = await self._reprobe_as_login() if writes else []
         gate = asyncio.Semaphore(READ_CONCURRENCY)
         reads = []
         for item in items:
@@ -192,6 +227,41 @@ class EngineLogins:
         await asyncio.gather(*jobs)
         if "authz.verify" in allowed:
             await self._compare_logins(items)
+        return found
+
+    def _engine_write_path(self, identity: Mapping[str, Any], route: str) -> str | None:
+        """Where a write check sent as ``identity`` may go. ``""`` when the identity is not an
+        account the engine made (the caller keeps its own path); for an engine account, the route
+        filled with that account's own ids, or None (skip the check) when the route is destructive
+        (checkout, delete, payment ...) or names an object that is not the account's own: the
+        checks repeat their request with many payloads, and the default id 1 is another user's."""
+        bindings = identity.get("request_bindings")
+        login = next((entry for entry in self.engine_logins if entry["bindings"] == bindings), None)
+        if login is None:
+            return ""
+        if ea.destructive(route):
+            return None
+        return ea.own_path(route, login["refs"])
+
+    async def _reprobe_as_login(self) -> list[str]:
+        """A write that refused the signed-out field probe (401/403) is probed once more as an account
+        the engine made: its validation answer names the fields, so the write is mapped with its inputs
+        and tested as the login (``_identity``)."""
+        identity = self._login_identity()
+        if not identity:
+            return []
+        found: list[str] = []
+        for route in sorted(self.shape_refused - self.shape_reprobed)[:ea.MAX_REPROBES]:
+            self.shape_reprobed.add(route)
+            self.signed_in_only.add(route)
+            result = await self._safe("http.request", {"method": "POST", "path": ea.concrete_for(route, {}),
+                                                       "json_body": {}, "follow_redirects": False, **identity},
+                                      self._key("shape-login", route))
+            response = self._response_of(result)
+            entries = self._shape_from(route, response, "POST")
+            found.extend(entries)
+            self._count("shape_login_probes")
+        return found
 
     async def _compare_logins(self, items: Sequence[Mapping[str, Any]]) -> None:
         """authz.verify on the routes that name each account's own object, the two logins compared."""
@@ -218,6 +288,49 @@ class EngineLogins:
                                               "primary_bindings": first["bindings"],
                                               "secondary_bindings": second["bindings"]},
                              self._key("engine-authz", *chunk))
+        await self._compare_own_objects(items, derived, first, second)
+
+    async def _compare_own_objects(self, items: Sequence[Mapping[str, Any]], derived: Sequence[Mapping[str, Any]],
+                                   first: Mapping[str, Any], second: Mapping[str, Any]) -> None:
+        """Each account's own object of one collection, compared (``authz.verify`` mode
+        ``selected_object``): the second account's own object is the baseline, then the first's
+        object is read as the first, as the second, and as the first again.
+
+        The listing comparison above cannot judge these: both accounts read the same producer
+        route, so the object's id is never one the second account has not seen. Cross access is
+        recorded as an unverified ``bola`` candidate: whether the second account is entitled to the
+        object is not established (the capability never claims it)."""
+        pairs: list[tuple[str, str, str]] = []
+        for item in [*items, *derived]:
+            method, _, route = str(item.get("endpoint") or "").partition(" ")
+            if method != "GET" or route.count("{") != 1:
+                continue
+            mine, theirs = ea.own_id(route, first["refs"]), ea.own_id(route, second["refs"])
+            pair = (route, ea.concrete_for(route, first["refs"]), ea.concrete_for(route, second["refs"]))
+            if mine and theirs and mine != theirs and pair not in pairs:
+                pairs.append(pair)
+        for route, selected, own in pairs[:ea.MAX_OBJECT_ROUTES]:
+            result = await self._safe("authz.verify", {
+                "mode": "selected_object", "routes": [selected, own],
+                "primary_bindings": first["bindings"], "secondary_bindings": second["bindings"]},
+                self._key("engine-authz-selected", selected, own))
+            action = self._action_of(result)
+            observed = [o for o in ea.observations_of(result)
+                        if o.get("mode") == "selected_object" and o.get("cross_access_observed") is True]
+            self._count("own_object_comparisons")
+            if not (action and observed):
+                continue
+            await self._candidate_and_verify({
+                "family": "bola",
+                "title": f"{route}: one engine account read another's object",
+                "claim": (f"Two accounts the engine registered: GET {selected} (the first account's own "
+                          f"object) answered the second account exactly as it answered the first, stable "
+                          f"over a re-read, with the second account's own object ({own}) as its baseline. "
+                          "Whether the second account is entitled to the object is not established."),
+                "severity": "high",
+                "locus": {"method": "GET", "path": selected},
+                "evidence_refs": [f"action:{action}"],
+            }, verify=False)
 
 
 __all__ = ["EngineLogins"]
