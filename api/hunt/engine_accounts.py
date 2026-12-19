@@ -181,6 +181,35 @@ def token_ref(response: Mapping[str, Any]) -> str | None:
     return None
 
 
+_TOKEN_NAMES = frozenset({"token", "access_token", "accesstoken", "id_token", "idtoken", "jwt", "auth_token",
+                          "authtoken", "bearer", "session_token", "sessiontoken"})
+
+
+def token_pointer(response: Mapping[str, Any]) -> str | None:
+    """The JSON pointer of the token a sign-in answer carries (``/authentication/token``), read
+    from its key names alone: the value itself may be masked. None when the answer is not JSON."""
+    try:
+        document = json.loads(str(response.get("body_sample") or ""))
+    except ValueError:
+        return None
+
+    def find(node: Any, path: str, depth: int) -> str | None:
+        if depth > 4:
+            return None
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                pointer = f"{path}/" + str(key).replace("~", "~0").replace("/", "~1")
+                if str(key).lower() in _TOKEN_NAMES and isinstance(value, str) and value:
+                    return pointer
+            for key, value in node.items():
+                found = find(value, f"{path}/" + str(key).replace("~", "~0").replace("/", "~1"), depth + 1)
+                if found:
+                    return found
+        return None
+
+    return find(document, "", 0)
+
+
 def own_refs(response: Mapping[str, Any]) -> dict[str, str]:
     """Integer ids an answer names by key (the account's own user, basket, cart ...)."""
     found: dict[str, str] = {}
@@ -213,10 +242,15 @@ def own_id(route: str, refs: Mapping[str, str]) -> str | None:
     return None
 
 
-def bindings_for(*, token: str | None, cookie_action: str | None) -> list[dict[str, str]] | None:
-    """The request bindings that send one login: its token as a bearer, else its session cookie."""
+def bindings_for(*, token: str | None, cookie_action: str | None,
+                 token_action: str | None = None) -> list[dict[str, str]] | None:
+    """The request bindings that send one login: its token as a bearer (by its withheld reference,
+    or as the token a sign-in captured), else its session cookie."""
     if token:
         return [{"withheld_ref": token, "header": "Authorization", "prefix": "Bearer "}]
+    if token_action:
+        return [{"source_action_id": token_action, "capture_name": "token", "header": "Authorization",
+                 "prefix": "Bearer "}]
     if cookie_action:
         return [{"source_action_id": cookie_action, "capture_name": "session", "header": "Cookie"}]
     return None

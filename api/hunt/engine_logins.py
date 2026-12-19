@@ -135,6 +135,17 @@ class EngineLogins:
         token = ea.token_ref(response)
         if token:
             return {"bindings": ea.bindings_for(token=token, cookie_action=None), "refs": ea.own_refs(response)}
+        pointer = ea.token_pointer(response)
+        if pointer:
+            # A token the answer names but that has no withheld reference (masked outright): sign in
+            # again, capturing it by its place in the answer.
+            captured = await self._safe("http.request", {**values, "capture": [
+                {"name": "token", "json_pointer": pointer}]}, self._key("signin-token", path, user, account["email"]))
+            action = self._action_of(captured)
+            status = self._response_of(captured).get("status")
+            if action and isinstance(status, int) and 200 <= status < 300:
+                return {"bindings": ea.bindings_for(token=None, cookie_action=None, token_action=action),
+                        "refs": ea.own_refs(response)}
         if response.get("set_cookie_metadata"):
             # A cookie session: sign in again, capturing it (a captured answer shows no body).
             captured = await self._safe("http.request", {**values, "capture": [

@@ -375,3 +375,37 @@ def test_a_sign_in_route_that_answers_get_with_500_is_a_login_the_engine_signs_i
                 .run(_run(["http.request", "authz.verify"]), report))
     assert len(shop.users) == 2
     assert len(state["sweep_stats"]["engine_logins"]) == 2
+
+
+class _MaskedToken(_Shop):
+    """A sign-in whose token reaches the sweep masked, with no withheld reference (Juice Shop's long
+    token in the 2026-12 lab runs); a sign-in that asks to capture it gets it captured."""
+
+    async def call(self, capability, values, key):
+        if capability == "http.request" and (values["method"], values["path"]) == ("POST", "/rest/user/login"):
+            result = await super().call(capability, values, key)
+            response = result["action_result"]["observations"][0]["response"]
+            if response["status"] == 200:
+                body = json.loads(response["body_sample"])
+                body["authentication"]["token"] = "***"
+                response["body_sample"] = json.dumps(body)
+                response.pop("withheld_values", None)
+                if values.get("capture"):
+                    result["action_id"] = f"77777777-7777-4777-8777-{len(self.calls):012d}"
+            return result
+        return await super().call(capability, values, key)
+
+
+def test_a_sign_in_token_without_a_withheld_reference_is_captured_by_its_place_in_the_answer():
+    shop = _MaskedToken()
+    state = {}
+    asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state=state, live=shop.live)
+                .run(_run(["http.request", "authz.verify"]), REPORT))
+    assert len(state["sweep_stats"]["engine_logins"]) == 2
+    captures = [v["capture"] for cap, v, _ in shop.calls if v.get("path") == "/rest/user/login" and v.get("capture")]
+    assert captures and all(c == [{"name": "token", "json_pointer": "/authentication/token"}] for c in captures)
+    bearer = [b for cap, v, _ in shop.calls if cap == "http.request" for b in v.get("request_bindings") or ()
+              if b.get("header") == "Authorization"]
+    assert bearer and all(b.get("capture_name") == "token" and b.get("source_action_id") for b in bearer)
+    assert ea.token_pointer({"body_sample": '{"data":{"jwt":"x"},"token":5}'}) == "/data/jwt"
+    assert ea.token_pointer({"body_sample": "<html>"}) is None
