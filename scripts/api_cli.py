@@ -402,6 +402,16 @@ def with_person_decision(request: urllib.request.Request, api_url: str, token: s
     decision = _person_decision()
     detail = decision.detail_of(text)
     if not decision.required(status, seen, detail):
+        step_up = str(
+            seen.get(decision.STEP_UP_HEADER) or seen.get("X-ShakerScan-Step-Up") or ""
+        ).strip().lower()
+        if status == 403 and step_up == "required":
+            msg = detail if isinstance(detail, str) and detail.strip() else render(status, text)[0]
+            raise decision.PersonDecisionRefused(
+                msg,
+                detail={"error": decision.ERROR, "detail": msg},
+                command="",
+            )
         return status, text
     parts = urllib.parse.urlsplit(api_url)
 
