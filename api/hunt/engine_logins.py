@@ -229,6 +229,20 @@ class EngineLogins:
             await self._compare_logins(items)
         return found
 
+    def _engine_write_path(self, identity: Mapping[str, Any], route: str) -> str | None:
+        """Where a write check sent as ``identity`` may go. ``""`` when the identity is not an
+        account the engine made (the caller keeps its own path); for an engine account, the route
+        filled with that account's own ids, or None (skip the check) when the route is destructive
+        (checkout, delete, payment ...) or names an object that is not the account's own: the
+        checks repeat their request with many payloads, and the default id 1 is another user's."""
+        bindings = identity.get("request_bindings")
+        login = next((entry for entry in self.engine_logins if entry["bindings"] == bindings), None)
+        if login is None:
+            return ""
+        if ea.destructive(route):
+            return None
+        return ea.own_path(route, login["refs"])
+
     async def _reprobe_as_login(self) -> list[str]:
         """A write that refused the signed-out field probe (401/403) is probed once more as an account
         the engine made: its validation answer names the fields, so the write is mapped with its inputs

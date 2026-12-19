@@ -275,6 +275,11 @@ def own_path(route: str, refs: Mapping[str, str]) -> str | None:
     return re.sub(r"\{[^/{}]*\}", own, route)
 
 
+def destructive(route: str) -> bool:
+    """Whether a route's name says it destroys, moves money, changes access or signs in or up."""
+    return bool(_DESTRUCTIVE.search(route))
+
+
 def feature_writes(items: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, list[str]]]:
     """``(method, path, inputs)`` of mapped writes a user of the application would send: inputs known,
     the route not destructive, not a sign-in or a sign-up."""

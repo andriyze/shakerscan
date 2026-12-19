@@ -1571,6 +1571,11 @@ class Sweep(EngineLogins):
             params = [str(name) for name in item.get("params") or () if str(name)]
             path = concrete(route)
             identity = self._identity(item, route, slots)
+            if method != "GET" and identity.get("request_bindings"):
+                login_path = self._engine_write_path(identity, route)
+                if login_path is None:
+                    continue  # never another user's object, never a destructive route
+                path = login_path or path
             if identity.get("request_bindings") and method == "GET":
                 # The first route reached with a login the planner made: its bearer token gets the
                 # JWT check once (one request when the login is not a bearer JWT).

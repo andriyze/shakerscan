@@ -479,3 +479,24 @@ def test_a_write_that_refuses_a_signed_out_caller_is_mapped_and_checked_as_an_en
                             "params": ["voucher_code"]}], writes=True, slots=())
     assert queued and all(values["request_bindings"][0]["header"] == "Authorization" for values in queued)
     assert {values["parameter"] for values in queued} == {"voucher_code"}
+
+
+def test_checks_sent_as_an_engine_account_touch_only_its_own_objects_and_never_a_destructive_route():
+    """Lab run swa1-lc (2026-12-19): request checks on POST /rest/basket/{id}/checkout went 74 times as an
+    engine account to basket 1, another user's. A write check as an engine account now goes only to
+    the account's own object, and never to a destructive route."""
+    shop = _Shop()
+    sweep = Sweep(call=shop.call, create_candidate=shop.create, state={}, live=shop.live)
+    asyncio.run(sweep.run(_run(["http.request", "authz.verify"]), REPORT))
+    routes = ["/rest/basket/{id}/checkout", "/rest/basket/{id}/note", "/api/Notes/{id}", "/api/Feedbacks"]
+    sweep.signed_in_only.update(routes)
+    queued = []
+    sweep._queue_request_check = lambda values, **_: queued.append(values)
+    sweep._request_checks([{"endpoint": f"POST {route}", "untested": ["sqli"], "params": ["text"]} for route in routes],
+                          writes=True, slots=())
+    paths = {values["path"] for values in queued}
+    assert paths == {"/rest/basket/11/note", "/api/Feedbacks"}
+    assert all(values["request_bindings"][0]["header"] == "Authorization" for values in queued)
+    # A planner's own login (not an account the engine made) keeps the route as mapped.
+    planner = [{"withheld_ref": "withheld://hunt/p/1", "header": "Authorization", "prefix": "Bearer "}]
+    assert sweep._engine_write_path({"request_bindings": planner}, "/api/Notes/{id}") == ""
