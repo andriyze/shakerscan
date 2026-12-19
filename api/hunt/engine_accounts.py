@@ -44,6 +44,16 @@ _SECRET_FIELD = re.compile(r"pass(?:word|wd)?|pwd", re.I)
 _TOKEN_KEY = re.compile(
     r'"(?:token|access_?token|accessToken|id_?token|idToken|jwt|auth_?token|authToken|bearer|session_?token)"'
     r'\s*:\s*"(\[withheld:\d+\])"', re.I)
+# The fields a validation answer names (a registration that wants more than the common fields):
+# Spring's "on field 'x'", a JSON error's "field"/"param"/"property"/"path" (express-validator,
+# class-validator, zod, joi), FastAPI's "loc": ["body", "x"].
+_FIELD_ERRORS = (
+    re.compile(r"on field '([A-Za-z_][A-Za-z0-9_.-]{0,63})'"),
+    re.compile(r'"(?:field|param|property|path)"\s*:\s*\[?\s*"([A-Za-z_][A-Za-z0-9_.-]{0,63})"'),
+    re.compile(r'"loc"\s*:\s*\[\s*"(?:body|form)"\s*,\s*"([A-Za-z_][A-Za-z0-9_.-]{0,63})"'),
+)
+MAX_NAMED_FIELDS = 12
+_PHONE_FIELD = re.compile(r"phone|mobile|^tel(?:ephone)?$|msisdn|^number$|^phone_?number$", re.I)
 _ID_KEYS = re.compile(r'"((?:[A-Za-z]+_?)?[iI][dD])"\s*:\s*(\d{1,12})\b')
 _DESTRUCTIVE = re.compile(
     r"(?:delete|remove|destroy|drop|purge|wipe|truncate|shutdown|restart|reboot|reset|restore|revoke|"
@@ -56,7 +66,8 @@ def new_account() -> dict[str, str]:
     """Fresh values for one account the engine makes (never reused across Hunts)."""
     tag = secrets.token_hex(5)
     return {"email": f"shakerscan-{tag}@example.invalid", "username": f"shakerscan{tag}",
-            "name": f"ShakerScan {tag}", "password": "Ss-" + secrets.token_urlsafe(14) + "9!"}
+            "name": f"ShakerScan {tag}", "password": "Ss-" + secrets.token_urlsafe(14) + "9!",
+            "phone": "9" + "".join(secrets.choice("0123456789") for _ in range(9))}
 
 
 def signup_routes(items: Sequence[Mapping[str, Any]]) -> list[tuple[str, list[str]]]:
@@ -93,8 +104,29 @@ def signup_body(params: Sequence[str], account: Mapping[str, str]) -> dict[str, 
     """A registration body: the route's own inputs filled by name, else the common fields."""
     names = [str(name) for name in params if str(name)] or [
         "email", "username", "name", "password", "passwordRepeat", "password_confirmation", "confirmPassword"]
-    body = {name: field_value(name, account) for name in names[:20]}
+    body = {name: signup_value(name, account) for name in names[:20]}
     return {name: value for name, value in body.items() if value is not None}
+
+
+def signup_value(name: str, account: Mapping[str, str]) -> Any:
+    """A registration field's value: a phone-shaped string for a phone field (a registration's
+    "number" is the account's phone), else ``field_value``."""
+    if _PHONE_FIELD.search(name.split(".")[-1]):
+        return account.get("phone", "9876543210")
+    return field_value(name, account)
+
+
+def named_fields(response: Mapping[str, Any]) -> list[str]:
+    """The input names a 400/422 validation answer names, in order, without repeats."""
+    if response.get("status") not in {400, 422}:
+        return []
+    text = str(response.get("body_sample") or "")
+    names: list[str] = []
+    for pattern in _FIELD_ERRORS:
+        for name in pattern.findall(text):
+            if name not in names:
+                names.append(name)
+    return names[:MAX_NAMED_FIELDS]
 
 
 def field_value(name: str, account: Mapping[str, str], refs: Mapping[str, str] | None = None) -> Any:

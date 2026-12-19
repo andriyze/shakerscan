@@ -299,3 +299,79 @@ def test_a_sign_in_outside_an_api_prefix_is_a_login_the_engine_signs_in_with():
                 .run(_run(["http.request", "authz.verify"]), report))
     assert len(shop.users) == 2
     assert len(state["sweep_stats"]["engine_logins"]) == 2
+
+
+def test_a_validation_answer_names_the_fields_a_sign_up_still_needs():
+    spring = ("{\"message\":\"Validation failed\",\"details\":\"BeanPropertyBindingResult: 1 errors\\n"
+              "Field error in object 'signUpForm' on field 'number': rejected value [null]\"}")
+    assert ea.named_fields({"status": 400, "body_sample": spring}) == ["number"]
+    express = '{"errors":[{"msg":"Invalid value","param":"phone"},{"msg":"Required","path":"terms"}]}'
+    assert ea.named_fields({"status": 422, "body_sample": express}) == ["phone", "terms"]
+    fastapi = '{"detail":[{"loc":["body","mobile"],"msg":"field required"}]}'
+    assert ea.named_fields({"status": 422, "body_sample": fastapi}) == ["mobile"]
+    assert ea.named_fields({"status": 500, "body_sample": spring}) == []
+    account = ea.new_account()
+    assert ea.signup_value("number", account) == account["phone"]
+    assert account["phone"].isdigit() and len(account["phone"]) == 10
+    # Outside a registration, "number" is still a count.
+    assert ea.field_value("number", account) == 1
+
+
+class _PhoneSignUp(_Shop):
+    """crAPI's shape: registration and sign-in seen only as GET routes (each answers 405), and a
+    registration that refuses a body without a phone number, naming the field."""
+
+    async def call(self, capability, values, key):
+        if capability == "http.request":
+            method, path = values["method"], values["path"]
+            body = values.get("json_body") or {}
+            if (method, path) == ("GET", "/identity/api/auth/signup") or (method, path) == ("GET", "/identity/api/auth/login"):
+                return self._answer(405, "")
+            if (method, path) == ("POST", "/identity/api/auth/signup"):
+                if "json_body" not in values:
+                    return self._answer(415, "")
+                if not str(body.get("number") or "").isdigit():
+                    return self._answer(400, "{\"message\":\"Validation failed\",\"details\":\"Field error in "
+                                             "object 'signUpForm' on field 'number': rejected value [null]\"}")
+                self.users[body["email"]] = (len(self.users) + 1, body["password"])
+                return self._answer(200, '{"message":"User registered successfully!"}')
+            if (method, path) == ("POST", "/identity/api/auth/login"):
+                values = {**values, "path": "/rest/user/login"}
+        return await super().call(capability, values, key)
+
+
+def test_a_sign_up_that_names_a_missing_field_is_retried_with_it():
+    shop = _PhoneSignUp()
+    state = {}
+    report = {"open": [
+        {"endpoint": "GET /identity/api/auth/signup", "untested": ["review"], "params": []},
+        {"endpoint": "GET /identity/api/auth/login", "untested": ["review"], "params": []},
+    ]}
+    asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state=state, live=shop.live)
+                .run(_run(["http.request", "authz.verify"]), report))
+    assert len(shop.users) == 2
+    assert len(state["sweep_stats"]["engine_logins"]) == 2
+
+
+class _CrashingLogin(_Shop):
+    """Juice Shop's shape: the sign-in route answers a GET with 500 (its handler reads a body)."""
+
+    async def call(self, capability, values, key):
+        if capability == "http.request" and (values["method"], values["path"]) == ("GET", "/rest/user/login") \
+                and not values.get("request_bindings"):
+            return self._answer(500, "TypeError: Cannot read properties of undefined (reading 'email')")
+        return await super().call(capability, values, key)
+
+
+def test_a_sign_in_route_that_answers_get_with_500_is_a_login_the_engine_signs_in_with():
+    shop = _CrashingLogin()
+    state = {}
+    report = {"open": [
+        {"endpoint": "POST /api/Users", "untested": ["sqli"], "params": []},
+        {"endpoint": "GET /api/Products", "untested": ["review"], "params": []},
+        {"endpoint": "GET /rest/user/login", "untested": ["review"], "params": []},
+    ]}
+    asyncio.run(Sweep(call=shop.call, create_candidate=shop.create, state=state, live=shop.live)
+                .run(_run(["http.request", "authz.verify"]), report))
+    assert len(shop.users) == 2
+    assert len(state["sweep_stats"]["engine_logins"]) == 2

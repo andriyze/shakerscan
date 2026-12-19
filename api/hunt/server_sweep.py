@@ -1090,7 +1090,9 @@ class Sweep(EngineLogins):
             html = response.get("html") if isinstance(response.get("html"), Mapping) else {}
             self.answers[route] = (response.get("status"), len(str(response.get("body_sample") or "")),
                                    str(html.get("title") or "")[:200])
-            if _LOGIN_PATH.search(route) and response.get("status") in {405, 400} and (
+            # A sign-in route that refuses GET: 405, 400 (no body), or 500 (a handler that reads the
+            # body it was not sent; Express apps answer so).
+            if _LOGIN_PATH.search(route) and response.get("status") in {405, 400, 500} and (
                     "/api" in route or api_root(route)):
                 self.logins.setdefault(route, (route, "username", "password", True))
             if response.get("status") == 401 and "basic" in (response.get("challenge_schemes") or ()):

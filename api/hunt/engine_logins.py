@@ -86,19 +86,28 @@ class EngineLogins:
     async def _sign_up(self, path: str, params: Sequence[str], account: Mapping[str, str]) -> dict[str, Any] | None:
         body = ea.signup_body(params, account)
         for kind in ("json_body", "form_body"):
-            # No capture here: a captured answer is hidden from its reader, and the token a sign-up
-            # answer carries is read by its withheld reference.
-            values = {"method": "POST", "path": path, kind: body, "follow_redirects": False}
-            result = await self._safe("http.request", values,
-                                      self._key("signup", path, kind, account["email"]))
-            response = self._response_of(result)
-            status = response.get("status")
-            if isinstance(status, int) and 200 <= status < 400:
-                token = ea.token_ref(response)
-                return {"bindings": ea.bindings_for(token=token, cookie_action=None) if token else None,
-                        "refs": ea.own_refs(response)}
-            if status not in {400, 415, 422}:
-                return None
+            # One retry when the validation answer names fields the body left out (a phone number,
+            # a terms checkbox): the same body with those fields filled by name.
+            for attempt in ("", "named"):
+                # No capture here: a captured answer is hidden from its reader, and the token a
+                # sign-up answer carries is read by its withheld reference.
+                values = {"method": "POST", "path": path, kind: body, "follow_redirects": False}
+                result = await self._safe("http.request", values,
+                                          self._key("signup", path, kind, attempt, account["email"]))
+                response = self._response_of(result)
+                status = response.get("status")
+                if isinstance(status, int) and 200 <= status < 400:
+                    token = ea.token_ref(response)
+                    return {"bindings": ea.bindings_for(token=token, cookie_action=None) if token else None,
+                            "refs": ea.own_refs(response)}
+                if status not in {400, 415, 422}:
+                    return None
+                missing = {name: ea.signup_value(name, account) for name in ea.named_fields(response)
+                           if name not in body}
+                missing = {name: value for name, value in missing.items() if value is not None}
+                if attempt or not missing:
+                    break
+                body = {**body, **missing}
         return None
 
     async def _sign_in(self, account: Mapping[str, str]) -> dict[str, Any] | None:
