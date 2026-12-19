@@ -450,10 +450,12 @@ def json_poster(api_url: str, token: str | None, *, opener: Any = None, timeout:
     chosen = opener or urllib.request.build_opener(_NoRedirect())
 
     def post(path: str, payload: Mapping[str, Any]) -> tuple[int, Any]:
+        ws = (os.environ.get("SHAKERSCAN_WORKSPACE") or os.environ.get("SHAKERSCAN_TENANT") or "").strip()
         request = urllib.request.Request(
             base + path, data=json.dumps(dict(payload), separators=(",", ":")).encode(), method="POST",
             headers={"Accept": "application/json", "Content-Type": "application/json",
-                     **({"Authorization": "Bearer " + token} if token else {})},
+                     **({"Authorization": "Bearer " + token} if token else {}),
+                     **({"X-ShakerScan-Tenant": ws} if token and ws else {})},
         )
         try:
             with chosen.open(request, timeout=timeout) as response:
