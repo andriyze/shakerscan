@@ -157,3 +157,103 @@ def test_plan_accounting_accepts_uuid_scan_id_and_runtime_extensions():
         {"action_id": "verify.sqli.r02", "extends": "verify.sqli", "status": "success"},
     ]
     assert plan_accounting(scan_uuid, plan, forked)["checks"][0]["outcome"] == "unresolved"
+
+
+def test_parallel_parent_coverage_response_reconciles_plan_accounting_and_summary():
+    from api.scan.action_plan import ScanAction, ScanActionPlan
+    from api.scan.explanation import build_scan_execution_explanation, coverage_response
+
+    scan_id = "00000000-0000-4000-8000-000000000003"
+    binding = "c" * 64
+    plan = ScanActionPlan(
+        scan_id,
+        binding,
+        binding,
+        (
+            ScanAction(
+                action_id="baseline.http",
+                stage="deterministic_baseline",
+                ordinal=0,
+                capability_name="http.request",
+                capability_args={},
+                target_binding_digest=binding,
+                input_binding_digest=binding,
+                requested_budget={},
+                placement={},
+                dependencies=(),
+                required=True,
+                supporting=False,
+                output_schema="result/v1",
+            ),
+            ScanAction(
+                action_id="verify.xss",
+                stage="active_verification",
+                ordinal=1,
+                capability_name="xss.verify_batch",
+                capability_args={},
+                target_binding_digest=binding,
+                input_binding_digest=binding,
+                requested_budget={},
+                placement={},
+                dependencies=("baseline.http",),
+                required=True,
+                supporting=False,
+                output_schema="result/v1",
+            ),
+        ),
+    ).canonical_dict()
+    report = {
+        "result": {"application_observed": True, "risk_assessment_state": "observed"},
+        "canonical_action_execution": {
+            "plan_digest": plan["plan_digest"],
+            "actions": [],
+            "finalization_action": {"action_id": "finalize.report", "status": "success"},
+        },
+        "parallel": {
+            "canonical_action_execution": {
+                "actions": [
+                    {
+                        "action_id": "baseline.http",
+                        "child_scan_id": "child-1",
+                        "stage": "deterministic_baseline",
+                        "capability_name": "http.request",
+                        "required": True,
+                        "status": "success",
+                    },
+                    {
+                        "action_id": "verify.xss",
+                        "child_scan_id": "child-1",
+                        "stage": "active_verification",
+                        "capability_name": "xss.verify_batch",
+                        "required": True,
+                        "status": "success",
+                    },
+                    {
+                        "action_id": "verify.xss",
+                        "child_scan_id": "child-2",
+                        "stage": "active_verification",
+                        "capability_name": "xss.verify_batch",
+                        "required": True,
+                        "status": "failed",
+                        "reason_code": "adapter_failed",
+                    },
+                ]
+            }
+        },
+    }
+    explanation = build_scan_execution_explanation(
+        scan_id=scan_id,
+        scan_status="completed",
+        plan_payload=plan,
+        action_rows=[],
+        report=report,
+    )
+    cov = coverage_response(explanation)
+    assert cov["plan_digest"] == plan["plan_digest"]
+    assert cov["plan_accounting"]["state"] == "available"
+    assert cov["plan_accounting"]["plan_digest"] == plan["plan_digest"]
+    assert cov["plan_accounting"]["required_checks"] == {
+        "total": 2, "succeeded": 1, "not_applicable": 0, "blocked": 0, "unresolved": 1,
+    }
+    assert cov["assessment_summary"]["application"] == "observed"
+    assert cov["assessment_summary"]["required_actions"]["unresolved"] == 1
