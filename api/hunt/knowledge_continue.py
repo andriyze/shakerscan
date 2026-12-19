@@ -367,17 +367,25 @@ async def _review_revision(conn: Any, target_id: Any, *, device: bool) -> str | 
     """, uuid.UUID(str(target_id)))
 
 
+_UNSET_REVISION = object()
+
+
 async def continue_report(conn: Any, target_id: Any, *, device: bool, audience: str = "operator",
                           since: str = "release", run: Mapping[str, Any] | None = None,
                           limit: int = MAX_ITEMS, after: str | None = None,
-                          reader: str | None = None) -> dict[str, Any]:
+                          reader: str | None = None,
+                          _revision: Any = _UNSET_REVISION) -> dict[str, Any]:
     """The milestone report for one target. ``run`` is the calling Hunt (its authority is evaluated).
     ``after`` is the cursor a previous page returned (``next_experiments.next_after``). ``reader``
     (``operator:<id>`` or ``hunt:<id>``) records the read for the continuation measures; the
     briefing's short form records nothing."""
     # The records part is cached briefly; the authority part is evaluated on every call from the
     # policy as it is now (a grant, a revoke, a spent budget or the Hunt ending changes it at once).
-    revision = await _review_revision(conn, target_id, device=device) if REPORT_CACHE_SECONDS else None
+    revision = (
+        await _review_revision(conn, target_id, device=device)
+        if _revision is _UNSET_REVISION and REPORT_CACHE_SECONDS
+        else (None if _revision is _UNSET_REVISION else _revision)
+    )
     key = json.dumps([str(target_id), device, audience, since, str((run or {}).get("id")), revision])
     cached = _cache.get(key) if revision else None
     now = time.monotonic()
@@ -773,7 +781,7 @@ async def briefing_continuation(conn: Any, run: Mapping[str, Any]) -> dict[str, 
     if cached is not None and time.monotonic() - cached[0] < BRIEFING_CACHE_SECONDS:
         return cached[1]
     report = await continue_report(conn, target, device=bool(run.get("device_target_id")), audience="hunt",
-                                   run=run, limit=3)
+                                   run=run, limit=3, _revision=revision)
     nxt = report["next_experiments"]
     section = {
         "since": {k: (report.get("since") or {}).get(k) for k in ("kind", "source", "at", "resolved", "marker_id")},

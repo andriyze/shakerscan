@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -10,7 +11,7 @@ from .action_plan import ScanActionPlan
 
 
 def plan_accounting(
-    scan_id: str,
+    scan_id: str | uuid.UUID,
     plan: Mapping[str, Any],
     actions: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
@@ -24,9 +25,10 @@ def plan_accounting(
         return {"schema_version": schema, "state": "unavailable"}
     try:
         frozen = ScanActionPlan.from_dict(plan)
+        canonical_scan_id = str(uuid.UUID(str(scan_id)))
     except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
         return {"schema_version": schema, "state": "invalid"}
-    if frozen.scan_id != scan_id or not plan.get("plan_digest"):
+    if frozen.scan_id != canonical_scan_id or not plan.get("plan_digest"):
         return {"schema_version": schema, "state": "invalid"}
 
     groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
@@ -43,6 +45,20 @@ def plan_accounting(
         elif parent is not None:
             return {"schema_version": schema, "state": "invalid"}
         predecessors[action.action_id] = parent or ""
+
+    # Runtime continuations or parallel shard extensions can extend a planned action without
+    # rewriting the immutable plan blob. Only follow unambiguous linear extension chains.
+    for row in actions:
+        child = row.get("action_id")
+        parent = row.get("extends")
+        if not (isinstance(child, str) and child and isinstance(parent, str) and parent):
+            continue
+        if child == parent or child in predecessors:
+            continue
+        if parent in predecessors or parent in groups:
+            if child not in successors[parent]:
+                successors[parent].append(child)
+            predecessors[child] = parent
 
     checks = []
     counts = dict.fromkeys(("succeeded", "not_applicable", "blocked", "unresolved"), 0)

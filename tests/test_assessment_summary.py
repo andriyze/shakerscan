@@ -98,3 +98,62 @@ def test_frozen_plan_counts_missing_actions_and_checks_digest():
     assert plan_accounting("other", plan, rows)["state"] == "invalid"
     plan["actions"][0]["required"] = False
     assert plan_accounting(scan_id, plan, rows)["state"] == "invalid"
+
+
+def test_plan_accounting_accepts_uuid_scan_id_and_runtime_extensions():
+    import uuid
+
+    from api.scan.action_plan import ScanAction, ScanActionPlan
+    from api.scan.plan_accounting import plan_accounting
+
+    scan_uuid = uuid.UUID("00000000-0000-4000-8000-000000000002")
+    binding = "b" * 64
+    plan = ScanActionPlan(
+        str(scan_uuid),
+        binding,
+        binding,
+        (
+            ScanAction(
+                action_id="verify.sqli",
+                stage="verify",
+                ordinal=0,
+                capability_name="sqli.verify_batch",
+                capability_args={},
+                target_binding_digest=binding,
+                input_binding_digest=binding,
+                requested_budget={},
+                placement={},
+                dependencies=(),
+                required=True,
+                supporting=False,
+                output_schema="result/v1",
+            ),
+        ),
+    ).canonical_dict()
+
+    # Runtime continuation across two parallel shards extends the frozen planned action.
+    rows = [
+        {"action_id": "verify.sqli", "status": "timed_out"},
+        {"action_id": "verify.sqli.r01", "extends": "verify.sqli", "status": "success"},
+        {
+            "action_id": "verify.sqli.r01",
+            "extends": "verify.sqli",
+            "status": "skipped",
+            "reason_code": "not_applicable",
+        },
+    ]
+    for raw_id in (scan_uuid, str(scan_uuid).upper()):
+        snap = plan_accounting(raw_id, plan, rows)
+        assert snap["state"] == "available"
+        assert snap["required_checks"] == {
+            "total": 1, "succeeded": 1, "not_applicable": 0, "blocked": 0, "unresolved": 0,
+        }
+        assert snap["checks"][0]["effective_action_id"] == "verify.sqli.r01"
+        assert snap["checks"][0]["occurrences"] == 2
+
+    # Ambiguous runtime fork stays fail-closed (unresolved).
+    forked = [
+        *rows,
+        {"action_id": "verify.sqli.r02", "extends": "verify.sqli", "status": "success"},
+    ]
+    assert plan_accounting(scan_uuid, plan, forked)["checks"][0]["outcome"] == "unresolved"
