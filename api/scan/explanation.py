@@ -8,6 +8,7 @@ import json
 from typing import Any, Mapping, Sequence
 
 from .activity import action_diagnostic_error_class
+from .assessment_summary import assessment_summary
 from .finalizer import active_verifier_attempted_nothing
 from .parallel_compiler import (
     parallel_action_occurrence_id,
@@ -981,6 +982,11 @@ def build_scan_execution_explanation(
         "coverage": {
             "status": coverage_status,
             "capability_coverage": capability_coverage,
+            "assessment_summary": assessment_summary(
+                _object(report_payload.get("result")),
+                (effective_row(item) for item in required_rows),
+                terminal=scan_terminal,
+            ),
             "grade_reliability": {
                 "reliable": grade_reliable,
                 "reasons": reliability_reasons,

@@ -1,0 +1,69 @@
+"""Contracts for assessment visibility and effective action counts."""
+
+import json
+from pathlib import Path
+
+from api.scan.assessment_summary import assessment_summary
+
+
+def test_required_occurrences_match_consumer_fixture():
+    resolved = {"occurrence_id": "a:1", "action_id": "1", "status": "success"}
+    rows = [
+        resolved, dict(resolved),
+        {**resolved, "occurrence_id": "b:1", "status": "blocked"},
+        {"occurrence_id": "c", "status": "skipped", "reason_code": "not_applicable"},
+        {"occurrence_id": "d", "status": "timed_out", "reason_code": "private detail"},
+    ]
+    report = {"application_observed": True, "risk_assessment_state": "observed"}
+    fixture = Path(__file__).parent / "fixtures" / "assessment_summary_v1.json"
+    assert assessment_summary(report, rows, terminal=True) == json.loads(fixture.read_text())
+
+
+def test_incomplete_and_conflicting_signals_cannot_prove_observation():
+    for result in ({}, {"application_observed": 1, "risk_assessment_state": "observed"}):
+        summary = assessment_summary(result, [], terminal=False)
+        assert summary["application"] == "unknown"
+        assert summary["required_actions"]["total"] == 0
+        assert not summary["terminal"]
+    for result in (
+        {"application_observed": False, "risk_assessment_state": "observed"},
+        {"application_observed": True, "risk_assessment_state": "not_examined"},
+    ):
+        assert assessment_summary(result, [], terminal=True)["application"] == "not_examined"
+
+
+def test_coverage_exposes_summary_without_assuming_success_means_examined():
+    from api.scan.explanation import build_scan_execution_explanation, coverage_response
+
+    explanation = build_scan_execution_explanation(
+        scan_id="scan", scan_status="completed", plan_payload=None, action_rows=[],
+        report={"result": {"application_observed": False}},
+    )
+    response = coverage_response(explanation)
+    assert response["schema_version"] == "scan-coverage-explanation/v1"
+    assert response["assessment_summary"]["application"] == "not_examined"
+    assert response["assessment_summary"]["terminal"]
+
+
+def test_continued_work_is_counted_once_and_missing_required_work_remains_visible():
+    from api.scan.explanation import build_scan_execution_explanation, coverage_response
+
+    plan = {"actions": [
+        {"action_id": "original", "required": True},
+        {"action_id": "continued", "required": True, "capability_args": {"extends": "original"}},
+        {"action_id": "missing", "required": True},
+        {"action_id": "optional", "required": False},
+    ]}
+    result = {"risk_assessment_state": "observed", "application_observed": True}
+    explanation = build_scan_execution_explanation(
+        scan_id="scan", scan_status="completed", plan_payload=plan, report={"result": result},
+        action_rows=[
+            {"action_id": "original", "status": "timed_out"},
+            {"action_id": "continued", "status": "success"},
+        ],
+    )
+    summary = coverage_response(explanation)["assessment_summary"]
+    assert summary["application"] == "observed"
+    assert summary["required_actions"] == {
+        "total": 2, "succeeded": 1, "blocked": 0, "not_applicable": 0, "unresolved": 1,
+    }
