@@ -2089,7 +2089,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 387 | Python sources + Compose manifests |
+| Runtime environment keys | 389 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -3063,6 +3063,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_SUBFINDER_PROVIDERS` | `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_SUBFINDER_PROVIDER_CONFIG` | `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_SWEEP_CALLS_IN_FLIGHT` | `api/hunt/server_sweep.py` |
+| `SHAKERSCAN_TENANT` | `scripts/person_decision.py`, `scripts/shakerscan_mcp.py`, `scripts/v2_cli.py` |
 | `SHAKERSCAN_TRAFFIC_ATTRIBUTION` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_TRAFFIC_USER_AGENT_TOKEN` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_TRUSTED_REMOTE_TRANSPORT` | `api/operator_auth.py`, `docker-compose.release.yml`, `docker-compose.yml` |
@@ -3070,6 +3071,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_WORKER_BUILD_REPORT_INTERVAL_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_WORKER_FAIL_CLOSED` | `api/worker.py` |
 | `SHAKERSCAN_WORKER_MEM_LIMIT_GB` | `api/api.py` |
+| `SHAKERSCAN_WORKSPACE` | `scripts/person_decision.py`, `scripts/shakerscan_mcp.py`, `scripts/v2_cli.py` |
 | `SKS_FIXTURE_AUDIT_URL` | `scripts/real_user_acceptance.py` |
 | `SSL_CERT_FILE` | `scripts/real_user_acceptance.py` |
 | `SUMMARY_COMPACT_INTERVAL_SECONDS` | `api/targets/scale_summary.py` |

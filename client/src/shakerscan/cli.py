@@ -40,7 +40,8 @@ from ._vendored import helper, kit_sources, load
 INSTALL_ONE_LINER = "curl -fsSL https://install.shakerscan.com | sh"
 CLIENT_COMMANDS = (
     "connect", "disconnect", "agent", "catalog", "api", "scan", "evidence", "check", "mcp", "hunt", "approve",
-    "deny", "knowledge", "secrets", "credentials", "targets", "locations", "record", "doctor", "version",
+    "deny", "knowledge", "secrets", "credentials", "targets", "locations", "workspaces", "workspace", "record",
+    "doctor", "version",
 )
 AGENTS = ("codex", "claude", "opencode", "pi")
 CONNECT_PATH = "/_enterprise/connect/"
@@ -51,6 +52,8 @@ ENV_HOME = "SHAKERSCAN_HOME"
 ENV_URL = "SHAKERSCAN_API_URL"
 ENV_TOKEN = "SHAKERSCAN_API_TOKEN"
 ENV_TOKEN_FILE = "SHAKERSCAN_API_TOKEN_FILE"
+ENV_WORKSPACE = "SHAKERSCAN_WORKSPACE"
+ENV_TENANT = "SHAKERSCAN_TENANT"
 ENV_ALLOW_REMOTE = "SHAKERSCAN_MCP_ALLOW_REMOTE_API"
 ENV_TIMEOUT = "SHAKERSCAN_MCP_TIMEOUT_SECONDS"
 _TRUE = {"1", "true", "yes", "on"}
@@ -221,12 +224,19 @@ def profile(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return {k: str(v) for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
 
 
-def save_profile(url: str, token: str | None, environ: Mapping[str, str] | None = None) -> Path:
+def save_profile(
+    url: str,
+    token: str | None,
+    environ: Mapping[str, str] | None = None,
+    *,
+    workspace: str | None = None,
+) -> Path:
     """Write the instance address and, when there is one, the token (owner-only).
 
     ``token=None`` saves an open-source engine reached by address (``shakerscan start --lan``
     on the server): no credential, so any token file from an earlier connection is removed
-    rather than left to be sent to an engine that never issued it.
+    rather than left to be sent to an engine that never issued it, and no Enterprise
+    workspace is stored.
     """
     directory = config_dir(environ)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -248,7 +258,26 @@ def save_profile(url: str, token: str | None, environ: Mapping[str, str] | None 
             tmp_path.unlink(missing_ok=True)
             raise
         record["token_file"] = str(token_path)
+        ws = str(workspace or "").strip()
+        if ws:
+            record["workspace"] = ws
     (directory / "config.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    return directory
+
+
+def save_profile_workspace(workspace: str | None, environ: Mapping[str, str] | None = None) -> Path:
+    """Update only the ``workspace`` key in the saved profile (None or '' clears it)."""
+    directory = config_dir(environ)
+    cfg_path = directory / "config.json"
+    record = profile(environ)
+    if not record.get("url"):
+        raise ClientError("no saved connection; run `shakerscan connect` first")
+    ws = str(workspace or "").strip()
+    if ws:
+        record["workspace"] = ws
+    else:
+        record.pop("workspace", None)
+    cfg_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return directory
 
 
@@ -307,6 +336,8 @@ def connection_environment(
     token_file: str | None,
     timeout: float | None,
     environ: Mapping[str, str] | None = None,
+    *,
+    workspace: str | None = None,
 ) -> dict[str, str]:
     """Environment overrides for the vendored adapter and CLI.
 
@@ -335,6 +366,15 @@ def connection_environment(
     token = read_token(token_file, environ, bound)
     if token:
         overrides[ENV_TOKEN] = token
+        ws = str(
+            workspace
+            or environ.get(ENV_WORKSPACE)
+            or environ.get(ENV_TENANT)
+            or (bound.get("workspace") if bound else "")
+            or ""
+        ).strip()
+        if ws:
+            overrides[ENV_WORKSPACE] = ws
     if timeout is not None:
         overrides[ENV_TIMEOUT] = str(timeout)
     return overrides
@@ -353,7 +393,13 @@ def positive_seconds(value: str) -> float:
 
 def apply_connection(args: argparse.Namespace) -> str:
     """Put the connection into the process environment and return the API origin in use."""
-    os.environ.update(connection_environment(args.url, args.token_file, args.timeout))
+    ws_arg = getattr(args, "tenant", None)
+    overrides = connection_environment(args.url, args.token_file, args.timeout, workspace=ws_arg)
+    if ENV_WORKSPACE not in overrides and ENV_TOKEN not in overrides:
+        # Talking to an unauthenticated / OSS engine: never carry a stale Enterprise workspace.
+        os.environ.pop(ENV_WORKSPACE, None)
+        os.environ.pop(ENV_TENANT, None)
+    os.environ.update(overrides)
     os.environ.pop(ENV_TOKEN_FILE, None)
     return os.environ.get(ENV_URL) or DEFAULT_API_URL
 
@@ -462,7 +508,11 @@ def fetch_connect_link(link: str, *, opener=None, timeout: float = 20.0) -> dict
         raise ClientError("the connect link did not answer with JSON") from exc
     if not isinstance(data, dict) or not str(data.get("url", "")).startswith("https://") or not data.get("token"):
         raise ClientError("the connect link answered without an instance address and token")
-    return {k: str(data[k]) for k in ("url", "token", "role", "label") if k in data}
+    return {
+        k: str(data[k])
+        for k in ("url", "token", "role", "label", "workspace", "workspace_name", "tenant_id")
+        if k in data and data[k] is not None and str(data[k]) != ""
+    }
 
 
 def client_executable() -> str:
@@ -499,9 +549,14 @@ def cmd_connect(args: argparse.Namespace) -> int:
     """
     target = str(args.target).strip()
     token: str | None
+    selected_workspace = str(getattr(args, "tenant", None) or "").strip() or None
+    claimed_workspace_name: str | None = None
     if CONNECT_PATH in target:
         claimed = fetch_connect_link(target, timeout=float(args.timeout or 20.0))
         url, token = claimed["url"], claimed["token"]
+        if not selected_workspace and claimed.get("workspace"):
+            selected_workspace = claimed["workspace"]
+            claimed_workspace_name = claimed.get("workspace_name")
         who = f" ({_shown(claimed.get('role', '?'))} token '{_shown(claimed.get('label', ''))}')"
     else:
         parts = urllib.parse.urlsplit(target)
@@ -522,6 +577,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
             )
         if parts.scheme == "http" or args.no_token:
             token = None
+            selected_workspace = None
             who = " (open-source engine reached by address; no token, no per-person identity)"
         else:
             token = sys.stdin.readline().strip() if args.token_stdin else getpass.getpass("Service token: ").strip()
@@ -529,15 +585,27 @@ def cmd_connect(args: argparse.Namespace) -> int:
                 raise ClientError("no token given (an open-source engine over https needs --no-token)")
             who = ""
     if token is not None:
-        verify_token(url, token, timeout=float(args.timeout or 20.0))
-    directory = save_profile(url, token)
+        verify_token(url, token, timeout=float(args.timeout or 20.0), workspace=selected_workspace)
+    directory = save_profile(url, token, workspace=selected_workspace) if selected_workspace else save_profile(url, token)
     if token is None:
         print(f"saved:     {_shown(url)}{who}\n           address in {directory / 'config.json'}; no token file")
     else:
-        print(f"saved:     {_shown(url)}{who}\n           token in {directory / 'token'} (owner-only), address in {directory / 'config.json'}")
-    for key in (ENV_URL, ENV_TOKEN, ENV_TOKEN_FILE, ENV_ALLOW_REMOTE):
+        ws_line = ""
+        if selected_workspace:
+            ws_shown = (
+                f"{_shown(claimed_workspace_name)} ({_shown(selected_workspace)})"
+                if claimed_workspace_name and claimed_workspace_name != selected_workspace
+                else _shown(selected_workspace)
+            )
+            ws_line = f"\nworkspace: {ws_shown} (saved in {directory / 'config.json'})"
+        print(
+            f"saved:     {_shown(url)}{who}\n"
+            f"           token in {directory / 'token'} (owner-only), address in {directory / 'config.json'}"
+            f"{ws_line}"
+        )
+    for key in (ENV_URL, ENV_TOKEN, ENV_TOKEN_FILE, ENV_ALLOW_REMOTE, ENV_WORKSPACE, ENV_TENANT):
         os.environ.pop(key, None)
-    code = cmd_doctor(argparse.Namespace(url=None, token_file=None, timeout=args.timeout))
+    code = cmd_doctor(argparse.Namespace(url=None, token_file=None, timeout=args.timeout, tenant=None))
     if args.claude:
         code = max(code, register_claude_code())
     if not args.claude:
@@ -548,13 +616,19 @@ def cmd_connect(args: argparse.Namespace) -> int:
     return code
 
 
-def verify_token(url: str, token: str, *, timeout: float = 20.0) -> None:
+def verify_token(url: str, token: str, *, timeout: float = 20.0, workspace: str | None = None) -> None:
     """Refuse to save a token the instance does not accept (D16: a wrong token used to be saved,
     the profile then failed every command). Nothing is written unless the instance answers an
     authenticated request with this token."""
     mcp = load("_mcp")
     try:
-        client = mcp.ArsenalClient(mcp.normalize_api_url(url, allow_remote=True), timeout_seconds=timeout, api_token=token)
+        extra = {"workspace": workspace} if workspace else {}
+        client = mcp.ArsenalClient(
+            mcp.normalize_api_url(url, allow_remote=True),
+            timeout_seconds=timeout,
+            api_token=token,
+            **extra,
+        )
         client.request_json("GET", "/health")
     except (TypeError, ValueError) as exc:
         raise ClientError(f"{exc}; nothing was saved") from exc
@@ -564,6 +638,11 @@ def verify_token(url: str, token: str, *, timeout: float = 20.0) -> None:
             raise ClientError(
                 f"{url} refused this token (HTTP 401): check it, or create a new one in the console. "
                 "Nothing was saved."
+            ) from exc
+        if status == 403 and workspace:
+            raise ClientError(
+                f"{url} refused workspace '{workspace}' for this token (HTTP 403): check the workspace "
+                "slug or your membership in the console. Nothing was saved."
             ) from exc
         if status is not None and 400 <= status < 500:
             return  # past the token check; the route's own answer is doctor's to report
@@ -796,17 +875,24 @@ def pi_arguments(workspace: Path) -> list[str]:
 
 
 def agent_environment(
-    url: str, token_file: str | None, agent: str, environ: Mapping[str, str] | None = None,
+    url: str,
+    token_file: str | None,
+    agent: str,
+    environ: Mapping[str, str] | None = None,
+    *,
+    tenant: str | None = None,
 ) -> dict[str, str]:
     """What the launcher exports, plus the connection: the token stays in its file.
 
-    Without a token file (an open-source engine addressed by URL) no credential variable is
-    set at all, so a stale ``SHAKERSCAN_API_TOKEN_FILE`` cannot follow the agent to an engine
-    that never issued it.
+    Without a token file (an open-source engine addressed by URL) no credential variable or
+    Enterprise workspace variable is set at all, so stale settings cannot follow the agent
+    to an engine that never issued them.
     """
     env = dict(os.environ if environ is None else environ)
     env.pop(ENV_TOKEN, None)
     env.pop(ENV_TOKEN_FILE, None)
+    env.pop(ENV_WORKSPACE, None)
+    env.pop(ENV_TENANT, None)
     env.update(
         {
             "SHAKERSCAN_API_BASE": url,
@@ -820,6 +906,9 @@ def agent_environment(
     )
     if token_file:
         env[ENV_TOKEN_FILE] = token_file
+        ws = str(tenant or "").strip()
+        if ws:
+            env[ENV_WORKSPACE] = ws
     return env
 
 
@@ -938,6 +1027,20 @@ def launch_agent_windows(resolved: str, argv: list[str], env: Mapping[str, str],
 def cmd_agent(args: argparse.Namespace) -> int:
     url, token_file, who = resolve_agent_instance(args)
     authenticated = token_file is not None
+    saved = profile()
+    active_tenant = (
+        str(
+            getattr(args, "tenant", None)
+            or os.environ.get(ENV_WORKSPACE)
+            or os.environ.get(ENV_TENANT)
+            or (saved.get("workspace") if saved.get("url") and same_origin(url, saved["url"]) else "")
+            or ""
+        ).strip()
+        if authenticated
+        else ""
+    )
+    if authenticated and active_tenant:
+        os.environ[ENV_WORKSPACE] = active_tenant
     start_context = agent_start_context(getattr(args, "target", None), getattr(args, "saved_action", None))
     agents = [args.agent] if args.agent else [a for a in AGENTS if shutil.which(a)]
     if args.agent and args.agent not in AGENTS:
@@ -968,9 +1071,11 @@ def cmd_agent(args: argparse.Namespace) -> int:
         notes += _workspace.adopt_shared_record(shared_state / "workspaces", records, workspace)
     executable = client_executable()
     remote = deployment_servers(url, notes) if authenticated else {}
-    written = prepare_workspace(workspace, url, who, executable, authenticated=authenticated, mcp_env=allowed,
+    mcp_env = {**allowed, **({ENV_WORKSPACE: active_tenant} if active_tenant else {})}
+    written = prepare_workspace(workspace, url, who, executable, authenticated=authenticated, mcp_env=mcp_env,
                                 notes=notes, start_context=start_context, remote_servers=remote)
-    print(f"workspace: {workspace} ({', '.join(written)})\ninstance:  {url} ({who})")
+    tenant_suffix = f" [workspace: {_shown(active_tenant)}]" if active_tenant else ""
+    print(f"workspace: {workspace} ({', '.join(written)})\ninstance:  {url} ({who}){tenant_suffix}")
     if start_context:
         print("start:     target " + str(args.target).strip().lower()
               + (f", saved action {str(args.saved_action).strip().lower()}" if args.saved_action else "")
@@ -990,7 +1095,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
         mcp_args = ["mcp"] if authenticated else ["mcp", "--url", url]
         result = subprocess.run(
             ["codex", "mcp", "add", "shakerscan",
-             *[part for key, value in allowed.items() for part in ("--env", f"{key}={value}")],
+             *[part for key, value in mcp_env.items() for part in ("--env", f"{key}={value}")],
              "--", executable, *mcp_args],
             capture_output=True, text=True, timeout=120, check=False,
         )
@@ -1020,7 +1125,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     resolved = shutil.which(agent)
     if not resolved:
         raise ClientError(f"{agent} is not on this PATH")
-    env = {**agent_environment(url, token_file, agent), **allowed}
+    env = {**agent_environment(url, token_file, agent, tenant=active_tenant or None), **allowed}
     print(f"starting:  {agent} in {workspace}")
     sys.stdout.flush()
     if sys.platform == "win32":
@@ -1430,7 +1535,8 @@ def mcp_remote(args: argparse.Namespace) -> int:
     token = os.environ.get(ENV_TOKEN)
     if not token:
         raise ClientError("--remote needs the connection's token: run `shakerscan connect` first, or pass --token-file")
-    return serve(endpoint, token, sys.stdin.buffer, sys.stdout.buffer)
+    ws = (os.environ.get(ENV_WORKSPACE) or os.environ.get(ENV_TENANT) or "").strip() or None
+    return serve(endpoint, token, sys.stdin.buffer, sys.stdout.buffer, workspace=ws)
 
 
 HUNT_HELP_NOTE = """\
@@ -1551,6 +1657,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         lines.append(f"mcp:      {_with_reason(exc)}")
         ok = False
     if token:
+        try:
+            me = client.request_json("GET", "/_enterprise/me")
+            if isinstance(me, Mapping) and isinstance(me.get("active_tenant"), Mapping):
+                at = me["active_tenant"]
+                ws_name = str(at.get("name") or at.get("slug") or at.get("id") or "default")
+                ws_slug = str(at.get("slug") or at.get("id") or "default")
+                ws_role = str(at.get("role") or "")
+                pinned_tag = " [pinned]" if me.get("pinned_tenant_id") else ""
+                role_tag = f", role={ws_role}" if ws_role else ""
+                lines.append(f"workspace: {ws_name} ({ws_slug}{role_tag}){pinned_tag}")
+        except mcp.MCPError:
+            pass
         from .decisions import touch_lines
 
         lines.extend(touch_lines(client))
@@ -1676,10 +1794,111 @@ def cmd_locations(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_workspaces(args: argparse.Namespace) -> int:
+    """``workspaces``: list or switch Enterprise workspaces (saved in ~/.config/shakerscan/config.json)."""
+    action = str(getattr(args, "action", None) or "list").strip().lower()
+    target_ws = str(getattr(args, "name", None) or "").strip()
+    if action in ("clear", "reset"):
+        save_profile_workspace(None)
+        os.environ.pop(ENV_WORKSPACE, None)
+        os.environ.pop(ENV_TENANT, None)
+        print("workspace: cleared (using the gateway default for your account/token)")
+        return 0
+    url = apply_connection(args)
+    mcp = load("_mcp")
+    allow_remote = os.environ.get(ENV_ALLOW_REMOTE, "").strip().lower() in _TRUE
+    token = os.environ.get(ENV_TOKEN, "").strip() or None
+    try:
+        base_url = mcp.normalize_api_url(url, allow_remote=allow_remote)
+        timeout = float(args.timeout) if args.timeout is not None else float(mcp.DEFAULT_TIMEOUT_SECONDS)
+        client = mcp.ArsenalClient(base_url, timeout_seconds=timeout, api_token=token)
+    except (TypeError, ValueError) as exc:
+        raise ClientError(str(exc)) from None
+    if not token:
+        if getattr(args, "json", False):
+            print(json.dumps({"enterprise": False, "active_tenant": {"id": "default", "slug": "default", "name": "Default Workspace"}, "tenants": []}, indent=2))
+            return 0
+        print("Open-source engine: single default workspace (workspaces are an Enterprise feature).")
+        return 0
+    try:
+        payload = client.request_json("GET", "/_enterprise/tenants")
+    except mcp.MCPError as exc:
+        if exc.http_status == 403 and client.workspace and action in ("list", "use"):
+            # Recover gracefully if a previously saved workspace was archived or revoked.
+            fallback_client = mcp.ArsenalClient(base_url, timeout_seconds=timeout, api_token=token, workspace="")
+            payload = fallback_client.request_json("GET", "/_enterprise/tenants")
+        elif exc.http_status in {404, 405}:
+            if getattr(args, "json", False):
+                print(json.dumps({"enterprise": False, "active_tenant": {"id": "default", "slug": "default", "name": "Default Workspace"}, "tenants": []}, indent=2))
+                return 0
+            print("Open-source engine: single default workspace (workspaces are an Enterprise feature).")
+            return 0
+        else:
+            raise ClientError(f"failed to load workspaces from {url}: {_with_reason(exc)}") from None
+    tenants_list = payload.get("tenants") if isinstance(payload, Mapping) else []
+    active = payload.get("active_tenant") if isinstance(payload, Mapping) else {}
+    if not isinstance(tenants_list, list):
+        tenants_list = []
+    if not isinstance(active, Mapping):
+        active = {}
+    if action == "use":
+        if not target_ws:
+            raise ClientError("usage: shakerscan workspaces use <slug-or-id> (or `shakerscan workspaces clear`)")
+        wanted = target_ws.lower()
+        chosen = next(
+            (
+                t
+                for t in tenants_list
+                if isinstance(t, Mapping)
+                and (str(t.get("slug") or "").lower() == wanted or str(t.get("id") or "").lower() == wanted)
+            ),
+            None,
+        )
+        if chosen is None:
+            names = ", ".join(str(t.get("slug") or t.get("id") or "") for t in tenants_list if isinstance(t, Mapping))
+            raise ClientError(
+                f"workspace '{target_ws}' is not accessible to this token"
+                + (f" (accessible: {names})" if names else "")
+            )
+        slug_val = str(chosen.get("slug") or chosen.get("id") or "")
+        save_profile_workspace(None if slug_val == "default" else slug_val)
+        if getattr(args, "json", False):
+            print(json.dumps({"active_tenant": dict(chosen), "saved_workspace": None if slug_val == "default" else slug_val}, indent=2))
+            return 0
+        print(f"active workspace: {_shown(chosen.get('name', slug_val))} ({_shown(slug_val)}, role={_shown(chosen.get('role', ''))})")
+        return 0
+    if action == "current":
+        if getattr(args, "json", False):
+            print(json.dumps({"active_tenant": dict(active), "saved_workspace": profile().get("workspace")}, indent=2))
+            return 0
+        print(f"{_shown(active.get('name', 'Default Workspace'))} ({_shown(active.get('slug', 'default'))}, role={_shown(active.get('role', ''))})")
+        return 0
+    if action != "list":
+        raise ClientError(f"unknown workspaces action '{action}'; use: list, use <slug>, current, or clear")
+    if getattr(args, "json", False):
+        print(json.dumps({"enterprise": True, "active_tenant": dict(active), "tenants": tenants_list, "saved_workspace": profile().get("workspace")}, indent=2))
+        return 0
+    active_id = str(active.get("id") or "")
+    print(f"{'SLUG':<24} {'ROLE':<14} {'ID':<22} NAME")
+    for item in tenants_list:
+        if not isinstance(item, Mapping):
+            continue
+        tid = str(item.get("id") or "")
+        slug_val = str(item.get("slug") or tid)
+        mark = "*" if tid == active_id else " "
+        role = str(item.get("role") or "")
+        name = str(item.get("name") or slug_val)
+        print(_shown(f"{mark} {slug_val:<22} {role:<14} {tid:<22} {name}"))
+    print("\n* active workspace. Switch with `shakerscan workspaces use <SLUG>` or override per command with `--workspace <SLUG>` / `SHAKERSCAN_WORKSPACE=<SLUG>`.")
+    return 0
+
+
 COMMANDS = {
     "version": cmd_version,
     "targets": cmd_targets,
     "locations": cmd_locations,
+    "workspaces": cmd_workspaces,
+    "workspace": cmd_workspaces,
     "mcp": cmd_mcp,
     "hunt": cmd_hunt,
     "approve": cmd_approval,
@@ -1701,7 +1920,7 @@ COMMANDS = {
 
 # Commands that forward their arguments to a runtime CLI after the connection options.
 FORWARDING_COMMANDS = ("api", "catalog", "scan", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials")
-_CONNECTION_OPTIONS = ("--url", "--token-file", "--timeout")
+_CONNECTION_OPTIONS = ("--url", "--token-file", "--timeout", "--workspace", "--tenant")
 
 
 def split_connection_options(tokens: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -1785,6 +2004,13 @@ def build_parser() -> argparse.ArgumentParser:
             ),
         )
         sub.add_argument("--timeout", type=positive_seconds, help="seconds per API request (default 20)")
+        sub.add_argument(
+            "--workspace",
+            "--tenant",
+            dest="tenant",
+            metavar="WORKSPACE",
+            help=f"Enterprise workspace slug or ID (default: ${ENV_WORKSPACE}, else saved workspace, else gateway default)",
+        )
 
     connect = commands.add_parser(
         "connect",
@@ -1808,6 +2034,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     connect.add_argument("--claude", action="store_true", help="also register `shakerscan mcp` in Claude Code (user scope)")
     connect.add_argument("--token-stdin", action="store_true", help="read the token from standard input instead of a prompt")
+    connect.add_argument("--workspace", "--tenant", dest="tenant", metavar="WORKSPACE",
+                         help="Enterprise workspace slug or ID to save as default for this connection")
     connect.add_argument("--timeout", type=positive_seconds, help="seconds per request (default 20)")
     commands.add_parser("disconnect", help="forget the saved instance and delete its token file")
     agent = commands.add_parser(
@@ -1832,6 +2060,8 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument("--saved-action", metavar="ACTION-ID",
                        help="with --target: start by running this saved action of the target in a Hunt")
     agent.add_argument("--workspace", help="workspace directory (default: ~/.local/share/shakerscan/agent)")
+    agent.add_argument("--tenant", metavar="WORKSPACE",
+                       help=f"Enterprise workspace slug or ID for this agent session (default: ${ENV_WORKSPACE} or saved workspace)")
     agent.add_argument("--here", action="store_true", help="use the current directory as the workspace")
     agent.add_argument("--no-launch", action="store_true", help="prepare the workspace and print how to start")
     agent.add_argument(
@@ -1945,6 +2175,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     connection(locations)
     locations.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    for ws_cmd in ("workspaces", "workspace"):
+        ws_parser = commands.add_parser(
+            ws_cmd,
+            help="list or select the active ShakerScan Enterprise workspace: workspaces [list | use <slug> | current | clear]",
+        )
+        connection(ws_parser)
+        ws_parser.add_argument("action", nargs="?", default="list", help="list (default), use, current, or clear")
+        ws_parser.add_argument("name", nargs="?", help="workspace slug or ID (with `use`)")
+        ws_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     doctor = commands.add_parser(
         "doctor",
         help=(
