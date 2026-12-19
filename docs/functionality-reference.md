@@ -2089,7 +2089,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 386 | Python sources + Compose manifests |
+| Runtime environment keys | 387 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -2917,6 +2917,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SCAN_MAX_DURATION_DEFAULT_MINUTES` | `api/worker.py` |
 | `SCAN_QUEUE_NAME` | `api/ai_targets/router.py`, `api/fleet_routes/router.py`, `api/operations/router.py`, `api/targets/router.py` |
 | `SCAN_SETTINGS_KEY` | `api/settings_routes/router.py` |
+| `SHAKERSCAN_AGENT_GUARDRAIL_MODE` | `scripts/mcp_agent_tools.py` |
 | `SHAKERSCAN_AGENT_NAME` | `scripts/hunt_approve.py` |
 | `SHAKERSCAN_AGENT_TOOL_OUTPUT_BYTES` | `api/worker.py` |
 | `SHAKERSCAN_AGENT_TOOL_RESULT_TTL_SECONDS` | `api/worker.py` |
