@@ -892,6 +892,13 @@ def plan_install(target_: Target, server: Server, major: Callable[[], int | None
                                          if filled else None)
         path = _json_path(target_.form, legacy, plan.name)
         plan.wanted = entry(target_.form, server, legacy=legacy)
+        if target_.form == "opencode" and not server.http and "--url" in server.args:
+            # A pre-existing OpenCode service can carry a different connection.
+            # A plain HTTP engine never accepts credentials.
+            from . import cli
+            origin = server.args[server.args.index("--url") + 1]
+            if origin.startswith("http://"):
+                plan.wanted["environment"] = dict(cli.OSS_MCP_ENV)
         plan.current = jsonc_get(text, path) if filled else None
         other = _json_path("opencode", not legacy, plan.name) if target_.form == "opencode" else None
         stale = other is not None and text and text.strip() and isinstance(jsonc_get(text, other), Mapping)

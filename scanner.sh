@@ -215,6 +215,14 @@ load_access_env() {
             export SHAKERSCAN_PUBLIC_HOST="$value"
         fi
     fi
+    # The browser may reach a loopback engine through a different SSH port.
+    # Read this before configure_access_mode exports its inferred default.
+    if [ -z "${SHAKERSCAN_PUBLIC_API_URL:-}" ]; then
+        value="$(read_dotenv_value SHAKERSCAN_PUBLIC_API_URL)"
+        if [ -n "$value" ]; then
+            export SHAKERSCAN_PUBLIC_API_URL="$value"
+        fi
+    fi
 }
 
 write_dotenv_value() {
@@ -4321,6 +4329,10 @@ cfg = {
         "shakerscan": {
             "type": "local",
             "command": [str(root / "scanner.sh"), "mcp"],
+            "environment": {
+                "SHAKERSCAN_API_TOKEN": "", "SHAKERSCAN_API_TOKEN_FILE": "",
+                "SHAKERSCAN_WORKSPACE": "", "SHAKERSCAN_TENANT": "",
+            },
             "enabled": True,
         }
     },

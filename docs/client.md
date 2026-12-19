@@ -213,6 +213,34 @@ port 8080. Named gateways and URL prefixes keep their configured origin. For a c
 layout (including a reverse proxy on a private IP), specify the UI explicitly:
 `shakerscan scan --ui-url https://scanner.example.com https://authorized-app.example`.
 
+### Forwarding the UI and API over SSH
+
+If your laptop already runs a local engine, pick two free laptop ports. Tell the remote
+engine which API the browser will reach and allow the exact browser origin. For example,
+set these values in the remote engine's `.env` and run `shakerscan restart` there.
+
+```dotenv
+SHAKERSCAN_PUBLIC_API_URL=http://127.0.0.1:18080
+SHAKERSCAN_CORS_ALLOW_ORIGINS=http://127.0.0.1:13000
+```
+
+Keep the remote services bound to loopback. On your laptop, leave this tunnel open.
+
+```bash
+ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 -L 127.0.0.1:13000:127.0.0.1:3000 user@engine
+```
+
+In a second terminal, save the browser origin with the API connection.
+
+```bash
+shakerscan connect http://127.0.0.1:18080 --ui-url http://127.0.0.1:13000
+shakerscan agent opencode
+```
+
+Open `http://127.0.0.1:13000`. The saved UI origin applies to Scan links for that
+connection. A per-command `--ui-url` takes precedence. Reconnecting without the flag
+clears the custom UI origin. A tunnel alone cannot change the API address the UI uses.
+
 ### ShakerScan Enterprise (encrypted, with a token)
 
 An administrator creates a service token in the Enterprise console; it shows a one-time connect

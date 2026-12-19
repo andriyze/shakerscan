@@ -54,6 +54,7 @@ ENV_TOKEN = "SHAKERSCAN_API_TOKEN"
 ENV_TOKEN_FILE = "SHAKERSCAN_API_TOKEN_FILE"
 ENV_WORKSPACE = "SHAKERSCAN_WORKSPACE"
 ENV_TENANT = "SHAKERSCAN_TENANT"
+OSS_MCP_ENV = {key: "" for key in (ENV_TOKEN, ENV_TOKEN_FILE, ENV_WORKSPACE, ENV_TENANT)}
 ENV_ALLOW_REMOTE = "SHAKERSCAN_MCP_ALLOW_REMOTE_API"
 ENV_TIMEOUT = "SHAKERSCAN_MCP_TIMEOUT_SECONDS"
 _TRUE = {"1", "true", "yes", "on"}
@@ -216,7 +217,7 @@ def default_workspace(environ: Mapping[str, str] | None = None) -> Path:
 
 
 def profile(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The saved instance (``url``, ``token_file``), written by ``shakerscan connect``."""
+    """The instance, optional browser origin and credential reference saved by connect."""
     try:
         data = json.loads((config_dir(environ) / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -230,6 +231,7 @@ def save_profile(
     environ: Mapping[str, str] | None = None,
     *,
     workspace: str | None = None,
+    ui_url: str | None = None,
 ) -> Path:
     """Write the instance address and, when there is one, the token (owner-only).
 
@@ -243,6 +245,8 @@ def save_profile(
     os.chmod(directory, 0o700)
     token_path = directory / "token"
     record: dict[str, str] = {"url": url}
+    if ui_url:
+        record["ui_url"] = ui_url
     if token is None:
         token_path.unlink(missing_ok=True)
     else:
@@ -548,6 +552,9 @@ def cmd_connect(args: argparse.Namespace) -> int:
     an https engine without a login needs ``--no-token`` said explicitly.
     """
     target = str(args.target).strip()
+    ui_url = getattr(args, "ui_url", None)
+    if ui_url:
+        ui_url = agent_origin(ui_url, option="--ui-url")
     token: str | None
     selected_workspace = str(getattr(args, "tenant", None) or "").strip() or None
     claimed_workspace_name: str | None = None
@@ -586,7 +593,9 @@ def cmd_connect(args: argparse.Namespace) -> int:
             who = ""
     if token is not None:
         verify_token(url, token, timeout=float(args.timeout or 20.0), workspace=selected_workspace)
-    directory = save_profile(url, token, workspace=selected_workspace) if selected_workspace else save_profile(url, token)
+    directory = save_profile(url, token, workspace=selected_workspace, ui_url=ui_url)
+    if ui_url:
+        print(f"ui url:    {_shown(ui_url)}")
     if token is None:
         print(f"saved:     {_shown(url)}{who}\n           address in {directory / 'config.json'}; no token file")
     else:
@@ -693,14 +702,16 @@ Kit version: ShakerScan {kit_version}.
 """
 
 
-def agent_origin(url: str) -> str:
-    """A validated API origin for ``agent --url``: http(s), a host, no path or credentials."""
+def agent_origin(url: str, *, option: str = "--url") -> str:
+    """Validate a command-line API or browser origin before storing or using it."""
     candidate = str(url or "").strip().rstrip("/")
+    if not _origin(candidate) or any(ch.isspace() for ch in candidate):
+        raise ClientError(f"{option} requires an HTTP or HTTPS origin with a valid port")
     parts = urllib.parse.urlsplit(candidate)
-    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.path not in {"", "/"} \
+    if parts.port == 0 or parts.path not in {"", "/"} \
             or parts.query or parts.fragment or "@" in parts.netloc:
         raise ClientError(
-            f"--url must be the engine's API origin such as http://192.168.1.50:8080, not {url!r}"
+            f"{option} requires an HTTP or HTTPS origin without a path or credentials"
         )
     return f"{parts.scheme}://{parts.netloc}"
 
@@ -826,6 +837,10 @@ def prepare_workspace(
         _workspace.write_config(root, ".mcp.json", config)
         notes += filter(None, [_workspace.kept_note(".mcp.json", kept, "mcpServers.shakerscan")])
         written.append(".mcp.json")
+        # A running OpenCode service can predate the launcher's environment. Explicitly
+        # clear inherited Enterprise credentials for the OSS server process alone.
+        if not authenticated:
+            env.update(OSS_MCP_ENV)
         config, kept = _workspace.merge_opencode_config(_workspace.read_config(root, "opencode.json", notes), {
             "type": "local", "command": [executable, *mcp_args], "enabled": True,
             **({"environment": env} if env else {}),
@@ -897,7 +912,7 @@ def agent_environment(
         {
             "SHAKERSCAN_API_BASE": url,
             "SHAKERSCAN_API_URL": url,
-            "SHAKERSCAN_UI_BASE": url,
+            "SHAKERSCAN_UI_BASE": scan_ui_url(url, environ),
             ENV_ALLOW_REMOTE: "true",
             "SHAKERSCAN_MANAGED_INSTANCE": "1",
             "SHAKERSCAN_AGENT_NAME": agent,
@@ -1164,12 +1179,15 @@ def cmd_evidence(args: argparse.Namespace) -> int:
     return int(load("_v2_cli").main(["--api-url", url, *timeout_args, "evidence", *rest]))
 
 
-def scan_ui_url(api_url: str) -> str:
+def scan_ui_url(api_url: str, environ: Mapping[str, str] | None = None) -> str:
     """Recognize a bare local IP, not every reverse proxy listening on 8080.
 
     Named gateways and path prefixes retain the configured URL. The forwarded
     scan CLI's explicit --ui-url always wins for custom/private proxy layouts.
     """
+    saved = profile(environ)
+    if saved.get("ui_url") and saved.get("url") == api_url.rstrip("/"):
+        return saved["ui_url"]
     parts = urllib.parse.urlsplit(api_url)
     host = parts.hostname or ""
     try:
@@ -2032,6 +2050,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="the address is an open-source engine without a login (implied for http://)",
     )
+    connect.add_argument("--ui-url", help="save a separate browser origin for Scan links, e.g. http://127.0.0.1:13000")
     connect.add_argument("--claude", action="store_true", help="also register `shakerscan mcp` in Claude Code (user scope)")
     connect.add_argument("--token-stdin", action="store_true", help="read the token from standard input instead of a prompt")
     connect.add_argument("--workspace", "--tenant", dest="tenant", metavar="WORKSPACE",
