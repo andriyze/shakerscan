@@ -1,0 +1,12 @@
+{
+  "schema_version": "scan-assessment-summary/v1",
+  "application": "observed",
+  "terminal": true,
+  "required_actions": {
+    "total": 4,
+    "succeeded": 1,
+    "not_applicable": 1,
+    "blocked": 1,
+    "unresolved": 1
+  }
+}
