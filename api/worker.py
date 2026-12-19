@@ -12519,6 +12519,19 @@ async def process_scan_plan_job(job_data: dict):
 _reclaimed_delivery: ContextVar[bool] = ContextVar("reclaimed_delivery", default=False)
 
 
+async def _prepare_shard_retry(scan_id: str, current) -> bool:
+    """Hand an abandoned claim back to ordinary delivery before publishing a fresh message."""
+    if current["status"] != "running" or not _reclaimed_delivery.get():
+        return True
+    async with db_pool.acquire() as conn:
+        changed = await conn.execute("""
+            UPDATE scans SET status='queued', started_at=NULL
+            WHERE id=$1 AND status='running' AND started_at IS NOT DISTINCT FROM $2
+              AND EXISTS (SELECT 1 FROM scans p WHERE p.id=scans.parent_scan_id AND p.status='running')
+        """, uuid.UUID(scan_id), current.get("started_at"))
+    return changed == "UPDATE 1"
+
+
 async def process_scan_shard_job(job_data: dict):
     """Run one child through its persisted canonical action graph.
 
@@ -12607,6 +12620,8 @@ async def process_scan_shard_job(job_data: dict):
             r, parent_id, options, slot_id=slot_id
         )
     if not broker_ingest and not slot_acquired:
+        if not await _prepare_shard_retry(scan_id, current):
+            return
         canonical_queue = isinstance(job_data.get("_canonical_queue_payload"), Mapping)
         wait_cycles = int((
             _redis_scalar_text(r.hget(f"job:{job_id}", "shard_slot_wait_cycles"))
@@ -12657,6 +12672,8 @@ async def process_scan_shard_job(job_data: dict):
         if rate.get("limited"):
             _release_parallel_shard_slot(r, parent_id, slot_id)
             slot_acquired = False
+            if not await _prepare_shard_retry(scan_id, current):
+                return
             async with db_pool.acquire() as conn:
                 await domain_rate.record_wait(
                     conn, r, job_data, job_id=job_id, scan_id=scan_id, rate=rate,
