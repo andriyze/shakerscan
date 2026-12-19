@@ -103,12 +103,10 @@ server contracts, or `./scanner.sh help` before declaring an operation unavailab
 - Stay within the targets, systems, and people the user placed in scope.
 - Ask for authorization before active, state-changing, network-discovery or device testing
   unless the target's standing authorization (`POST /targets/{id}/authorization`, once,
-  revocable) exists; scans and Hunts reuse it. The person records it (`shakerscan targets
-  authorize`). When the person asks you to triage or dismiss a finding (`false_positive`,
-  `accepted_risk`, `duplicate`), apply it directly via `shakerscan_finding action=triage` or
-  `POST /targets/{id}/findings/{fid}/dismiss`. Only hand over a terminal command when the
-  server itself enforces strict step-up (`person_decision_required`) or for irreversible
-  actions (permanent data deletion, raw secret reveals, settings changes).
+  revocable) exists; scans and Hunts reuse it. Apply requested finding triage/dismissals
+  directly (`shakerscan_finding action=triage` or `POST .../dismiss`); hand over a terminal
+  command only when the server enforces `person_decision_required` or for irreversible writes
+  (data deletion, raw secret reveal, settings).
 - Never infer that a public hostname is authorized merely because it is reachable.
 - Do not turn an audit into a scan, Hunt, cleanup, or external message without authorization.
 - Use current server contracts instead of client-side copies of families or ceilings.
