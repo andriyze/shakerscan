@@ -210,7 +210,14 @@ def _launch_bounds() -> tuple[list[str], str | None]:
 
 
 class ApiClient:
-    def __init__(self, base_url: str, *, timeout: float = 60.0, api_token: str | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 60.0,
+        api_token: str | None = None,
+        workspace: str | None = None,
+    ) -> None:
         self.base_url = str(base_url or "").rstrip("/")
         self.timeout = timeout
         parsed = urllib.parse.urlsplit(self.base_url)
@@ -221,9 +228,20 @@ class ApiClient:
         if api_token and parsed.scheme != "https":
             raise CliError("SHAKERSCAN_API_TOKEN requires an https:// API URL")
         self.api_token = api_token or None
+        raw_ws = (
+            workspace
+            if workspace is not None
+            else (os.environ.get("SHAKERSCAN_WORKSPACE") or os.environ.get("SHAKERSCAN_TENANT") or "")
+        )
+        self.workspace = str(raw_ws).strip() if self.api_token and str(raw_ws).strip() else None
 
     def _auth_headers(self) -> dict[str, str]:
-        return {"Authorization": "Bearer " + self.api_token} if self.api_token else {}
+        if not self.api_token:
+            return {}
+        headers = {"Authorization": "Bearer " + self.api_token}
+        if self.workspace:
+            headers["X-ShakerScan-Tenant"] = self.workspace
+        return headers
 
     def request(
         self,
@@ -2480,15 +2498,15 @@ UNKNOWN_OUTCOME = ("  outcome unknown: {}. It may have been applied: check with 
                    "review` (or the target) before deciding again.")
 
 
-def _needs_knowledge_stepup(approval: Any, send: Any) -> bool:
-    """True only when connected to an Enterprise gateway with strict terminal step-up enabled
-    (or a legacy gateway that predates the person_decision_proof flag)."""
+def _needs_knowledge_stepup(approval: Any, send: Any, *, instructions: bool = False) -> bool:
+    """Balanced gateways still require approval for instruction changes."""
     if approval.instance_kind(send) != "enterprise":
         return False
     features = approval.gateway_features(send)
     return (
         bool(features.get("touch_required"))
         or features.get("guardrail_mode") == "strict"
+        or (instructions and features.get("guardrail_mode") != "unrestricted")
         or not bool(features.get("names_approver"))
     )
 
@@ -2633,7 +2651,7 @@ def _run_knowledge_review(args: argparse.Namespace, client: ApiClient) -> int:
                      "or applies the saved-action change, for future Hunts; nothing here grants testing authority.")
         if unconfirmed:
             terminal.say(f"{len(unconfirmed)} target(s) have agent-written, unconfirmed instructions.")
-        if not _needs_knowledge_stepup(approval, send):
+        if not _needs_knowledge_stepup(approval, send, instructions=True):
             if approval.instance_kind(send) == "local":
                 terminal.say("This engine has no accounts: anyone who can reach its API could decide. "
                              "The keypress below is the only check.")
@@ -3337,7 +3355,7 @@ def _run_allow_changes(args: argparse.Namespace, client: ApiClient) -> int:
             terminal.say("  nothing was changed")
             return 1
         stepup = None
-        if want and _needs_knowledge_stepup(approval, send):
+        if want and _needs_knowledge_stepup(approval, send, instructions=True):
             stepup = approval.StepUp(send, client.base_url, terminal, account=args.account, method=args.method)
         try:
             status, body = apply_knowledge_decision(
