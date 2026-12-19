@@ -41,6 +41,8 @@ import uuid
 from .knowledge_changes import MAX_LISTED, _iso, _json, target_changes
 from .knowledge_dependencies import Observer, _time, auth_route, asset_scope, evaluate, reobserved
 
+from .review_lineage import REVIEWABLE
+
 MAX_ENTRIES = 300
 MAX_OTHER = 200
 PAGE_SIZE = 100
@@ -353,7 +355,7 @@ async def _review_revision(conn: Any, target_id: Any, *, device: bool) -> str | 
     Avoid a timestamp watermark: transactions can commit out of order. A large asset
     skips the cache instead of trusting a truncated set. No interpretation text leaves SQL.
     """
-    scope = asset_scope("target_id") if device else "target_id=$1"
+    scope = (asset_scope("target_id") if device else "target_id=$1") + " AND " + REVIEWABLE
     return await conn.fetchval(f"""
         SELECT CASE WHEN count(*) <= 5000 THEN
             encode(sha256(convert_to(coalesce(string_agg(
@@ -551,7 +553,7 @@ async def _continue_report(conn: Any, target_id: Any, *, device: bool, audience:
                                    current_hunt_id=(run or {}).get("id"), limit=MAX_LISTED)
     anchor = _time((changes.get("since") or {}).get("at")) if (changes.get("since") or {}).get("resolved") else None
     observer = Observer(conn, target)
-    scope = asset_scope("target_id") if device else "target_id=$1"
+    scope = (asset_scope("target_id") if device else "target_id=$1") + " AND " + REVIEWABLE
     columns = ("id, kind, negative_state, status, applicability, applicability_reason, dependencies, conditions, "
                "written_by, created_at, observed_at, status_changed_by, status_changed_at, finding_id")
     conclusion = ("status='active' AND (kind IN ('observation','explanation') "

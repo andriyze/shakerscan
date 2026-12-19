@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import Any
 
 
+from .review_lineage import REVIEWABLE
+
 @dataclass(frozen=True)
 class QuerySpec:
     table: str
@@ -65,6 +67,8 @@ def _scope_where(kind: str, device: bool, bind: Any) -> list[str]:
         where = [f"target_id IN (SELECT id FROM targets WHERE id={owner} OR asset_owner_id={owner})"]
     else:
         where = [f"target_id={owner}"]
+    if kind == "interpretations":
+        where.append(REVIEWABLE)
     if kind == "endpoints":
         where.append("COALESCE(test_status,'')<>'gone'")
     if kind in {"principals", "collections"}:

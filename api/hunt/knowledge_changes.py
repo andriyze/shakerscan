@@ -41,6 +41,8 @@ from .knowledge_dependencies import (
     compare_response, evaluate,
 )
 
+from .review_lineage import REVIEWABLE
+
 MAX_EVALUATED = 300
 MAX_LISTED = 25
 MAX_COUNTED = 1000
@@ -472,7 +474,7 @@ async def _findings(conn: Any, target: uuid.UUID, at: datetime) -> dict[str, Any
 
 
 async def _knowledge(conn: Any, target: uuid.UUID, at: datetime, *, device: bool) -> dict[str, Any]:
-    scope = asset_scope("target_id") if device else "target_id=$1"
+    scope = (asset_scope("target_id") if device else "target_id=$1") + " AND " + REVIEWABLE
     states = await conn.fetch(f"""SELECT applicability, count(*) AS count FROM (
             SELECT applicability FROM target_interpretations WHERE {scope} AND status='active' LIMIT 5001) b
         GROUP BY applicability""", target)

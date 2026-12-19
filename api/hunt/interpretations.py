@@ -41,6 +41,8 @@ import uuid
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .review_lineage import REVIEWABLE
+
 from .condition_receipts import check_conditions, cited_actions
 from .experiment_conditions import freeze, thaw
 from .knowledge_withheld import withheld_digests
@@ -810,6 +812,14 @@ async def record_interpretation(conn: Any, target_id: Any, entry: Interpretation
                                contradictions=conditions_check["contradictions"])
         if entry.subject is not None:
             await _require_subject(conn, target, entry.subject)
+        if kind == "hunt":
+            cited = [uuid.UUID(ref) for ref in entry.evidence_refs]
+            if entry.subject is not None and entry.subject.type == "interpretation":
+                cited.append(entry.subject.id)
+            if cited and await conn.fetchval(f"""SELECT EXISTS(
+                SELECT 1 FROM target_interpretations WHERE id=ANY($1::uuid[])
+                AND (status IN ('retracted','reopened') OR NOT {REVIEWABLE}))""", cited):
+                raise _refusal(422, "withdrawn_evidence", "Cited evidence needs review.")
         if entry.supersedes is not None:
             await _supersede(conn, target, entry.supersedes, writer=writer, kind=kind,
                              hunt_run_id=hunt_run_id, retest=(entry, conditions))
@@ -941,8 +951,8 @@ async def _supersede(conn: Any, target: Any, previous_id: uuid.UUID, *, writer: 
 
 
 async def _identical(conn: Any, target: Any, key: str, *, exclude: Any = None) -> list[dict[str, Any]]:
-    rows = await conn.fetch("""SELECT * FROM target_interpretations
-        WHERE target_id=$1 AND experiment_key=$2 AND status='active' AND ($3::uuid IS NULL OR id<>$3)
+    rows = await conn.fetch(f"""SELECT * FROM target_interpretations
+        WHERE target_id=$1 AND experiment_key=$2 AND status='active' AND {REVIEWABLE} AND ($3::uuid IS NULL OR id<>$3)
         ORDER BY created_at DESC, id DESC LIMIT 20""", target, key, exclude)
     return [{"id": str(row["id"]), "negative_state": row["negative_state"], "status": row["status"],
              "written_by": row["written_by"], "created_at": _iso(row["created_at"]),
@@ -958,8 +968,8 @@ async def check_experiment(conn: Any, target_id: Any, conditions: Any, *, hunt_r
         raise _refusal(422, "invalid_conditions", str(exc)) from exc
     row = await _target_row(conn, target_id)
     key = experiment_key(row["id"], exact)
-    candidates = await conn.fetch("""SELECT id FROM target_interpretations WHERE target_id=$1 AND experiment_key=$2
-        AND status='active' ORDER BY created_at DESC, id DESC LIMIT 20""", row["id"], key)
+    candidates = await conn.fetch(f"""SELECT id FROM target_interpretations WHERE target_id=$1 AND experiment_key=$2
+        AND status='active' AND {REVIEWABLE} ORDER BY created_at DESC, id DESC LIMIT 20""", row["id"], key)
     evaluated = {"refreshed": False}
     if candidates:
         # The reuse answer is evaluated now, never taken from an earlier evaluation.
@@ -971,8 +981,8 @@ async def check_experiment(conn: Any, target_id: Any, conditions: Any, *, hunt_r
     if hunt_run_id is not None:
         anchor = await conn.fetchval("SELECT created_at FROM hunt_runs WHERE id=$1", uuid.UUID(str(hunt_run_id)))
     observer = Observer(conn, row["id"])
-    rows = await conn.fetch("""SELECT * FROM target_interpretations
-        WHERE target_id=$1 AND experiment_key=$2 AND status='active'
+    rows = await conn.fetch(f"""SELECT * FROM target_interpretations
+        WHERE target_id=$1 AND experiment_key=$2 AND status='active' AND {REVIEWABLE}
         ORDER BY created_at DESC, id DESC LIMIT 20""", row["id"], key)
     prior = []
     for entry in rows:
@@ -1272,6 +1282,8 @@ async def negative_results(conn: Any, target_id: Any, *, device: bool, audience:
         if state is not None:
             params.append(state)
             clause = f" AND negative_state=${len(params)}"
+        if audience == "hunt":
+            clause += " AND " + REVIEWABLE
         found = await conn.fetch(f"""SELECT * FROM target_interpretations WHERE {_scope(device)}
             AND kind='negative_result'{clause} ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3""", *params)
         truncated["interpretations"] = len(found) > limit
@@ -1355,7 +1367,7 @@ async def negative_results(conn: Any, target_id: Any, *, device: bool, audience:
 
 async def briefing_section(conn: Any, target_id: Any, *, device: bool) -> dict[str, Any]:
     """Counts and a few headlines for the bounded Hunt briefing; text bodies never appear here."""
-    scope = _scope(device)
+    scope = _scope(device) + " AND " + REVIEWABLE
     counts = await conn.fetch(f"""SELECT kind, negative_state, status, count(*) AS count FROM (
             SELECT kind, negative_state, status FROM target_interpretations WHERE {scope} LIMIT 5001
         ) bounded GROUP BY kind, negative_state, status""", target_id)
