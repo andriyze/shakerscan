@@ -905,11 +905,11 @@ def refresh_claude_dir(source: Path, root: Root, notes: list[str], previous: Map
     # A source checkout can also contain local settings and whole nested checkouts.
     # Never manage these as kit files, even if a previous build recorded them.
     def local_only(relative: str) -> bool:
-        return relative in {"settings.local.json", "RESUME.md"} or relative.startswith("worktrees/")
+        return relative in {"settings.local.json", "RESUME.md"} or relative.startswith(("worktrees/", "projects/"))
 
     kit_files = {
         path.relative_to(source).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-        for child in sorted(source.iterdir()) if child.name not in {"settings.json", "worktrees"}
+        for child in sorted(source.iterdir()) if child.name not in {"settings.json", "worktrees", "projects"}
         for path in (sorted(child.rglob("*")) if child.is_dir() else [child])
         if path.is_file() and not local_only(path.relative_to(source).as_posix())
     }
@@ -928,10 +928,14 @@ def refresh_claude_dir(source: Path, root: Root, notes: list[str], previous: Map
             modified.append(relative)
     settings = target / "settings.json"
     theirs = sorted(
-        path.relative_to(target).as_posix() for path in target.rglob("*")
-        if path.is_file() and path != settings and path.relative_to(target).as_posix() not in kit_files
+        path.relative_to(target).as_posix()
+        for child in (sorted(target.iterdir()) if target.is_dir() else ())
+        if child.name not in {"worktrees", "projects"}
+        for path in (sorted(child.rglob("*")) if child.is_dir() else [child])
+        if path.is_file() and path != settings
+        and path.relative_to(target).as_posix() not in kit_files
         and path.relative_to(target).as_posix() not in written_before
-    ) if target.is_dir() else []
+    )
     existing = read_config(root, ".claude/settings.json", notes)
     for relative in kit_files:
         root.write(f".claude/{relative}", (source / relative).read_bytes(), _mode(source / relative, relative))

@@ -91,8 +91,9 @@ def _compile_scan_admission_action_authority(
     continuation round can be funded. Only an active Scan defers its manifest lanes,
     because its verifiers need the discovered candidates.
     """
-    if not scan_contract.policy.active_testing and "nuclei_passive" not in set(
-        scan_contract.execution_plan.resolved_families
+    if scan_contract.policy.page_path or (
+        not scan_contract.policy.active_testing
+        and "nuclei_passive" not in set(scan_contract.execution_plan.resolved_families)
     ):
         return (
             _compile_allocated_scan_action_plan(

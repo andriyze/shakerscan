@@ -43,7 +43,7 @@ CLIENT_COMMANDS = (
     "deny", "knowledge", "secrets", "credentials", "targets", "locations", "workspaces", "workspace", "record",
     "doctor", "version",
 )
-AGENTS = ("codex", "claude", "opencode", "pi")
+AGENTS = ("codex", "claude", "opencode", "pi", "omp", "agy")
 CONNECT_PATH = "/_enterprise/connect/"
 ENV_CONFIG_DIR = "SHAKERSCAN_CONFIG_DIR"
 DEFAULT_API_URL = "http://127.0.0.1:8080"
@@ -618,7 +618,8 @@ def cmd_connect(args: argparse.Namespace) -> int:
     if args.claude:
         code = max(code, register_claude_code())
     if not args.claude:
-        print("next:      shakerscan agent          (auto-detects codex, claude, opencode, then pi)")
+        print("next:      shakerscan agent          (auto-detects codex, claude, opencode, pi, omp, then agy)")
+        print("           shakerscan opencode       (or codex|claude|pi|omp|agy — shorthand for `shakerscan agent <name>`)")
         print("           claude mcp add --scope user shakerscan -- shakerscan mcp   (MCP only, any client)")
     else:
         print("next:      shakerscan agent claude   (the ShakerScan agent workspace against this instance)")
@@ -890,6 +891,32 @@ def pi_arguments(workspace: Path) -> list[str]:
     return args
 
 
+def omp_arguments(workspace: Path) -> list[str]:
+    """OMP's launch flags: pass ShakerScan's canonical skills explicitly (excluding flat stubs
+    and the ``skills/web/`` methodology catalog). OMP reads AGENTS.md and .mcp.json from cwd."""
+    args: list[str] = []
+    for skill in sorted((workspace / "skills").glob("*/SKILL.md")):
+        args += ["--skill", skill.parent.relative_to(workspace).as_posix()]
+    return args
+
+
+def prepare_agy_skills(workspace: Path) -> None:
+    """Mirror ShakerScan's canonical skills into ``.agents/skills/`` for Antigravity CLI (`agy`).
+
+    ``agy`` automatically discovers ``AGENTS.md`` and ``.agents/skills/*/SKILL.md`` from the
+    workspace root. Flat compatibility stubs and ``skills/web/`` stay out of the skill index.
+    """
+    root = _workspace.Root(workspace)
+    for skill_md in sorted((workspace / "skills").glob("*/SKILL.md")):
+        skill_dir = skill_md.parent
+        name = skill_dir.name
+        for path in sorted(skill_dir.rglob("*")):
+            if path.is_file():
+                rel = path.relative_to(skill_dir).as_posix()
+                mode = 0o755 if path.suffix == ".sh" else 0o644
+                root.write(f".agents/skills/{name}/{rel}", path.read_bytes(), mode)
+
+
 def agent_environment(
     url: str,
     token_file: str | None,
@@ -1062,7 +1089,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     if args.agent and args.agent not in AGENTS:
         raise ClientError(f"unsupported agent '{args.agent}'; use one of {', '.join(AGENTS)}")
     if not agents and not args.no_launch:
-        raise ClientError("no supported agent on this PATH; install Codex, Claude Code, OpenCode or Pi, or pass --no-launch")
+        raise ClientError("no supported agent on this PATH; install Codex, Claude Code, OpenCode, Pi, OMP or Antigravity (agy), or pass --no-launch")
     agent = agents[0] if agents else None
     if agent is not None and not args.no_launch and not shutil.which(agent):
         # D44: before any step-up, so a launch that cannot start mints no pre-authorization.
@@ -1101,8 +1128,8 @@ def cmd_agent(args: argparse.Namespace) -> int:
     if agent is None:
         # D18: with nothing installed, naming codex as the launch command sent people to an
         # agent they did not have.
-        print("launch:    no supported agent is on this PATH. Install one of Codex, Claude Code, OpenCode "
-              f"or Pi, then run it in {workspace}, or run `shakerscan agent <name>` again")
+        print("launch:    no supported agent is on this PATH. Install one of Codex, Claude Code, OpenCode, "
+              f"Pi, OMP or Antigravity (agy), then run it in {workspace}, or run `shakerscan agent <name>` again")
         return 0
     if args.agent and not shutil.which(agent):
         print(f"note:      {agent} is not on this PATH yet; install it before launching")
@@ -1128,6 +1155,15 @@ def cmd_agent(args: argparse.Namespace) -> int:
     if agent == "pi":
         argv += pi_arguments(workspace)
         print("pi:        no MCP client; skills and slash commands passed explicitly, the instance via `shakerscan api|scan|hunt`")
+    elif agent == "omp":
+        argv += omp_arguments(workspace)
+        print("omp:       AGENTS.md, .mcp.json and canonical skills passed via --skill")
+    elif agent == "agy":
+        try:
+            prepare_agy_skills(workspace)
+        except _workspace.WorkspaceError as exc:
+            raise ClientError(str(exc)) from exc
+        print("agy:       AGENTS.md and .agents/skills/ prepared; global MCP lives in ~/.gemini/config/mcp_config.json, CLI via `shakerscan api|scan|hunt`")
     command = shlex.join(argv)
     if args.no_launch:
         bounds = "".join(f"{key}={shlex.quote(value)} " for key, value in allowed.items())
@@ -1187,7 +1223,7 @@ def scan_ui_url(api_url: str, environ: Mapping[str, str] | None = None) -> str:
     scan CLI's explicit --ui-url always wins for custom/private proxy layouts.
     """
     saved = profile(environ)
-    if saved.get("ui_url") and saved.get("url") == api_url.rstrip("/"):
+    if saved.get("ui_url") and saved.get("url") and same_origin(saved["url"], api_url):
         return saved["ui_url"]
     parts = urllib.parse.urlsplit(api_url)
     host = parts.hostname or ""
@@ -2061,8 +2097,8 @@ def build_parser() -> argparse.ArgumentParser:
     agent = commands.add_parser(
         "agent",
         help=(
-            "start Claude Code, Codex, OpenCode or Pi in the ShakerScan agent workspace, against the "
-            "connected instance or an open-source engine named with --url"
+            "start Codex, Claude Code, OpenCode, Pi, OMP or Antigravity (agy) in the ShakerScan agent "
+            "workspace (shorthand: `shakerscan <agent>`, e.g. `shakerscan opencode`)"
         ),
     )
     agent.add_argument("agent", nargs="?", choices=AGENTS, help="which agent (default: the first one installed)")
@@ -2220,6 +2256,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "help":
         argv = ["--help"]
+    if argv and argv[0] in AGENTS:
+        argv = ["agent", *argv]
     if argv and argv[0] not in CLIENT_COMMANDS and not argv[0].startswith("-"):
         if argv[0] == "status" and engine_launcher() is None and profile().get("url"):
             # No engine on this machine but a connected instance: status means the instance.

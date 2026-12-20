@@ -7010,6 +7010,7 @@ class DatabaseNeutralScanActionDispatcher:
                 planned.capability_args for planned in plan.actions
             ),
             omitted_capabilities=tuple(omitted) if isinstance(omitted, (list, tuple)) else (),
+            page_path=self.policy.page_path,
         )
         return report
 

@@ -454,21 +454,24 @@ def _plan_from_payload(value: Any, supplied_digest: Any) -> ScanExecutionPlan:
     exclude = _families(policy_raw["exclude_families"], name="exclude_families")
     if set(include) & set(exclude):
         raise CanonicalScanJobError("include_families and exclude_families must not overlap")
-    policy = ScanPolicy(
-        page_path=policy_raw.get("page_path"),
-        active_testing=policy_raw["active_testing"],
-        allow_state_changing_http=policy_raw["allow_state_changing_http"],
-        network_discovery=policy_raw["network_discovery"],
-        subdomain_discovery=policy_raw["subdomain_discovery"],
-        include_families=include,
-        exclude_families=exclude,
-        scope_receipt_id=_optional_receipt(
-            policy_raw["scope_receipt_id"], name="scope_receipt_id"
-        ),
-        approval_receipt_id=_optional_receipt(
-            policy_raw["approval_receipt_id"], name="approval_receipt_id"
-        ),
-    )
+    try:
+        policy = ScanPolicy(
+            page_path=policy_raw.get("page_path"),
+            active_testing=policy_raw["active_testing"],
+            allow_state_changing_http=policy_raw["allow_state_changing_http"],
+            network_discovery=policy_raw["network_discovery"],
+            subdomain_discovery=policy_raw["subdomain_discovery"],
+            include_families=include,
+            exclude_families=exclude,
+            scope_receipt_id=_optional_receipt(
+                policy_raw["scope_receipt_id"], name="scope_receipt_id"
+            ),
+            approval_receipt_id=_optional_receipt(
+                policy_raw["approval_receipt_id"], name="approval_receipt_id"
+            ),
+        )
+    except ValueError as exc:
+        raise CanonicalScanJobError(str(exc)) from exc
     if policy.allow_state_changing_http and not (
         policy.active_testing and policy.approval_receipt_id
     ):

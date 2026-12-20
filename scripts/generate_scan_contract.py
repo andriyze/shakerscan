@@ -58,6 +58,7 @@ export interface ScanPublicContract {{
     maximum: number
     profile_ceilings: Record<ScanBudgetProfile, number>
   }}>
+  page_path: string
   families: Array<{{
     name: string
     label: string

@@ -525,7 +525,7 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
     if bool(target_url) == bool(target_id):
         raise mcp.MCPError(-32602, "action=start takes target (a URL) or target_id, not both")
     policy = dict(arguments.get("policy") or {})
-    if "page_path" in policy and policy.get("preset", "custom") != "custom":
+    if "page_path" in policy and (policy.get("preset") or "custom") != "custom":
         raise mcp.MCPError(-32602, "No Scan submitted. With page_path omit preset or use custom. "
                            "The passive preset includes work outside a single page.")
     if "page_path" in policy and not _get(client, "/scan/contracts").get("page_path"):
@@ -678,10 +678,12 @@ SCANS = Tool(
     "Scans: start (passive default; active needs auth), batch_start (max 50 web/api), network_start "
     "(needs auth), list, get (summary|coverage|result|actions|transactions), logs, contracts, cancel. "
     "Start queues real work. Use contracts for discovery.",
-    {"scan_id": UUID, "target": {"type": "string", "minLength": 1, "maxLength": 2048},
+    {"scan_id": UUID,
+     "target": {"type": "string", "minLength": 1, "maxLength": 2048,
+                "description": "Explicit target URL for action=start (mutually exclusive with target_id)."},
      "targets": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048},
                  "minItems": 1, "maxItems": 50},
-     "target_id": UUID,
+     "target_id": {**UUID, "description": "Existing target UUID (mutually exclusive with target on action=start)."},
      "target_kind": {"type": "string", "enum": ["web", "api"]},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough", "deep"]},
      "profile": {"type": "string", "enum": ["inventory", "posture", "thorough"]},

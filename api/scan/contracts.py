@@ -624,9 +624,9 @@ def resolve_scan_contract(
     if "page_path" in policy_data:
         if not page_path or signed_in:
             raise ValueError("page_path needs a nonempty path and no credentials")
-        if policy_data.get("preset", "custom") != "custom":
+        if (policy_data.get("preset") or "custom") != "custom":
             raise ValueError("page_path only supports the custom preset")
-        policy_data = {"preset": "custom", "include_families": ["recon"], **policy_data}
+        policy_data = {**policy_data, "preset": "custom", "include_families": policy_data.get("include_families") or ["recon"]}
     include = normalize_scan_policy_families(
         policy_data.get("include_families")
         or (advanced or {}).get("include_families")

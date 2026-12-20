@@ -234,7 +234,7 @@ In a second terminal, save the browser origin with the API connection.
 
 ```bash
 shakerscan connect http://127.0.0.1:18080 --ui-url http://127.0.0.1:13000
-shakerscan agent opencode
+shakerscan opencode          # shorthand for `shakerscan agent opencode`
 ```
 
 Open `http://127.0.0.1:13000`. The saved UI origin applies to Scan links for that
@@ -846,9 +846,10 @@ GET without following redirects. Credentials, collections, queries and active op
 incompatible with this restriction. Older engines must not be given an unrestricted Scan
 as a fallback.
 
-OpenCode's local MCP registration requires `submit` on start calls. Use `page` for a
-single-page Scan, `scan` for an ordinary Scan or `hunt` for a Hunt. This field expresses
-submission intent and grants no testing authority. For page-only Hunts, turn off automatic
+OpenCode's local MCP registration requires `submit` on `shakerscan_scans` start calls. Use
+`page` for a single-page Scan or `scan` for an ordinary Scan. This field expresses Scan
+submission intent and grants no testing authority; `shakerscan_hunt_start` does not require
+`submit`. For page-only Hunts, turn off automatic
 discovery and restrict traffic to the permitted reads. The capability allowlist also
 controls offline tools. If the objective calls for saving observations, include
 `knowledge.record` when permitted. A read-only selection can still save a finish debrief.

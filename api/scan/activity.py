@@ -44,15 +44,20 @@ class ScanActivity:
         self.completed: set[str] = set()
 
     def record(self, action: ScanAction, event: str, result: CapabilityResultReference | None) -> dict[str, Any]:
+        next_completed = (
+            len(self.completed)
+            if event == "running"
+            else len(self.completed | {action.action_id})
+        )
+        activity = scan_action_activity_event(
+            plan=self.plan, action=action, event=event, result=result,
+            progress_start=self.start, progress_end=self.end, completed_count=next_completed,
+        )
         if event == "running":
             self.running[action.action_id] = None
         else:
             self.running.pop(action.action_id, None)
             self.completed.add(action.action_id)
-        activity = scan_action_activity_event(
-            plan=self.plan, action=action, event=event, result=result,
-            progress_start=self.start, progress_end=self.end, completed_count=len(self.completed),
-        )
         # The log describes this transition. The live phase describes work still underway.
         if self.running:
             activity["phase"] = next(reversed(self.running))

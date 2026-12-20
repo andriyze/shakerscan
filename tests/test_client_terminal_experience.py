@@ -176,7 +176,11 @@ def test_opencode_workspaces_load_the_bootstrap_router(monkeypatch, tmp_path, ca
     assert config["instructions"] == ["skills/opencode-bootstrap.md", "skills/hunt/SKILL.md"]
     assert (tmp_path / "ws" / "skills" / "opencode-bootstrap.md").is_file()
     assert (tmp_path / "ws" / "skills" / "hunt" / "SKILL.md").is_file()
-    assert "environment" not in config["mcp"]["shakerscan"], "no launch bounds without --allow"
+    env = config["mcp"]["shakerscan"].get("environment") or {}
+    assert "SHAKERSCAN_HUNT_ALLOW" not in env and "SHAKERSCAN_PREAUTHORIZATION_ID" not in env, (
+        "no launch bounds without --allow"
+    )
+    assert env.get("SHAKERSCAN_MCP_EXPLICIT_START") == "1"
 
 
 class _Terminal:

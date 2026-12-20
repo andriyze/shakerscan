@@ -75,8 +75,9 @@ After a curl install, start agents through the ShakerScan launcher so this guide
 runtime URLs, and planner identity are all applied consistently:
 
 ```bash
-shakerscan agent             # auto-detects codex, claude, opencode, then pi
+shakerscan agent             # auto-detects codex, claude, opencode, pi, omp, then agy
 shakerscan agent pi          # or name one explicitly
+shakerscan opencode          # shorthand for `shakerscan agent opencode` (works for every supported agent)
 ```
 
 Do not describe a bare agent binary as equivalent to the launcher. Pi in particular needs explicit
@@ -173,8 +174,8 @@ Family selection narrows capabilities; it cannot grant authority.
 Passive `recon` can visit unlinked paths and inspect API descriptions. For a single page,
 require `page_path` support in the live contract and set `policy.page_path` to its absolute
 path. This permits one anonymous GET without redirects. If unavailable, do not substitute
-an ordinary Scan. When the MCP schema advertises `submit`, use `page` for this restriction,
-`scan` for ordinary Scans and `hunt` for intentional Hunt creation.
+an ordinary Scan. When the MCP schema advertises `submit` on `shakerscan_scans`, use `page` for this
+restriction or `scan` for ordinary Scans.
 
 Known endpoints seed discovery without expanding scope. Preserve body-spec syntax such as
 `POST /api/search json:{"query":"test"}` so bodies never become part of the URL. Saved request

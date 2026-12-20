@@ -1279,8 +1279,6 @@ def _compact_hunt(record: Any) -> Any:
     omitted: list[str] = []
     reduced: dict[str, str] = {}
     counts: dict[str, int] = {}
-    policy = record.get("policy")
-    passive = isinstance(policy, Mapping) and policy.get("active_testing") is False
     actions_omitted = record.get("actions_omitted") is True
     raw_actions_total = record.get("actions_total")
     actions_total = (
@@ -1331,15 +1329,6 @@ def _compact_hunt(record: Any) -> Any:
             if isinstance(value, Mapping):
                 skills_ctx = value.get("skills")
                 suggested = skills_ctx.get("suggested") if isinstance(skills_ctx, Mapping) else None
-                if passive and isinstance(suggested, list):
-                    # Keep partial methodologies available on demand without advertising
-                    # unavailable techniques in every passive update.
-                    available = [item for item in suggested if isinstance(item, Mapping)
-                                 and isinstance(item.get("execution"), Mapping)
-                                 and item["execution"].get("fully_executable") is True]
-                    if len(available) < len(suggested):
-                        compact["partial_suggestions_omitted"] = len(suggested) - len(available)
-                    suggested = available
                 if isinstance(suggested, list) and suggested:
                     compact["suggested_skills"] = [
                         _pick(item, ("skill_id", "title", "reason", "execution"))
@@ -1355,7 +1344,7 @@ def _compact_hunt(record: Any) -> Any:
                         "source_hunt_id": cont.get("source_hunt_id"),
                         "source_status": cont.get("source_status"),
                         "untrusted_data": {
-                            "summary": _bounded_text(str(quoted.get("summary") or ""), 320 if passive else 1_000),
+                            "summary": _bounded_text(str(quoted.get("summary") or ""), 1_000),
                             "next_actions": [str(item)[:240] for item in (quoted.get("next_actions") or ())[:5]],
                             "notice": str(quoted.get("notice") or PRIOR_HANDOFF_NOTICE)[:300],
                         },
@@ -3536,22 +3525,18 @@ class ArsenalClient:
         descriptors.extend(_agent_tools().descriptors())
         if os.environ.get("SHAKERSCAN_MCP_EXPLICIT_START") == "1":
             # Some hosts silently strip unknown fields. Require an independent, declared
-            # intent so a malformed schema probe cannot start work with default settings.
+            # Scan start intent so a malformed schema probe cannot start discovery with defaults.
             for i, tool in enumerate(descriptors):
-                if tool["name"] not in {"shakerscan_scans", "shakerscan_hunt_start"}:
+                if tool["name"] != "shakerscan_scans":
                     continue
-                hunt = tool["name"] == "shakerscan_hunt_start"
                 schema = tool["inputSchema"]
-                submit = {"type": "string", "enum": ["hunt"] if hunt else ["page", "scan"],
-                          "description": ("Required to create a Hunt." if hunt else
-                                          "Required for starts. Use page with policy.page_path for a single "
+                submit = {"type": "string", "enum": ["page", "scan"],
+                          "description": ("Required for Scan starts. Use page with policy.page_path for a single "
                                           "anonymous GET. Use scan for ordinary Scans including discovery.")}
-                guidance = (" Read shakerscan_hunts action=contract first. Creation requires submit=hunt."
-                            if hunt else " Starts require submit=page with policy.page_path for one GET, "
+                guidance = (" Starts require submit=page with policy.page_path for one GET, "
                             "or submit=scan for ordinary discovery.")
                 descriptors[i] = {**tool, "description": tool["description"] + guidance, "inputSchema": {
                     **schema, "properties": {**schema["properties"], "submit": submit},
-                    **({"required": [*schema["required"], "submit"]} if hunt else {}),
                 }}
         if self.serves_route("POST", "/public/check"):
             descriptors.append(_posture_check_descriptor(connected=True))
@@ -3593,23 +3578,23 @@ class ArsenalClient:
         return isinstance(error, dict) and error.get("code") == "unsupported_media_type"
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if os.environ.get("SHAKERSCAN_MCP_EXPLICIT_START") == "1" and (
-            name == "shakerscan_hunt_start" or (
-                name == "shakerscan_scans" and arguments.get("action") in ("start", "batch_start", "network_start")
-            )
+        if (
+            os.environ.get("SHAKERSCAN_MCP_EXPLICIT_START") == "1"
+            and name == "shakerscan_scans"
+            and arguments.get("action") in ("start", "batch_start", "network_start")
         ):
             arguments = dict(arguments)
             intent = arguments.pop("submit", None)
-            expected = "hunt" if name == "shakerscan_hunt_start" else "scan"
+            expected = "scan"
             policy = arguments.get("policy")
-            if expected == "scan" and intent == "page" and not (isinstance(policy, dict) and policy.get("page_path")):
+            if intent == "page" and not (isinstance(policy, dict) and policy.get("page_path")):
                 raise MCPError(-32602, "No work submitted. A single page needs policy.page_path, such as /welcome/.")
-            if expected == "scan" and isinstance(policy, dict) and "page_path" in policy:
+            if isinstance(policy, dict) and "page_path" in policy:
                 if arguments.get("action") != "start" or not policy["page_path"]:
                     raise MCPError(-32602, "page_path requires a single Scan start and a nonempty path")
                 expected = "page"
             if intent != expected:
-                raise MCPError(-32602, f"No work submitted. Intentional starts require submit={expected}. "
+                raise MCPError(-32602, f"No work submitted. Intentional Scan starts require submit={expected}. "
                                "Read the tool schema before submitting work.")
         if _agent_tools().handles(name):
             return _agent_tools().call(self, name, arguments)

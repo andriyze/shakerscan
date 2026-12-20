@@ -746,7 +746,8 @@ class ScanOrchestrator:
             else:
                 async with tool_locks.setdefault(key, asyncio.Lock()):
                     pair = await lanes.run(action, lane, semaphore, call, stop=stop)
-            # Publish after releasing the tool and lane, without waiting for slower siblings.
+            # Validate and publish after releasing the tool and lane, without waiting for slower siblings.
+            self._validate_result(action, pair[1])
             await self._emit(action, "settled", pair[1])
             return pair
 

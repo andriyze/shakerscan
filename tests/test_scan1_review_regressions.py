@@ -53,14 +53,18 @@ def redirect_report(*, origin="https://app.example.test", location="https://www.
 @pytest.mark.parametrize("missing", [("permissions-policy",), tuple(HEADERS)])
 def test_redirect_header_posture_is_not_application_proof(missing):
     report = redirect_report(missing=missing)
-    assert report["findings"]  # Keep true observations about the redirect itself.
-    assert any(row["tool"] == "http_baseline" and row["verified"] for row in report["findings"])
+    # A redirect response does not establish document header posture (missing-header findings
+    # apply to 2xx document responses, not redirect hops).
+    assert not any(row["tool"] == "http_baseline" for row in report["findings"])
+    assert report["http"]["posture_observed"] is False
+    assert report["http"]["security_headers"] == {}
     assert report["result"]["application_observed"] is False
     assert report["result"]["risk_assessment_state"] == "not_examined"
     assert report["result"]["grade_reliable"] is False
     assert "bound_origin_redirects_off_origin" in report["coverage"]["reasons"]
     # The conclusion can name the origin to scan instead, and only the origin.
     assert report["http"]["redirect_origin"] == "https://www.app.example.test"
+    assert report["http"]["redirect_scope"] == "other_origin"
 
 
 @pytest.mark.parametrize("origin,location,expected", [

@@ -2840,7 +2840,7 @@ def _posture_sections(
                         key: headers[header]
                         for key, header in _UI_SECURITY_HEADERS
                         if header in headers
-                    },
+                    } if posture_observed else {},
                     "observed_headers": dict(headers),
                     "missing_security_headers": sorted(
                         name for name in expected_headers if name not in headers
@@ -2850,7 +2850,7 @@ def _posture_sections(
                     # carried by the missing-header list instead.
                     **(
                         {"csp_evaluation": _evaluate_csp(headers["content-security-policy"])}
-                        if headers.get("content-security-policy") else {}
+                        if posture_observed and headers.get("content-security-policy") else {}
                     ),
                     # The capability puts cookie posture in the response summary, so that
                     # is where it is read from; the observation root never carried it.
@@ -3501,6 +3501,7 @@ def finalize_scan_report(
     origin_evidence: Sequence[Mapping[str, Any]] = (),
     resolved_families: Sequence[str] | None = None,
     omitted_capabilities: Sequence[str] = (),
+    page_path: str | None = None,
 ) -> dict[str, Any]:
     """Build the final report without network, process, filesystem, or clock access.
 
@@ -3622,7 +3623,7 @@ def finalize_scan_report(
             action_id=action.action_id,
             capability_name=action.capability_name,
             observations=rows,
-            page_path=action.capability_args.get("path") if action.action_id == "baseline.http" else None,
+            page_path=page_path if action.action_id == "baseline.http" and page_path else None,
         ))
         action_rows.append({
             "action_id": action.action_id,
@@ -4304,10 +4305,13 @@ def finalize_scan_report(
     application_origins = frozenset(origin for value in (
         target_url, http_posture.get("application_origin_redirect"),
     ) if (origin := http_origin(value)) is not None)
+    application_success_observed = _observed_success_response(
+        observations, origins=application_origins,
+    )
     redirect_without_application = (
         type(explicit_http_status) is int and explicit_http_status in REDIRECT_STATUSES
         and not application_proof_observed
-        and not _observed_success_response(observations, origins=application_origins)
+        and not application_success_observed
     )
     application_forwarded_off_origin = (
         bool(http_posture.get("application_origin_redirect")) and redirect_without_application
@@ -4329,7 +4333,15 @@ def finalize_scan_report(
         "not_examined"
         if redirect_without_application or inferred_origin_unreachable
         else "observed"
-        if http_posture.get("posture_observed") is True or application_proof_observed
+        if (
+            http_posture.get("posture_observed") is True
+            or application_proof_observed
+            or (
+                type(explicit_http_status) is int
+                and explicit_http_status in REDIRECT_STATUSES
+                and application_success_observed
+            )
+        )
         else "not_examined"
         if isinstance(explicit_http_status, int)
         else "unknown"
@@ -4422,6 +4434,9 @@ def finalize_scan_report(
             coverage_status = "partial"
         if not application_proof_observed:
             risk_assessment_state = "not_examined"
+    single_page_read_only = bool(page_path)
+    if single_page_read_only and coverage_status == "complete":
+        coverage_status = "partial"
     reliability_reasons = sorted({
         (
             result.reason_code.value
@@ -4435,6 +4450,7 @@ def finalize_scan_report(
       | ({"placement_unavailable"} if placement_gaps else set())
       | ({"no_families_selected"} if no_families_selected else set())
       | ({"application_surface_not_examined"} if surface_not_examined else set())
+      | ({"single_page_read_only"} if single_page_read_only else set())
       | ({"selected_family_incomplete"} if selected_family_gaps else set())
       | ({"unproven_critical_high"} if unproven_critical_high else set())
       | ({"application_not_observed"} if risk_assessment_state == "not_examined" else set())
@@ -4444,6 +4460,7 @@ def finalize_scan_report(
         set(reasons)
         | ({"no_families_selected"} if no_families_selected else set())
         | ({"application_surface_not_examined"} if surface_not_examined else set())
+        | ({"single_page_read_only"} if single_page_read_only else set())
         # Stated, not a gap: a selected family whose surface offered nothing to test.
         | ({"selected_family_no_candidates"} if families_without_candidates else set())
         | ({"active_verifier_zero_attempts"} if zero_attempt_actions else set())
