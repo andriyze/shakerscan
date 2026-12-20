@@ -1279,6 +1279,8 @@ def _compact_hunt(record: Any) -> Any:
     omitted: list[str] = []
     reduced: dict[str, str] = {}
     counts: dict[str, int] = {}
+    policy = record.get("policy")
+    passive = isinstance(policy, Mapping) and policy.get("active_testing") is False
     actions_omitted = record.get("actions_omitted") is True
     raw_actions_total = record.get("actions_total")
     actions_total = (
@@ -1329,6 +1331,15 @@ def _compact_hunt(record: Any) -> Any:
             if isinstance(value, Mapping):
                 skills_ctx = value.get("skills")
                 suggested = skills_ctx.get("suggested") if isinstance(skills_ctx, Mapping) else None
+                if passive and isinstance(suggested, list):
+                    # Keep partial methodologies available on demand without advertising
+                    # unavailable techniques in every passive update.
+                    available = [item for item in suggested if isinstance(item, Mapping)
+                                 and isinstance(item.get("execution"), Mapping)
+                                 and item["execution"].get("fully_executable") is True]
+                    if len(available) < len(suggested):
+                        compact["partial_suggestions_omitted"] = len(suggested) - len(available)
+                    suggested = available
                 if isinstance(suggested, list) and suggested:
                     compact["suggested_skills"] = [
                         _pick(item, ("skill_id", "title", "reason", "execution"))
@@ -1344,7 +1355,7 @@ def _compact_hunt(record: Any) -> Any:
                         "source_hunt_id": cont.get("source_hunt_id"),
                         "source_status": cont.get("source_status"),
                         "untrusted_data": {
-                            "summary": str(quoted.get("summary") or "")[:1_000],
+                            "summary": _bounded_text(str(quoted.get("summary") or ""), 320 if passive else 1_000),
                             "next_actions": [str(item)[:240] for item in (quoted.get("next_actions") or ())[:5]],
                             "notice": str(quoted.get("notice") or PRIOR_HANDOFF_NOTICE)[:300],
                         },
