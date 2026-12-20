@@ -648,7 +648,8 @@ def _scan_network_start(client: Any, arguments: dict[str, Any]) -> Any:
 SCANS = Tool(
     "shakerscan_scans",
     "Scans: start (passive default; active needs auth), batch_start (max 50 web/api), network_start "
-    "(needs auth), list, get (summary|coverage|result|actions), logs, contracts, cancel.",
+    "(needs auth), list, get (summary|coverage|result|actions), logs, contracts, cancel. "
+    "Start queues real work. Use contracts for discovery.",
     {"scan_id": UUID, "target": {"type": "string", "minLength": 1, "maxLength": 2048},
      "targets": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048},
                  "minItems": 1, "maxItems": 50},
@@ -657,7 +658,9 @@ SCANS = Tool(
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough", "deep"]},
      "profile": {"type": "string", "enum": ["inventory", "posture", "thorough"]},
      "safety_profile": {"type": "string", "enum": ["observe_only", "safe_remote", "authenticated_active"]},
-     "policy": {"type": "object", "maxProperties": 32},
+     "policy": {"type": "object", "maxProperties": 32,
+                "description": "For exactly the requested families set policy.preset to custom and "
+                               "policy.include_families to their names. Other presets add families."},
      "credential_profile_ids": {"type": "array", "items": UUID, "maxItems": 2, "uniqueItems": True},
      "traffic_attribution": {
          "type": "boolean",

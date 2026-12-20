@@ -100,6 +100,8 @@ server contracts, or `./scanner.sh help` before declaring an operation unavailab
 ## Default agent behavior
 
 - Inspect before mutating. Use the API for product operations and the launcher for lifecycle work.
+- Use read-only contracts and tool schemas to learn arguments. Never submit a trial Scan or Hunt
+  to check syntax. Clients may drop unknown arguments and start real work with defaults.
 - Stay within the targets, systems, and people the user placed in scope.
 - Ask for authorization before active, state-changing, network-discovery or device testing
   unless the target's standing authorization (`POST /targets/{id}/authorization`, once,

@@ -2391,7 +2391,7 @@ def _hunt_start_tool(contract: dict[str, Any]) -> HuntMCPTool:
         }
     return HuntMCPTool(
         "shakerscan_hunt_start", "POST", "/hunts",
-        "Start a target-bound Hunt (Hunt V2; defaults: balanced, passive). Omit budgets to keep "
+        "Creates a real target-bound Hunt (Hunt V2; defaults: balanced, passive). Omit budgets to keep "
         "profile ceilings; see budget_warnings and verification in the reply.",
         properties,
         ("target_id", "target_kind"),
