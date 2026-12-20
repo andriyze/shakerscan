@@ -161,7 +161,7 @@ def test_agent_no_launch_does_not_suggest_an_agent_that_is_not_installed(monkeyp
     assert cli.main(["agent", "--workspace", str(tmp_path / "ws"), "--no-launch"]) == 0
     out = capsys.readouterr().out
     assert "&& codex" not in out
-    assert "no supported agent is on this PATH" in out and "Codex, Claude Code, OpenCode or Pi" in out
+    assert "no supported agent is on this PATH" in out and "Codex, Claude Code, OpenCode, Pi, OMP or Antigravity (agy)" in out
     # Naming one that is missing still prepares it, with a note.
     assert cli.main(["agent", "opencode", "--workspace", str(tmp_path / "ws"), "--no-launch"]) == 0
     out = capsys.readouterr().out
@@ -177,7 +177,7 @@ def test_opencode_workspaces_load_the_bootstrap_router(monkeypatch, tmp_path, ca
     assert (tmp_path / "ws" / "skills" / "opencode-bootstrap.md").is_file()
     assert (tmp_path / "ws" / "skills" / "hunt" / "SKILL.md").is_file()
     env = config["mcp"]["shakerscan"].get("environment") or {}
-    assert "SHAKERSCAN_HUNT_ALLOW" not in env and "SHAKERSCAN_PREAUTHORIZATION_ID" not in env, (
+    assert not env.get("SHAKERSCAN_HUNT_ALLOW") and not env.get("SHAKERSCAN_PREAUTHORIZATION_ID"), (
         "no launch bounds without --allow"
     )
     assert env.get("SHAKERSCAN_MCP_EXPLICIT_START") == "1"
@@ -327,3 +327,37 @@ def test_approve_and_deny_are_client_commands_forwarded_with_the_connection(monk
     assert "approve" in cli.CLIENT_COMMANDS and "deny" in cli.CLIENT_COMMANDS
     assert cli.main(["approve", "req-1", "--hunt", "h-1", "--timeout", "30"]) == 0
     assert seen["argv"] == ["--api-url", "https://scanner.example.com", "--timeout", "30.0", "approve", "req-1", "--hunt", "h-1"]
+
+
+def test_agent_shortcuts_omp_agy_and_launch_bound_cleanup(monkeypatch, tmp_path, capsys, clean_environ):
+    monkeypatch.setenv(cli.ENV_CONFIG_DIR, str(tmp_path / "cfg"))
+    cli.save_profile("https://scanner.example.com", SECRET)
+    ws = tmp_path / "ws"
+    # Direct shortcut `shakerscan opencode` works identically to `shakerscan agent opencode`.
+    assert cli.main(["opencode", "--workspace", str(ws), "--no-launch"]) == 0
+    assert "&& opencode" in capsys.readouterr().out
+    # `shakerscan omp` passes canonical skills via --skill.
+    assert cli.main(["omp", "--workspace", str(ws), "--no-launch"]) == 0
+    omp_out = capsys.readouterr().out
+    assert "&& omp " in omp_out and "--skill skills/hunt" in omp_out
+    # `shakerscan agy` preserves pre-existing user-owned skills under .agents/skills/.
+    custom = ws / ".agents" / "skills" / "hunt" / "SKILL.md"
+    custom.parent.mkdir(parents=True, exist_ok=True)
+    custom.write_text("# My custom hunt skill\n", encoding="utf-8")
+    assert cli.main(["agy", "--workspace", str(ws), "--no-launch"]) == 0
+    agy_out = capsys.readouterr().out
+    assert "&& agy" in agy_out and "preserved" in agy_out
+    assert custom.read_text(encoding="utf-8") == "# My custom hunt skill\n"
+    assert (ws / ".agents" / "skills" / "shakerscan" / "SKILL.md").is_file()
+    # Inherited Hunt launch bounds are stripped unless granted by the current launch.
+    env = cli.agent_environment(
+        "https://scanner.example.com",
+        str(tmp_path / "cfg" / "token"),
+        "opencode",
+        environ={
+            "HOME": "/h",
+            cli.ENV_HUNT_ALLOW: '["budget.raise:2x"]',
+            cli.ENV_PREAUTH: "pre_stale",
+        },
+    )
+    assert cli.ENV_HUNT_ALLOW not in env and cli.ENV_PREAUTH not in env

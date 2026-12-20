@@ -54,6 +54,9 @@ ENV_TOKEN = "SHAKERSCAN_API_TOKEN"
 ENV_TOKEN_FILE = "SHAKERSCAN_API_TOKEN_FILE"
 ENV_WORKSPACE = "SHAKERSCAN_WORKSPACE"
 ENV_TENANT = "SHAKERSCAN_TENANT"
+ENV_HUNT_ALLOW = "SHAKERSCAN_HUNT_ALLOW"
+ENV_PREAUTH = "SHAKERSCAN_PREAUTHORIZATION_ID"
+LAUNCH_BOUND_ENV = {key: "" for key in (ENV_HUNT_ALLOW, ENV_PREAUTH)}
 OSS_MCP_ENV = {key: "" for key in (ENV_TOKEN, ENV_TOKEN_FILE, ENV_WORKSPACE, ENV_TENANT)}
 ENV_ALLOW_REMOTE = "SHAKERSCAN_MCP_ALLOW_REMOTE_API"
 ENV_TIMEOUT = "SHAKERSCAN_MCP_TIMEOUT_SECONDS"
@@ -769,6 +772,7 @@ def prepare_workspace(
     mcp_env: Mapping[str, str] | None = None, notes: list[str] | None = None,
     state_directory: Path | None = None, start_context: str = "",
     remote_servers: Mapping[str, str] | None = None,
+    agy_skills: bool = False,
 ) -> list[str]:
     """Materialize the agent kit against the instance; return what was written.
 
@@ -828,6 +832,13 @@ def prepare_workspace(
         kit_state = _workspace.refresh_claude_dir(sources[".claude"], root, notes, state)
         kit_state["managed_guides"] = managed
         written.extend(["skills/", ".claude/", "AGENTS.md"])
+        if agy_skills:
+            kit_state["managed_agy_skills"] = _workspace.refresh_agy_skills(
+                root, sources["skills"], state, notes=notes,
+            )
+            written.append(".agents/skills/")
+        elif isinstance(state.get("managed_agy_skills"), Mapping):
+            kit_state["managed_agy_skills"] = dict(state["managed_agy_skills"])
         # `agent --allow`: the launch bounds reach the MCP server even where an agent starts it with
         # a reduced environment. Rewritten on every launch, so a launch without --allow clears them.
         env = dict(mcp_env or {})
@@ -839,9 +850,12 @@ def prepare_workspace(
         notes += filter(None, [_workspace.kept_note(".mcp.json", kept, "mcpServers.shakerscan")])
         written.append(".mcp.json")
         # A running OpenCode service can predate the launcher's environment. Explicitly
-        # clear inherited Enterprise credentials for the OSS server process alone.
+        # clear inherited Enterprise credentials for the OSS server process, and clear
+        # any stale Hunt launch bounds unless this launch granted them via --allow.
         if not authenticated:
             env.update(OSS_MCP_ENV)
+        for key, blank in LAUNCH_BOUND_ENV.items():
+            env.setdefault(key, blank)
         env["SHAKERSCAN_MCP_EXPLICIT_START"] = "1"
         config, kept = _workspace.merge_opencode_config(_workspace.read_config(root, "opencode.json", notes), {
             "type": "local", "command": [executable, *mcp_args], "enabled": True,
@@ -900,23 +914,6 @@ def omp_arguments(workspace: Path) -> list[str]:
     return args
 
 
-def prepare_agy_skills(workspace: Path) -> None:
-    """Mirror ShakerScan's canonical skills into ``.agents/skills/`` for Antigravity CLI (`agy`).
-
-    ``agy`` automatically discovers ``AGENTS.md`` and ``.agents/skills/*/SKILL.md`` from the
-    workspace root. Flat compatibility stubs and ``skills/web/`` stay out of the skill index.
-    """
-    root = _workspace.Root(workspace)
-    for skill_md in sorted((workspace / "skills").glob("*/SKILL.md")):
-        skill_dir = skill_md.parent
-        name = skill_dir.name
-        for path in sorted(skill_dir.rglob("*")):
-            if path.is_file():
-                rel = path.relative_to(skill_dir).as_posix()
-                mode = 0o755 if path.suffix == ".sh" else 0o644
-                root.write(f".agents/skills/{name}/{rel}", path.read_bytes(), mode)
-
-
 def agent_environment(
     url: str,
     token_file: str | None,
@@ -929,13 +926,16 @@ def agent_environment(
 
     Without a token file (an open-source engine addressed by URL) no credential variable or
     Enterprise workspace variable is set at all, so stale settings cannot follow the agent
-    to an engine that never issued them.
+    to an engine that never issued them. Inherited Hunt launch bounds are also cleared so a
+    subsequent launch without ``--allow`` never inherits earlier bounds.
     """
     env = dict(os.environ if environ is None else environ)
     env.pop(ENV_TOKEN, None)
     env.pop(ENV_TOKEN_FILE, None)
     env.pop(ENV_WORKSPACE, None)
     env.pop(ENV_TENANT, None)
+    env.pop(ENV_HUNT_ALLOW, None)
+    env.pop(ENV_PREAUTH, None)
     env.update(
         {
             "SHAKERSCAN_API_BASE": url,
@@ -1116,7 +1116,8 @@ def cmd_agent(args: argparse.Namespace) -> int:
     remote = deployment_servers(url, notes) if authenticated else {}
     mcp_env = {**allowed, **({ENV_WORKSPACE: active_tenant} if active_tenant else {})}
     written = prepare_workspace(workspace, url, who, executable, authenticated=authenticated, mcp_env=mcp_env,
-                                notes=notes, start_context=start_context, remote_servers=remote)
+                                notes=notes, start_context=start_context, remote_servers=remote,
+                                agy_skills=(agent == "agy"))
     tenant_suffix = f" [workspace: {_shown(active_tenant)}]" if active_tenant else ""
     print(f"workspace: {workspace} ({', '.join(written)})\ninstance:  {url} ({who}){tenant_suffix}")
     if start_context:
@@ -1159,10 +1160,6 @@ def cmd_agent(args: argparse.Namespace) -> int:
         argv += omp_arguments(workspace)
         print("omp:       AGENTS.md, .mcp.json and canonical skills passed via --skill")
     elif agent == "agy":
-        try:
-            prepare_agy_skills(workspace)
-        except _workspace.WorkspaceError as exc:
-            raise ClientError(str(exc)) from exc
         print("agy:       AGENTS.md and .agents/skills/ prepared; global MCP lives in ~/.gemini/config/mcp_config.json, CLI via `shakerscan api|scan|hunt`")
     command = shlex.join(argv)
     if args.no_launch:

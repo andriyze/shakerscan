@@ -4330,20 +4330,67 @@ ensure_agy_skills() {
     if [ -e "$SCRIPT_DIR/.git" ]; then
         return 0
     fi
-    local skill name dst
+    local skill name dst marker
     mkdir -p "$SCRIPT_DIR/.agents/skills"
     for skill in "$SCRIPT_DIR"/skills/*/SKILL.md; do
         if [ -f "$skill" ]; then
             name="$(basename "$(dirname "$skill")")"
             dst="$SCRIPT_DIR/.agents/skills/$name"
-            rm -rf "$dst"
-            cp -R "$(dirname "$skill")" "$dst"
+            marker="$dst/.shakerscan-managed"
+            # Never overwrite or delete a user-owned skill directory.
+            if [ -e "$dst" ] && [ ! -f "$marker" ]; then
+                echo "Keeping existing .agents/skills/$name (not managed by ShakerScan)."
+                continue
+            fi
+            mkdir -p "$dst"
+            cp -R "$(dirname "$skill")/." "$dst/"
+            : > "$marker"
         fi
     done
 }
 
 ensure_opencode_mcp_config() {
-    if [ -f "$SCRIPT_DIR/opencode.json" ] || [ -f "$SCRIPT_DIR/opencode.jsonc" ]; then
+    if [ -f "$SCRIPT_DIR/opencode.jsonc" ]; then
+        return 0
+    fi
+    if [ -f "$SCRIPT_DIR/opencode.json" ]; then
+        # Refresh ShakerScan's own local MCP environment in upgraded runtime installs without
+        # touching unrelated user settings or custom MCP registrations.
+        python3 - "$SCRIPT_DIR" <<'PY' || true
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+path = root / "opencode.json"
+try:
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    raise SystemExit(0)
+if not isinstance(cfg, dict):
+    raise SystemExit(0)
+mcp = cfg.get("mcp")
+entry = mcp.get("shakerscan") if isinstance(mcp, dict) else None
+expected_cmd = [str(root / "scanner.sh"), "mcp"]
+if not isinstance(entry, dict) or entry.get("command") != expected_cmd:
+    raise SystemExit(0)
+env = entry.get("environment")
+if env is None:
+    env = {}
+if not isinstance(env, dict):
+    raise SystemExit(0)
+wanted = {
+    "SHAKERSCAN_API_TOKEN": "",
+    "SHAKERSCAN_API_TOKEN_FILE": "",
+    "SHAKERSCAN_WORKSPACE": "",
+    "SHAKERSCAN_TENANT": "",
+    "SHAKERSCAN_HUNT_ALLOW": "",
+    "SHAKERSCAN_PREAUTHORIZATION_ID": "",
+    "SHAKERSCAN_MCP_EXPLICIT_START": "1",
+}
+if all(env.get(k) == v for k, v in wanted.items()):
+    raise SystemExit(0)
+entry["environment"] = {**env, **wanted}
+path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+PY
         return 0
     fi
     local mcp_json
@@ -4364,6 +4411,7 @@ cfg = {
             "environment": {
                 "SHAKERSCAN_API_TOKEN": "", "SHAKERSCAN_API_TOKEN_FILE": "",
                 "SHAKERSCAN_WORKSPACE": "", "SHAKERSCAN_TENANT": "",
+                "SHAKERSCAN_HUNT_ALLOW": "", "SHAKERSCAN_PREAUTHORIZATION_ID": "",
                 "SHAKERSCAN_MCP_EXPLICIT_START": "1",
             },
             "enabled": True,
@@ -4668,7 +4716,7 @@ done
 
 if [ "$COMMAND_HELP_ONLY" -eq 1 ]; then
     case "$COMMAND" in
-        scan|hunt|approve|deny|knowledge|secrets|credentials|collections|evidence|agent|ai|fleet|join|model-intake-runner|report-rebuild|record|catalog)
+        scan|hunt|approve|deny|knowledge|secrets|credentials|collections|evidence|agent|ai|codex|claude|opencode|pi|omp|agy|fleet|join|model-intake-runner|report-rebuild|record|catalog)
             # Forward to the command's own help implementation below.
             ;;
         mcp)
@@ -4828,6 +4876,10 @@ case $COMMAND in
     codex|claude|opencode|pi|omp|agy)
         if [ "${ARGS[0]:-}" = "-h" ] || [ "${ARGS[0]:-}" = "--help" ] || [ "${ARGS[0]:-}" = "help" ]; then
             start_agent "--help"
+        elif [ "${#ARGS[@]}" -gt 0 ]; then
+            echo -e "${RED}Error: '$0 $COMMAND' takes no extra arguments (got: ${ARGS[*]}).${NC}" >&2
+            echo "Use '$0 $COMMAND --help' or the ShakerScan client ('shakerscan $COMMAND ...') for workspace options." >&2
+            exit 2
         else
             start_agent "$COMMAND"
         fi

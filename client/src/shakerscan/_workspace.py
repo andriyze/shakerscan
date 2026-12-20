@@ -886,6 +886,52 @@ def refresh_guides(root: Root, source: Path, guide: bytes, state: Mapping, *,
     return manifest
 
 
+def refresh_agy_skills(
+    root: Root,
+    source: Path,
+    state: Mapping,
+    *,
+    notes: list[str] | None = None,
+) -> dict[str, str]:
+    """Mirror canonical skills into ``.agents/skills/`` for Antigravity CLI without clobbering user files.
+
+    Tracks files written by ShakerScan in workspace state. Any pre-existing unmanaged or locally
+    edited file is preserved and reported via ``notes``; obsolete files previously written by the
+    kit are removed only when unchanged.
+    """
+    previous = state.get("managed_agy_skills", {})
+    if not isinstance(previous, Mapping):
+        previous = {}
+    files: dict[str, tuple[bytes, int]] = {}
+    for skill_md in sorted(source.glob("*/SKILL.md")):
+        skill_dir = skill_md.parent
+        skill_name = skill_dir.name
+        for path in sorted(skill_dir.rglob("*")):
+            if path.is_file():
+                rel = f".agents/skills/{skill_name}/{path.relative_to(skill_dir).as_posix()}"
+                mode = 0o755 if path.suffix == ".sh" else 0o644
+                files[rel] = (path.read_bytes(), mode)
+    manifest: dict[str, str] = {}
+    kept: list[str] = []
+    for rel, (data, mode) in files.items():
+        existing = root.read(rel, replacing_managed=rel in previous)
+        if existing is not None and hashlib.sha256(existing).hexdigest() != previous.get(rel):
+            if existing != data:
+                kept.append(rel)
+            continue
+        root.write(rel, data, mode)
+        manifest[rel] = hashlib.sha256(data).hexdigest()
+    for rel, digest in previous.items():
+        if isinstance(rel, str) and rel.startswith(".agents/skills/") and rel not in files:
+            existing = root.read(rel)
+            if existing is not None and hashlib.sha256(existing).hexdigest() == digest:
+                root.unlink(rel)
+    if kept and notes is not None:
+        shown = ", ".join(kept[:5]) + (f" and {len(kept) - 5} more" if len(kept) > 5 else "")
+        notes.append(f"kept:      .agents/skills/: preserved {len(kept)} existing/edited file(s) ({shown})")
+    return manifest
+
+
 def install_tree(root: Root, source: Path, prefix: str) -> None:
     """Write every file of ``source`` under ``prefix`` as new files (no link followed)."""
     for path in sorted(source.rglob("*")):

@@ -103,6 +103,67 @@ def test_unrelated_origin_response_does_not_prove_redirected_application():
     assert report["result"]["application_observed"] is False
 
 
+def test_redirect_plus_auxiliary_security_txt_does_not_establish_application():
+    origin = "https://app.example.test"
+    baseline = _action("baseline.http", 0, capability_name="http.request")
+    sec_txt = _action("baseline.security_txt", 1, capability_name="http.request", dependencies=(baseline.action_id,))
+    final = _action("finalize.report", 2, dependencies=(baseline.action_id, sec_txt.action_id))
+    plan = ScanActionPlan(
+        scan_id=SCAN_ID, execution_plan_digest="b" * 64,
+        target_binding_digest="a" * 64, actions=(baseline, sec_txt, final),
+    )
+    observations = {
+        baseline.action_id: [{
+            "kind": "http_observation", "request": {"origin": origin, "path": "/", "pinned_address": "192.0.2.10"},
+            "response": {"status": 302, "location": "/login", "bytes_observed": 0,
+                         "security_headers": {}, "selected_headers": {}},
+        }],
+        sec_txt.action_id: [{
+            "kind": "http_observation",
+            "request": {"origin": origin, "path": "/.well-known/security.txt", "pinned_address": "192.0.2.10"},
+            "response": {"status": 200, "bytes_observed": 42, "security_headers": {}, "selected_headers": {}},
+        }],
+    }
+    results = {
+        baseline.action_id: _result_with_observation_count(baseline, 1),
+        sec_txt.action_id: _result_with_observation_count(sec_txt, 1),
+    }
+    report = finalizer.finalize_scan_report(
+        plan=plan, target_url=origin, action_results=results, observations=observations,
+    )
+    assert report["result"]["application_observed"] is False
+    assert report["result"]["risk_assessment_state"] == "not_examined"
+    assert report["result"]["grade_reliable"] is False
+
+
+def test_single_page_path_scan_is_partial_and_grade_unreliable():
+    origin = "https://app.example.test"
+    baseline = _action("baseline.http", 0, capability_name="http.request")
+    final = _action("finalize.report", 1, dependencies=(baseline.action_id,))
+    plan = ScanActionPlan(
+        scan_id=SCAN_ID, execution_plan_digest="b" * 64,
+        target_binding_digest="a" * 64, actions=(baseline, final),
+    )
+    observations = {
+        baseline.action_id: [{
+            "kind": "http_observation",
+            "request": {"origin": origin, "path": "/welcome/", "pinned_address": "192.0.2.10"},
+            "response": {"status": 200, "bytes_observed": 120, "security_headers": HEADERS, "selected_headers": HEADERS},
+        }],
+    }
+    results = {baseline.action_id: _result_with_observation_count(baseline, 1)}
+    report = finalizer.finalize_scan_report(
+        plan=plan, target_url=f"{origin}/welcome/", action_results=results, observations=observations,
+        resolved_families=("recon",), page_path="/welcome/",
+    )
+    assert report["result"]["application_observed"] is True
+    assert report["coverage"]["status"] == "partial"
+    assert report["result"]["grade_reliable"] is False
+    assert "single_page_read_only" in report["coverage"]["reasons"]
+    assert "single_page_read_only" in report["coverage"]["grade_reliability"]["reasons"]
+    assert report["runtime_destinations"][0]["url"] == f"{origin}/welcome/"
+
+
 def network_receipts(*, services_status="success", services_reason=None, open_ports=True):
     return {
         "discover.ports": {"status": "success", "capability_name": "ports.discover", "errors": [],

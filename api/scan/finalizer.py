@@ -3140,8 +3140,11 @@ def _observed_success_response(
     observations: Mapping[str, Sequence[Mapping[str, Any]]],
     *, origins: frozenset[str],
 ) -> bool:
-    """Whether any capability retrieved a 2xx application response."""
-    for rows in observations.values():
+    """Whether any non-auxiliary capability retrieved a 2xx application response."""
+    auxiliary_actions = frozenset({"baseline.security_txt", *CORS_PROBE_ACTIONS})
+    for action_id, rows in observations.items():
+        if str(action_id) in auxiliary_actions:
+            continue
         for row in rows or ():
             if not isinstance(row, Mapping):
                 continue

@@ -76,13 +76,11 @@ runtime URLs, and planner identity are all applied consistently:
 
 ```bash
 shakerscan agent             # auto-detects codex, claude, opencode, pi, omp, then agy
-shakerscan agent pi          # or name one explicitly
-shakerscan opencode          # shorthand for `shakerscan agent opencode` (works for every supported agent)
+shakerscan opencode          # shorthand for `shakerscan agent <name>` (all supported agents)
 ```
 
-Do not describe a bare agent binary as equivalent to the launcher. Pi in particular needs explicit
-ShakerScan skill/template flags; the launcher also supplies shared runtime environment for every
-supported agent.
+Do not describe a bare agent binary as equivalent to the launcher: Pi/OMP need explicit skill flags,
+and the launcher supplies shared runtime environment for every supported agent.
 
 **Connected remote instance.** `shakerscan agent …` can also run against a remote, authenticating
 ShakerScan instance (ShakerScan Enterprise) after `shakerscan connect`; it then sets
@@ -100,10 +98,9 @@ server contracts, or `./scanner.sh help` before declaring an operation unavailab
 
 ## Default agent behavior
 
-- Inspect before mutating. Use the API for product operations and the launcher for lifecycle work.
-- Use read-only contracts and tool schemas to learn arguments. Never submit a trial Scan or Hunt
-  to check syntax. Clients may drop unknown arguments and start real work with defaults.
-- Stay within the targets, systems, and people the user placed in scope.
+- Inspect before mutating; use the API for product operations and the launcher for lifecycle work.
+- Read contracts/schemas to learn arguments; never submit trial Scans/Hunts to probe syntax.
+- Stay within user-scoped targets, systems, and people.
 - Ask for authorization before active, state-changing, network-discovery or device testing
   unless the target's standing authorization (`POST /targets/{id}/authorization`, once,
   revocable) exists; scans and Hunts reuse it. Apply requested finding triage/dismissals
@@ -171,11 +168,9 @@ work must not submit legacy `scan_type` or call removed `scan-full`/`scan-smart`
 Read `GET /scan/contracts` before presenting advanced options. Advanced values may only lower the
 selected profile ceiling. Zero is meaningful only for contract-declared zeroable dimensions.
 Family selection narrows capabilities; it cannot grant authority.
-Passive `recon` can visit unlinked paths and inspect API descriptions. For a single page,
-require `page_path` support in the live contract and set `policy.page_path` to its absolute
-path. This permits one anonymous GET without redirects. If unavailable, do not substitute
-an ordinary Scan. When the MCP schema advertises `submit` on `shakerscan_scans`, use `page` for this
-restriction or `scan` for ordinary Scans.
+Passive `recon` may visit unlinked paths and API specs. For one anonymous GET without redirects,
+require `page_path` in the live contract and set `policy.page_path` (do not fall back to an ordinary
+Scan). When MCP advertises `submit` on `shakerscan_scans`, pass `page` or `scan`.
 
 Known endpoints seed discovery without expanding scope. Preserve body-spec syntax such as
 `POST /api/search json:{"query":"test"}` so bodies never become part of the URL. Saved request
@@ -480,24 +475,12 @@ Unit tests do not replace migration, live API, and UI verification when those su
 Set `API_BASE`/`UI_BASE` from `./scanner.sh status`. Bodies: `/scan/contracts`, `/hunts/contract`.
 
 ```bash
-./scanner.sh start
-./scanner.sh status
-./scanner.sh logs -f
-./scanner.sh rebuild
-./scanner.sh restart
+./scanner.sh start|status|restart|rebuild
 ./scanner.sh scan https://example.com --budget-profile balanced
-
-shakerscan api GET /openapi.json      # open-source engine only; an Enterprise gateway refuses it
-shakerscan api GET /scan/contracts
-shakerscan api GET /hunts/contract
-shakerscan api GET /workers
-shakerscan api GET "/scans?limit=10"
-shakerscan api GET "/findings?status=active&limit=50"
+shakerscan api GET /scan/contracts     # or /hunts/contract, /workers, /openapi.json (OSS only)
+shakerscan api GET "/scans?limit=10"   # or "/findings?status=active&limit=50"
 ```
 
-The normal scan list hides shards, internal ASM rows, and historical Model Intake rows. Include them
-only for debugging/evidence selection via OpenAPI flags. Use `/scans/{id}` and `/result` for current
-results, bounded logs for raw activity, and canonical cancel routes only for pending/running work.
-
-That is the intentional limit of this quick reference. Discover all other operations from the live
-contract or generated catalogue instead of expanding this always-loaded file.
+The default scan list hides shards, internal ASM, and historical Model Intake rows; use `/scans/{id}`
+and `/result` for results, bounded logs for activity, and cancel routes only for pending/running work.
+Discover all other operations from live contracts or `docs/functionality-reference.md`.
