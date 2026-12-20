@@ -361,6 +361,12 @@ valid, the launch says that changes since the last launch could not be checked. 
 would sit inside the workspace (`--here` from your home directory) is not used, and a workspace
 that contains the client's configuration directory (it holds the token) is warned about.
 
+When switching from an authenticated instance to a plain HTTP open-source engine, launch
+`shakerscan agent opencode` again to refresh the workspace. An OpenCode service that was
+already running may still have the previous connection in its environment. The launcher
+clears the inherited token, token file path, workspace and tenant settings for the
+ShakerScan MCP process. Your saved credentials stay on disk.
+
 Where the client keeps its state (workspace records) and data (the default agent workspace),
 first match wins: `SHAKERSCAN_STATE_DIR` / `SHAKERSCAN_DATA_DIR`; beside `SHAKERSCAN_CONFIG_DIR`
 when it is set (`<dir>.state`, `<dir>.data`, so an isolated profile stays isolated even when the
