@@ -35,6 +35,7 @@ VENDORED = {
     # Helpers the scripts above import; the client loader makes them importable by these names.
     "mcp_stdio.py": "_mcp_stdio.py",
     "mcp_ssh_stream.py": "_mcp_ssh_stream.py",
+    "mcp_events.py": "_mcp_events.py",
     "api_stream.py": "_api_stream.py",
     "hunt_approve.py": "_hunt_approve.py",
     "person_decision.py": "_person_decision.py",

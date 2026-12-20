@@ -98,6 +98,7 @@ client/src/shakerscan/_api_cli.py
 client/src/shakerscan/_scan_cli.py
 client/src/shakerscan/_mcp_stdio.py
 client/src/shakerscan/_mcp_ssh_stream.py
+client/src/shakerscan/_mcp_events.py
 client/src/shakerscan/_api_stream.py
 client/src/shakerscan/_mcp_agent_tools.py
 client/src/shakerscan/_agent_catalog.py
