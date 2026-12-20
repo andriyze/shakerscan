@@ -597,6 +597,9 @@ async def briefing_section(conn: Any, run: Mapping[str, Any]) -> dict[str, Any]:
         section["note"] = ("The operator switched the default-credential check off on this instance. "
                            "Do not guess passwords.")
         return section
+    if not section["usable_in_this_hunt"]:
+        section["note"] = "Credential checks are outside this Hunt's policy."
+        return section
     attempts = await conn.fetch(
         """SELECT login_host, verdict, count(*) AS count FROM hunt_default_credential_attempts
            WHERE hunt_run_id=$1 GROUP BY login_host, verdict ORDER BY login_host, verdict""",

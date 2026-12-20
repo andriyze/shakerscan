@@ -528,7 +528,8 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
             "Active testing needs the target's standing authorization, which only a person grants. A passive "
             "Scan (policy.active_testing false) needs none.", target_id=target_id, target=target_url)
     body = {"target": target_url, "policy": policy,
-            **{key: arguments[key] for key in ("budget_profile", "name", "credential_profile_ids") if key in arguments}}
+            **{key: arguments[key] for key in ("budget_profile", "name", "credential_profile_ids", "target_kind")
+               if key in arguments}}
     if "traffic_attribution" in arguments:
         body.setdefault("options", {})["traffic_attribution"] = bool(arguments["traffic_attribution"])
     exec_loc = str(arguments.get("execution_location") or "").strip()
@@ -560,6 +561,13 @@ def _scan_get(client: Any, arguments: dict[str, Any]) -> Any:
     view = arguments.get("view", "summary")
     if view == "summary":
         return _scan_row(_get(client, f"/scans/{scan}"))
+    if view == "transactions":
+        archive = _get(client, f"/scans/{scan}/http-transactions", limit=25)
+        fields = ("id", "sequence", "method", "status_code", "capability_name", "principal_slot",
+                  "elapsed_ms", "truncated", "payload_omitted")
+        rows = [_pick(row, fields) for row in archive.get("transactions") or () if isinstance(row, Mapping)]
+        return {"scan_id": arguments["scan_id"], "view": view, "archive_total": archive.get("archive_total"),
+                "returned": len(rows), "limit": 25, "untrusted_data": {"note": UNTRUSTED_NOTE, "transactions": rows}}
     path = {"coverage": f"/scans/{scan}/coverage", "result": f"/scans/{scan}/result",
             "actions": f"/scans/{scan}/actions"}[view]
     return {"scan_id": arguments["scan_id"], "view": view, "untrusted_data": {"note": UNTRUSTED_NOTE,
@@ -650,7 +658,7 @@ def _scan_network_start(client: Any, arguments: dict[str, Any]) -> Any:
 SCANS = Tool(
     "shakerscan_scans",
     "Scans: start (passive default; active needs auth), batch_start (max 50 web/api), network_start "
-    "(needs auth), list, get (summary|coverage|result|actions), logs, contracts, cancel. "
+    "(needs auth), list, get (summary|coverage|result|actions|transactions), logs, contracts, cancel. "
     "Start queues real work. Use contracts for discovery.",
     {"scan_id": UUID, "target": {"type": "string", "minLength": 1, "maxLength": 2048},
      "targets": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048},
@@ -680,11 +688,13 @@ SCANS = Tool(
      "server_name": {"type": "string", "minLength": 1, "maxLength": 253},
      "name": {"type": "string", "minLength": 1, "maxLength": 200},
      "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 200},
-     "view": {"type": "string", "enum": ["summary", "coverage", "result", "actions"]},
+     "view": {"type": "string", "enum": ["summary", "coverage", "result", "actions", "transactions"],
+              "description": "For get: summary shows execution status, result includes assessment and coverage, "
+                             "actions shows budgets, transactions returns up to 25 records of metadata only."},
      "status": {"type": "string", "enum": ["pending", "queued", "running", "completed", "failed", "cancelled"]},
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
      "limit": LIMIT, "cursor": CURSOR},
-    {"start": (("target", "target_id", "budget_profile", "policy", "credential_profile_ids", "name",
+    {"start": (("target", "target_id", "target_kind", "budget_profile", "policy", "credential_profile_ids", "name",
                 "traffic_attribution", "execution_location", "idempotency_key"), _scan_start),
      "batch_start": (("targets", "target_kind", "budget_profile", "policy", "credential_profile_ids",
                       "traffic_attribution", "execution_location", "idempotency_key"), _scan_batch_start),

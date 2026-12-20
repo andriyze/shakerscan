@@ -2549,6 +2549,7 @@ def _runtime_destinations(
     action_id: str,
     capability_name: str,
     observations: Sequence[Mapping[str, Any]],
+    page_path: str | None = None,
 ) -> list[dict[str, Any]]:
     """Project content-free destination evidence from manifest-bound observations.
 
@@ -2600,8 +2601,8 @@ def _runtime_destinations(
             seen.add(key)
             destination = {
                 "label": f"{action_id}:{observation_index}:{origin_index}",
-                "url": origin,
-                "final_url": origin,
+                "url": origin + (page_path or ""),
+                "final_url": origin + (page_path or ""),
                 "source": capability_name,
                 "resolved_host": urllib.parse.urlsplit(origin).hostname,
                 "resolved_ips": list(resolved_ips),
@@ -3621,6 +3622,7 @@ def finalize_scan_report(
             action_id=action.action_id,
             capability_name=action.capability_name,
             observations=rows,
+            page_path=action.capability_args.get("path") if action.action_id == "baseline.http" else None,
         ))
         action_rows.append({
             "action_id": action.action_id,

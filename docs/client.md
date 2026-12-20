@@ -851,6 +851,13 @@ single-page Scan, `scan` for an ordinary Scan or `hunt` for a Hunt. This field e
 submission intent and grants no testing authority. For page-only Hunts, turn off automatic
 discovery and restrict capabilities to the permitted reads.
 
+In MCP, `shakerscan_scans` with `action=get` defaults to execution status. Use
+`view=result` for assessment, `view=actions` for budgets or `view=transactions` for
+up to 25 transaction metadata records without request or response bodies. A completed
+single-page Scan can report partial coverage when the page redirects. Check the redirect
+destination only if the objective permits it. Read the Hunt contract with
+`shakerscan_hunts action=contract`.
+
 Target coverage can also include endpoints learned by earlier or concurrent runs.
 Use the Hunt's completed actions and receipts to determine which reads that Hunt performed.
 
