@@ -827,6 +827,10 @@ HUNT_ROW_KEYS = ("hunt_id", "id", "status", "target_id", "target_kind", "budget_
                  "finished_at", "objective")
 
 
+def _hunt_contract(client: Any, arguments: dict[str, Any]) -> Any:
+    return _get(client, "/hunts/contract")
+
+
 def _hunt_list(client: Any, arguments: dict[str, Any]) -> Any:
     filters = {key: arguments.get(key) for key in ("status", "target_id", "handoff_id", "updated_after")}
     offset, limit = _offset(client, "shakerscan_hunts", arguments, filters)
@@ -896,7 +900,7 @@ def _hunt_coverage_angle_record(client: Any, arguments: dict[str, Any]) -> Any:
 
 HUNTS = Tool(
     "shakerscan_hunts",
-    "Hunts: list, resume, permissions, checkpoint, coverage, coverage_angles, coverage_angle_record.",
+    "Hunts: contract (read before start), list, resume, permissions, checkpoint, coverage, coverage_angles, coverage_angle_record.",
     {"hunt_id": {"type": "string", "minLength": 1, "maxLength": 128},
      "target_id": UUID, "status": {"type": "string", "minLength": 1, "maxLength": 40},
      "angle_status": {"type": "string", "enum": ["planned", "testing", "negative", "partial", "blocked", "candidate"]},
@@ -913,7 +917,8 @@ HUNTS = Tool(
      "handoff_id": {"type": "string", "minLength": 1, "maxLength": 36},
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
      "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}, "cursor": CURSOR},
-    {"list": (("status", "target_id", "handoff_id", "updated_after", "limit", "cursor"), _hunt_list),
+    {"contract": ((), _hunt_contract),
+     "list": (("status", "target_id", "handoff_id", "updated_after", "limit", "cursor"), _hunt_list),
      "resume": (("hunt_id",), _hunt_resume),
      "permissions": (("hunt_id", "status", "limit"), _hunt_permissions),
      "checkpoint": (("hunt_id",), _hunt_checkpoint),

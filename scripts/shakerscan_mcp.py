@@ -3528,7 +3528,10 @@ class ArsenalClient:
                           "description": ("Required to create a Hunt." if hunt else
                                           "Required for starts. Use page with policy.page_path for a single "
                                           "anonymous GET. Use scan for ordinary Scans including discovery.")}
-                descriptors[i] = {**tool, "inputSchema": {
+                guidance = (" Read shakerscan_hunts action=contract first. Creation requires submit=hunt."
+                            if hunt else " Starts require submit=page with policy.page_path for one GET, "
+                            "or submit=scan for ordinary discovery.")
+                descriptors[i] = {**tool, "description": tool["description"] + guidance, "inputSchema": {
                     **schema, "properties": {**schema["properties"], "submit": submit},
                     **({"required": [*schema["required"], "submit"]} if hunt else {}),
                 }}
@@ -3581,14 +3584,15 @@ class ArsenalClient:
             intent = arguments.pop("submit", None)
             expected = "hunt" if name == "shakerscan_hunt_start" else "scan"
             policy = arguments.get("policy")
+            if expected == "scan" and intent == "page" and not (isinstance(policy, dict) and policy.get("page_path")):
+                raise MCPError(-32602, "No work submitted. A single page needs policy.page_path, such as /welcome/.")
             if expected == "scan" and isinstance(policy, dict) and "page_path" in policy:
                 if arguments.get("action") != "start" or not policy["page_path"]:
                     raise MCPError(-32602, "page_path requires a single Scan start and a nonempty path")
                 expected = "page"
             if intent != expected:
                 raise MCPError(-32602, f"No work submitted. Intentional starts require submit={expected}. "
-                               "Use the read-only contracts for discovery. A single page needs "
-                               "submit=page with policy.page_path. Ordinary Scans may visit unlinked paths.")
+                               "Read the tool schema before submitting work.")
         if _agent_tools().handles(name):
             return _agent_tools().call(self, name, arguments)
         if name == "shakerscan_public_check":

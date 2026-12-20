@@ -381,7 +381,7 @@ def _response_view(row: Mapping[str, Any]) -> dict[str, Any] | None:
 #: The only keys a recorded http.request input may hold to count as a plain request: method, path
 #: (no query string), origin and session. Anything else (a body, which the ledger records as
 #: ``body_kind``; ``as_principal``; ``via_address``; ``follow_redirects``; headers, query, captures,
-#: bindings) makes it a different request, never comparable with a plain one.
+#: bindings) makes it a different request. Explicit false is the HTTP executor's default.
 PLAIN_REQUEST_KEYS = frozenset({"method", "path", "origin", "session_ref"})
 
 
@@ -416,6 +416,8 @@ def _request_view(row: Mapping[str, Any]) -> dict[str, Any] | None:
     values = summary.get("input") if isinstance(summary, Mapping) else None
     if not isinstance(values, Mapping) or not isinstance(values.get("path"), str):
         return None
+    if values.get("follow_redirects") is False:
+        values = {key: value for key, value in values.items() if key != "follow_redirects"}
     if set(values) - PLAIN_REQUEST_KEYS:
         return None
     path = values["path"]

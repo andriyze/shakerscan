@@ -657,6 +657,7 @@ def compact_open_coverage(report: Mapping[str, Any], hunt_id: str) -> dict[str, 
         "pairs_open": int(report.get("pairs_open") or 0),
         "endpoints_open": int(report.get("endpoints_open") or 0),
         "endpoints_known": int(report.get("endpoints") or 0),
+        **({"advisory_only": True} if report.get("advisory_only") else {}),
         "endpoints_requested": int(report.get("endpoints_requested") or 0),
         "endpoint_scope": "shared_target_inventory",
         "requested_scope": "this_hunt",
@@ -664,7 +665,9 @@ def compact_open_coverage(report: Mapping[str, Any], hunt_id: str) -> dict[str, 
         **({"sweep": discovery["steps"]["sweep"]} if (discovery.get("steps") or {}).get("sweep") else {}),
         **({"sweep_checks": discovery["sweep_checks"]} if discovery.get("sweep_checks") else {}),
         **({"discovery_not_run": list(discovery["not_run"])} if discovery.get("not_run") else {}),
-        "next": [_item_line(item) for item in (report.get("open") or [])[:COMPACT_ITEMS]],
+        "next": [] if report.get("advisory_only") else [
+            _item_line(item) for item in (report.get("open") or [])[:COMPACT_ITEMS]
+        ],
         **({"next_calls": calls} if (calls := next_calls(report)) else {}),
         "list": f"POST /hunts/{hunt_id}/query kind=coverage (or GET /hunts/{hunt_id}/coverage)",
     }
@@ -679,6 +682,7 @@ def debrief_coverage(report: Mapping[str, Any], *, forced: bool, reason: str | N
     return {
         "schema_version": SCHEMA,
         "endpoints": int(report.get("endpoints") or 0),
+        **({"advisory_only": True} if report.get("advisory_only") else {}),
         "endpoint_scope": "shared_target_inventory",
         "requested_scope": "this_hunt",
         "endpoints_requested": int(report.get("endpoints_requested") or 0),
@@ -800,6 +804,8 @@ def _next_call_options(item: Mapping[str, Any]):
 def next_calls(report: Mapping[str, Any] | None, *, limit: int = NEXT_CALLS) -> list[dict[str, Any]]:
     """The first few ready calls of the open list, only of capabilities the Hunt may run (the
     report's ``allowed``, when it was built with the manifest)."""
+    if (report or {}).get("advisory_only"):
+        return []
     calls: list[dict[str, Any]] = []
     allowed = (report or {}).get("allowed")
     for item in (report or {}).get("open") or ():
@@ -953,11 +959,15 @@ async def load_coverage(conn: Any, run: Mapping[str, Any]) -> dict[str, Any] | N
            ORDER BY fingerprint, event_seq DESC""",
         hunt_uuid,
     )
-    return fold.report(
+    policy = _json(run.get("policy_json"), {})
+    report = fold.report(
         candidates=[dict(row) for row in candidates], angles=[dict(row) for row in angles],
         discovery=discovery_state(str(hunt_uuid)),
-        allowed=list(_json(run.get("policy_json"), {}).get("allowed_capabilities") or []),
+        allowed=list(policy.get("allowed_capabilities") or []),
     )
+    if not policy.get("active_testing"):
+        report["advisory_only"] = True
+    return report
 
 
 __all__ = [

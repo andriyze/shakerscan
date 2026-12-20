@@ -269,7 +269,7 @@ Hunt is one target-kind-aware runtime. The current coding-agent session plans; S
 target binding, scope, policy, approval, budget, capability execution, evidence, and proof. A Hunt
 does not investigate in the background unless an external planner actively drives it.
 
-Start from `GET /hunts/contract`. Invoke only capabilities returned in the run manifest through
+Start from `GET /hunts/contract` (MCP `shakerscan_hunts action=contract`). Invoke only capabilities returned in the run manifest through
 `POST /hunts/{id}/capabilities/{name}`. No local shell escape; remote SSH uses `ssh.exec`.
 
 One authorization, then obey. A target's standing authorization is the operator's confirmation;
