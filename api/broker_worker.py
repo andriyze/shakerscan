@@ -36,7 +36,7 @@ from runtime.sealed_inputs import (
     open_private_input,
 )
 from scan.action_adapter import DatabaseNeutralScanActionDispatcher
-from scan.activity import scan_action_activity_event
+from scan.activity import ScanActivity
 from scan.action_plan import ScanActionPlan, ScanActionPlanError
 from scan.continuation import MAX_SCAN_PLAN_REVISION
 from scan.continuation_rounds import round_progress_window
@@ -660,17 +660,12 @@ async def _execute_broker_action_plan(
         progress_start: int,
         progress_end: int,
     ):
+        tracker = ScanActivity(active_plan, progress_start, progress_end)
+
         async def record(action, event, result) -> None:
             if progress_callback is None:
                 return
-            progress_callback(scan_action_activity_event(
-                plan=active_plan,
-                action=action,
-                event=event,
-                result=result,
-                progress_start=progress_start,
-                progress_end=progress_end,
-            ))
+            progress_callback(tracker.record(action, event, result))
 
         return record
 

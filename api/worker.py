@@ -241,7 +241,7 @@ from scan.action_plan import (
     request_collection_action_refs,
 )
 from scan.action_adapter import DatabaseNeutralScanActionDispatcher
-from scan.activity import scan_action_activity_event, scan_action_diagnostic_line
+from scan.activity import ScanActivity, scan_action_diagnostic_line
 from scan.subdomain_targets import load_recorded_scan_report, record_ingested_report_subdomains
 from scan.action_store import PostgresScanActionStore
 from scan.operational_metrics import record_operational_event
@@ -7522,16 +7522,16 @@ def _local_scan_action_activity_callback(
 ) -> Callable[
     [ScanAction, str, CapabilityResultReference | None], Awaitable[None]
 ]:
+    tracker = ScanActivity(plan, progress_start, progress_end)
+    progress_lock = asyncio.Lock()
+
     async def record(action, event, result) -> None:
-        activity = scan_action_activity_event(
-            plan=plan,
-            action=action,
-            event=event,
-            result=result,
-            progress_start=progress_start,
-            progress_end=progress_end,
-        )
-        _append_scan_log_line(scan_id, activity["line"])
+        async with progress_lock:
+            activity = tracker.record(action, event, result)
+            _append_scan_log_line(scan_id, activity["line"])
+            await update_scan_progress(
+                scan_id, str(activity["phase"]), int(activity["progress"]), job_id=job_id,
+            )
         if event == "settled" and result is not None:
             try:
                 receipt = await backend.load_action_receipt(action.action_id)
@@ -7545,12 +7545,6 @@ def _local_scan_action_activity_callback(
             except Exception:
                 # Activity diagnostics must never change action settlement.
                 pass
-        await update_scan_progress(
-            scan_id,
-            str(activity["phase"]),
-            int(activity["progress"]),
-            job_id=job_id,
-        )
 
     return record
 

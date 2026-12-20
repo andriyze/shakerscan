@@ -33,6 +33,32 @@ def _action_label(action_id: str) -> str:
     ) or "Action"
 
 
+class ScanActivity:
+    """Track one plan's completed actions independently of parallel start order."""
+
+    def __init__(self, plan: ScanActionPlan, start: int, end: int) -> None:
+        self.plan = plan
+        self.start = start
+        self.end = end
+        self.running: dict[str, None] = {}
+        self.completed: set[str] = set()
+
+    def record(self, action: ScanAction, event: str, result: CapabilityResultReference | None) -> dict[str, Any]:
+        if event == "running":
+            self.running[action.action_id] = None
+        else:
+            self.running.pop(action.action_id, None)
+            self.completed.add(action.action_id)
+        activity = scan_action_activity_event(
+            plan=self.plan, action=action, event=event, result=result,
+            progress_start=self.start, progress_end=self.end, completed_count=len(self.completed),
+        )
+        # The log describes this transition. The live phase describes work still underway.
+        if self.running:
+            activity["phase"] = next(reversed(self.running))
+        return activity
+
+
 def scan_action_activity_event(
     *,
     plan: ScanActionPlan,
@@ -41,6 +67,7 @@ def scan_action_activity_event(
     result: CapabilityResultReference | None = None,
     progress_start: int = 5,
     progress_end: int = 95,
+    completed_count: int | None = None,
 ) -> dict[str, Any]:
     """Project an action transition into a bounded, secret-free UI event."""
     if event not in {"running", "restored", "settled"}:
@@ -57,6 +84,8 @@ def scan_action_activity_event(
     except ValueError as exc:
         raise ValueError("Scan action activity is detached from its plan") from exc
     position = index if event == "running" else index + 1
+    if completed_count is not None:
+        position = completed_count
     span = progress_end - progress_start
     progress = round(progress_start + span * position / max(1, len(action_ids)))
     label = _action_label(action.action_id)
