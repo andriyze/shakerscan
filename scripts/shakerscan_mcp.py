@@ -453,7 +453,8 @@ ARGUMENT_DESCRIPTIONS: dict[str, str] = {
     "filter": "The filter fields of that kind (the tool description names them per kind).",
     "schema_version": "The start contract's schema version (the only value the enum allows).",
     "budget_profile": "The budget profile whose defaults the Hunt starts with.",
-    "capabilities": "Optional allowlist of capability names; omit to use the profile's manifest.",
+    "capabilities": "Allowlist covers offline tools too. Include knowledge.record for saved observations "
+                    "when allowed, or use the finish debrief. Omit for the profile's manifest.",
     "request_collection_ids": "Saved request collections of this target to start from.",
     "skill_ids": "Methodologies to bind at start (optional; at most a few).",
     "action": "list: a target's captures. read: one capture's requests.",
@@ -891,7 +892,8 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
         "with shakerscan_hunt_query kind=activity until in_flight_actions is 0, then finish. Call "
         "without force first: during the engine's sweep it is kept (finish_deferred) until the sweep "
         "ends; force stops the sweep, so use it (with force_reason) only after a 409 for open "
-        "coverage. Resending the debrief answers already_terminal; a different one is refused. "
+        "coverage. Check status for the outcome. already_terminal describes the state before this call. "
+        "Replaying the same debrief returns true for that flag. A different debrief is refused. "
         "Nothing runs afterwards.",
         {"hunt_id": {"type": "string", "format": "uuid"},
          "summary": {"type": "string", "description": "The debrief: what was tested, what was found and "
@@ -1100,6 +1102,9 @@ def _field_hint(schema: Any, *, described: bool = False) -> str:
         low, high = schema.get("minimum"), schema.get("maximum")
         hint = (f"{kind} {'' if low is None else low}..{'' if high is None else high}"
                 if kind in {"integer", "number"} and (low is not None or high is not None) else kind)
+        items = schema.get("items")
+        if kind == "array" and isinstance(items, Mapping) and items.get("format") == "uuid":
+            hint = "array of bare UUIDs without prefixes"
     description = schema.get("description")
     if described and isinstance(description, str) and description.strip():
         hint += ": " + (_bounded_text(description, FIELD_DESCRIPTION_CHARS) or "")
@@ -1335,10 +1340,11 @@ def _compact_hunt(record: Any) -> Any:
                     # An earlier agent's words: kept inside the untrusted-data envelope, with the
                     # server's guidance, exactly as the full context pack carries them.
                     compact["prior_handoff"] = {
+                        "evidence_scope": "Earlier Hunt only. Use this Hunt's actions for fresh evidence.",
                         "source_hunt_id": cont.get("source_hunt_id"),
                         "source_status": cont.get("source_status"),
                         "untrusted_data": {
-                            "summary": str(quoted.get("summary") or "")[:1_000],
+                            "summary": _bounded_text(str(quoted.get("summary") or ""), 1_000),
                             "next_actions": [str(item)[:240] for item in (quoted.get("next_actions") or ())[:5]],
                             "notice": str(quoted.get("notice") or PRIOR_HANDOFF_NOTICE)[:300],
                         },
@@ -2318,8 +2324,9 @@ def _hunt_start_tool(contract: dict[str, Any]) -> HuntMCPTool:
             },
             "maxItems": _positive_int(limits.get("capabilities"), 128),
             "uniqueItems": True,
-            "description": "Limit the Hunt to these capabilities (default: every one its target kind, budget "
-                           "and policy allow). shakerscan_catalog section=hunt names the approval each needs.",
+            "description": "This allowlist also limits offline tools. Include knowledge.record for saved "
+                           "observations or hypothesis.propose for hypotheses when permitted. Otherwise use "
+                           "the finish debrief. Omit for all capabilities the target kind, budget and policy allow.",
         },
         "request_collection_ids": {
             "type": "array",
@@ -2391,7 +2398,7 @@ def _hunt_start_tool(contract: dict[str, Any]) -> HuntMCPTool:
         }
     return HuntMCPTool(
         "shakerscan_hunt_start", "POST", "/hunts",
-        "Start a target-bound Hunt (Hunt V2; defaults: balanced, passive). Omit budgets to keep "
+        "Creates a real target-bound Hunt (Hunt V2; defaults: balanced, passive). Omit budgets to keep "
         "profile ceilings; see budget_warnings and verification in the reply.",
         properties,
         ("target_id", "target_kind"),
@@ -3516,6 +3523,21 @@ class ArsenalClient:
         descriptors.extend(tool.descriptor() for tool in _hunt_tools(self.hunt_contract()))
         descriptors.append(_captures_descriptor())
         descriptors.extend(_agent_tools().descriptors())
+        if os.environ.get("SHAKERSCAN_MCP_EXPLICIT_START") == "1":
+            # Some hosts silently strip unknown fields. Require an independent, declared
+            # Scan start intent so a malformed schema probe cannot start discovery with defaults.
+            for i, tool in enumerate(descriptors):
+                if tool["name"] != "shakerscan_scans":
+                    continue
+                schema = tool["inputSchema"]
+                submit = {"type": "string", "enum": ["page", "scan"],
+                          "description": ("Required for Scan starts. Use page with policy.page_path for a single "
+                                          "anonymous GET. Use scan for ordinary Scans including discovery.")}
+                guidance = (" Starts require submit=page with policy.page_path for one GET, "
+                            "or submit=scan for ordinary discovery.")
+                descriptors[i] = {**tool, "description": tool["description"] + guidance, "inputSchema": {
+                    **schema, "properties": {**schema["properties"], "submit": submit},
+                }}
         if self.serves_route("POST", "/public/check"):
             descriptors.append(_posture_check_descriptor(connected=True))
         return descriptors
@@ -3556,6 +3578,24 @@ class ArsenalClient:
         return isinstance(error, dict) and error.get("code") == "unsupported_media_type"
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if (
+            os.environ.get("SHAKERSCAN_MCP_EXPLICIT_START") == "1"
+            and name == "shakerscan_scans"
+            and arguments.get("action") in ("start", "batch_start", "network_start")
+        ):
+            arguments = dict(arguments)
+            intent = arguments.pop("submit", None)
+            expected = "scan"
+            policy = arguments.get("policy")
+            if intent == "page" and not (isinstance(policy, dict) and policy.get("page_path")):
+                raise MCPError(-32602, "No work submitted. A single page needs policy.page_path, such as /welcome/.")
+            if isinstance(policy, dict) and "page_path" in policy:
+                if arguments.get("action") != "start" or not policy["page_path"]:
+                    raise MCPError(-32602, "page_path requires a single Scan start and a nonempty path")
+                expected = "page"
+            if intent != expected:
+                raise MCPError(-32602, f"No work submitted. Intentional Scan starts require submit={expected}. "
+                               "Read the tool schema before submitting work.")
         if _agent_tools().handles(name):
             return _agent_tools().call(self, name, arguments)
         if name == "shakerscan_public_check":
@@ -3945,6 +3985,11 @@ class ArsenalClient:
                     result = {**result, "mcp_actions_page": actions_page}
             if name == "shakerscan_hunt_query":
                 result = _fit_query_rows(result)
+            if name == "shakerscan_hunt_finish" and isinstance(result, dict) and "already_terminal" in result:
+                result["finish_outcome"] = (
+                    "deferred" if result.get("finish_deferred") else
+                    "already_finished" if result["already_terminal"] else "debrief_recorded"
+                )
             if start_key is not None:
                 result = {
                     **result,

@@ -43,7 +43,7 @@ CLIENT_COMMANDS = (
     "deny", "knowledge", "secrets", "credentials", "targets", "locations", "workspaces", "workspace", "record",
     "doctor", "version",
 )
-AGENTS = ("codex", "claude", "opencode", "pi")
+AGENTS = ("codex", "claude", "opencode", "pi", "omp", "agy")
 CONNECT_PATH = "/_enterprise/connect/"
 ENV_CONFIG_DIR = "SHAKERSCAN_CONFIG_DIR"
 DEFAULT_API_URL = "http://127.0.0.1:8080"
@@ -54,6 +54,10 @@ ENV_TOKEN = "SHAKERSCAN_API_TOKEN"
 ENV_TOKEN_FILE = "SHAKERSCAN_API_TOKEN_FILE"
 ENV_WORKSPACE = "SHAKERSCAN_WORKSPACE"
 ENV_TENANT = "SHAKERSCAN_TENANT"
+ENV_HUNT_ALLOW = "SHAKERSCAN_HUNT_ALLOW"
+ENV_PREAUTH = "SHAKERSCAN_PREAUTHORIZATION_ID"
+LAUNCH_BOUND_ENV = {key: "" for key in (ENV_HUNT_ALLOW, ENV_PREAUTH)}
+OSS_MCP_ENV = {key: "" for key in (ENV_TOKEN, ENV_TOKEN_FILE, ENV_WORKSPACE, ENV_TENANT)}
 ENV_ALLOW_REMOTE = "SHAKERSCAN_MCP_ALLOW_REMOTE_API"
 ENV_TIMEOUT = "SHAKERSCAN_MCP_TIMEOUT_SECONDS"
 _TRUE = {"1", "true", "yes", "on"}
@@ -216,7 +220,7 @@ def default_workspace(environ: Mapping[str, str] | None = None) -> Path:
 
 
 def profile(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The saved instance (``url``, ``token_file``), written by ``shakerscan connect``."""
+    """The instance, optional browser origin and credential reference saved by connect."""
     try:
         data = json.loads((config_dir(environ) / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -230,6 +234,7 @@ def save_profile(
     environ: Mapping[str, str] | None = None,
     *,
     workspace: str | None = None,
+    ui_url: str | None = None,
 ) -> Path:
     """Write the instance address and, when there is one, the token (owner-only).
 
@@ -243,6 +248,8 @@ def save_profile(
     os.chmod(directory, 0o700)
     token_path = directory / "token"
     record: dict[str, str] = {"url": url}
+    if ui_url:
+        record["ui_url"] = ui_url
     if token is None:
         token_path.unlink(missing_ok=True)
     else:
@@ -548,6 +555,9 @@ def cmd_connect(args: argparse.Namespace) -> int:
     an https engine without a login needs ``--no-token`` said explicitly.
     """
     target = str(args.target).strip()
+    ui_url = getattr(args, "ui_url", None)
+    if ui_url:
+        ui_url = agent_origin(ui_url, option="--ui-url")
     token: str | None
     selected_workspace = str(getattr(args, "tenant", None) or "").strip() or None
     claimed_workspace_name: str | None = None
@@ -586,7 +596,9 @@ def cmd_connect(args: argparse.Namespace) -> int:
             who = ""
     if token is not None:
         verify_token(url, token, timeout=float(args.timeout or 20.0), workspace=selected_workspace)
-    directory = save_profile(url, token, workspace=selected_workspace) if selected_workspace else save_profile(url, token)
+    directory = save_profile(url, token, workspace=selected_workspace, ui_url=ui_url)
+    if ui_url:
+        print(f"ui url:    {_shown(ui_url)}")
     if token is None:
         print(f"saved:     {_shown(url)}{who}\n           address in {directory / 'config.json'}; no token file")
     else:
@@ -609,7 +621,8 @@ def cmd_connect(args: argparse.Namespace) -> int:
     if args.claude:
         code = max(code, register_claude_code())
     if not args.claude:
-        print("next:      shakerscan agent          (auto-detects codex, claude, opencode, then pi)")
+        print("next:      shakerscan agent          (auto-detects codex, claude, opencode, pi, omp, then agy)")
+        print("           shakerscan opencode       (or codex|claude|pi|omp|agy — shorthand for `shakerscan agent <name>`)")
         print("           claude mcp add --scope user shakerscan -- shakerscan mcp   (MCP only, any client)")
     else:
         print("next:      shakerscan agent claude   (the ShakerScan agent workspace against this instance)")
@@ -693,14 +706,16 @@ Kit version: ShakerScan {kit_version}.
 """
 
 
-def agent_origin(url: str) -> str:
-    """A validated API origin for ``agent --url``: http(s), a host, no path or credentials."""
+def agent_origin(url: str, *, option: str = "--url") -> str:
+    """Validate a command-line API or browser origin before storing or using it."""
     candidate = str(url or "").strip().rstrip("/")
+    if not _origin(candidate) or any(ch.isspace() for ch in candidate):
+        raise ClientError(f"{option} requires an HTTP or HTTPS origin with a valid port")
     parts = urllib.parse.urlsplit(candidate)
-    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.path not in {"", "/"} \
+    if parts.port == 0 or parts.path not in {"", "/"} \
             or parts.query or parts.fragment or "@" in parts.netloc:
         raise ClientError(
-            f"--url must be the engine's API origin such as http://192.168.1.50:8080, not {url!r}"
+            f"{option} requires an HTTP or HTTPS origin without a path or credentials"
         )
     return f"{parts.scheme}://{parts.netloc}"
 
@@ -757,6 +772,7 @@ def prepare_workspace(
     mcp_env: Mapping[str, str] | None = None, notes: list[str] | None = None,
     state_directory: Path | None = None, start_context: str = "",
     remote_servers: Mapping[str, str] | None = None,
+    agy_skills: bool = False,
 ) -> list[str]:
     """Materialize the agent kit against the instance; return what was written.
 
@@ -816,6 +832,13 @@ def prepare_workspace(
         kit_state = _workspace.refresh_claude_dir(sources[".claude"], root, notes, state)
         kit_state["managed_guides"] = managed
         written.extend(["skills/", ".claude/", "AGENTS.md"])
+        if agy_skills:
+            kit_state["managed_agy_skills"] = _workspace.refresh_agy_skills(
+                root, sources["skills"], state, notes=notes,
+            )
+            written.append(".agents/skills/")
+        elif isinstance(state.get("managed_agy_skills"), Mapping):
+            kit_state["managed_agy_skills"] = dict(state["managed_agy_skills"])
         # `agent --allow`: the launch bounds reach the MCP server even where an agent starts it with
         # a reduced environment. Rewritten on every launch, so a launch without --allow clears them.
         env = dict(mcp_env or {})
@@ -826,6 +849,14 @@ def prepare_workspace(
         _workspace.write_config(root, ".mcp.json", config)
         notes += filter(None, [_workspace.kept_note(".mcp.json", kept, "mcpServers.shakerscan")])
         written.append(".mcp.json")
+        # A running OpenCode service can predate the launcher's environment. Explicitly
+        # clear inherited Enterprise credentials for the OSS server process, and clear
+        # any stale Hunt launch bounds unless this launch granted them via --allow.
+        if not authenticated:
+            env.update(OSS_MCP_ENV)
+        for key, blank in LAUNCH_BOUND_ENV.items():
+            env.setdefault(key, blank)
+        env["SHAKERSCAN_MCP_EXPLICIT_START"] = "1"
         config, kept = _workspace.merge_opencode_config(_workspace.read_config(root, "opencode.json", notes), {
             "type": "local", "command": [executable, *mcp_args], "enabled": True,
             **({"environment": env} if env else {}),
@@ -874,6 +905,15 @@ def pi_arguments(workspace: Path) -> list[str]:
     return args
 
 
+def omp_arguments(workspace: Path) -> list[str]:
+    """OMP's launch flags: pass ShakerScan's canonical skills explicitly (excluding flat stubs
+    and the ``skills/web/`` methodology catalog). OMP reads AGENTS.md and .mcp.json from cwd."""
+    args: list[str] = []
+    for skill in sorted((workspace / "skills").glob("*/SKILL.md")):
+        args += ["--skill", skill.parent.relative_to(workspace).as_posix()]
+    return args
+
+
 def agent_environment(
     url: str,
     token_file: str | None,
@@ -886,18 +926,21 @@ def agent_environment(
 
     Without a token file (an open-source engine addressed by URL) no credential variable or
     Enterprise workspace variable is set at all, so stale settings cannot follow the agent
-    to an engine that never issued them.
+    to an engine that never issued them. Inherited Hunt launch bounds are also cleared so a
+    subsequent launch without ``--allow`` never inherits earlier bounds.
     """
     env = dict(os.environ if environ is None else environ)
     env.pop(ENV_TOKEN, None)
     env.pop(ENV_TOKEN_FILE, None)
     env.pop(ENV_WORKSPACE, None)
     env.pop(ENV_TENANT, None)
+    env.pop(ENV_HUNT_ALLOW, None)
+    env.pop(ENV_PREAUTH, None)
     env.update(
         {
             "SHAKERSCAN_API_BASE": url,
             "SHAKERSCAN_API_URL": url,
-            "SHAKERSCAN_UI_BASE": url,
+            "SHAKERSCAN_UI_BASE": scan_ui_url(url, environ),
             ENV_ALLOW_REMOTE: "true",
             "SHAKERSCAN_MANAGED_INSTANCE": "1",
             "SHAKERSCAN_AGENT_NAME": agent,
@@ -1046,7 +1089,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     if args.agent and args.agent not in AGENTS:
         raise ClientError(f"unsupported agent '{args.agent}'; use one of {', '.join(AGENTS)}")
     if not agents and not args.no_launch:
-        raise ClientError("no supported agent on this PATH; install Codex, Claude Code, OpenCode or Pi, or pass --no-launch")
+        raise ClientError("no supported agent on this PATH; install Codex, Claude Code, OpenCode, Pi, OMP or Antigravity (agy), or pass --no-launch")
     agent = agents[0] if agents else None
     if agent is not None and not args.no_launch and not shutil.which(agent):
         # D44: before any step-up, so a launch that cannot start mints no pre-authorization.
@@ -1073,7 +1116,8 @@ def cmd_agent(args: argparse.Namespace) -> int:
     remote = deployment_servers(url, notes) if authenticated else {}
     mcp_env = {**allowed, **({ENV_WORKSPACE: active_tenant} if active_tenant else {})}
     written = prepare_workspace(workspace, url, who, executable, authenticated=authenticated, mcp_env=mcp_env,
-                                notes=notes, start_context=start_context, remote_servers=remote)
+                                notes=notes, start_context=start_context, remote_servers=remote,
+                                agy_skills=(agent == "agy"))
     tenant_suffix = f" [workspace: {_shown(active_tenant)}]" if active_tenant else ""
     print(f"workspace: {workspace} ({', '.join(written)})\ninstance:  {url} ({who}){tenant_suffix}")
     if start_context:
@@ -1085,8 +1129,8 @@ def cmd_agent(args: argparse.Namespace) -> int:
     if agent is None:
         # D18: with nothing installed, naming codex as the launch command sent people to an
         # agent they did not have.
-        print("launch:    no supported agent is on this PATH. Install one of Codex, Claude Code, OpenCode "
-              f"or Pi, then run it in {workspace}, or run `shakerscan agent <name>` again")
+        print("launch:    no supported agent is on this PATH. Install one of Codex, Claude Code, OpenCode, "
+              f"Pi, OMP or Antigravity (agy), then run it in {workspace}, or run `shakerscan agent <name>` again")
         return 0
     if args.agent and not shutil.which(agent):
         print(f"note:      {agent} is not on this PATH yet; install it before launching")
@@ -1112,6 +1156,11 @@ def cmd_agent(args: argparse.Namespace) -> int:
     if agent == "pi":
         argv += pi_arguments(workspace)
         print("pi:        no MCP client; skills and slash commands passed explicitly, the instance via `shakerscan api|scan|hunt`")
+    elif agent == "omp":
+        argv += omp_arguments(workspace)
+        print("omp:       AGENTS.md, .mcp.json and canonical skills passed via --skill")
+    elif agent == "agy":
+        print("agy:       AGENTS.md and .agents/skills/ prepared; global MCP lives in ~/.gemini/config/mcp_config.json, CLI via `shakerscan api|scan|hunt`")
     command = shlex.join(argv)
     if args.no_launch:
         bounds = "".join(f"{key}={shlex.quote(value)} " for key, value in allowed.items())
@@ -1164,12 +1213,15 @@ def cmd_evidence(args: argparse.Namespace) -> int:
     return int(load("_v2_cli").main(["--api-url", url, *timeout_args, "evidence", *rest]))
 
 
-def scan_ui_url(api_url: str) -> str:
+def scan_ui_url(api_url: str, environ: Mapping[str, str] | None = None) -> str:
     """Recognize a bare local IP, not every reverse proxy listening on 8080.
 
     Named gateways and path prefixes retain the configured URL. The forwarded
     scan CLI's explicit --ui-url always wins for custom/private proxy layouts.
     """
+    saved = profile(environ)
+    if saved.get("ui_url") and saved.get("url") and same_origin(saved["url"], api_url):
+        return saved["ui_url"]
     parts = urllib.parse.urlsplit(api_url)
     host = parts.hostname or ""
     try:
@@ -2032,6 +2084,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="the address is an open-source engine without a login (implied for http://)",
     )
+    connect.add_argument("--ui-url", help="save a separate browser origin for Scan links, e.g. http://127.0.0.1:13000")
     connect.add_argument("--claude", action="store_true", help="also register `shakerscan mcp` in Claude Code (user scope)")
     connect.add_argument("--token-stdin", action="store_true", help="read the token from standard input instead of a prompt")
     connect.add_argument("--workspace", "--tenant", dest="tenant", metavar="WORKSPACE",
@@ -2041,8 +2094,8 @@ def build_parser() -> argparse.ArgumentParser:
     agent = commands.add_parser(
         "agent",
         help=(
-            "start Claude Code, Codex, OpenCode or Pi in the ShakerScan agent workspace, against the "
-            "connected instance or an open-source engine named with --url"
+            "start Codex, Claude Code, OpenCode, Pi, OMP or Antigravity (agy) in the ShakerScan agent "
+            "workspace (shorthand: `shakerscan <agent>`, e.g. `shakerscan opencode`)"
         ),
     )
     agent.add_argument("agent", nargs="?", choices=AGENTS, help="which agent (default: the first one installed)")
@@ -2200,6 +2253,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "help":
         argv = ["--help"]
+    if argv and argv[0] in AGENTS:
+        argv = ["agent", *argv]
     if argv and argv[0] not in CLIENT_COMMANDS and not argv[0].startswith("-"):
         if argv[0] == "status" and engine_launcher() is None and profile().get("url"):
             # No engine on this machine but a connected instance: status means the instance.

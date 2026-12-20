@@ -112,19 +112,23 @@ def _families(value: Any, name: str) -> tuple[str, ...]:
 
 def _policy(value: Any) -> ScanPolicy:
     raw = object_value(value, "scan execution policy")
-    exact_keys(raw, POLICY_KEYS, "scan execution policy")
-    policy = ScanPolicy(
-        active_testing=_bool(raw["active_testing"], "active_testing"),
-        allow_state_changing_http=_bool(
-            raw["allow_state_changing_http"], "allow_state_changing_http"
-        ),
-        network_discovery=_bool(raw["network_discovery"], "network_discovery"),
-        subdomain_discovery=_bool(raw["subdomain_discovery"], "subdomain_discovery"),
-        include_families=_families(raw["include_families"], "include_families"),
-        exclude_families=_families(raw["exclude_families"], "exclude_families"),
-        scope_receipt_id=_receipt(raw["scope_receipt_id"], "scope_receipt_id"),
-        approval_receipt_id=_receipt(raw["approval_receipt_id"], "approval_receipt_id"),
-    )
+    exact_keys(raw, POLICY_KEYS if "page_path" in raw else POLICY_KEYS - {"page_path"}, "scan execution policy")
+    try:
+        policy = ScanPolicy(
+            page_path=raw.get("page_path"),
+            active_testing=_bool(raw["active_testing"], "active_testing"),
+            allow_state_changing_http=_bool(
+                raw["allow_state_changing_http"], "allow_state_changing_http"
+            ),
+            network_discovery=_bool(raw["network_discovery"], "network_discovery"),
+            subdomain_discovery=_bool(raw["subdomain_discovery"], "subdomain_discovery"),
+            include_families=_families(raw["include_families"], "include_families"),
+            exclude_families=_families(raw["exclude_families"], "exclude_families"),
+            scope_receipt_id=_receipt(raw["scope_receipt_id"], "scope_receipt_id"),
+            approval_receipt_id=_receipt(raw["approval_receipt_id"], "approval_receipt_id"),
+        )
+    except ValueError as exc:
+        raise WorkerScanContractError(str(exc)) from exc
     if set(policy.include_families) & set(policy.exclude_families):
         raise WorkerScanContractError("include_families and exclude_families must not overlap")
     if policy.allow_state_changing_http and not policy.active_testing:

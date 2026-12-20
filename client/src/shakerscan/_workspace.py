@@ -886,6 +886,52 @@ def refresh_guides(root: Root, source: Path, guide: bytes, state: Mapping, *,
     return manifest
 
 
+def refresh_agy_skills(
+    root: Root,
+    source: Path,
+    state: Mapping,
+    *,
+    notes: list[str] | None = None,
+) -> dict[str, str]:
+    """Mirror canonical skills into ``.agents/skills/`` for Antigravity CLI without clobbering user files.
+
+    Tracks files written by ShakerScan in workspace state. Any pre-existing unmanaged or locally
+    edited file is preserved and reported via ``notes``; obsolete files previously written by the
+    kit are removed only when unchanged.
+    """
+    previous = state.get("managed_agy_skills", {})
+    if not isinstance(previous, Mapping):
+        previous = {}
+    files: dict[str, tuple[bytes, int]] = {}
+    for skill_md in sorted(source.glob("*/SKILL.md")):
+        skill_dir = skill_md.parent
+        skill_name = skill_dir.name
+        for path in sorted(skill_dir.rglob("*")):
+            if path.is_file():
+                rel = f".agents/skills/{skill_name}/{path.relative_to(skill_dir).as_posix()}"
+                mode = 0o755 if path.suffix == ".sh" else 0o644
+                files[rel] = (path.read_bytes(), mode)
+    manifest: dict[str, str] = {}
+    kept: list[str] = []
+    for rel, (data, mode) in files.items():
+        existing = root.read(rel, replacing_managed=rel in previous)
+        if existing is not None and hashlib.sha256(existing).hexdigest() != previous.get(rel):
+            if existing != data:
+                kept.append(rel)
+            continue
+        root.write(rel, data, mode)
+        manifest[rel] = hashlib.sha256(data).hexdigest()
+    for rel, digest in previous.items():
+        if isinstance(rel, str) and rel.startswith(".agents/skills/") and rel not in files:
+            existing = root.read(rel)
+            if existing is not None and hashlib.sha256(existing).hexdigest() == digest:
+                root.unlink(rel)
+    if kept and notes is not None:
+        shown = ", ".join(kept[:5]) + (f" and {len(kept) - 5} more" if len(kept) > 5 else "")
+        notes.append(f"kept:      .agents/skills/: preserved {len(kept)} existing/edited file(s) ({shown})")
+    return manifest
+
+
 def install_tree(root: Root, source: Path, prefix: str) -> None:
     """Write every file of ``source`` under ``prefix`` as new files (no link followed)."""
     for path in sorted(source.rglob("*")):
@@ -902,14 +948,21 @@ def refresh_claude_dir(source: Path, root: Root, notes: list[str], previous: Map
     never the kit's stay. ``settings.json`` is merged. Returns what the kit wrote, for the state
     the client keeps outside the workspace."""
     target = root.path / ".claude"
+    # A source checkout can also contain local settings and whole nested checkouts.
+    # Never manage these as kit files, even if a previous build recorded them.
+    def local_only(relative: str) -> bool:
+        return relative in {"settings.local.json", "RESUME.md"} or relative.startswith(("worktrees/", "projects/"))
+
     kit_files = {
         path.relative_to(source).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(source.rglob("*")) if path.is_file() and path != source / "settings.json"
+        for child in sorted(source.iterdir()) if child.name not in {"settings.json", "worktrees", "projects"}
+        for path in (sorted(child.rglob("*")) if child.is_dir() else [child])
+        if path.is_file() and not local_only(path.relative_to(source).as_posix())
     }
     written_before = previous.get("kit_files") if isinstance(previous.get("kit_files"), Mapping) else {}
     removed, modified = [], []
     for relative, digest in written_before.items():
-        if relative in kit_files:
+        if relative in kit_files or local_only(relative):
             continue
         content = root.read(f".claude/{relative}")
         if content is None:
@@ -921,10 +974,14 @@ def refresh_claude_dir(source: Path, root: Root, notes: list[str], previous: Map
             modified.append(relative)
     settings = target / "settings.json"
     theirs = sorted(
-        path.relative_to(target).as_posix() for path in target.rglob("*")
-        if path.is_file() and path != settings and path.relative_to(target).as_posix() not in kit_files
+        path.relative_to(target).as_posix()
+        for child in (sorted(target.iterdir()) if target.is_dir() else ())
+        if child.name not in {"worktrees", "projects"}
+        for path in (sorted(child.rglob("*")) if child.is_dir() else [child])
+        if path.is_file() and path != settings
+        and path.relative_to(target).as_posix() not in kit_files
         and path.relative_to(target).as_posix() not in written_before
-    ) if target.is_dir() else []
+    )
     existing = read_config(root, ".claude/settings.json", notes)
     for relative in kit_files:
         root.write(f".claude/{relative}", (source / relative).read_bytes(), _mode(source / relative, relative))

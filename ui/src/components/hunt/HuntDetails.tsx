@@ -269,15 +269,15 @@ export function HuntDetails({ hunt, shellPlans, confirmingPlanId, onConfirmPlan,
           </div>
           <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
             <div className="rounded-sm border border-gray-800 p-2">
-              <dt className="text-gray-500">Known routes</dt>
+              <dt className="text-gray-500">Known across target</dt>
               <dd className="mt-0.5 font-mono text-sm text-gray-200">{coverage.endpoints.toLocaleString()}</dd>
             </div>
             <div className="rounded-sm border border-gray-800 p-2">
-              <dt className="text-gray-500">Requested</dt>
+              <dt className="text-gray-500">Requested by this Hunt</dt>
               <dd className="mt-0.5 font-mono text-sm text-gray-200">{coverage.endpoints_requested.toLocaleString()}</dd>
             </div>
             <div className="rounded-sm border border-gray-800 p-2">
-              <dt className="text-gray-500">Open checks</dt>
+              <dt className="text-gray-500">Open across known routes</dt>
               <dd className="mt-0.5 font-mono text-sm text-amber-200">{coverage.pairs_open.toLocaleString()}</dd>
             </div>
           </dl>

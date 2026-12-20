@@ -14,7 +14,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..runtime.models import ScanBudget
 
 from .action_plan import (
-    OWN_BUDGET_CAPABILITIES, ScanAction, ScanActionPlan, own_budget_allowance, with_own_budget,
+    ScanAction, ScanActionPlan,
 )
 from .external_process import fit_reservation_scaled_profile
 
@@ -143,10 +143,6 @@ def _allocation_priority(action: ScanAction) -> int:
     """
     if action.action_id in MANDATORY_ACTION_IDS:
         return 0
-    if action.capability_name in OWN_BUDGET_CAPABILITIES:
-        # Admitted first against its own allowance, so the shared ceilings left for every
-        # other action are exactly what they would be without it.
-        return 0
     if action.required:
         return 1
     if action.supporting:
@@ -214,7 +210,7 @@ def allocate_scan_action_plan(
     was skipped, and the round then dropped both (a lane's appended slices must be a contiguous
     prefix), so a large target's second-round template sweep never ran.
     """
-    limits = with_own_budget(budget.ledger_limits(), plan.actions)
+    limits = budget.ledger_limits()
     reserved = {
         str(name): int(amount)
         for name, amount in dict(reserved_budget or {}).items()

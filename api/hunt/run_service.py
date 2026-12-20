@@ -711,6 +711,10 @@ def first_calls_for(target_kind: Any, policy: Mapping[str, Any]) -> list[dict[st
     kind = str(target_kind or "")
     allowed = {str(name) for name in policy.get("allowed_capabilities") or ()}
     if kind in COVERAGE_TARGET_KINDS:
+        if not policy.get("active_testing"):
+            # A passive objective can name just one page. The manifest cannot tell
+            # us that the operator also wants the root or a crawl.
+            return []
         # The engine runs the crawl and content discovery itself: the planner starts on the landing page.
         calls = _FIRST_WEB_CALLS[:1] if engine_maps(kind, policy) else _FIRST_WEB_CALLS
     elif kind == "network":
@@ -732,6 +736,8 @@ def engine_maps(target_kind: Any, policy: Mapping[str, Any]) -> bool:
 
 def _next_action_for(target_kind: Any, hunt_id: Any, policy: Mapping[str, Any]) -> str:
     kind = str(target_kind or "")
+    if kind in COVERAGE_TARGET_KINDS and not policy.get("active_testing"):
+        return "Use the operator's objective to select permitted passive reads. Open checks are advisory."
     if kind in COVERAGE_TARGET_KINDS and first_calls_for(kind, policy):
         return (ENGINE_WEB_ACTION.replace("{id}", str(hunt_id))
                 if engine_maps(kind, policy) else FIRST_WEB_ACTION)

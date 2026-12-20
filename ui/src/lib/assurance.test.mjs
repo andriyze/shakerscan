@@ -33,7 +33,7 @@ test('a report-only score is still read for scans stored before the column exist
 test('gaps are rendered as readable phrases', () => {
   assert.deepEqual(
     assuranceGapLabels(['authenticated_coverage', 'candidates_attempted', 'examination_breadth']),
-    ['only anonymous traffic', 'some planned candidates were not attempted', 'the examination was narrow'],
+    ['only anonymous traffic', 'candidate checks were absent or incomplete', 'the examination was narrow'],
   )
   assert.deepEqual(assuranceGapLabels(['something_new']), ['something new'])
   assert.deepEqual(assuranceGapLabels(undefined), [])

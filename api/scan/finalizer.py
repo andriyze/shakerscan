@@ -885,6 +885,12 @@ def _baseline_cookie_findings(
     return found
 
 
+def _baseline_request_url(request: Mapping[str, Any], response: Mapping[str, Any]) -> str:
+    origin = _http_origin(request.get("origin") or response.get("final_url")) or ""
+    path = str(request.get("path") or "/")[:2_000]
+    return f"{origin}{path if path.startswith('/') else '/' + path}"
+
+
 def baseline_observed_response(
     request: Mapping[str, Any], response: Mapping[str, Any], headers: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -893,11 +899,9 @@ def baseline_observed_response(
     Only the request line, status and the fixed posture/selected header set are kept; cookie
     values, bodies and credentials are never part of it.
     """
-    origin = _http_origin(request.get("origin") or response.get("final_url")) or ""
     method = str(request.get("method") or "GET").upper()[:16]
-    path = str(request.get("path") or "/")[:2_000]
     return {
-        "request_line": f"{method} {origin}{path if path.startswith('/') else '/' + path}",
+        "request_line": f"{method} {_baseline_request_url(request, response)}",
         "response_status": response.get("status"),
         "observed_headers": dict(sorted(
             (str(name).lower()[:120], redact_url_queries(str(value))[:2_000]) for name, value in headers.items()
@@ -1309,10 +1313,13 @@ def _findings_for_action(
                 })
             observed_response = baseline_observed_response(request, response, headers)
             status = response.get("status")
+            # A redirect is evidence of navigation, not the destination document's
+            # posture. Keep the exchange and any cookie evidence separately.
+            document_response = isinstance(status, int) and 200 <= status < 300
+            baseline_url = _baseline_request_url(request, response)
             if (
                 (headers or posture_recorded)
-                and isinstance(status, int)
-                and 200 <= status < 400
+                and document_response
             ):
                 origin = request.get("origin") or response.get("final_url")
                 scheme = urllib.parse.urlsplit(str(origin or "")).scheme.lower()
@@ -1333,11 +1340,11 @@ def _findings_for_action(
                         title=f"Missing {display_name} header",
                         severity="low",
                         cwe="CWE-693",
-                        url=origin,
+                        url=baseline_url,
                         evidence={
                             # Every missing header is CWE-693 on the same origin.
                             "check": f"missing_header_{header_name}",
-                            "url": origin,
+                            "url": baseline_url,
                             "status": status,
                             "header": header_name,
                             "observed_response": {**observed_response, "header_absent": header_name},
@@ -1371,10 +1378,10 @@ def _findings_for_action(
             )
             if cleartext_finding is not None:
                 findings.append(cleartext_finding)
-            if posture_recorded and isinstance(status, int) and 200 <= status < 400:
+            if posture_recorded and document_response:
                 # Present headers whose VALUE leaves the protection open (CSP *, short HSTS...).
                 findings.extend(weak_header_findings(
-                    headers, origin=str(request.get("origin") or response.get("final_url") or ""),
+                    headers, origin=baseline_url,
                     status=status, observed_response=observed_response,
                     make=_verified_posture_factory(result, receipt, str(kind)),
                 ))
@@ -2542,6 +2549,7 @@ def _runtime_destinations(
     action_id: str,
     capability_name: str,
     observations: Sequence[Mapping[str, Any]],
+    page_path: str | None = None,
 ) -> list[dict[str, Any]]:
     """Project content-free destination evidence from manifest-bound observations.
 
@@ -2593,8 +2601,8 @@ def _runtime_destinations(
             seen.add(key)
             destination = {
                 "label": f"{action_id}:{observation_index}:{origin_index}",
-                "url": origin,
-                "final_url": origin,
+                "url": origin + (page_path or ""),
+                "final_url": origin + (page_path or ""),
                 "source": capability_name,
                 "resolved_host": urllib.parse.urlsplit(origin).hostname,
                 "resolved_ips": list(resolved_ips),
@@ -2800,7 +2808,7 @@ def _posture_sections(
                 status = response.get("status")
                 if status in (None, ""):
                     continue
-                posture_observed = isinstance(status, int) and 200 <= status < 400
+                posture_observed = isinstance(status, int) and 200 <= status < 300
                 origin = request.get("origin") or response.get("final_url")
                 canonical_origin = _off_origin_redirect(response, origin=origin)
                 is_https = urllib.parse.urlsplit(str(origin or "")).scheme.lower() == "https"
@@ -2809,15 +2817,18 @@ def _posture_sections(
                     if name != "strict-transport-security" or is_https
                 )
                 location = response.get("location")
+                destination_origin = (
+                    http_origin(redirect_destination(str(origin or ""), str(location or "")))
+                    if isinstance(status, int) and status in REDIRECT_STATUSES and location
+                    else None
+                )
                 http_section = {
                     "status": status,
                     # Origin only: enough for the conclusion to say which host to
                     # scan instead, never a path or query the redirect carried.
-                    "redirect_origin": (
-                        http_origin(redirect_destination(str(origin or ""), str(location or "")))
-                        if isinstance(status, int) and status in REDIRECT_STATUSES and location
-                        else None
-                    ),
+                    "redirect_origin": destination_origin,
+                    **({"redirect_scope": "same_origin" if destination_origin == http_origin(origin)
+                        else "other_origin", "redirect_path_omitted": True} if destination_origin else {}),
                     "posture_observed": posture_observed,
                     # Where the application actually lives when the bound origin
                     # only forwards to it. Reported so a scan of an apex that
@@ -2829,7 +2840,7 @@ def _posture_sections(
                         key: headers[header]
                         for key, header in _UI_SECURITY_HEADERS
                         if header in headers
-                    },
+                    } if posture_observed else {},
                     "observed_headers": dict(headers),
                     "missing_security_headers": sorted(
                         name for name in expected_headers if name not in headers
@@ -2839,7 +2850,7 @@ def _posture_sections(
                     # carried by the missing-header list instead.
                     **(
                         {"csp_evaluation": _evaluate_csp(headers["content-security-policy"])}
-                        if headers.get("content-security-policy") else {}
+                        if posture_observed and headers.get("content-security-policy") else {}
                     ),
                     # The capability puts cookie posture in the response summary, so that
                     # is where it is read from; the observation root never carried it.
@@ -3129,8 +3140,11 @@ def _observed_success_response(
     observations: Mapping[str, Sequence[Mapping[str, Any]]],
     *, origins: frozenset[str],
 ) -> bool:
-    """Whether any capability retrieved a 2xx application response."""
-    for rows in observations.values():
+    """Whether any non-auxiliary capability retrieved a 2xx application response."""
+    auxiliary_actions = frozenset({"baseline.security_txt", *CORS_PROBE_ACTIONS})
+    for action_id, rows in observations.items():
+        if str(action_id) in auxiliary_actions:
+            continue
         for row in rows or ():
             if not isinstance(row, Mapping):
                 continue
@@ -3490,6 +3504,7 @@ def finalize_scan_report(
     origin_evidence: Sequence[Mapping[str, Any]] = (),
     resolved_families: Sequence[str] | None = None,
     omitted_capabilities: Sequence[str] = (),
+    page_path: str | None = None,
 ) -> dict[str, Any]:
     """Build the final report without network, process, filesystem, or clock access.
 
@@ -3611,6 +3626,7 @@ def finalize_scan_report(
             action_id=action.action_id,
             capability_name=action.capability_name,
             observations=rows,
+            page_path=page_path if action.action_id == "baseline.http" and page_path else None,
         ))
         action_rows.append({
             "action_id": action.action_id,
@@ -4292,10 +4308,13 @@ def finalize_scan_report(
     application_origins = frozenset(origin for value in (
         target_url, http_posture.get("application_origin_redirect"),
     ) if (origin := http_origin(value)) is not None)
+    application_success_observed = _observed_success_response(
+        observations, origins=application_origins,
+    )
     redirect_without_application = (
         type(explicit_http_status) is int and explicit_http_status in REDIRECT_STATUSES
         and not application_proof_observed
-        and not _observed_success_response(observations, origins=application_origins)
+        and not application_success_observed
     )
     application_forwarded_off_origin = (
         bool(http_posture.get("application_origin_redirect")) and redirect_without_application
@@ -4317,7 +4336,15 @@ def finalize_scan_report(
         "not_examined"
         if redirect_without_application or inferred_origin_unreachable
         else "observed"
-        if http_posture.get("posture_observed") is True or application_proof_observed
+        if (
+            http_posture.get("posture_observed") is True
+            or application_proof_observed
+            or (
+                type(explicit_http_status) is int
+                and explicit_http_status in REDIRECT_STATUSES
+                and application_success_observed
+            )
+        )
         else "not_examined"
         if isinstance(explicit_http_status, int)
         else "unknown"
@@ -4410,6 +4437,9 @@ def finalize_scan_report(
             coverage_status = "partial"
         if not application_proof_observed:
             risk_assessment_state = "not_examined"
+    single_page_read_only = bool(page_path)
+    if single_page_read_only and coverage_status == "complete":
+        coverage_status = "partial"
     reliability_reasons = sorted({
         (
             result.reason_code.value
@@ -4423,6 +4453,7 @@ def finalize_scan_report(
       | ({"placement_unavailable"} if placement_gaps else set())
       | ({"no_families_selected"} if no_families_selected else set())
       | ({"application_surface_not_examined"} if surface_not_examined else set())
+      | ({"single_page_read_only"} if single_page_read_only else set())
       | ({"selected_family_incomplete"} if selected_family_gaps else set())
       | ({"unproven_critical_high"} if unproven_critical_high else set())
       | ({"application_not_observed"} if risk_assessment_state == "not_examined" else set())
@@ -4432,6 +4463,7 @@ def finalize_scan_report(
         set(reasons)
         | ({"no_families_selected"} if no_families_selected else set())
         | ({"application_surface_not_examined"} if surface_not_examined else set())
+        | ({"single_page_read_only"} if single_page_read_only else set())
         # Stated, not a gap: a selected family whose surface offered nothing to test.
         | ({"selected_family_no_candidates"} if families_without_candidates else set())
         | ({"active_verifier_zero_attempts"} if zero_attempt_actions else set())

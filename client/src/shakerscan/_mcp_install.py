@@ -892,6 +892,25 @@ def plan_install(target_: Target, server: Server, major: Callable[[], int | None
                                          if filled else None)
         path = _json_path(target_.form, legacy, plan.name)
         plan.wanted = entry(target_.form, server, legacy=legacy)
+        if target_.form == "opencode" and not server.http:
+            from . import cli
+            opencode_env = plan.wanted.setdefault("environment", {})
+            opencode_env["SHAKERSCAN_MCP_EXPLICIT_START"] = "1"
+            for key, blank in cli.LAUNCH_BOUND_ENV.items():
+                opencode_env.setdefault(key, blank)
+            # A pre-existing OpenCode service can carry a different connection.
+            # A plain HTTP engine never accepts credentials.
+            origin = ""
+            if "--url" in server.args:
+                url_index = server.args.index("--url")
+                if url_index + 1 < len(server.args):
+                    origin = server.args[url_index + 1]
+            else:
+                saved = cli.profile(environ)
+                if saved.get("url") and not saved.get("token_file"):
+                    origin = saved["url"]
+            if origin.startswith("http://"):
+                opencode_env.update(cli.OSS_MCP_ENV)
         plan.current = jsonc_get(text, path) if filled else None
         other = _json_path("opencode", not legacy, plan.name) if target_.form == "opencode" else None
         stale = other is not None and text and text.strip() and isinstance(jsonc_get(text, other), Mapping)

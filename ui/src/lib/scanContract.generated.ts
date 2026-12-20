@@ -396,6 +396,7 @@ export const SCAN_PUBLIC_CONTRACT_SNAPSHOT = {
     ]
   },
   "generation": "v2",
+  "page_path": "policy.page_path limits passive recon to one anonymous GET on the explicit origin, without redirects or discovery.",
   "passive_coverage": {
     "baseline_capabilities": [
       "scan.origin_select",
@@ -443,6 +444,7 @@ export interface ScanPublicContract {
     maximum: number
     profile_ceilings: Record<ScanBudgetProfile, number>
   }>
+  page_path: string
   families: Array<{
     name: string
     label: string

@@ -213,6 +213,34 @@ port 8080. Named gateways and URL prefixes keep their configured origin. For a c
 layout (including a reverse proxy on a private IP), specify the UI explicitly:
 `shakerscan scan --ui-url https://scanner.example.com https://authorized-app.example`.
 
+### Forwarding the UI and API over SSH
+
+If your laptop already runs a local engine, pick two free laptop ports. Tell the remote
+engine which API the browser will reach and allow the exact browser origin. For example,
+set these values in the remote engine's `.env` and run `shakerscan restart` there.
+
+```dotenv
+SHAKERSCAN_PUBLIC_API_URL=http://127.0.0.1:18080
+SHAKERSCAN_CORS_ALLOW_ORIGINS=http://127.0.0.1:13000
+```
+
+Keep the remote services bound to loopback. On your laptop, leave this tunnel open.
+
+```bash
+ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 -L 127.0.0.1:13000:127.0.0.1:3000 user@engine
+```
+
+In a second terminal, save the browser origin with the API connection.
+
+```bash
+shakerscan connect http://127.0.0.1:18080 --ui-url http://127.0.0.1:13000
+shakerscan opencode          # shorthand for `shakerscan agent opencode`
+```
+
+Open `http://127.0.0.1:13000`. The saved UI origin applies to Scan links for that
+connection. A per-command `--ui-url` takes precedence. Reconnecting without the flag
+clears the custom UI origin. A tunnel alone cannot change the API address the UI uses.
+
 ### ShakerScan Enterprise (encrypted, with a token)
 
 An administrator creates a service token in the Enterprise console; it shows a one-time connect
@@ -332,6 +360,12 @@ hidden); nothing is blocked. When the record of a workspace prepared before is m
 valid, the launch says that changes since the last launch could not be checked. A record that
 would sit inside the workspace (`--here` from your home directory) is not used, and a workspace
 that contains the client's configuration directory (it holds the token) is warned about.
+
+When switching from an authenticated instance to a plain HTTP open-source engine, launch
+`shakerscan agent opencode` again to refresh the workspace. An OpenCode service that was
+already running may still have the previous connection in its environment. The launcher
+clears the inherited token, token file path, workspace and tenant settings for the
+ShakerScan MCP process. Your saved credentials stay on disk.
 
 Where the client keeps its state (workspace records) and data (the default agent workspace),
 first match wins: `SHAKERSCAN_STATE_DIR` / `SHAKERSCAN_DATA_DIR`; beside `SHAKERSCAN_CONFIG_DIR`
@@ -803,6 +837,49 @@ and an action replayed as `blocked` (its permission was denied, expired or withd
 the server's answer still printed as JSON.
 
 ## Scan from a script
+
+Passive Scans send requests. Even when limited to `recon`, a Scan can visit unlinked paths,
+look for API descriptions and launch a browser. For a single page, check that
+`GET /scan/contracts` advertises `page_path`. Set `policy.page_path` to a plain absolute
+path such as `/welcome/` on an explicit HTTP or HTTPS origin. The engine makes one anonymous
+GET without following redirects. Credentials, collections, queries and active options are
+incompatible with this restriction. Older engines must not be given an unrestricted Scan
+as a fallback.
+
+OpenCode's local MCP registration requires `submit` on `shakerscan_scans` start calls. Use
+`page` for a single-page Scan or `scan` for an ordinary Scan. This field expresses Scan
+submission intent and grants no testing authority; `shakerscan_hunt_start` does not require
+`submit`. For page-only Hunts, turn off automatic
+discovery and restrict traffic to the permitted reads. The capability allowlist also
+controls offline tools. If the objective calls for saving observations, include
+`knowledge.record` when permitted. A read-only selection can still save a finish debrief.
+
+For a single-page Scan, `"policy": {"page_path": "/welcome/"}` selects custom recon
+automatically. Omit `preset` or use `custom`. The broader `passive` preset is incompatible
+with a single page. Use a single start. The MCP client rejects unknown policy keys and
+page restrictions on batch starts before submission. A completed run with
+`assessment_notice` indicating an unexamined application leaves its posture unknown,
+even when the finding count is zero.
+
+In MCP, `shakerscan_scans` with `action=get` defaults to execution status. Use
+`view=result` for assessment, `view=actions` for budgets or `view=transactions` for
+up to 25 transaction metadata records without request or response bodies. A completed
+single-page Scan can report partial coverage when the page redirects. Check the redirect
+destination only if the objective permits it. Read the Hunt contract with
+`shakerscan_hunts action=contract`.
+
+Target coverage can also include endpoints learned by earlier or concurrent runs.
+Use the Hunt's completed actions and receipts to determine which reads that Hunt performed.
+Treat `prior_handoff` as historical context. In a passive Hunt, report open checks as
+coverage gaps and finish normally. The MCP finish response distinguishes a recorded
+debrief, a deferred finish and a replay in `finish_outcome`. Read `status` for the
+current state. The flag `already_terminal` refers to the state before the call.
+For `knowledge.record`, pass completed action UUIDs directly in `input.evidence_refs`.
+The `action:` prefix used by some candidate references is invalid in a UUID array.
+
+The HTTP budget ledger can charge a conservative estimate for a crawler. Compare the
+observed and charged counts in the Scan diagnostics before comparing the ledger with the
+transaction archive. Check the archive's capture limits and tunnel counts as well.
 
 `shakerscan scan` forwards to the runtime's scan CLI; `shakerscan scan --help` (or `scan help`)
 prints its options and submits nothing. Active testing and credential use need a target-bound

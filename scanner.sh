@@ -215,6 +215,14 @@ load_access_env() {
             export SHAKERSCAN_PUBLIC_HOST="$value"
         fi
     fi
+    # The browser may reach a loopback engine through a different SSH port.
+    # Read this before configure_access_mode exports its inferred default.
+    if [ -z "${SHAKERSCAN_PUBLIC_API_URL:-}" ]; then
+        value="$(read_dotenv_value SHAKERSCAN_PUBLIC_API_URL)"
+        if [ -n "$value" ]; then
+            export SHAKERSCAN_PUBLIC_API_URL="$value"
+        fi
+    fi
 }
 
 write_dotenv_value() {
@@ -2445,7 +2453,8 @@ print_help() {
     echo "  doctor             Check local prerequisites and common startup issues"
     echo "  env                Show PATH, launcher, and runtime guidance"
     echo "  version            Print the engine release (and source revision in a checkout)"
-    echo "  agent [name]       Start Codex, Claude, OpenCode, or Pi in this runtime dir"
+    echo "  agent [name]       Start Codex, Claude, OpenCode, Pi, OMP, or Antigravity (agy) in this runtime dir"
+    echo "  <agent>            Shorthand for \`agent <name>\` (codex|claude|opencode|pi|omp|agy)"
     echo "  mcp                Start MCP: read-only Arsenal inspection plus target-bound Hunt V2"
     echo "  catalog [section]  What ShakerScan can do and how an agent drives it (tools, routes, decisions)"
     echo "  gungnir <cmd>      CT monitor: start, stop, status, logs"
@@ -4262,15 +4271,19 @@ show_env_help() {
     echo ""
     echo "AI agent launch:"
     if [ -n "$launcher" ]; then
-        echo "  $launcher agent codex"
-        echo "  $launcher agent claude"
-        echo "  $launcher agent opencode"
-        echo "  $launcher agent pi"
+        echo "  $launcher opencode   (or: $launcher agent opencode)"
+        echo "  $launcher codex      (or: $launcher agent codex)"
+        echo "  $launcher claude     (or: $launcher agent claude)"
+        echo "  $launcher pi         (or: $launcher agent pi)"
+        echo "  $launcher omp        (or: $launcher agent omp)"
+        echo "  $launcher agy        (or: $launcher agent agy)"
     else
-        echo "  $SCRIPT_DIR/scanner.sh agent codex"
-        echo "  $SCRIPT_DIR/scanner.sh agent claude"
-        echo "  $SCRIPT_DIR/scanner.sh agent opencode"
-        echo "  $SCRIPT_DIR/scanner.sh agent pi"
+        echo "  $SCRIPT_DIR/scanner.sh opencode   (or: agent opencode)"
+        echo "  $SCRIPT_DIR/scanner.sh codex      (or: agent codex)"
+        echo "  $SCRIPT_DIR/scanner.sh claude     (or: agent claude)"
+        echo "  $SCRIPT_DIR/scanner.sh pi         (or: agent pi)"
+        echo "  $SCRIPT_DIR/scanner.sh omp        (or: agent omp)"
+        echo "  $SCRIPT_DIR/scanner.sh agy        (or: agent agy)"
     fi
     echo ""
     echo "Use the launcher above for normal agent work."
@@ -4302,8 +4315,82 @@ exec_pi_agent() {
     exec pi ${args[@]+"${args[@]}"}
 }
 
+exec_omp_agent() {
+    local args=() skill
+    for skill in "$SCRIPT_DIR"/skills/*/SKILL.md; do
+        if [ -f "$skill" ]; then
+            args+=(--skill "${skill%/SKILL.md}")
+        fi
+    done
+    exec omp ${args[@]+"${args[@]}"}
+}
+
+ensure_agy_skills() {
+    # In a git checkout, do not create an untracked .agents/ directory; agy still reads AGENTS.md.
+    if [ -e "$SCRIPT_DIR/.git" ]; then
+        return 0
+    fi
+    local skill name dst marker
+    mkdir -p "$SCRIPT_DIR/.agents/skills"
+    for skill in "$SCRIPT_DIR"/skills/*/SKILL.md; do
+        if [ -f "$skill" ]; then
+            name="$(basename "$(dirname "$skill")")"
+            dst="$SCRIPT_DIR/.agents/skills/$name"
+            marker="$dst/.shakerscan-managed"
+            # Never overwrite or delete a user-owned skill directory.
+            if [ -e "$dst" ] && [ ! -f "$marker" ]; then
+                echo "Keeping existing .agents/skills/$name (not managed by ShakerScan)."
+                continue
+            fi
+            mkdir -p "$dst"
+            cp -R "$(dirname "$skill")/." "$dst/"
+            : > "$marker"
+        fi
+    done
+}
+
 ensure_opencode_mcp_config() {
-    if [ -f "$SCRIPT_DIR/opencode.json" ] || [ -f "$SCRIPT_DIR/opencode.jsonc" ]; then
+    if [ -f "$SCRIPT_DIR/opencode.jsonc" ]; then
+        return 0
+    fi
+    if [ -f "$SCRIPT_DIR/opencode.json" ]; then
+        # Refresh ShakerScan's own local MCP environment in upgraded runtime installs without
+        # touching unrelated user settings or custom MCP registrations.
+        python3 - "$SCRIPT_DIR" <<'PY' || true
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+path = root / "opencode.json"
+try:
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    raise SystemExit(0)
+if not isinstance(cfg, dict):
+    raise SystemExit(0)
+mcp = cfg.get("mcp")
+entry = mcp.get("shakerscan") if isinstance(mcp, dict) else None
+expected_cmd = [str(root / "scanner.sh"), "mcp"]
+if not isinstance(entry, dict) or entry.get("command") != expected_cmd:
+    raise SystemExit(0)
+env = entry.get("environment")
+if env is None:
+    env = {}
+if not isinstance(env, dict):
+    raise SystemExit(0)
+wanted = {
+    "SHAKERSCAN_API_TOKEN": "",
+    "SHAKERSCAN_API_TOKEN_FILE": "",
+    "SHAKERSCAN_WORKSPACE": "",
+    "SHAKERSCAN_TENANT": "",
+    "SHAKERSCAN_HUNT_ALLOW": "",
+    "SHAKERSCAN_PREAUTHORIZATION_ID": "",
+    "SHAKERSCAN_MCP_EXPLICIT_START": "1",
+}
+if all(env.get(k) == v for k, v in wanted.items()):
+    raise SystemExit(0)
+entry["environment"] = {**env, **wanted}
+path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+PY
         return 0
     fi
     local mcp_json
@@ -4321,6 +4408,12 @@ cfg = {
         "shakerscan": {
             "type": "local",
             "command": [str(root / "scanner.sh"), "mcp"],
+            "environment": {
+                "SHAKERSCAN_API_TOKEN": "", "SHAKERSCAN_API_TOKEN_FILE": "",
+                "SHAKERSCAN_WORKSPACE": "", "SHAKERSCAN_TENANT": "",
+                "SHAKERSCAN_HUNT_ALLOW": "", "SHAKERSCAN_PREAUTHORIZATION_ID": "",
+                "SHAKERSCAN_MCP_EXPLICIT_START": "1",
+            },
             "enabled": True,
         }
     },
@@ -4344,7 +4437,8 @@ start_agent() {
     local candidates=()
 
     if [ "$agent" = "-h" ] || [ "$agent" = "--help" ] || [ "$agent" = "help" ]; then
-        echo "Usage: $0 agent [codex|claude|opencode|pi]"
+        echo "Usage: $0 agent [codex|claude|opencode|pi|omp|agy]"
+        echo "       $0 <codex|claude|opencode|pi|omp|agy>"
         echo "Starts a supported coding agent inside the ShakerScan runtime directory."
         echo "With no name, the first installed supported agent is selected."
         return 0
@@ -4353,12 +4447,12 @@ start_agent() {
     if [ -n "$agent" ]; then
         candidates=("$agent")
     else
-        candidates=(codex claude opencode pi)
+        candidates=(codex claude opencode pi omp agy)
     fi
 
     for agent in "${candidates[@]}"; do
         case "$agent" in
-            codex|claude|opencode|pi)
+            codex|claude|opencode|pi|omp|agy)
                 if command_exists "$agent"; then
                     echo "Starting $agent in $SCRIPT_DIR"
                     echo "This lets the agent read README.md, AGENTS.md, skills/, and .claude/."
@@ -4373,6 +4467,12 @@ start_agent() {
                     if [ "$agent" = "pi" ]; then
                         exec_pi_agent
                     fi
+                    if [ "$agent" = "omp" ]; then
+                        exec_omp_agent
+                    fi
+                    if [ "$agent" = "agy" ]; then
+                        ensure_agy_skills
+                    fi
                     if [ "$agent" = "opencode" ]; then
                         ensure_opencode_mcp_config
                     fi
@@ -4380,14 +4480,14 @@ start_agent() {
                 fi
                 ;;
             *)
-                echo -e "${RED}Error: unsupported agent '$agent'. Use codex, claude, opencode, or pi.${NC}"
+                echo -e "${RED}Error: unsupported agent '$agent'. Use codex, claude, opencode, pi, omp, or agy.${NC}"
                 return 1
                 ;;
         esac
     done
 
     echo -e "${RED}Error: no supported agent command found.${NC}"
-    echo "Install Codex, Claude Code, OpenCode, or Pi, then rerun the ShakerScan launcher:"
+    echo "Install Codex, Claude Code, OpenCode, Pi, OMP, or Antigravity (agy), then rerun the ShakerScan launcher:"
     echo "  $SCRIPT_DIR/scanner.sh agent"
     return 1
 }
@@ -4616,7 +4716,7 @@ done
 
 if [ "$COMMAND_HELP_ONLY" -eq 1 ]; then
     case "$COMMAND" in
-        scan|hunt|approve|deny|knowledge|secrets|credentials|collections|evidence|agent|ai|fleet|join|model-intake-runner|report-rebuild|record|catalog)
+        scan|hunt|approve|deny|knowledge|secrets|credentials|collections|evidence|agent|ai|codex|claude|opencode|pi|omp|agy|fleet|join|model-intake-runner|report-rebuild|record|catalog)
             # Forward to the command's own help implementation below.
             ;;
         mcp)
@@ -4772,6 +4872,17 @@ case $COMMAND in
         ;;
     agent|ai)
         start_agent "${ARGS[0]}"
+        ;;
+    codex|claude|opencode|pi|omp|agy)
+        if [ "${ARGS[0]:-}" = "-h" ] || [ "${ARGS[0]:-}" = "--help" ] || [ "${ARGS[0]:-}" = "help" ]; then
+            start_agent "--help"
+        elif [ "${#ARGS[@]}" -gt 0 ]; then
+            echo -e "${RED}Error: '$0 $COMMAND' takes no extra arguments (got: ${ARGS[*]}).${NC}" >&2
+            echo "Use '$0 $COMMAND --help' or the ShakerScan client ('shakerscan $COMMAND ...') for workspace options." >&2
+            exit 2
+        else
+            start_agent "$COMMAND"
+        fi
         ;;
     mcp)
         # `mcp install|uninstall|status` belong to the pipx/uv client; without this the adapter

@@ -9506,6 +9506,10 @@ async def _submit_scan(
         raise HTTPException(status_code=400, detail=str(e))
     if not normalized_target:
         raise HTTPException(status_code=400, detail="Invalid target URL")
+    if "page_path" in (request.policy or {}) and (
+        scheme_inferred or request.credential_profile_ids or request.request_collections
+    ):
+        raise HTTPException(status_code=422, detail="page_path requires an explicit origin without credentials or collections")
     approval_receipt_id = (
         request.approval_receipt_id or execution_options.approval_receipt_id
     )
@@ -9691,9 +9695,16 @@ async def _submit_scan(
                     ON CONFLICT (tenant_id, canonical_key) DO UPDATE SET url = targets.url
                     RETURNING id
                 """, normalized_target, request.name, extract_root_domain(normalized_target),
-                     _default_asm_enabled_for_new_web_target("manual"),
+                     False if scan_contract.policy.page_path else _default_asm_enabled_for_new_web_target("manual"),
                      json.dumps(_default_asm_config_for_new_web_target("manual")), method="fetchval")
             await assert_target_not_archived(conn, target_id)
+            if scan_contract.policy.page_path:
+                # Keep the inventory identity. Scope, job and report should describe the
+                # specific page this run is permitted to request.
+                normalized_target = urllib.parse.urlsplit(normalized_target)._replace(
+                    path=scan_contract.policy.page_path, query="", fragment="",
+                ).geturl()
+                scan_target = normalized_target
 
             (
                 collection_refs,

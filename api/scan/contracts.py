@@ -357,6 +357,7 @@ def public_scan_contract() -> dict[str, Any]:
         "action_plan_schema": "scan-action-plan/v1",
         "budget_profiles": profile_dicts,
         "advanced_limits": limits,
+        "page_path": "policy.page_path limits passive recon to one anonymous GET on the explicit origin, without redirects or discovery.",
         "families": families,
         "family_presets": {
             name: list(families) for name, families in SCAN_FAMILY_PRESETS.items()
@@ -613,12 +614,19 @@ def resolve_scan_contract(
     policy_data = policy if isinstance(policy, Mapping) else {}
     allowed_policy_keys = {
         "active_testing", "allow_state_changing_http", "network_discovery",
-        "subdomain_discovery", "include_families", "exclude_families", "preset",
+        "subdomain_discovery", "include_families", "exclude_families", "preset", "page_path",
     }
     unknown_policy = set(policy_data) - allowed_policy_keys
     if unknown_policy:
         raise ValueError(f"unsupported scan policy fields: {', '.join(sorted(unknown_policy))}")
     active_testing = bool(policy_data.get("active_testing", False))
+    page_path = policy_data.get("page_path")
+    if "page_path" in policy_data:
+        if not page_path or signed_in:
+            raise ValueError("page_path needs a nonempty path and no credentials")
+        if (policy_data.get("preset") or "custom") != "custom":
+            raise ValueError("page_path only supports the custom preset")
+        policy_data = {**policy_data, "preset": "custom", "include_families": policy_data.get("include_families") or ["recon"]}
     include = normalize_scan_policy_families(
         policy_data.get("include_families")
         or (advanced or {}).get("include_families")
@@ -694,6 +702,7 @@ def resolve_scan_contract(
             + ", ".join(sorted(active_only_families))
         )
     resolved_policy = ScanPolicy(
+        page_path=page_path,
         active_testing=active_testing,
         allow_state_changing_http=bool(policy_data.get("allow_state_changing_http", False)),
         network_discovery=bool(policy_data.get("network_discovery", False)),
@@ -721,6 +730,8 @@ def resolve_scan_contract(
     if "recon_active" in resolved and not resolved_policy.approval_receipt_id:
         raise ValueError("recon_active requires a target-bound approval receipt")
     merged_advanced = dict(advanced or {})
+    if page_path:
+        merged_advanced["force_single_worker"] = True
     budget = _resolve_budget(
         profile,
         merged_advanced,
