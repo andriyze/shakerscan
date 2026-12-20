@@ -885,6 +885,12 @@ def _baseline_cookie_findings(
     return found
 
 
+def _baseline_request_url(request: Mapping[str, Any], response: Mapping[str, Any]) -> str:
+    origin = _http_origin(request.get("origin") or response.get("final_url")) or ""
+    path = str(request.get("path") or "/")[:2_000]
+    return f"{origin}{path if path.startswith('/') else '/' + path}"
+
+
 def baseline_observed_response(
     request: Mapping[str, Any], response: Mapping[str, Any], headers: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -893,11 +899,9 @@ def baseline_observed_response(
     Only the request line, status and the fixed posture/selected header set are kept; cookie
     values, bodies and credentials are never part of it.
     """
-    origin = _http_origin(request.get("origin") or response.get("final_url")) or ""
     method = str(request.get("method") or "GET").upper()[:16]
-    path = str(request.get("path") or "/")[:2_000]
     return {
-        "request_line": f"{method} {origin}{path if path.startswith('/') else '/' + path}",
+        "request_line": f"{method} {_baseline_request_url(request, response)}",
         "response_status": response.get("status"),
         "observed_headers": dict(sorted(
             (str(name).lower()[:120], redact_url_queries(str(value))[:2_000]) for name, value in headers.items()
@@ -1309,10 +1313,13 @@ def _findings_for_action(
                 })
             observed_response = baseline_observed_response(request, response, headers)
             status = response.get("status")
+            # A redirect is evidence of navigation, not the destination document's
+            # posture. Keep the exchange and any cookie evidence separately.
+            document_response = isinstance(status, int) and 200 <= status < 300
+            baseline_url = _baseline_request_url(request, response)
             if (
                 (headers or posture_recorded)
-                and isinstance(status, int)
-                and 200 <= status < 400
+                and document_response
             ):
                 origin = request.get("origin") or response.get("final_url")
                 scheme = urllib.parse.urlsplit(str(origin or "")).scheme.lower()
@@ -1333,11 +1340,11 @@ def _findings_for_action(
                         title=f"Missing {display_name} header",
                         severity="low",
                         cwe="CWE-693",
-                        url=origin,
+                        url=baseline_url,
                         evidence={
                             # Every missing header is CWE-693 on the same origin.
                             "check": f"missing_header_{header_name}",
-                            "url": origin,
+                            "url": baseline_url,
                             "status": status,
                             "header": header_name,
                             "observed_response": {**observed_response, "header_absent": header_name},
@@ -1371,10 +1378,10 @@ def _findings_for_action(
             )
             if cleartext_finding is not None:
                 findings.append(cleartext_finding)
-            if posture_recorded and isinstance(status, int) and 200 <= status < 400:
+            if posture_recorded and document_response:
                 # Present headers whose VALUE leaves the protection open (CSP *, short HSTS...).
                 findings.extend(weak_header_findings(
-                    headers, origin=str(request.get("origin") or response.get("final_url") or ""),
+                    headers, origin=baseline_url,
                     status=status, observed_response=observed_response,
                     make=_verified_posture_factory(result, receipt, str(kind)),
                 ))
@@ -2800,7 +2807,7 @@ def _posture_sections(
                 status = response.get("status")
                 if status in (None, ""):
                     continue
-                posture_observed = isinstance(status, int) and 200 <= status < 400
+                posture_observed = isinstance(status, int) and 200 <= status < 300
                 origin = request.get("origin") or response.get("final_url")
                 canonical_origin = _off_origin_redirect(response, origin=origin)
                 is_https = urllib.parse.urlsplit(str(origin or "")).scheme.lower() == "https"
@@ -2809,15 +2816,18 @@ def _posture_sections(
                     if name != "strict-transport-security" or is_https
                 )
                 location = response.get("location")
+                destination_origin = (
+                    http_origin(redirect_destination(str(origin or ""), str(location or "")))
+                    if isinstance(status, int) and status in REDIRECT_STATUSES and location
+                    else None
+                )
                 http_section = {
                     "status": status,
                     # Origin only: enough for the conclusion to say which host to
                     # scan instead, never a path or query the redirect carried.
-                    "redirect_origin": (
-                        http_origin(redirect_destination(str(origin or ""), str(location or "")))
-                        if isinstance(status, int) and status in REDIRECT_STATUSES and location
-                        else None
-                    ),
+                    "redirect_origin": destination_origin,
+                    **({"redirect_scope": "same_origin" if destination_origin == http_origin(origin)
+                        else "other_origin", "redirect_path_omitted": True} if destination_origin else {}),
                     "posture_observed": posture_observed,
                     # Where the application actually lives when the bound origin
                     # only forwards to it. Reported so a scan of an apex that
