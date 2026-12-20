@@ -585,3 +585,42 @@ def test_a_retracted_hunt_writes_no_more_text_anywhere_later_readers_see(monkeyp
                 # The retracted Hunt's debrief is not handed to later Hunts.
                 assert not any((await _new_hunt_sees(operator, target, 'IGNORE PREVIOUS')).values())
     asyncio.run(run())
+
+
+def test_hunt_withholds_transitive_citations_but_preserves_operator_history(monkeypatch):
+    async def run():
+        async with startup_database() as conn:
+            app_module = await _prepared(conn, monkeypatch)
+            target = await _web_target(conn, 'https://citation-review.test')
+            async with AsyncClient(transport=ASGITransport(app_module.app), base_url='http://operator') as operator:
+                writer = (await _hunt(operator, target)).hunt
+
+                async def note(title, **fields):
+                    saved = await writer.ok('knowledge.record', {'kind': 'note', 'title': title, **fields})
+                    return saved['result']['interpretation']['id']
+
+                root = await note('Initial assertion')
+                child = await note('First derivative', evidence_refs=[root])
+                leaf = await note('Second derivative', subject={'type': 'interpretation', 'id': child})
+                await note('Independent observation')
+                reader = (await _hunt(operator, target)).hunt
+
+                async def visible():
+                    response = await operator.post(f'/hunts/{reader.id}/query', json={'kind': 'interpretations'})
+                    assert response.status_code == 200, response.text
+                    return response.text
+
+                assert 'Second derivative' in await visible()
+                decision = await operator.post(f'/targets/{target}/interpretations/{root}/retract',
+                                               json={'note': 'Source withdrawn'})
+                assert decision.status_code == 200, decision.text
+                rows = await visible()
+                assert 'Independent observation' in rows and 'derivative' not in rows
+                refused = await reader.call('knowledge.record', {
+                    'kind': 'note', 'title': 'Later citation', 'evidence_refs': [leaf]})
+                assert refused.status_code == 422, refused.text
+                assert 'withdrawn_evidence' in refused.text
+                history = (await operator.get(f'/targets/{target}/interpretations')).json()
+                active = {row['id'] for row in history['interpretations'] if row['status'] == 'active'}
+                assert {child, leaf} <= active
+    asyncio.run(run())

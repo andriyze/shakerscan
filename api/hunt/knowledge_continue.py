@@ -41,6 +41,8 @@ import uuid
 from .knowledge_changes import MAX_LISTED, _iso, _json, target_changes
 from .knowledge_dependencies import Observer, _time, auth_route, asset_scope, evaluate, reobserved
 
+from .review_lineage import REVIEWABLE
+
 MAX_ENTRIES = 300
 MAX_OTHER = 200
 PAGE_SIZE = 100
@@ -347,18 +349,45 @@ async def _freshness(conn: Any, target: uuid.UUID, observer: Observer, anchor: d
 
 # --- the report ------------------------------------------------------------------------------------
 
+async def _review_revision(conn: Any, target_id: Any, *, device: bool) -> str | None:
+    """Bind cached continuation projections to the reviewed rows visible to this reader.
+
+    Avoid a timestamp watermark: transactions can commit out of order. A large asset
+    skips the cache instead of trusting a truncated set. No interpretation text leaves SQL.
+    """
+    scope = (asset_scope("target_id") if device else "target_id=$1") + " AND " + REVIEWABLE
+    return await conn.fetchval(f"""
+        SELECT CASE WHEN count(*) <= 5000 THEN
+            encode(sha256(convert_to(coalesce(string_agg(
+                json_build_array(id, status, status_changed_at, applicability,
+                                 applicability_changed_at)::text, ',' ORDER BY id), ''), 'UTF8')), 'hex')
+            END
+        FROM (SELECT id, status, status_changed_at, applicability, applicability_changed_at
+              FROM target_interpretations WHERE {scope} LIMIT 5001) reviewed
+    """, uuid.UUID(str(target_id)))
+
+
+_UNSET_REVISION = object()
+
+
 async def continue_report(conn: Any, target_id: Any, *, device: bool, audience: str = "operator",
                           since: str = "release", run: Mapping[str, Any] | None = None,
                           limit: int = MAX_ITEMS, after: str | None = None,
-                          reader: str | None = None) -> dict[str, Any]:
+                          reader: str | None = None,
+                          _revision: Any = _UNSET_REVISION) -> dict[str, Any]:
     """The milestone report for one target. ``run`` is the calling Hunt (its authority is evaluated).
     ``after`` is the cursor a previous page returned (``next_experiments.next_after``). ``reader``
     (``operator:<id>`` or ``hunt:<id>``) records the read for the continuation measures; the
     briefing's short form records nothing."""
     # The records part is cached briefly; the authority part is evaluated on every call from the
     # policy as it is now (a grant, a revoke, a spent budget or the Hunt ending changes it at once).
-    key = json.dumps([str(target_id), device, audience, since, str((run or {}).get("id"))])
-    cached = _cache.get(key)
+    revision = (
+        await _review_revision(conn, target_id, device=device)
+        if _revision is _UNSET_REVISION and REPORT_CACHE_SECONDS
+        else (None if _revision is _UNSET_REVISION else _revision)
+    )
+    key = json.dumps([str(target_id), device, audience, since, str((run or {}).get("id")), revision])
+    cached = _cache.get(key) if revision else None
     now = time.monotonic()
     if cached is not None and now - cached[0] < REPORT_CACHE_SECONDS:
         base, age = cached[1], now - cached[0]
@@ -367,7 +396,8 @@ async def continue_report(conn: Any, target_id: Any, *, device: bool, audience: 
                                            run=run), None
         if len(_cache) > 2_000:
             _cache.clear()
-        _cache[key] = (time.monotonic(), base)
+        if revision:
+            _cache[key] = (time.monotonic(), base)
     scoped = None
     if run is not None and audience == "hunt":
         url = await conn.fetchval("SELECT url FROM targets WHERE id=$1",
@@ -531,7 +561,7 @@ async def _continue_report(conn: Any, target_id: Any, *, device: bool, audience:
                                    current_hunt_id=(run or {}).get("id"), limit=MAX_LISTED)
     anchor = _time((changes.get("since") or {}).get("at")) if (changes.get("since") or {}).get("resolved") else None
     observer = Observer(conn, target)
-    scope = asset_scope("target_id") if device else "target_id=$1"
+    scope = (asset_scope("target_id") if device else "target_id=$1") + " AND " + REVIEWABLE
     columns = ("id, kind, negative_state, status, applicability, applicability_reason, dependencies, conditions, "
                "written_by, created_at, observed_at, status_changed_by, status_changed_at, finding_id")
     conclusion = ("status='active' AND (kind IN ('observation','explanation') "
@@ -741,15 +771,17 @@ _briefing_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 async def briefing_continuation(conn: Any, run: Mapping[str, Any]) -> dict[str, Any]:
     """The bounded briefing headline: the release point, required re-test totals and the top three
-    ranked experiments by rule and record id (no text). Computed at most once per 30 s per Hunt."""
-    key = json.dumps([str(run.get(name)) for name in ("id", "status", "policy_json", "budget_json",
+    ranked experiments by rule and record id (no text). Review changes invalidate the cached headline."""
+    target = run.get("device_target_id") or run.get("target_id")
+    device = bool(run.get("device_target_id"))
+    revision = await _review_revision(conn, target, device=device) if BRIEFING_CACHE_SECONDS else None
+    key = json.dumps([str(target), device, revision] + [str(run.get(name)) for name in ("id", "status", "policy_json", "budget_json",
                                                       "budget_used_json")])
-    cached = _briefing_cache.get(key)
+    cached = _briefing_cache.get(key) if revision else None
     if cached is not None and time.monotonic() - cached[0] < BRIEFING_CACHE_SECONDS:
         return cached[1]
-    target = run.get("device_target_id") or run.get("target_id")
     report = await continue_report(conn, target, device=bool(run.get("device_target_id")), audience="hunt",
-                                   run=run, limit=3)
+                                   run=run, limit=3, _revision=revision)
     nxt = report["next_experiments"]
     section = {
         "since": {k: (report.get("since") or {}).get(k) for k in ("kind", "source", "at", "resolved", "marker_id")},
@@ -765,7 +797,8 @@ async def briefing_continuation(conn: Any, run: Mapping[str, Any]) -> dict[str, 
     }
     if len(_briefing_cache) > 10_000:
         _briefing_cache.clear()
-    _briefing_cache[key] = (time.monotonic(), section)
+    if revision:
+        _briefing_cache[key] = (time.monotonic(), section)
     return section
 
 
