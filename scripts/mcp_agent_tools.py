@@ -503,7 +503,12 @@ def _scan_row(row: Any) -> Any:
             picked["budget_profile"] = profile
     text = frozenset(key for key, value in picked.items()
                      if key in {"error_message", "coverage_summary"} or not (_plain(value) or _counts(value)))
-    return envelope(picked, text)
+    summary = envelope(picked, text)
+    if picked.get("status") == "completed" and (
+        picked.get("application_observed") is False or picked.get("risk_assessment_state") == "not_examined"
+    ):
+        summary["assessment_notice"] = "Application not examined. Completion and zero findings cannot establish a pass."
+    return summary
 
 
 def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
@@ -581,6 +586,8 @@ def _scan_cancel(client: Any, arguments: dict[str, Any]) -> Any:
 def _scan_batch_start(client: Any, arguments: dict[str, Any]) -> Any:
     mcp = _mcp(client)
     policy = dict(arguments.get("policy") or {})
+    if "page_path" in policy:
+        raise mcp.MCPError(-32602, "page_path requires a single Scan start. No batch was submitted.")
     body = {
         "targets": list(arguments["targets"]),
         "policy": policy,
@@ -668,10 +675,21 @@ SCANS = Tool(
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough", "deep"]},
      "profile": {"type": "string", "enum": ["inventory", "posture", "thorough"]},
      "safety_profile": {"type": "string", "enum": ["observe_only", "safe_remote", "authenticated_active"]},
-     "policy": {"type": "object", "maxProperties": 32,
-                "description": "For one anonymous GET without redirects use policy.page_path on a supported "
-                               "engine. Otherwise recon may visit unlinked paths. For exact families set "
-                               "policy.preset to custom and policy.include_families to their names."},
+     "policy": {"type": "object", "additionalProperties": False,
+                "description": "For a single page supply only page_path. Ordinary recon may visit unlinked paths. "
+                               "Check the live Scan contract for supported families and permissions.",
+                "properties": {
+                    "page_path": {"type": "string", "minLength": 1,
+                                  "description": "Absolute path such as /welcome/ on the given origin. One "
+                                                 "anonymous GET, no redirects. Defaults to custom recon."},
+                    "preset": {"type": "string", "description": "Use custom for exact family selection."},
+                    "include_families": {"type": "array", "items": {"type": "string"}},
+                    "exclude_families": {"type": "array", "items": {"type": "string"}},
+                    "active_testing": {"type": "boolean"},
+                    "allow_state_changing_http": {"type": "boolean"},
+                    "network_discovery": {"type": "boolean"},
+                    "subdomain_discovery": {"type": "boolean"},
+                }},
      "credential_profile_ids": {"type": "array", "items": UUID, "maxItems": 2, "uniqueItems": True},
      "traffic_attribution": {
          "type": "boolean",

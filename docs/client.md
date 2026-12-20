@@ -849,7 +849,15 @@ as a fallback.
 OpenCode's local MCP registration requires `submit` on start calls. Use `page` for a
 single-page Scan, `scan` for an ordinary Scan or `hunt` for a Hunt. This field expresses
 submission intent and grants no testing authority. For page-only Hunts, turn off automatic
-discovery and restrict capabilities to the permitted reads.
+discovery and restrict traffic to the permitted reads. The capability allowlist also
+controls offline tools. If the objective calls for saving observations, include
+`knowledge.record` when permitted. A read-only selection can still save a finish debrief.
+
+For a single-page Scan, `"policy": {"page_path": "/welcome/"}` selects custom recon
+automatically. Use a single start. The MCP client rejects unknown policy keys and
+page restrictions on batch starts before submission. A completed run with
+`assessment_notice` indicating an unexamined application leaves its posture unknown,
+even when the finding count is zero.
 
 In MCP, `shakerscan_scans` with `action=get` defaults to execution status. Use
 `view=result` for assessment, `view=actions` for budgets or `view=transactions` for
@@ -860,6 +868,10 @@ destination only if the objective permits it. Read the Hunt contract with
 
 Target coverage can also include endpoints learned by earlier or concurrent runs.
 Use the Hunt's completed actions and receipts to determine which reads that Hunt performed.
+Treat `prior_handoff` as historical context. In a passive Hunt, report open checks as
+coverage gaps and finish normally. The MCP finish response distinguishes a recorded
+debrief, a deferred finish and a replay in `finish_outcome`. Read `status` for the
+current state. The flag `already_terminal` refers to the state before the call.
 
 The HTTP budget ledger can charge a conservative estimate for a crawler. Compare the
 observed and charged counts in the Scan diagnostics before comparing the ledger with the

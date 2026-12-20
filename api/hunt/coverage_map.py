@@ -650,6 +650,17 @@ def _item_line(item: Mapping[str, Any]) -> str:
             + f": {', '.join(item['untested'])}")
 
 
+def _coverage_advice(report: Mapping[str, Any]) -> dict[str, Any]:
+    if not report.get("advisory_only"):
+        return {}
+    advice: dict[str, Any] = {"advisory_only": True}
+    if report.get("pairs_open"):
+        advice["coverage_note"] = (
+            "Passive Hunt. Report open checks as gaps. They do not block finishing or require force."
+        )
+    return advice
+
+
 def compact_open_coverage(report: Mapping[str, Any], hunt_id: str) -> dict[str, Any]:
     """What rides on a capability answer: totals, pending discovery, the next few open items."""
     discovery = report.get("discovery") or {}
@@ -657,7 +668,7 @@ def compact_open_coverage(report: Mapping[str, Any], hunt_id: str) -> dict[str, 
         "pairs_open": int(report.get("pairs_open") or 0),
         "endpoints_open": int(report.get("endpoints_open") or 0),
         "endpoints_known": int(report.get("endpoints") or 0),
-        **({"advisory_only": True} if report.get("advisory_only") else {}),
+        **_coverage_advice(report),
         "endpoints_requested": int(report.get("endpoints_requested") or 0),
         "endpoint_scope": "shared_target_inventory",
         "requested_scope": "this_hunt",
@@ -682,7 +693,7 @@ def debrief_coverage(report: Mapping[str, Any], *, forced: bool, reason: str | N
     return {
         "schema_version": SCHEMA,
         "endpoints": int(report.get("endpoints") or 0),
-        **({"advisory_only": True} if report.get("advisory_only") else {}),
+        **_coverage_advice(report),
         "endpoint_scope": "shared_target_inventory",
         "requested_scope": "this_hunt",
         "endpoints_requested": int(report.get("endpoints_requested") or 0),
@@ -967,6 +978,7 @@ async def load_coverage(conn: Any, run: Mapping[str, Any]) -> dict[str, Any] | N
     )
     if not policy.get("active_testing"):
         report["advisory_only"] = True
+        report.update(_coverage_advice(report))
     return report
 
 

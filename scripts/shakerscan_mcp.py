@@ -453,7 +453,8 @@ ARGUMENT_DESCRIPTIONS: dict[str, str] = {
     "filter": "The filter fields of that kind (the tool description names them per kind).",
     "schema_version": "The start contract's schema version (the only value the enum allows).",
     "budget_profile": "The budget profile whose defaults the Hunt starts with.",
-    "capabilities": "Optional allowlist of capability names; omit to use the profile's manifest.",
+    "capabilities": "Allowlist covers offline tools too. Include knowledge.record for saved observations "
+                    "when allowed, or use the finish debrief. Omit for the profile's manifest.",
     "request_collection_ids": "Saved request collections of this target to start from.",
     "skill_ids": "Methodologies to bind at start (optional; at most a few).",
     "action": "list: a target's captures. read: one capture's requests.",
@@ -891,7 +892,8 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
         "with shakerscan_hunt_query kind=activity until in_flight_actions is 0, then finish. Call "
         "without force first: during the engine's sweep it is kept (finish_deferred) until the sweep "
         "ends; force stops the sweep, so use it (with force_reason) only after a 409 for open "
-        "coverage. Resending the debrief answers already_terminal; a different one is refused. "
+        "coverage. Check status for the outcome. already_terminal describes the state before this call. "
+        "Replaying the same debrief returns true for that flag. A different debrief is refused. "
         "Nothing runs afterwards.",
         {"hunt_id": {"type": "string", "format": "uuid"},
          "summary": {"type": "string", "description": "The debrief: what was tested, what was found and "
@@ -1335,6 +1337,7 @@ def _compact_hunt(record: Any) -> Any:
                     # An earlier agent's words: kept inside the untrusted-data envelope, with the
                     # server's guidance, exactly as the full context pack carries them.
                     compact["prior_handoff"] = {
+                        "evidence_scope": "Earlier Hunt only. Use this Hunt's actions for fresh evidence.",
                         "source_hunt_id": cont.get("source_hunt_id"),
                         "source_status": cont.get("source_status"),
                         "untrusted_data": {
@@ -2318,8 +2321,9 @@ def _hunt_start_tool(contract: dict[str, Any]) -> HuntMCPTool:
             },
             "maxItems": _positive_int(limits.get("capabilities"), 128),
             "uniqueItems": True,
-            "description": "Limit the Hunt to these capabilities (default: every one its target kind, budget "
-                           "and policy allow). shakerscan_catalog section=hunt names the approval each needs.",
+            "description": "This allowlist also limits offline tools. Include knowledge.record for saved "
+                           "observations or hypothesis.propose for hypotheses when permitted. Otherwise use "
+                           "the finish debrief. Omit for all capabilities the target kind, budget and policy allow.",
         },
         "request_collection_ids": {
             "type": "array",
@@ -3982,6 +3986,11 @@ class ArsenalClient:
                     result = {**result, "mcp_actions_page": actions_page}
             if name == "shakerscan_hunt_query":
                 result = _fit_query_rows(result)
+            if name == "shakerscan_hunt_finish" and isinstance(result, dict) and "already_terminal" in result:
+                result["finish_outcome"] = (
+                    "deferred" if result.get("finish_deferred") else
+                    "already_finished" if result["already_terminal"] else "debrief_recorded"
+                )
             if start_key is not None:
                 result = {
                     **result,
