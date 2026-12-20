@@ -120,5 +120,23 @@ def plan_build_info(target_name: str, root: Path, directory: Path) -> dict[str, 
 class CustomBuildHook(BuildHookInterface):  # type: ignore[misc]
     def initialize(self, version: str, build_data: dict) -> None:  # noqa: ARG002
         mapping = plan_force_include(self.target_name, Path(self.root))
+        # Hatch force-includes directories recursively, even ignored local files.
+        # Use the same agent kit file list as the runtime installer for both archives.
+        scripts = repository_scripts(Path(self.root))
+        if scripts is not None:
+            repo = scripts.parent
+            manifest = (repo / "install" / "MANIFEST.sha256").read_text(encoding="utf-8")
+            entries = [line.partition("  ")[2] for line in manifest.splitlines()]
+            for name in ("skills", ".claude"):
+                directory = repo / name
+                destination = mapping.pop(str(directory))
+                files = [entry for entry in entries if entry.startswith(name + "/")]
+                if not files:
+                    raise RuntimeError(f"No {name} files in the installer manifest")
+                for entry in files:
+                    path = repo / entry
+                    if not path.is_file() or path.resolve() != path:
+                        raise RuntimeError(f"Invalid agent kit path: {entry}")
+                    mapping[str(path)] = destination + "/" + path.relative_to(directory).as_posix()
         mapping.update(plan_build_info(self.target_name, Path(self.root), Path(tempfile.mkdtemp(prefix="shakerscan-build-"))))
         build_data.setdefault("force_include", {}).update(mapping)

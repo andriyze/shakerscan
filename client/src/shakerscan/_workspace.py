@@ -902,14 +902,21 @@ def refresh_claude_dir(source: Path, root: Root, notes: list[str], previous: Map
     never the kit's stay. ``settings.json`` is merged. Returns what the kit wrote, for the state
     the client keeps outside the workspace."""
     target = root.path / ".claude"
+    # A source checkout can also contain local settings and whole nested checkouts.
+    # Never manage these as kit files, even if a previous build recorded them.
+    def local_only(relative: str) -> bool:
+        return relative in {"settings.local.json", "RESUME.md"} or relative.startswith("worktrees/")
+
     kit_files = {
         path.relative_to(source).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(source.rglob("*")) if path.is_file() and path != source / "settings.json"
+        for child in sorted(source.iterdir()) if child.name not in {"settings.json", "worktrees"}
+        for path in (sorted(child.rglob("*")) if child.is_dir() else [child])
+        if path.is_file() and not local_only(path.relative_to(source).as_posix())
     }
     written_before = previous.get("kit_files") if isinstance(previous.get("kit_files"), Mapping) else {}
     removed, modified = [], []
     for relative, digest in written_before.items():
-        if relative in kit_files:
+        if relative in kit_files or local_only(relative):
             continue
         content = root.read(f".claude/{relative}")
         if content is None:
