@@ -332,6 +332,33 @@ Framing follows JSON-RPC 2.0: a message without an `id` is a notification and is
 an `id` that is not a string or an integer is refused with -32600, and a line over the input cap
 gets exactly one -32700 error.
 
+## MCP Events (`io.modelcontextprotocol/events`)
+
+When connected to a ShakerScan instance (never in public posture-check mode), the adapter supports
+both legacy `initialize` clients (`2024-11-05` through `2025-11-25`) and modern `2026-07-28`
+`server/discover` clients (such as OpenCode), advertising the `io.modelcontextprotocol/events`
+extension (`events/list`, `events/poll`, and `events/stream` with `notifications/events/active`,
+`notifications/events/event`, `notifications/events/heartbeat`, and `notifications/events/terminated`,
+plus `notifications/cancelled` cancellation):
+
+- `scan.settled` (`scan_id`): emitted once when a deterministic Scan reaches `completed`, `failed`, or `cancelled`.
+- `hunt.permission_decided` (`hunt_id`, optional `request_id`): emitted when a Hunt permission request leaves `pending`.
+- `hunt.action_settled` (`hunt_id`, optional `action_id`): emitted when a Hunt action settles.
+- `hunt.sweep_completed` (`hunt_id`): emitted once when a Hunt's engine sweep and in-flight actions finish or the Hunt reaches a terminal state.
+
+Modern clients send `_meta["io.modelcontextprotocol/protocolVersion"]` on each request.
+An unsupported version returns `-32022` with the supported versions. Use `maxEvents` to cap
+a poll. Save the response cursor after processing the batch, poll immediately while
+`hasMore` is true, then wait `nextPollMs`. For streams, save the active cursor and advance
+it after each processed event or heartbeat. Resume with the same event name and arguments.
+Hunt-wide subscriptions start from the first activity read. A subscription for a specific
+action also checks the Hunt's history in case that action already settled.
+
+Event streams run in a dedicated bounded lane (up to 16 concurrent streams) so they never block
+`tools/call` or cancellation requests. Payloads are strictly metadata-only (IDs, closed-set statuses,
+booleans, and counts): they never include target text, raw HTTP traffic, or secrets, and subscribing
+grants no Scan, Hunt, approval, scope, or budget authority.
+
 Tool annotations reflect these boundaries: Arsenal inspection and Hunt get/query are read-only;
 capability and verification operations are conservatively marked destructive and open-world;
 `shakerscan_hunt_ssh_exec` is destructive and open-world; start, candidate create/update/delete,

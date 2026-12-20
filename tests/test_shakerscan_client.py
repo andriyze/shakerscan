@@ -808,7 +808,7 @@ def test_agent_rejects_a_url_that_is_not_an_origin_and_reads_the_environment(mon
     monkeypatch.setenv(cli.ENV_CONFIG_DIR, str(tmp_path / "cfg"))
     for bad in ("192.168.1.50:8080", "http://user:pw@host:8080", "http://host:8080/api", "ftp://host"):
         assert cli.main(["agent", "--url", bad, "--no-launch"]) == 2, bad
-        assert "API origin" in capsys.readouterr().err
+        assert "HTTP or HTTPS origin" in capsys.readouterr().err
     monkeypatch.setenv(cli.ENV_URL, "http://10.0.0.7:8080")
     workspace = tmp_path / "ws"
     assert cli.main(["agent", "claude", "--workspace", str(workspace), "--no-launch"]) == 0

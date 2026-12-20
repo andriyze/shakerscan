@@ -44,6 +44,8 @@ def _harness(tmp_path: Path, ships: list[str]) -> Path:
         f'INSTALL_STAGE="{tmp_path}/stage"\n'
         'INSTALL_BACKUP=""\n'
         'OWNED_MANIFEST_NAME=".shakerscan-installed-files"\n'
+        'download_count=0\n'
+        'say() { printf "%s\\n" "$*"; }\n'
         'fail() { printf "Error: %s\\n" "$*" >&2; exit 1; }\n'
         # Stand in for the network: every "download" writes a marker file.
         'curl() { for arg in "$@"; do case "$prev" in -o) printf "content\\n" > "$arg";; esac; '

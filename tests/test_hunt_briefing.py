@@ -329,8 +329,12 @@ def test_a_web_hunt_names_its_first_calls_ready_to_send():
     assert engine["next_action"].startswith("The engine maps this target")
     assert f"/hunts/{engine['hunt_id']}/coverage" in engine["next_action"] and "authz.verify" in engine["next_action"]
     # Only what the policy allows is offered.
-    narrow = public_hunt_run(_policy_row({"allowed_capabilities": ["http.request"]}))
+    narrow = public_hunt_run(_policy_row({"active_testing": True, "allowed_capabilities": ["http.request"]}))
     assert [call["capability"] for call in narrow["next_calls"]] == ["http.request"]
+    # Passive web Hunts leave the first read to the operator's objective (which may name one page).
+    passive = public_hunt_run(_policy_row({"allowed_capabilities": ["http.request"]}))
+    assert "next_calls" not in passive
+    assert "passive reads" in passive["next_action"]
     # Not on a finished Hunt, and not on a host Hunt, which keeps the query route.
     assert "next_calls" not in public_hunt_run(_policy_row({"allowed_capabilities": allowed}, status="completed"))
     host = public_hunt_run(_policy_row({"allowed_capabilities": allowed}, target_kind="host"))

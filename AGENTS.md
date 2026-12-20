@@ -477,7 +477,7 @@ Set `API_BASE`/`UI_BASE` from `./scanner.sh status`. Bodies: `/scan/contracts`, 
 ```bash
 ./scanner.sh start|status|restart|rebuild
 ./scanner.sh scan https://example.com --budget-profile balanced
-shakerscan api GET /scan/contracts     # or /hunts/contract, /workers, /openapi.json (OSS only)
+shakerscan api GET /scan/contracts     # or /hunts/contract, /workers, /openapi.json (OSS only; refused on Enterprise)
 shakerscan api GET "/scans?limit=10"   # or "/findings?status=active&limit=50"
 ```
 
