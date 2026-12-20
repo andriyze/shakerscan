@@ -3101,18 +3101,7 @@ class ArsenalClient:
                 if exc.code != -32003:
                     raise
             actions_offset = 0
-        sep = "&" if "?" in path else "?"
-        limit = HUNT_ACTIONS_PAGE_SIZE
-        while True:
-            try:
-                record = self.request_json(
-                    "GET", f"{path}{sep}actions_limit={limit}&actions_offset={actions_offset}",
-                )
-                break
-            except MCPError as exc:
-                if exc.code != -32003 or limit <= 1:
-                    raise
-                limit = max(1, limit // 2)
+        record = self.fetch_hunt_action_page(path, actions_offset)
         actions = record.get("actions") if isinstance(record.get("actions"), list) else []
         raw_total = record.get("actions_total")
         total = raw_total if isinstance(raw_total, int) and not isinstance(raw_total, bool) else None
@@ -3141,6 +3130,20 @@ class ArsenalClient:
             ),
         }
         return record
+
+    def fetch_hunt_action_page(self, path: str, actions_offset: int) -> dict[str, Any]:
+        """Read one page for Hunt history or event catch-up, shrinking oversized pages."""
+        sep = "&" if "?" in path else "?"
+        limit = HUNT_ACTIONS_PAGE_SIZE
+        while True:
+            try:
+                return self.request_json(
+                    "GET", f"{path}{sep}actions_limit={limit}&actions_offset={actions_offset}",
+                )
+            except MCPError as exc:
+                if exc.code != -32003 or limit <= 1:
+                    raise
+                limit = max(1, limit // 2)
 
     def _run_capability(
         self, path: str, payload: dict[str, Any], wall_seconds: float, what: str, *, continue_text: str | None = None,
@@ -4345,7 +4348,6 @@ class MCPServer:
     def __init__(self, client: ArsenalClient | PublicClient, *, events: Any = None) -> None:
         self.client = client
         self.notify = None
-        self._modern_era = False
         if events is not None:
             self._events = events
         elif isinstance(client, PublicClient):
@@ -4371,12 +4373,19 @@ class MCPServer:
 
     def _is_modern(self, params: Mapping[str, Any]) -> bool:
         meta = params.get("_meta")
-        if isinstance(meta, Mapping):
-            version = str(meta.get(_mcp_events().PROTOCOL_VERSION_META) or "")
-            if version >= _mcp_events().MODERN_PROTOCOL_VERSION:
-                self._modern_era = True
-                return True
-        return self._modern_era
+        if not isinstance(meta, Mapping) or _mcp_events().PROTOCOL_VERSION_META not in meta:
+            return False
+        ev = _mcp_events()
+        version = meta[ev.PROTOCOL_VERSION_META]
+        if not isinstance(version, str):
+            raise MCPError(-32602, "Protocol version must be a string")
+        if version == ev.MODERN_PROTOCOL_VERSION:
+            return True
+        if version in SUPPORTED_PROTOCOLS:
+            return False
+        raise MCPError(-32022, "Unsupported protocol version", {
+            "requested": version, "supported": [ev.MODERN_PROTOCOL_VERSION, *SUPPORTED_PROTOCOLS],
+        })
 
     def _wrap_result(self, method: str, result: dict[str, Any], *, modern: bool) -> dict[str, Any]:
         if not modern:
@@ -4408,8 +4417,8 @@ class MCPServer:
         if request_id is None and method == "notifications/cancelled":
             self.cancel_request(params.get("requestId"))
             return None
+        modern = self._is_modern(params)
         if method == "server/discover":
-            self._modern_era = True
             ev = _mcp_events()
             result = {
                 "resultType": "complete",
@@ -4423,7 +4432,6 @@ class MCPServer:
                 },
             }
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
-        modern = self._is_modern(params)
         if method == "initialize":
             requested = str(params.get("protocolVersion") or "")
             protocol = requested if requested in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]

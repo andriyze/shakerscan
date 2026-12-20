@@ -346,6 +346,14 @@ plus `notifications/cancelled` cancellation):
 - `hunt.action_settled` (`hunt_id`, optional `action_id`): emitted when a Hunt action settles.
 - `hunt.sweep_completed` (`hunt_id`): emitted once when a Hunt's engine sweep and in-flight actions finish or the Hunt reaches a terminal state.
 
+Modern clients send `_meta["io.modelcontextprotocol/protocolVersion"]` on each request.
+An unsupported version returns `-32022` with the supported versions. Use `maxEvents` to cap
+a poll. Save the response cursor after processing the batch, poll immediately while
+`hasMore` is true, then wait `nextPollMs`. For streams, save the active cursor and advance
+it after each processed event or heartbeat. Resume with the same event name and arguments.
+Hunt-wide subscriptions start from the first activity read. A subscription for a specific
+action also checks the Hunt's history in case that action already settled.
+
 Event streams run in a dedicated bounded lane (up to 16 concurrent streams) so they never block
 `tools/call` or cancellation requests. Payloads are strictly metadata-only (IDs, closed-set statuses,
 booleans, and counts): they never include target text, raw HTTP traffic, or secrets, and subscribing

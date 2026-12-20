@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, NamedTuple
 
 EVENTS_EXTENSION = "io.modelcontextprotocol/events"
 SUBSCRIPTION_ID_META = "io.modelcontextprotocol/subscriptionId"
@@ -40,7 +40,9 @@ MAX_HEARTBEAT_MS = 60_000
 DEFAULT_POLL_INTERVAL_SECONDS = 2.0
 ACTIVITY_WAIT_SECONDS = 5
 MAX_STREAM_SECONDS = 43_200.0
-MAX_CURSOR_CHARS = 8_192
+# A full upstream cursor plus 64 compact delivery markers and JSON/base64 framing.
+MAX_ACTIVITY_CURSOR_CHARS = 8_192
+MAX_CURSOR_CHARS = 16_384
 MAX_SEEN_IDS = 64
 MAX_POLL_LIMIT = 50
 MAX_CONCURRENT_STREAMS = 16
@@ -56,7 +58,7 @@ _UUID_RE = re.compile(_UUID_PATTERN)
 _PLAIN_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 _TERMINAL_SCAN_STATUSES = frozenset({"completed", "failed", "cancelled"})
-_TERMINAL_HUNT_STATUSES = frozenset({"completed", "failed", "cancelled", "budget_exhausted"})
+_TERMINAL_HUNT_STATUSES = frozenset({"completed", "failed", "cancelled"})
 _SETTLED_ACTION_STATUSES = frozenset({"completed", "partial", "failed", "blocked", "cancelled"})
 _DECIDED_PERMISSION_STATUSES = frozenset({"granted", "approved", "denied", "expired", "withdrawn", "revoked"})
 
@@ -216,6 +218,11 @@ def _args_digest(event_name: str, arguments: Mapping[str, Any]) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
+def _marker(event_id: str) -> str:
+    # Deduplication only. The full occurrence ID is still delivered on the wire.
+    return hashlib.sha256(event_id.encode()).hexdigest()[:32]
+
+
 def encode_cursor(
     event_name: str,
     arguments: Mapping[str, Any],
@@ -224,7 +231,7 @@ def encode_cursor(
     activity_cursor: str | None = None,
 ) -> str:
     payload: dict[str, Any] = {
-        "v": 1,
+        "v": 2,
         "k": _args_digest(event_name, arguments),
         "s": list(seen[-MAX_SEEN_IDS:]),
     }
@@ -249,17 +256,28 @@ def decode_cursor(
         data = json.loads(base64.urlsafe_b64decode(padded))
     except (ValueError, TypeError):
         raise error_type(ERR_INVALID_CURSOR, "Invalid MCP event cursor") from None
-    if not isinstance(data, dict) or data.get("v") != 1:
+    if not isinstance(data, dict) or data.get("v") not in (1, 2):
         raise error_type(ERR_INVALID_CURSOR, "Unsupported MCP event cursor version")
     if data.get("k") != _args_digest(event_name, arguments):
         raise error_type(ERR_INVALID_PARAMS, "Event cursor does not match this event subscription")
     raw_seen = data.get("s")
-    if not isinstance(raw_seen, list) or not all(isinstance(item, str) and len(item) <= 256 for item in raw_seen):
+    if not isinstance(raw_seen, list) or len(raw_seen) > MAX_SEEN_IDS or not all(
+        isinstance(item, str) and len(item) <= 256 for item in raw_seen
+    ):
         raise error_type(ERR_INVALID_CURSOR, "Malformed MCP event cursor state")
+    if data["v"] == 1:
+        raw_seen = [_marker(item) for item in raw_seen]
+    elif not all(re.fullmatch(r"[0-9a-f]{32}", item) for item in raw_seen):
+        raise error_type(ERR_INVALID_CURSOR, "Malformed MCP event delivery marker")
     activity_cursor = data.get("a")
-    if activity_cursor is not None and (not isinstance(activity_cursor, str) or len(activity_cursor) > MAX_CURSOR_CHARS):
+    if activity_cursor is not None and not _valid_activity_cursor(activity_cursor):
         raise error_type(ERR_INVALID_CURSOR, "Malformed MCP event activity cursor")
     return list(raw_seen[-MAX_SEEN_IDS:]), activity_cursor
+
+
+def _valid_activity_cursor(value: Any) -> bool:
+    return (isinstance(value, str) and 0 < len(value) <= MAX_ACTIVITY_CURSOR_CHARS
+            and re.fullmatch(r"[A-Za-z0-9_=-]+", value) is not None)
 
 
 def validate_event_request(
@@ -286,7 +304,7 @@ def validate_event_request(
     for key, value in arguments.items():
         if not isinstance(value, str) or not _UUID_RE.fullmatch(value):
             raise error_type(ERR_INVALID_PARAMS, f"{name}.{key} must be a UUID")
-        validated[key] = value
+        validated[key] = value.lower()
     return name, validated
 
 
@@ -295,6 +313,9 @@ def _seg(value: str) -> str:
 
 
 def _http_status(exc: Exception) -> int | None:
+    status = getattr(exc, "http_status", None)
+    if type(status) is int:
+        return status
     data = getattr(exc, "data", None)
     if isinstance(data, Mapping):
         status = data.get("http_status")
@@ -305,7 +326,7 @@ def _http_status(exc: Exception) -> int | None:
 
 def _is_fatal_upstream(exc: Exception) -> bool:
     status = _http_status(exc)
-    return status in {400, 401, 403, 404, 410, 422}
+    return status is not None and 400 <= status < 500 and status not in {408, 425, 429}
 
 
 def _scan_settled_payload(scan_id: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -365,6 +386,13 @@ def _action_payload(
     }
 
 
+class _Batch(NamedTuple):
+    events: list[tuple[str, dict[str, Any]]]
+    cursor: str | None = None
+    done: bool = False
+    more: bool = False
+
+
 class EventManager:
     """Manages SEP-3415 event listing, polling, and streaming over an ``ArsenalClient``."""
 
@@ -385,7 +413,7 @@ class EventManager:
         self.activity_wait_seconds = max(0, min(15, int(activity_wait_seconds)))
         self.max_stream_seconds = max(1.0, float(max_stream_seconds))
         self._lock = threading.Lock()
-        self._active: dict[str, threading.Event] = {}
+        self._active: dict[str | int, threading.Event] = {}
         self._closed = False
 
     def list_events(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -394,11 +422,10 @@ class EventManager:
         return {"events": [dict(item) for item in EVENT_CATALOG]}
 
     def cancel(self, request_id: Any) -> bool:
-        if request_id is None:
+        if type(request_id) not in (str, int):
             return False
-        key = str(request_id)
         with self._lock:
-            flag = self._active.get(key)
+            flag = self._active.get(request_id)
         if flag is not None:
             flag.set()
             return True
@@ -411,39 +438,60 @@ class EventManager:
         for flag in flags:
             flag.set()
 
-    def poll(self, params: Mapping[str, Any]) -> dict[str, Any]:
-        name, arguments = validate_event_request(params.get("name"), params.get("arguments"), self.error_type)
-        seen, activity_cursor = decode_cursor(params.get("cursor"), name, arguments, self.error_type)
-        limit = params.get("limit", 20)
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_POLL_LIMIT:
-            raise self.error_type(ERR_INVALID_PARAMS, f"limit must be an integer between 1 and {MAX_POLL_LIMIT}")
-        events, seen, activity_cursor, done = self._collect(
-            name, arguments, seen, activity_cursor, wait_seconds=0,
-        )
-        truncated = len(events) > limit
-        returned = events[:limit]
-        seen_set = set(seen)
-        out: list[dict[str, Any]] = []
-        for event_id, data in returned:
-            if event_id not in seen_set:
-                seen.append(event_id)
-                seen_set.add(event_id)
-            cur = encode_cursor(name, arguments, seen, activity_cursor=activity_cursor)
-            out.append({
+    def _read(
+        self, name: str, arguments: Mapping[str, str], cursor: str | None, *,
+        limit: int, wait_seconds: int, streaming: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
+        seen, before = decode_cursor(cursor, name, arguments, self.error_type)
+        if seen and "action_id" in arguments:
+            # This subscription has exactly one settlement. A reconnect after
+            # its event but before its final frame should complete immediately.
+            batch = _Batch([], before, done=True)
+        else:
+            batch = self._collect(name, arguments, before, wait_seconds=wait_seconds)
+        # Activity reports acknowledge the entire upstream page. Until the last
+        # occurrence is delivered, replay from the page's starting position and
+        # suppress only IDs the client has already received. This also makes a
+        # disconnect between two notifications equivalent to a partial poll.
+        pending = []
+        known = set(seen)
+        for event_id, data in batch.events:
+            marker = _marker(event_id)
+            if marker not in known:
+                pending.append((event_id, data, marker))
+                known.add(marker)
+        out = []
+        for index, (event_id, data, marker) in enumerate(pending[:limit]):
+            seen.append(marker)
+            occurrence = {
                 "eventId": event_id,
                 "name": name,
                 "timestamp": _utc_now_rfc3339(),
                 "data": data,
-                "cursor": cur,
-            })
-        final_cursor = encode_cursor(name, arguments, seen, activity_cursor=activity_cursor)
-        result: dict[str, Any] = {
+            }
+            if streaming:
+                position = batch.cursor if index + 1 == len(pending) else before
+                occurrence["cursor"] = encode_cursor(name, arguments, seen, activity_cursor=position)
+            out.append(occurrence)
+        partial = len(pending) > limit
+        return {
             "events": out,
-            "cursor": final_cursor,
-            "hasMore": truncated,
-        }
-        if not done:
-            result["pollAfterMs"] = int(self.poll_interval_seconds * 1000)
+            "cursor": encode_cursor(name, arguments, seen, activity_cursor=before if partial else batch.cursor),
+            # A full upstream page can consist entirely of the overlap already
+            # delivered. Don't tell the client to hot-loop on that empty page.
+            "hasMore": partial or (bool(out) and batch.more),
+            "truncated": False,
+            "nextPollMs": int(self.poll_interval_seconds * 1000),
+        }, batch.done
+
+    def poll(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        name, arguments = validate_event_request(params.get("name"), params.get("arguments"), self.error_type)
+        limit = params.get("maxEvents", params.get("limit", 20))
+        if type(limit) is not int or limit < 1:
+            raise self.error_type(ERR_INVALID_PARAMS, "maxEvents must be a positive integer")
+        result, _ = self._read(
+            name, arguments, params.get("cursor"), limit=min(limit, MAX_POLL_LIMIT), wait_seconds=0,
+        )
         return result
 
     def stream(
@@ -458,255 +506,210 @@ class EventManager:
             raise self.error_type(ERR_INTERNAL, "MCP transport cannot deliver event stream notifications")
         name, arguments = validate_event_request(params.get("name"), params.get("arguments"), self.error_type)
         seen, activity_cursor = decode_cursor(params.get("cursor"), name, arguments, self.error_type)
+        heartbeat = params.get("heartbeatMs", self.heartbeat_ms)
+        if type(heartbeat) is not int or heartbeat < 1:
+            raise self.error_type(ERR_INVALID_PARAMS, "heartbeatMs must be a positive integer")
+        heartbeat = max(MIN_HEARTBEAT_MS, min(MAX_HEARTBEAT_MS, heartbeat))
+        heartbeat_seconds = heartbeat / 1000.0
         cancel_flag = threading.Event()
-        key = str(request_id)
+        key = request_id
         with self._lock:
             if self._closed:
                 return None
-            if len(self._active) >= MAX_CONCURRENT_STREAMS:
-                raise self.error_type(-32009, "Too many concurrent MCP event streams")
+            if key in self._active or len(self._active) >= MAX_CONCURRENT_STREAMS:
+                raise self.error_type(-32009, "Duplicate or excessive concurrent MCP event streams")
             self._active[key] = cancel_flag
 
         meta = {SUBSCRIPTION_ID_META: request_id}
+        final = {"_meta": meta}
 
         def send(method: str, body: dict[str, Any]) -> None:
-            notify({"jsonrpc": "2.0", "method": method, "params": {**body, "_meta": meta}})
+            if not cancel_flag.is_set():
+                notify({"jsonrpc": "2.0", "method": method, "params": {**body, "_meta": meta}})
 
-        heartbeat_seconds = self.heartbeat_ms / 1000.0
         deadline = time.monotonic() + self.max_stream_seconds
         last_sent = time.monotonic()
-        current_cursor = encode_cursor(name, arguments, seen, activity_cursor=activity_cursor)
-
+        active = False
         try:
-            send("notifications/events/active", {
-                "cursor": current_cursor,
-                "truncated": False,
-                "heartbeatMs": self.heartbeat_ms,
-            })
-            last_sent = time.monotonic()
-
             while not cancel_flag.is_set() and time.monotonic() < deadline:
                 iter_start = time.monotonic()
                 try:
-                    events, seen, activity_cursor, done = self._collect(
-                        name,
-                        arguments,
-                        seen,
-                        activity_cursor,
-                        wait_seconds=min(self.activity_wait_seconds, max(0, int(heartbeat_seconds / 2))),
+                    if not active:
+                        # The first activity read establishes a baseline. The active
+                        # cursor must already be resumable before we advertise it.
+                        if activity_cursor is None and name in {"hunt.action_settled", "hunt.permission_decided"} and (
+                            "action_id" not in arguments and "request_id" not in arguments
+                        ):
+                            _, activity_cursor = self._query_activity(arguments["hunt_id"], None, wait_seconds=0)
+                        current_cursor = encode_cursor(name, arguments, seen, activity_cursor=activity_cursor)
+                        send("notifications/events/active", {
+                            "cursor": current_cursor, "truncated": False, "heartbeatMs": heartbeat,
+                        })
+                        active = True
+                        last_sent = time.monotonic()
+                    if cancel_flag.is_set():
+                        break
+                    result, done = self._read(
+                        name, arguments, current_cursor, limit=MAX_POLL_LIMIT, streaming=True,
+                        wait_seconds=min(self.activity_wait_seconds, int(heartbeat_seconds / 2)),
                     )
                 except self.error_type as exc:
+                    if cancel_flag.is_set():
+                        break
                     if _is_fatal_upstream(exc):
-                        msg = str(getattr(exc, "message", exc))[:240]
-                        send("notifications/events/terminated", {
-                            "error": {"code": getattr(exc, "code", ERR_INTERNAL), "message": msg},
-                        })
-                        return {}
+                        send("notifications/events/terminated", {"error": {
+                            "code": getattr(exc, "code", ERR_INTERNAL),
+                            "message": f"ShakerScan API returned HTTP {_http_status(exc)}",
+                        }})
+                        return final
                     # Transient upstream error: keep stream alive with heartbeat, back off briefly.
                     if cancel_flag.wait(min(self.poll_interval_seconds, heartbeat_seconds)):
                         break
-                    if time.monotonic() - last_sent >= heartbeat_seconds:
+                    if active and time.monotonic() - last_sent >= heartbeat_seconds:
                         send("notifications/events/heartbeat", {"cursor": current_cursor})
                         last_sent = time.monotonic()
                     continue
 
-                seen_set = set(seen)
-                for event_id, data in events:
+                for occurrence in result["events"]:
                     if cancel_flag.is_set():
                         break
-                    if event_id in seen_set:
-                        continue
-                    seen.append(event_id)
-                    seen_set.add(event_id)
-                    current_cursor = encode_cursor(name, arguments, seen, activity_cursor=activity_cursor)
-                    send("notifications/events/event", {
-                        "eventId": event_id,
-                        "name": name,
-                        "timestamp": _utc_now_rfc3339(),
-                        "data": data,
-                        "cursor": current_cursor,
-                    })
+                    send("notifications/events/event", occurrence)
                     last_sent = time.monotonic()
-                else:
-                    current_cursor = encode_cursor(name, arguments, seen, activity_cursor=activity_cursor)
-
-                if done:
-                    return {}
                 if cancel_flag.is_set():
                     break
+                current_cursor = result["cursor"]
+                if done:
+                    return final
                 now = time.monotonic()
                 if now - last_sent >= heartbeat_seconds:
                     send("notifications/events/heartbeat", {"cursor": current_cursor})
-                    last_sent = now
+                    last_sent = time.monotonic()
+                if result["hasMore"] and result["events"]:
+                    continue
                 remaining_to_hb = max(0.05, heartbeat_seconds - (time.monotonic() - last_sent))
                 elapsed = time.monotonic() - iter_start
                 target_wait = min(self.poll_interval_seconds, remaining_to_hb)
                 if elapsed < target_wait:
                     cancel_flag.wait(target_wait - elapsed)
 
-            return None if cancel_flag.is_set() else {}
+            return None if cancel_flag.is_set() else final
         finally:
             with self._lock:
                 self._active.pop(key, None)
 
     def _collect(
-        self,
-        name: str,
-        arguments: Mapping[str, str],
-        seen: list[str],
-        activity_cursor: str | None,
-        *,
-        wait_seconds: int,
-    ) -> tuple[list[tuple[str, dict[str, Any]]], list[str], str | None, bool]:
+        self, name: str, arguments: Mapping[str, str], activity_cursor: str | None, *, wait_seconds: int,
+    ) -> _Batch:
         if name == "scan.settled":
-            return self._collect_scan_settled(arguments["scan_id"], seen)
-        if name == "hunt.permission_decided":
-            return self._collect_permission_decided(
-                arguments["hunt_id"], arguments.get("request_id"), seen, activity_cursor, wait_seconds=wait_seconds,
-            )
-        if name == "hunt.action_settled":
-            return self._collect_action_settled(
-                arguments["hunt_id"], arguments.get("action_id"), seen, activity_cursor, wait_seconds=wait_seconds,
-            )
+            scan_id = arguments["scan_id"]
+            row = self.client.request_json("GET", f"/scans/{_seg(scan_id)}?include_result=false&findings_limit=0")
+            payload = _scan_settled_payload(scan_id, row)
+            if payload is None:
+                return _Batch([])
+            return _Batch([(f"scan:{scan_id}:{payload['status']}", payload)], done=True)
+
+        hunt_id = arguments["hunt_id"]
         if name == "hunt.sweep_completed":
-            return self._collect_sweep_completed(arguments["hunt_id"], seen)
-        raise self.error_type(ERR_UNKNOWN_EVENT, f"Unknown MCP event type: {name}")
-
-    def _collect_scan_settled(
-        self,
-        scan_id: str,
-        seen: list[str],
-    ) -> tuple[list[tuple[str, dict[str, Any]]], list[str], str | None, bool]:
-        row = self.client.request_json("GET", f"/scans/{_seg(scan_id)}")
-        if not isinstance(row, Mapping):
-            return [], seen, None, False
-        payload = _scan_settled_payload(scan_id, row)
-        if payload is None:
-            return [], seen, None, False
-        event_id = f"scan:{scan_id}:{payload['status']}"
-        if event_id in seen:
-            return [], seen, None, True
-        return [(event_id, payload)], seen, None, True
-
-    def _collect_permission_decided(
-        self,
-        hunt_id: str,
-        request_id: str | None,
-        seen: list[str],
-        activity_cursor: str | None,
-        *,
-        wait_seconds: int,
-    ) -> tuple[list[tuple[str, dict[str, Any]]], list[str], str | None, bool]:
-        if request_id is not None:
-            query = f"?wait_seconds={wait_seconds}" if wait_seconds > 0 else "?wait_seconds=0"
+            return self._collect_sweep_completed(hunt_id)
+        if "request_id" in arguments:
+            request_id = arguments["request_id"]
             row = self.client.request_json(
-                "GET", f"/hunts/{_seg(hunt_id)}/permission-requests/{_seg(request_id)}{query}",
+                "GET", f"/hunts/{_seg(hunt_id)}/permission-requests/{_seg(request_id)}?wait_seconds={wait_seconds}",
             )
-            if not isinstance(row, Mapping):
-                return [], seen, None, False
-            built = _permission_payload(hunt_id, row)
-            if built is None:
-                return [], seen, None, False
-            event_id, payload = built
-            if event_id in seen:
-                return [], seen, None, True
-            return [(event_id, payload)], seen, None, True
+            decision = _permission_payload(hunt_id, row)
+            return _Batch([decision] if decision else [], done=decision is not None)
 
-        activity, new_cursor = self._query_activity(hunt_id, activity_cursor, wait_seconds=wait_seconds)
-        events: list[tuple[str, dict[str, Any]]] = []
-        for row in activity.get("permission_requests") or ():
-            if not isinstance(row, Mapping):
-                continue
-            built = _permission_payload(hunt_id, row)
-            if built is not None and built[0] not in seen:
-                events.append(built)
-        return events, seen, new_cursor, False
-
-    def _collect_action_settled(
-        self,
-        hunt_id: str,
-        action_id: str | None,
-        seen: list[str],
-        activity_cursor: str | None,
-        *,
-        wait_seconds: int,
-    ) -> tuple[list[tuple[str, dict[str, Any]]], list[str], str | None, bool]:
-        # If watching one specific action on initial subscribe (no activity cursor yet), check the
-        # Hunt's recent_actions first so subscribing just after it settled does not wait forever.
-        if action_id is not None and activity_cursor is None:
-            record = self.client.request_json("GET", f"/hunts/{_seg(hunt_id)}?include_actions=false")
-            if isinstance(record, Mapping):
-                in_flight_list = record.get("in_flight_actions")
-                in_flight_count = len(in_flight_list) if isinstance(in_flight_list, list) else None
-                for row in record.get("recent_actions") or ():
-                    if not isinstance(row, Mapping):
-                        continue
-                    rid = str(row.get("action_id") or row.get("id") or "")
-                    if rid != action_id:
-                        continue
-                    built = _action_payload(hunt_id, row, in_flight_actions=in_flight_count)
-                    if built is not None:
-                        return ([] if built[0] in seen else [built]), seen, None, True
-
-        activity, new_cursor = self._query_activity(hunt_id, activity_cursor, wait_seconds=wait_seconds)
+        action_id = arguments.get("action_id")
+        initial = action_id is not None and activity_cursor is None
+        activity, new_cursor = self._query_activity(
+            hunt_id, activity_cursor, wait_seconds=0 if initial else wait_seconds,
+        )
         in_flight = _safe_int(activity.get("in_flight_actions"))
-        events: list[tuple[str, dict[str, Any]]] = []
-        done = False
-        for row in activity.get("actions") or ():
+        if initial:
+            # Baseline BEFORE the snapshot. A settlement concurrent with the
+            # lookup is visible either in the snapshot or after this cursor.
+            action = self._lookup_action(hunt_id, action_id)
+            if action is not None:
+                settled = _action_payload(hunt_id, action, in_flight_actions=in_flight)
+                if settled:
+                    return _Batch([settled], new_cursor, done=True)
+
+        decisions = name == "hunt.permission_decided"
+        events = []
+        for row in activity.get("permission_requests" if decisions else "actions") or ():
             if not isinstance(row, Mapping):
                 continue
-            built = _action_payload(hunt_id, row, in_flight_actions=in_flight)
-            if built is None:
-                continue
-            event_id, payload = built
-            if action_id is not None and payload["action_id"] != action_id:
-                continue
-            if event_id not in seen:
-                events.append((event_id, payload))
-            if action_id is not None:
-                done = True
-        return events, seen, new_cursor, done
+            built = (_permission_payload(hunt_id, row) if decisions
+                     else _action_payload(hunt_id, row, in_flight_actions=in_flight))
+            if built and (action_id is None or built[1]["action_id"] == action_id):
+                events.append(built)
+        done = action_id is not None and bool(events)
+        return _Batch(events, new_cursor, done=done, more=bool(activity.get("more")) and not done)
 
-    def _collect_sweep_completed(
-        self,
-        hunt_id: str,
-        seen: list[str],
-    ) -> tuple[list[tuple[str, dict[str, Any]]], list[str], str | None, bool]:
-        record = self.client.request_json("GET", f"/hunts/{_seg(hunt_id)}?include_actions=false")
-        if not isinstance(record, Mapping):
-            return [], seen, None, False
-        status = _safe_token(record.get("status"), allow_none=False) or "unknown"
-        in_flight_list = record.get("in_flight_actions")
-        in_flight_count = len(in_flight_list) if isinstance(in_flight_list, list) else 0
+    def _lookup_action(self, hunt_id: str, action_id: str) -> Mapping[str, Any] | None:
+        path = f"/hunts/{_seg(hunt_id)}"
+        record = self.client.request_json("GET", path + "?include_actions=false")
+
+        def find(rows: Any) -> Mapping[str, Any] | None:
+            for row in rows or ():
+                if isinstance(row, Mapping) and (row.get("action_id") or row.get("id")) == action_id:
+                    return row
+            return None
+
+        match = find(record.get("recent_actions")) or find(record.get("in_flight_actions"))
+        if match is not None:
+            return match
+        # recent_actions contains just the last five starts. Search older
+        # settlements once, in bounded pages, without chasing new arrivals.
+        total = _safe_int(record.get("actions_total")) or 0
+        offset = 0
+        while offset < total:
+            page = self.client.fetch_hunt_action_page(path, offset)
+            rows = page.get("actions") or []
+            match = find(rows)
+            if match is not None or not rows:
+                return match
+            offset += len(rows)
+        return None
+
+    def _collect_sweep_completed(self, hunt_id: str) -> _Batch:
+        path = f"/hunts/{_seg(hunt_id)}"
+        record = self.client.request_json("GET", path + "?include_actions=false")
+        status = _safe_token(record.get("status"))
+        in_flight = record.get("in_flight_actions")
+        if not status or not isinstance(in_flight, list):
+            return _Batch([])
+        terminal = status in _TERMINAL_HUNT_STATUSES or record.get("completed_at") is not None
         sweep_running = False
-        pairs_open: int | None = None
-        try:
-            cov = self.client.request_json("GET", f"/hunts/{_seg(hunt_id)}/coverage")
-        except self.error_type as exc:
-            # Non-web/API Hunts have no web coverage map (404); treat sweep_running as False.
-            if _http_status(exc) != 404:
-                raise
-            cov = None
-        if isinstance(cov, Mapping):
-            discovery = cov.get("discovery")
-            if isinstance(discovery, Mapping):
-                sweep_running = bool(discovery.get("running"))
-            pairs_open = _safe_int(cov.get("pairs_open"))
-
-        settled = (status in _TERMINAL_HUNT_STATUSES) or (not sweep_running and in_flight_count == 0)
-        if not settled:
-            return [], seen, None, False
-        event_id = f"sweep:{hunt_id}:{status}"
+        pairs_open = None
+        if record.get("target_kind") not in {"network", "device"}:
+            try:
+                cov = self.client.request_json("GET", path + "/coverage")
+            except self.error_type as exc:
+                # The coverage route returns 409 when this Hunt has no web map.
+                # A 404 means the Hunt itself is gone.
+                if _http_status(exc) != 409 or record.get("target_kind") in {"web", "api"}:
+                    raise
+            else:
+                discovery = cov.get("discovery")
+                if not isinstance(discovery, Mapping):
+                    return _Batch([])
+                # coverage_map reports active engine work as auto_discovery
+                # in pending. A sweep in 'following' is waiting for the planner.
+                steps = discovery.get("steps") or {}
+                sweep_running = bool(discovery.get("pending") or discovery.get("running")
+                                     or steps.get("sweep") in {"queued", "running"})
+                pairs_open = _safe_int(cov.get("pairs_open"))
+        if not terminal and (sweep_running or in_flight):
+            return _Batch([])
         payload = {
             "hunt_id": hunt_id,
             "status": status,
             "sweep_running": sweep_running,
-            "in_flight_actions": in_flight_count,
+            "in_flight_actions": len(in_flight),
             "pairs_open": pairs_open,
         }
-        if event_id in seen:
-            return [], seen, None, True
-        return [(event_id, payload)], seen, None, True
+        return _Batch([(f"sweep:{hunt_id}:{status}", payload)], done=True)
 
     def _query_activity(
         self,
@@ -714,14 +717,14 @@ class EventManager:
         activity_cursor: str | None,
         *,
         wait_seconds: int,
-    ) -> tuple[Mapping[str, Any], str | None]:
+    ) -> tuple[Mapping[str, Any], str]:
         flt: dict[str, Any] = {"wait_seconds": wait_seconds}
         if activity_cursor is not None:
             flt["after"] = activity_cursor
         res = self.client.request_json(
             "POST", f"/hunts/{_seg(hunt_id)}/query", {"kind": "activity", "filter": flt},
         )
-        if not isinstance(res, Mapping):
-            return {}, activity_cursor
         next_cursor = res.get("cursor")
-        return res, next_cursor if isinstance(next_cursor, str) else activity_cursor
+        if not _valid_activity_cursor(next_cursor):
+            raise self.error_type(ERR_INTERNAL, "Missing or invalid Hunt activity cursor")
+        return res, next_cursor

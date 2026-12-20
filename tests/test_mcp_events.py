@@ -240,7 +240,8 @@ def test_poll_scan_settled_metadata_only_and_deduped() -> None:
     })
     assert first is not None
     assert first["result"]["events"] == []
-    assert "pollAfterMs" in first["result"]
+    assert first["result"]["nextPollMs"] == 50
+    assert first["result"]["truncated"] is False
 
     second = server.handle({
         "jsonrpc": "2.0",
@@ -283,6 +284,8 @@ def test_poll_scan_settled_metadata_only_and_deduped() -> None:
 
 def test_poll_hunt_permission_action_and_sweep() -> None:
     def handler(method: str, path: str, body: Any) -> Any:
+        if path == f"/hunts/{HUNT_ID}/query":
+            return {"cursor": "baseline", "in_flight_actions": 0}
         if path.startswith(f"/hunts/{HUNT_ID}/permission-requests/{REQ_ID}"):
             return {"request_id": REQ_ID, "hunt_id": HUNT_ID, "kind": "budget.raise", "status": "granted", "title": "Untrusted"}
         if path == f"/hunts/{HUNT_ID}?include_actions=false":
@@ -293,7 +296,7 @@ def test_poll_hunt_permission_action_and_sweep() -> None:
                 "recent_actions": [{"id": ACT_ID, "capability_name": "sqli.verify", "status": "completed"}],
             }
         if path == f"/hunts/{HUNT_ID}/coverage":
-            return {"discovery": {"running": False}, "pairs_open": 4}
+            return {"discovery": {"steps": {}, "pending": []}, "pairs_open": 4}
         raise AssertionError(f"Unexpected call {method} {path}")
 
     server = _make_server(FakeClient(handler))
@@ -352,7 +355,7 @@ def test_stream_over_stdio_concurrent_with_tools_and_cancellation() -> None:
     scan_polls = {"n": 0}
 
     def handler(method: str, path: str, body: Any) -> Any:
-        if path == f"/scans/{SCAN_ID}":
+        if path == f"/scans/{SCAN_ID}?include_result=false&findings_limit=0":
             scan_polls["n"] += 1
             if scan_polls["n"] < 2:
                 return {"id": SCAN_ID, "status": "running"}
@@ -457,6 +460,7 @@ def test_stream_over_stdio_concurrent_with_tools_and_cancellation() -> None:
         assert OPENCODE_RFC3339_RE.match(scan_notifs[1]["params"]["timestamp"])
         scan_resp = next(m for m in received if m.get("id") == 42)
         assert scan_resp["result"]["resultType"] == "complete"
+        assert scan_resp["result"]["_meta"] == {mcp_events.SUBSCRIPTION_ID_META: 42}
 
         tool_resp = next(m for m in received if m.get("id") == "call-1")
         assert tool_resp["result"]["resultType"] == "complete"
@@ -478,7 +482,7 @@ def test_stream_over_stdio_concurrent_with_tools_and_cancellation() -> None:
 
 def test_stream_fatal_upstream_404_emits_terminated() -> None:
     def fail_404(method: str, path: str, body: Any) -> Any:
-        raise mcp.MCPError(-32004, "Scan not found", {"http_status": 404})
+        raise mcp.MCPError(-32002, "Scan not found", '{"detail":"Scan not found"}', http_status=404)
 
     server = _make_server(FakeClient(fail_404))
     emitted: list[dict[str, Any]] = []
@@ -499,4 +503,5 @@ def test_stream_fatal_upstream_404_emits_terminated() -> None:
     methods = [m["method"] for m in emitted]
     assert methods == ["notifications/events/active", "notifications/events/terminated"]
     assert emitted[1]["params"]["_meta"][mcp_events.SUBSCRIPTION_ID_META] == 99
-    assert emitted[1]["params"]["error"]["code"] == -32004
+    assert emitted[1]["params"]["error"]["code"] == -32002
+    assert resp["result"]["_meta"] == {mcp_events.SUBSCRIPTION_ID_META: 99}
