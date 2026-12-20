@@ -343,6 +343,7 @@ class _ScanRequestBase(BaseModel):
         default=None,
         description=("active_testing, allow_state_changing_http, network_discovery, subdomain_discovery, "
                      "preset (passive, standard_active or custom), include_families, exclude_families. "
+                     "page_path selects just one anonymous GET without discovery or redirects. "
                      "Without a preset, passive recon alone is exact. Other selections add to the implied preset "
                      "(standard_active when allowed, passive otherwise); preset \"custom\" makes "
                      "include_families the exact selection, e.g. {\"preset\": \"custom\", "

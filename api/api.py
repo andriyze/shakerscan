@@ -9506,6 +9506,10 @@ async def _submit_scan(
         raise HTTPException(status_code=400, detail=str(e))
     if not normalized_target:
         raise HTTPException(status_code=400, detail="Invalid target URL")
+    if "page_path" in (request.policy or {}) and (
+        scheme_inferred or request.credential_profile_ids or request.request_collections
+    ):
+        raise HTTPException(status_code=422, detail="page_path requires an explicit origin without credentials or collections")
     approval_receipt_id = (
         request.approval_receipt_id or execution_options.approval_receipt_id
     )

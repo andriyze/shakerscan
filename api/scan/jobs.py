@@ -442,7 +442,8 @@ def _plan_from_payload(value: Any, supplied_digest: Any) -> ScanExecutionPlan:
     if not isinstance(policy_raw, Mapping):
         raise CanonicalScanJobError("execution_plan.policy must be an object")
     policy_raw = dict(policy_raw)
-    _exact_keys(policy_raw, _POLICY_KEYS, name="execution_plan.policy")
+    policy_keys = _POLICY_KEYS | {"page_path"} if "page_path" in policy_raw else _POLICY_KEYS
+    _exact_keys(policy_raw, policy_keys, name="execution_plan.policy")
     for name in (
         "active_testing", "allow_state_changing_http", "network_discovery",
         "subdomain_discovery",
@@ -454,6 +455,7 @@ def _plan_from_payload(value: Any, supplied_digest: Any) -> ScanExecutionPlan:
     if set(include) & set(exclude):
         raise CanonicalScanJobError("include_families and exclude_families must not overlap")
     policy = ScanPolicy(
+        page_path=policy_raw.get("page_path"),
         active_testing=policy_raw["active_testing"],
         allow_state_changing_http=policy_raw["allow_state_changing_http"],
         network_discovery=policy_raw["network_discovery"],

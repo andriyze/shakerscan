@@ -112,8 +112,9 @@ def _families(value: Any, name: str) -> tuple[str, ...]:
 
 def _policy(value: Any) -> ScanPolicy:
     raw = object_value(value, "scan execution policy")
-    exact_keys(raw, POLICY_KEYS, "scan execution policy")
+    exact_keys(raw, POLICY_KEYS if "page_path" in raw else POLICY_KEYS - {"page_path"}, "scan execution policy")
     policy = ScanPolicy(
+        page_path=raw.get("page_path"),
         active_testing=_bool(raw["active_testing"], "active_testing"),
         allow_state_changing_http=_bool(
             raw["allow_state_changing_http"], "allow_state_changing_http"

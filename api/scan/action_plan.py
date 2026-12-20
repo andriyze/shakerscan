@@ -1278,6 +1278,12 @@ class ScanActionPlanCompiler:
 
         blueprints: list[_ActionBlueprint] = []
         origin_resolution_required = bool(target_binding.inferred_origins)
+        if policy.page_path and (
+            origin_resolution_required or credentials or collections or browser_login_profile_refs
+            or scope != "full" or continuation_round or verification_extensions
+            or execution_plan.resolved_families != ("recon",)
+        ):
+            raise ScanActionPlanError("page_path needs an explicit origin and anonymous, single-plan recon")
 
         def add(
             action_id: str,
@@ -1289,6 +1295,8 @@ class ScanActionPlanCompiler:
             required: bool = False,
             supporting: bool = False,
         ) -> None:
+            if policy.page_path and action_id not in {"baseline.http", "finalize.report"}:
+                return
             if origin_resolution_required and capability_name in SCAN_BASE_ORIGIN_CAPABILITIES:
                 dependencies = (*dependencies, "origin.select")
             def round_id(value: str) -> str:
@@ -1362,7 +1370,8 @@ class ScanActionPlanCompiler:
                 "baseline.http",
                 "deterministic_baseline",
                 "http.request",
-                {"method": "GET", "path": "/", "follow_redirects": False, "principal": "primary" if primary_dependency else None},
+                {"method": "GET", "path": policy.page_path or "/", "follow_redirects": False,
+                 "principal": "primary" if primary_dependency else None},
                 dependencies=primary_dependency,
                 required=True,
             )

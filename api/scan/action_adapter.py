@@ -1725,7 +1725,7 @@ class DatabaseNeutralScanActionDispatcher:
         path = (
             "/.well-known/security.txt"
             if action.action_id == "baseline.security_txt"
-            else parsed.path or "/"
+            else self.policy.page_path or parsed.path or "/"
         )
         follow = action.action_id == "baseline.http_redirect"
         args = {"method": "GET", "path": path, "follow_redirects": follow}
@@ -1750,11 +1750,11 @@ class DatabaseNeutralScanActionDispatcher:
                 allow_bound_origin_redirects=follow,
                 trusted_headers=(
                     primary.headers()
-                    if action.action_id == "baseline.http" else None
+                    if action.action_id == "baseline.http" and not self.policy.page_path else None
                 ),
                 principal_slot=(
                     "primary"
-                    if action.action_id == "baseline.http" and primary.authenticated
+                    if action.action_id == "baseline.http" and not self.policy.page_path and primary.authenticated
                     else "anonymous"
                 ),
             ))
