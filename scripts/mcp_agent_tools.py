@@ -507,7 +507,15 @@ def _scan_row(row: Any) -> Any:
     if picked.get("status") == "completed" and (
         picked.get("application_observed") is False or picked.get("risk_assessment_state") == "not_examined"
     ):
-        summary["assessment_notice"] = "Application not examined. Completion and zero findings cannot establish a pass."
+        summary["assessment_notice"] = (
+            "Application not examined. A redirect can confirm routing while leaving the destination "
+            "unexamined. Check view=transactions for the HTTP status. Completion alone cannot establish a pass."
+        )
+    elif picked.get("status") in {"pending", "queued"}:
+        summary["queue_notice"] = (
+            "Waiting to start. Logs may be empty until a worker takes the job. Check shakerscan_system "
+            "action=queue for competing work, including jobs hidden from the default Scan list."
+        )
     return summary
 
 
@@ -517,6 +525,9 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
     if bool(target_url) == bool(target_id):
         raise mcp.MCPError(-32602, "action=start takes target (a URL) or target_id, not both")
     policy = dict(arguments.get("policy") or {})
+    if "page_path" in policy and policy.get("preset", "custom") != "custom":
+        raise mcp.MCPError(-32602, "No Scan submitted. With page_path omit preset or use custom. "
+                           "The passive preset includes work outside a single page.")
     if "page_path" in policy and not _get(client, "/scan/contracts").get("page_path"):
         raise mcp.MCPError(-32602, "This engine does not support page_path. No Scan was submitted.")
     target: dict[str, Any] = {}
@@ -681,7 +692,8 @@ SCANS = Tool(
                 "properties": {
                     "page_path": {"type": "string", "minLength": 1,
                                   "description": "Absolute path such as /welcome/ on the given origin. One "
-                                                 "anonymous GET, no redirects. Defaults to custom recon."},
+                                                 "anonymous GET, no redirects. Omit preset or use custom. "
+                                                 "The passive preset is broader and incompatible."},
                     "preset": {"type": "string", "description": "Use custom for exact family selection."},
                     "include_families": {"type": "array", "items": {"type": "string"}},
                     "exclude_families": {"type": "array", "items": {"type": "string"}},

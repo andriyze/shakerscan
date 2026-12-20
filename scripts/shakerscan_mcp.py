@@ -1102,6 +1102,9 @@ def _field_hint(schema: Any, *, described: bool = False) -> str:
         low, high = schema.get("minimum"), schema.get("maximum")
         hint = (f"{kind} {'' if low is None else low}..{'' if high is None else high}"
                 if kind in {"integer", "number"} and (low is not None or high is not None) else kind)
+        items = schema.get("items")
+        if kind == "array" and isinstance(items, Mapping) and items.get("format") == "uuid":
+            hint = "array of bare UUIDs without prefixes"
     description = schema.get("description")
     if described and isinstance(description, str) and description.strip():
         hint += ": " + (_bounded_text(description, FIELD_DESCRIPTION_CHARS) or "")
