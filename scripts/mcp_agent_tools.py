@@ -677,26 +677,23 @@ SCANS = Tool(
     "shakerscan_scans",
     "Scans: start (passive default; active needs auth), batch_start (max 50 web/api), network_start "
     "(needs auth), list, get (summary|coverage|result|actions|transactions), logs, contracts, cancel. "
-    "Start queues real work. Use contracts for discovery.",
+    "Start queues work; use contracts for discovery.",
     {"scan_id": UUID,
      "target": {"type": "string", "minLength": 1, "maxLength": 2048,
-                "description": "Explicit target URL for action=start (mutually exclusive with target_id)."},
+                "description": "Target URL for action=start (not with target_id)."},
      "targets": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048},
                  "minItems": 1, "maxItems": 50},
-     "target_id": {**UUID, "description": "Existing target UUID (mutually exclusive with target on action=start)."},
+     "target_id": {**UUID, "description": "Target UUID (not with target on action=start)."},
      "target_kind": {"type": "string", "enum": ["web", "api"]},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough", "deep"]},
      "profile": {"type": "string", "enum": ["inventory", "posture", "thorough"]},
      "safety_profile": {"type": "string", "enum": ["observe_only", "safe_remote", "authenticated_active"]},
      "policy": {"type": "object", "additionalProperties": False,
-                "description": "For a single page supply only page_path. Ordinary recon may visit unlinked paths. "
-                               "Check the live Scan contract for supported families and permissions.",
+                "description": "Single page: only page_path. Check live Scan contract for families/permissions.",
                 "properties": {
                     "page_path": {"type": "string", "minLength": 1,
-                                  "description": "Absolute path such as /welcome/ on the given origin. One "
-                                                 "anonymous GET, no redirects. Omit preset or use custom. "
-                                                 "The passive preset is broader and incompatible."},
-                    "preset": {"type": "string", "description": "Use custom for exact family selection."},
+                                  "description": "Absolute path (e.g. /welcome/). One anonymous GET, no redirects; omit preset or use custom."},
+                    "preset": {"type": "string", "description": "Use custom for exact families."},
                     "include_families": {"type": "array", "items": {"type": "string"}},
                     "exclude_families": {"type": "array", "items": {"type": "string"}},
                     "active_testing": {"type": "boolean"},
@@ -721,8 +718,7 @@ SCANS = Tool(
      "name": {"type": "string", "minLength": 1, "maxLength": 200},
      "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 200},
      "view": {"type": "string", "enum": ["summary", "coverage", "result", "actions", "transactions"],
-              "description": "For get: summary shows execution status, result includes assessment and coverage, "
-                             "actions shows budgets, transactions returns up to 25 records of metadata only."},
+              "description": "get view: summary, coverage, result, actions, or transactions (up to 25 metadata rows)."},
      "status": {"type": "string", "enum": ["pending", "queued", "running", "completed", "failed", "cancelled"]},
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
      "limit": LIMIT, "cursor": CURSOR},

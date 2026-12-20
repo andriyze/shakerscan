@@ -64,8 +64,14 @@ def test_enterprise_sends_tenant_header_only_when_workspace_selected(monkeypatch
 def test_save_profile_and_connection_environment_workspace_roundtrip(tmp_path, monkeypatch):
     cfg = tmp_path / "cfg"
     monkeypatch.setenv("SHAKERSCAN_CONFIG_DIR", str(cfg))
-    monkeypatch.delenv("SHAKERSCAN_WORKSPACE", raising=False)
-    monkeypatch.delenv("SHAKERSCAN_TENANT", raising=False)
+    for key in (
+        client_cli.ENV_URL,
+        client_cli.ENV_TOKEN,
+        client_cli.ENV_TOKEN_FILE,
+        client_cli.ENV_WORKSPACE,
+        client_cli.ENV_TENANT,
+    ):
+        monkeypatch.delenv(key, raising=False)
 
     # Saving Enterprise profile with pinned workspace writes workspace into config.json
     client_cli.save_profile("https://ent.example", "sse_secret", workspace="acme")
@@ -96,8 +102,14 @@ def test_save_profile_and_connection_environment_workspace_roundtrip(tmp_path, m
 def test_workspaces_cli_list_use_clear_and_oss_fallback(tmp_path, monkeypatch, capsys):
     cfg = tmp_path / "cfg"
     monkeypatch.setenv("SHAKERSCAN_CONFIG_DIR", str(cfg))
-    monkeypatch.delenv("SHAKERSCAN_WORKSPACE", raising=False)
-    monkeypatch.delenv("SHAKERSCAN_TENANT", raising=False)
+    for key in (
+        client_cli.ENV_URL,
+        client_cli.ENV_TOKEN,
+        client_cli.ENV_TOKEN_FILE,
+        client_cli.ENV_WORKSPACE,
+        client_cli.ENV_TENANT,
+    ):
+        monkeypatch.delenv(key, raising=False)
 
     # 1. OSS mode (no token) prints clean message and returns 0
     try:

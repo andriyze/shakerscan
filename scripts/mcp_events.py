@@ -336,6 +336,8 @@ def _scan_settled_payload(scan_id: str, row: Mapping[str, Any]) -> dict[str, Any
     finding_count = _safe_int(row.get("finding_count"))
     if finding_count is None:
         finding_count = _safe_int(row.get("findings_count"))
+    if finding_count is None:
+        finding_count = _safe_int(row.get("findings_total"))
     return {
         "scan_id": scan_id,
         "status": status,
