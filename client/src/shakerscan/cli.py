@@ -841,6 +841,7 @@ def prepare_workspace(
         # clear inherited Enterprise credentials for the OSS server process alone.
         if not authenticated:
             env.update(OSS_MCP_ENV)
+        env["SHAKERSCAN_MCP_EXPLICIT_START"] = "1"
         config, kept = _workspace.merge_opencode_config(_workspace.read_config(root, "opencode.json", notes), {
             "type": "local", "command": [executable, *mcp_args], "enabled": True,
             **({"environment": env} if env else {}),

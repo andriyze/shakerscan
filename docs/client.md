@@ -839,9 +839,19 @@ the server's answer still printed as JSON.
 ## Scan from a script
 
 Passive Scans send requests. Even when limited to `recon`, a Scan can visit unlinked paths,
-look for API descriptions and launch a browser. If the goal permits only a specific page,
-do not start a Scan. Use a Hunt restricted to the permitted reads with automatic discovery
-off. Target coverage can also include endpoints learned by earlier or concurrent runs.
+look for API descriptions and launch a browser. For a single page, check that
+`GET /scan/contracts` advertises `page_path`. Set `policy.page_path` to a plain absolute
+path such as `/welcome/` on an explicit HTTP or HTTPS origin. The engine makes one anonymous
+GET without following redirects. Credentials, collections, queries and active options are
+incompatible with this restriction. Older engines must not be given an unrestricted Scan
+as a fallback.
+
+OpenCode's local MCP registration requires `submit` on start calls. Use `page` for a
+single-page Scan, `scan` for an ordinary Scan or `hunt` for a Hunt. This field expresses
+submission intent and grants no testing authority. For page-only Hunts, turn off automatic
+discovery and restrict capabilities to the permitted reads.
+
+Target coverage can also include endpoints learned by earlier or concurrent runs.
 Use the Hunt's completed actions and receipts to determine which reads that Hunt performed.
 
 The HTTP budget ledger can charge a conservative estimate for a crawler. Compare the

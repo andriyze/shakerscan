@@ -170,8 +170,11 @@ work must not submit legacy `scan_type` or call removed `scan-full`/`scan-smart`
 Read `GET /scan/contracts` before presenting advanced options. Advanced values may only lower the
 selected profile ceiling. Zero is meaningful only for contract-declared zeroable dimensions.
 Family selection narrows capabilities; it cannot grant authority.
-Passive `recon` can visit unlinked paths and inspect API descriptions. If the objective
-forbids those reads, do not start a Scan. Explain the scope conflict to the operator.
+Passive `recon` can visit unlinked paths and inspect API descriptions. For a single page,
+require `page_path` support in the live contract and set `policy.page_path` to its absolute
+path. This permits one anonymous GET without redirects. If unavailable, do not substitute
+an ordinary Scan. When the MCP schema advertises `submit`, use `page` for this restriction,
+`scan` for ordinary Scans and `hunt` for intentional Hunt creation.
 
 Known endpoints seed discovery without expanding scope. Preserve body-spec syntax such as
 `POST /api/search json:{"query":"test"}` so bodies never become part of the URL. Saved request

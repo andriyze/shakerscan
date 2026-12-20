@@ -3516,6 +3516,22 @@ class ArsenalClient:
         descriptors.extend(tool.descriptor() for tool in _hunt_tools(self.hunt_contract()))
         descriptors.append(_captures_descriptor())
         descriptors.extend(_agent_tools().descriptors())
+        if os.environ.get("SHAKERSCAN_MCP_EXPLICIT_START") == "1":
+            # Some hosts silently strip unknown fields. Require an independent, declared
+            # intent so a malformed schema probe cannot start work with default settings.
+            for i, tool in enumerate(descriptors):
+                if tool["name"] not in {"shakerscan_scans", "shakerscan_hunt_start"}:
+                    continue
+                hunt = tool["name"] == "shakerscan_hunt_start"
+                schema = tool["inputSchema"]
+                submit = {"type": "string", "enum": ["hunt"] if hunt else ["page", "scan"],
+                          "description": ("Required to create a Hunt." if hunt else
+                                          "Required for starts. Use page with policy.page_path for a single "
+                                          "anonymous GET. Use scan for ordinary Scans including discovery.")}
+                descriptors[i] = {**tool, "inputSchema": {
+                    **schema, "properties": {**schema["properties"], "submit": submit},
+                    **({"required": [*schema["required"], "submit"]} if hunt else {}),
+                }}
         if self.serves_route("POST", "/public/check"):
             descriptors.append(_posture_check_descriptor(connected=True))
         return descriptors
@@ -3556,6 +3572,23 @@ class ArsenalClient:
         return isinstance(error, dict) and error.get("code") == "unsupported_media_type"
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if os.environ.get("SHAKERSCAN_MCP_EXPLICIT_START") == "1" and (
+            name == "shakerscan_hunt_start" or (
+                name == "shakerscan_scans" and arguments.get("action") in ("start", "batch_start", "network_start")
+            )
+        ):
+            arguments = dict(arguments)
+            intent = arguments.pop("submit", None)
+            expected = "hunt" if name == "shakerscan_hunt_start" else "scan"
+            policy = arguments.get("policy")
+            if expected == "scan" and isinstance(policy, dict) and "page_path" in policy:
+                if arguments.get("action") != "start" or not policy["page_path"]:
+                    raise MCPError(-32602, "page_path requires a single Scan start and a nonempty path")
+                expected = "page"
+            if intent != expected:
+                raise MCPError(-32602, f"No work submitted. Intentional starts require submit={expected}. "
+                               "Use the read-only contracts for discovery. A single page needs "
+                               "submit=page with policy.page_path. Ordinary Scans may visit unlinked paths.")
         if _agent_tools().handles(name):
             return _agent_tools().call(self, name, arguments)
         if name == "shakerscan_public_check":

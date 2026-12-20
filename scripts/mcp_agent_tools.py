@@ -512,6 +512,8 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
     if bool(target_url) == bool(target_id):
         raise mcp.MCPError(-32602, "action=start takes target (a URL) or target_id, not both")
     policy = dict(arguments.get("policy") or {})
+    if "page_path" in policy and not _get(client, "/scan/contracts").get("page_path"):
+        raise mcp.MCPError(-32602, "This engine does not support page_path. No Scan was submitted.")
     target: dict[str, Any] = {}
     if target_id:
         authorized, target = _authorized(client, target_id)
@@ -659,8 +661,9 @@ SCANS = Tool(
      "profile": {"type": "string", "enum": ["inventory", "posture", "thorough"]},
      "safety_profile": {"type": "string", "enum": ["observe_only", "safe_remote", "authenticated_active"]},
      "policy": {"type": "object", "maxProperties": 32,
-                "description": "For exactly the requested families set policy.preset to custom and "
-                               "policy.include_families to their names. Other presets add families."},
+                "description": "For one anonymous GET without redirects use policy.page_path on a supported "
+                               "engine. Otherwise recon may visit unlinked paths. For exact families set "
+                               "policy.preset to custom and policy.include_families to their names."},
      "credential_profile_ids": {"type": "array", "items": UUID, "maxItems": 2, "uniqueItems": True},
      "traffic_attribution": {
          "type": "boolean",
