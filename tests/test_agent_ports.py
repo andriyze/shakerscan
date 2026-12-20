@@ -695,6 +695,19 @@ def test_dalfox_sqlmap_output_is_typed_and_payloads_not_exposed():
     assert record["payload_sha256"]
     assert "svg" not in json.dumps(record).lower()
 
+    # A form POST: dalfox writes its PoC as "<url> -d <body>", and the body holds the payload.
+    # The record names the operation (the route and POST), never the body.
+    for line in (
+        {"type": "V", "data": "http://t/guestbook/ -d name=x&msg=x%3E%3Csvg+class%3Ddalfox%3E",
+         "param": "msg", "payload": ""},
+        {"type": "alert", "data": {"type": "V", "param": "msg", "payload": "x><svg class=dalfox>",
+                                   "address": "http://t/guestbook/ -d name=x&msg=x%3E%3Csvg+class%3Ddalfox%3E"}},
+    ):
+        record = at.parse_scanner_output("dalfox", json.dumps(line))["records"][0]
+        assert record["url"] == "http://t/guestbook/"
+        assert record["method"] == "POST" and record["param"] == "msg"
+        assert record["payload_sha256"] and "dalfox" not in json.dumps(record).lower()
+
     out = at.parse_scanner_output("sqlmap", "Parameter 'q' is vulnerable. Do you want to keep testing? [Ny/N]\n[INFO] back-end DBMS: MySQL")
     kinds = {r["kind"] for r in out["records"]}
     assert kinds == {"sqli_finding", "sqli_dbms_fingerprint"}

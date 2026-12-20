@@ -2690,10 +2690,14 @@ def parse_scanner_output(
                 # private URL as the proof receipt while exposing only the redacted URL.
                 payload_material = str(item.get("data") or "")
             message = str(data.get("message") or data.get("poc") or "")[:500] or None
+            # A form POST's PoC is "<url> -d <body>": the body carries the payload and is not
+            # part of the route, so the record keeps the route and names the method.
+            observed_url, body_marker, _ = str(observed_url or "").partition(" -d ")
             record = {
                 "kind": "xss_alert",
                 "alert_type": str(data.get("type") or item.get("type") or "")[:40] or None,
                 "url": _public_observed_url(observed_url),
+                **({"method": "POST"} if body_marker else {}),
                 "param": str(data.get("param") or "")[:200] or None,
                 # Payload text is receipt-side only; hunt reasoning gets its shape, not the body.
                 "payload_sha256": hashlib.sha256(payload_material.encode()).hexdigest() if payload_material else None,
