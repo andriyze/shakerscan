@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import hashlib
 import ipaddress
 import json
+import re
 from typing import Any, Mapping
 import urllib.parse
 
@@ -34,6 +35,19 @@ class ScanPolicy:
     exclude_families: tuple[str, ...] = ()
     scope_receipt_id: str | None = None
     approval_receipt_id: str | None = None
+    page_path: str | None = None
+
+    def __post_init__(self) -> None:
+        path = self.page_path
+        if path is None:
+            return
+        if (not isinstance(path, str) or len(path) > 1024
+                or not re.fullmatch(r"/[A-Za-z0-9._~/-]*", path)
+                or "//" in path or {".", ".."}.intersection(path.split("/"))):
+            raise ValueError("page_path requires a plain absolute path without a query or dot segments")
+        if (self.active_testing or self.allow_state_changing_http or self.network_discovery
+                or self.subdomain_discovery or self.include_families != ("recon",)):
+            raise ValueError("page_path requires anonymous passive recon only")
 
 
 @dataclass(frozen=True)

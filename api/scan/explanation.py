@@ -128,6 +128,10 @@ _REASON_LABELS = {
         "No selected check family examines the application itself; the selected families "
         "only probe fixed, well-known locations"
     ),
+    "single_page_read_only": (
+        "This scan was restricted by policy.page_path to a single anonymous GET without "
+        "discovery, redirects, TLS/DNS baseline checks, or check families"
+    ),
     "active_verifier_zero_attempts": "An active verifier had candidates but made no bounded attempt",
     "unproven_critical_high": "High or critical candidates still require deterministic proof",
     "report_grade_unreliable": "The final report marked the grade as provisional",

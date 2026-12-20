@@ -335,6 +335,7 @@ const COVERAGE_REASON_LABELS = {
   slow_endpoints: 'Some endpoints answered too slowly to finish their checks in time',
   no_families_selected: 'The scan policy selected no check family, so only the baseline probes ran',
   application_surface_not_examined: 'No selected check family examines the application itself; the selected families only probe fixed, well-known locations',
+  single_page_read_only: 'Restricted to a single anonymous GET on the configured page_path without discovery, redirects, or check families',
   selected_family_no_candidates: 'A selected check family had nothing to test on the discovered surface',
   template_windows_incomplete_on_origin: 'Active templates did not all run at one of the scanned origins (the target or another origin the scan discovered), so some checks never ran there',
   auth_endpoint_probe_limited: "The attached credential profile's own sign-in endpoint is tested paced and bounded (at most 20 requests a minute across the scan, within a bounded set of probes for each check: up to 4,352 requests per scan part), and a check there ended without a verdict. The pace does not prevent a sign-in throttle or lockout keyed to the scanner's address",
@@ -856,8 +857,7 @@ export function scanResultPresentation(scan, assurance) {
   const posturePenalty = finiteNumber(result.posture_penalty, null)
   const policyVersion = Number(scorePolicy.match(/^risk_and_assurance\/v(\d+)$/)?.[1] || 0)
   const coverage = record(report.coverage)
-  // Families the operator selected that never reached a complete state. Naming them is what
-  // turns "a selected check family is incomplete" into something a reader can act on.
+  // Name the selected families that never reached a complete state.
   const templateWindows = templateWindowsPresentation(coverage)
   const windowsCovered = windowsCoverFamily(coverage, templateWindows)
   // A report stored before the finalizer judged a windowed sweep by its (base, window) pairs

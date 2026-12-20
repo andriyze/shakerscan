@@ -742,9 +742,14 @@ class ScanOrchestrator:
 
             stop = self._backend.cancellation_requested
             if key is None:
-                return await lanes.run(action, lane, semaphore, call, stop=stop)
-            async with tool_locks.setdefault(key, asyncio.Lock()):
-                return await lanes.run(action, lane, semaphore, call, stop=stop)
+                pair = await lanes.run(action, lane, semaphore, call, stop=stop)
+            else:
+                async with tool_locks.setdefault(key, asyncio.Lock()):
+                    pair = await lanes.run(action, lane, semaphore, call, stop=stop)
+            # Validate and publish after releasing the tool and lane, without waiting for slower siblings.
+            self._validate_result(action, pair[1])
+            await self._emit(action, "settled", pair[1])
+            return pair
 
         tasks = [
             asyncio.ensure_future(bounded(action, dependencies))
@@ -769,12 +774,6 @@ class ScanOrchestrator:
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
-        for task in tasks:
-            if task.cancelled() or task.exception() is not None:
-                continue
-            # Each result was validated when its action settled.
-            action, result = task.result()
-            await self._emit(action, "settled", result)
         raise failure
 
     async def run(self, plan: ScanActionPlan) -> ScanOrchestrationResult:
@@ -900,7 +899,8 @@ class ScanOrchestrator:
                     )
                 return action, result
 
-            if len(ready) == 1 or self._max_concurrency <= 1:
+            serial = len(ready) == 1 or self._max_concurrency <= 1
+            if serial:
                 await self._target_lanes.wait_out_hold(
                     ready[0][0], stop=self._backend.cancellation_requested,
                 )
@@ -912,7 +912,8 @@ class ScanOrchestrator:
             for action, result in wave_results:
                 self._validate_result(action, result)
                 results[action.action_id] = result
-                await self._emit(action, "settled", result)
+                if serial:
+                    await self._emit(action, "settled", result)
 
         ordered = {
             action.action_id: results[action.action_id] for action in plan.actions

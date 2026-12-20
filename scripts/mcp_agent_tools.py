@@ -477,7 +477,8 @@ class Tool:
 
 SCAN_SUMMARY_KEYS = ("id", "status", "current_phase", "progress", "target_id", "target_url", "budget_profile",
                      "created_at", "started_at", "completed_at", "finding_count", "findings_count",
-                     "severity_counts", "score", "grade", "error_message", "coverage_summary", "degraded")
+                     "severity_counts", "score", "grade", "grade_reliable", "assurance_score", "assurance_band",
+                     "risk_assessment_state", "application_observed", "error_message", "coverage_summary", "degraded")
 
 
 def _counts(value: Any) -> bool:
@@ -493,9 +494,29 @@ def _scan_row(row: Any) -> Any:
     picked = _pick(row, SCAN_SUMMARY_KEYS)
     if not isinstance(picked, Mapping):
         return picked
+    # Start responses carry the profile directly. Stored scans keep it in
+    # options, which also holds sensitive fields and must never be copied wholesale.
+    options = row.get("options")
+    if picked.get("budget_profile") is None and isinstance(options, Mapping):
+        profile = options.get("budget_profile")
+        if isinstance(profile, str) and _plain(profile):
+            picked["budget_profile"] = profile
     text = frozenset(key for key, value in picked.items()
                      if key in {"error_message", "coverage_summary"} or not (_plain(value) or _counts(value)))
-    return envelope(picked, text)
+    summary = envelope(picked, text)
+    if picked.get("status") == "completed" and (
+        picked.get("application_observed") is False or picked.get("risk_assessment_state") == "not_examined"
+    ):
+        summary["assessment_notice"] = (
+            "Application not examined. A redirect can confirm routing while leaving the destination "
+            "unexamined. Check view=transactions for the HTTP status. Completion alone cannot establish a pass."
+        )
+    elif picked.get("status") in {"pending", "queued"}:
+        summary["queue_notice"] = (
+            "Waiting to start. Logs may be empty until a worker takes the job. Check shakerscan_system "
+            "action=queue for competing work, including jobs hidden from the default Scan list."
+        )
+    return summary
 
 
 def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
@@ -504,6 +525,11 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
     if bool(target_url) == bool(target_id):
         raise mcp.MCPError(-32602, "action=start takes target (a URL) or target_id, not both")
     policy = dict(arguments.get("policy") or {})
+    if "page_path" in policy and (policy.get("preset") or "custom") != "custom":
+        raise mcp.MCPError(-32602, "No Scan submitted. With page_path omit preset or use custom. "
+                           "The passive preset includes work outside a single page.")
+    if "page_path" in policy and not _get(client, "/scan/contracts").get("page_path"):
+        raise mcp.MCPError(-32602, "This engine does not support page_path. No Scan was submitted.")
     target: dict[str, Any] = {}
     if target_id:
         authorized, target = _authorized(client, target_id)
@@ -518,7 +544,8 @@ def _scan_start(client: Any, arguments: dict[str, Any]) -> Any:
             "Active testing needs the target's standing authorization, which only a person grants. A passive "
             "Scan (policy.active_testing false) needs none.", target_id=target_id, target=target_url)
     body = {"target": target_url, "policy": policy,
-            **{key: arguments[key] for key in ("budget_profile", "name", "credential_profile_ids") if key in arguments}}
+            **{key: arguments[key] for key in ("budget_profile", "name", "credential_profile_ids", "target_kind")
+               if key in arguments}}
     if "traffic_attribution" in arguments:
         body.setdefault("options", {})["traffic_attribution"] = bool(arguments["traffic_attribution"])
     exec_loc = str(arguments.get("execution_location") or "").strip()
@@ -550,6 +577,13 @@ def _scan_get(client: Any, arguments: dict[str, Any]) -> Any:
     view = arguments.get("view", "summary")
     if view == "summary":
         return _scan_row(_get(client, f"/scans/{scan}"))
+    if view == "transactions":
+        archive = _get(client, f"/scans/{scan}/http-transactions", limit=25)
+        fields = ("id", "sequence", "method", "status_code", "capability_name", "principal_slot",
+                  "elapsed_ms", "truncated", "payload_omitted")
+        rows = [_pick(row, fields) for row in archive.get("transactions") or () if isinstance(row, Mapping)]
+        return {"scan_id": arguments["scan_id"], "view": view, "archive_total": archive.get("archive_total"),
+                "returned": len(rows), "limit": 25, "untrusted_data": {"note": UNTRUSTED_NOTE, "transactions": rows}}
     path = {"coverage": f"/scans/{scan}/coverage", "result": f"/scans/{scan}/result",
             "actions": f"/scans/{scan}/actions"}[view]
     return {"scan_id": arguments["scan_id"], "view": view, "untrusted_data": {"note": UNTRUSTED_NOTE,
@@ -563,6 +597,8 @@ def _scan_cancel(client: Any, arguments: dict[str, Any]) -> Any:
 def _scan_batch_start(client: Any, arguments: dict[str, Any]) -> Any:
     mcp = _mcp(client)
     policy = dict(arguments.get("policy") or {})
+    if "page_path" in policy:
+        raise mcp.MCPError(-32602, "page_path requires a single Scan start. No batch was submitted.")
     body = {
         "targets": list(arguments["targets"]),
         "policy": policy,
@@ -640,16 +676,34 @@ def _scan_network_start(client: Any, arguments: dict[str, Any]) -> Any:
 SCANS = Tool(
     "shakerscan_scans",
     "Scans: start (passive default; active needs auth), batch_start (max 50 web/api), network_start "
-    "(needs auth), list, get (summary|coverage|result|actions), logs, contracts, cancel.",
-    {"scan_id": UUID, "target": {"type": "string", "minLength": 1, "maxLength": 2048},
+    "(needs auth), list, get (summary|coverage|result|actions|transactions), logs, contracts, cancel. "
+    "Start queues real work. Use contracts for discovery.",
+    {"scan_id": UUID,
+     "target": {"type": "string", "minLength": 1, "maxLength": 2048,
+                "description": "Explicit target URL for action=start (mutually exclusive with target_id)."},
      "targets": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2048},
                  "minItems": 1, "maxItems": 50},
-     "target_id": UUID,
+     "target_id": {**UUID, "description": "Existing target UUID (mutually exclusive with target on action=start)."},
      "target_kind": {"type": "string", "enum": ["web", "api"]},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough", "deep"]},
      "profile": {"type": "string", "enum": ["inventory", "posture", "thorough"]},
      "safety_profile": {"type": "string", "enum": ["observe_only", "safe_remote", "authenticated_active"]},
-     "policy": {"type": "object", "maxProperties": 32},
+     "policy": {"type": "object", "additionalProperties": False,
+                "description": "For a single page supply only page_path. Ordinary recon may visit unlinked paths. "
+                               "Check the live Scan contract for supported families and permissions.",
+                "properties": {
+                    "page_path": {"type": "string", "minLength": 1,
+                                  "description": "Absolute path such as /welcome/ on the given origin. One "
+                                                 "anonymous GET, no redirects. Omit preset or use custom. "
+                                                 "The passive preset is broader and incompatible."},
+                    "preset": {"type": "string", "description": "Use custom for exact family selection."},
+                    "include_families": {"type": "array", "items": {"type": "string"}},
+                    "exclude_families": {"type": "array", "items": {"type": "string"}},
+                    "active_testing": {"type": "boolean"},
+                    "allow_state_changing_http": {"type": "boolean"},
+                    "network_discovery": {"type": "boolean"},
+                    "subdomain_discovery": {"type": "boolean"},
+                }},
      "credential_profile_ids": {"type": "array", "items": UUID, "maxItems": 2, "uniqueItems": True},
      "traffic_attribution": {
          "type": "boolean",
@@ -666,11 +720,13 @@ SCANS = Tool(
      "server_name": {"type": "string", "minLength": 1, "maxLength": 253},
      "name": {"type": "string", "minLength": 1, "maxLength": 200},
      "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 200},
-     "view": {"type": "string", "enum": ["summary", "coverage", "result", "actions"]},
+     "view": {"type": "string", "enum": ["summary", "coverage", "result", "actions", "transactions"],
+              "description": "For get: summary shows execution status, result includes assessment and coverage, "
+                             "actions shows budgets, transactions returns up to 25 records of metadata only."},
      "status": {"type": "string", "enum": ["pending", "queued", "running", "completed", "failed", "cancelled"]},
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
      "limit": LIMIT, "cursor": CURSOR},
-    {"start": (("target", "target_id", "budget_profile", "policy", "credential_profile_ids", "name",
+    {"start": (("target", "target_id", "target_kind", "budget_profile", "policy", "credential_profile_ids", "name",
                 "traffic_attribution", "execution_location", "idempotency_key"), _scan_start),
      "batch_start": (("targets", "target_kind", "budget_profile", "policy", "credential_profile_ids",
                       "traffic_attribution", "execution_location", "idempotency_key"), _scan_batch_start),
@@ -813,6 +869,10 @@ HUNT_ROW_KEYS = ("hunt_id", "id", "status", "target_id", "target_kind", "budget_
                  "finished_at", "objective")
 
 
+def _hunt_contract(client: Any, arguments: dict[str, Any]) -> Any:
+    return _get(client, "/hunts/contract")
+
+
 def _hunt_list(client: Any, arguments: dict[str, Any]) -> Any:
     filters = {key: arguments.get(key) for key in ("status", "target_id", "handoff_id", "updated_after")}
     offset, limit = _offset(client, "shakerscan_hunts", arguments, filters)
@@ -882,7 +942,7 @@ def _hunt_coverage_angle_record(client: Any, arguments: dict[str, Any]) -> Any:
 
 HUNTS = Tool(
     "shakerscan_hunts",
-    "Hunts: list, resume, permissions, checkpoint, coverage, coverage_angles, coverage_angle_record.",
+    "Hunts: contract (read before start), list, resume, permissions, checkpoint, coverage, coverage_angles, coverage_angle_record.",
     {"hunt_id": {"type": "string", "minLength": 1, "maxLength": 128},
      "target_id": UUID, "status": {"type": "string", "minLength": 1, "maxLength": 40},
      "angle_status": {"type": "string", "enum": ["planned", "testing", "negative", "partial", "blocked", "candidate"]},
@@ -899,7 +959,8 @@ HUNTS = Tool(
      "handoff_id": {"type": "string", "minLength": 1, "maxLength": 36},
      "updated_after": {"type": "string", "minLength": 10, "maxLength": 64},
      "limit": LIMIT, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}, "cursor": CURSOR},
-    {"list": (("status", "target_id", "handoff_id", "updated_after", "limit", "cursor"), _hunt_list),
+    {"contract": ((), _hunt_contract),
+     "list": (("status", "target_id", "handoff_id", "updated_after", "limit", "cursor"), _hunt_list),
      "resume": (("hunt_id",), _hunt_resume),
      "permissions": (("hunt_id", "status", "limit"), _hunt_permissions),
      "checkpoint": (("hunt_id",), _hunt_checkpoint),

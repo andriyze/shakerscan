@@ -523,6 +523,12 @@ async def suggest_sign_in(pool: Any, run: Mapping[str, Any], observations: list[
     outlines = _sign_in_outlines(observations)
     if not outlines:
         return observations
+    policy = _json(run.get("policy_json"), {})
+    if not policy.get("active_testing") and not policy.get("credential_access"):
+        # Preserve the observed form without prompting a passive planner to submit it.
+        for outline in outlines:
+            outline.pop("sign_in_hint", None)
+        return observations
     try:
         async with pool.acquire() as conn:
             view = await safe_hunt_view(conn, run)

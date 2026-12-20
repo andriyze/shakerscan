@@ -1,15 +1,11 @@
-"""Product recipes (web.identify) are funded by their own allowance (unit fixtures).
-
-Adding them to a plan must not move any other action's admission, its frozen budget, or the
-residual that continuation rounds are sized from.
-"""
+"""Product recipe holds are part of the Scan ceiling in every dimension."""
 from __future__ import annotations
 
 from dataclasses import replace
 
 import pytest
 
-from api.scan.budget_allocator import allocate_scan_action_plan, own_budget_allowance, with_own_budget
+from api.scan.budget_allocator import allocate_scan_action_plan
 from api.scan.action_plan import ScanActionPlan
 from tests.scan_round_fixtures import admitted_round_fixture
 
@@ -24,7 +20,7 @@ def _without_identify(plan):
 
 
 @pytest.mark.parametrize("profile", ["fast", "balanced", "thorough"])
-def test_identify_never_displaces_a_shared_budget_action(profile):
+def test_identify_reservation_comes_from_the_shared_budget(profile):
     fixture = admitted_round_fixture(profile, endpoints=215, queries=14, body=True, state_changing=True,
                                      families=("recon", "nuclei_passive", "xss", "sqli"))
     plan = fixture["parent_plan"]
@@ -35,21 +31,16 @@ def test_identify_never_displaces_a_shared_budget_action(profile):
     with_it = allocate_scan_action_plan(replace(plan, actions=tuple(raw)), budget, require_finalizer=False)
     without = allocate_scan_action_plan(_without_identify(replace(plan, actions=tuple(raw))), budget,
                                         require_finalizer=False)
-    others = {a.action_id: (a.admission_status, dict(a.requested_budget))
-              for a in with_it.plan.actions if a.capability_name != "web.identify"}
-    assert others == {a.action_id: (a.admission_status, dict(a.requested_budget)) for a in without.plan.actions}
-    assert dict(with_it.residual_scan_execute_budget) == dict(without.residual_scan_execute_budget)
+    for allocation in (with_it, without):
+        for name, limit in budget.ledger_limits().items():
+            assert allocation.allocated[name] + allocation.unallocated_budget[name] == limit
 
 
-def test_the_allowance_is_the_identify_hold_and_only_extends_declared_dimensions():
+def test_identify_hold_counts_toward_declared_limits():
     fixture = admitted_round_fixture("fast", endpoints=1, queries=0, state_changing=False,
                                      families=("recon", "nuclei_passive", "nuclei_active", "xss", "sqli"))
     plan = fixture["parent_plan"]
     identify, = [a for a in plan.actions if a.capability_name == "web.identify"]
-    assert own_budget_allowance(plan.actions) == dict(identify.requested_budget)
-    limits = fixture["execution_plan"].budget.ledger_limits()
-    extended = with_own_budget(limits, plan.actions)
-    assert set(extended) == set(limits)
-    assert extended["http_requests"] == limits["http_requests"] + identify.requested_budget["http_requests"]
-    skipped = replace(identify, admission_status="skipped", requested_budget={}, reason_code="insufficient_plan_budget", action_digest=None)
-    assert own_budget_allowance([skipped]) == {}
+    assert identify.requested_budget["http_requests"] > 0
+    for name, limit in fixture["execution_plan"].budget.ledger_limits().items():
+        assert sum(a.requested_budget.get(name, 0) for a in plan.actions) <= limit

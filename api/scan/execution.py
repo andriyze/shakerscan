@@ -83,6 +83,13 @@ class ScanExecutionPlan:
         object.__setattr__(self, "requested_families", requested)
         object.__setattr__(self, "resolved_families", resolved)
 
+    def _policy_dict(self) -> dict[str, Any]:
+        policy = asdict(self.policy)
+        if self.policy.page_path is None:
+            # Preserve the exact digest of previously admitted plans.
+            policy.pop("page_path", None)
+        return _json_safe(policy)
+
     def canonical_dict(self) -> dict[str, Any]:
         """Canonical persisted/public representation; contains no legacy mode alias."""
         return {
@@ -93,7 +100,7 @@ class ScanExecutionPlan:
             "family_preset": self.family_preset,
             "requested_families": list(self.requested_families),
             "resolved_families": list(self.resolved_families),
-            "policy": _json_safe(asdict(self.policy)),
+            "policy": self._policy_dict(),
             "budget": _json_safe(asdict(self.budget)),
         }
 
@@ -112,7 +119,7 @@ class ScanExecutionPlan:
             "scan_execution_plan_digest": self.digest,
             "scan_execution_plan": self.canonical_dict(),
             # Existing readers retain these flattened snapshots during migration.
-            "scan_policy": _json_safe(asdict(self.policy)),
+            "scan_policy": self._policy_dict(),
             "resolved_scan_budget": _json_safe(asdict(self.budget)),
             "budget_profile": self.budget_profile,
         }

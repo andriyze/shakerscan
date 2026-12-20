@@ -237,12 +237,14 @@ def test_experiment_conditions_are_bound_only_to_what_the_cited_request_was():
     assert bind_experiment({**exact, "origin": "https://APP.example:443/"}, [_cited()])["bound"] is True
     recorded = _cited(method="POST", json_body={"owner": "victim"})["input_summary"]["input"]
     assert recorded["body_kind"] == "json" and "json_body" not in recorded  # the real redaction ran
-    # Anything recorded beyond method, path, origin and session is not a plain request: bodies (which
-    # the ledger keeps only as body_kind), a principal binding without a session, a pinned address,
-    # redirects, query, headers, captures and request bindings.
+    # Explicit follow_redirects=False matches the HTTP executor's default and counts as plain.
+    assert bind_experiment(exact, [_cited(follow_redirects=False)])["bound"] is True
+    # Anything recorded beyond method, path, origin and session (or follow_redirects=False) is not
+    # a plain request: bodies (which the ledger keeps only as body_kind), a principal binding
+    # without a session, a pinned address, redirects, query, headers, captures and request bindings.
     for extra in ({"json_body": {"owner": "victim"}}, {"form_body": {"user": "x"}},
                   {"as_principal": "primary"}, {"via_address": "203.0.113.9"}, {"follow_redirects": True},
-                  {"follow_redirects": False}, {"query": {"debug": "1"}}, {"headers": {"X-Tenant": "2"}},
+                  {"query": {"debug": "1"}}, {"headers": {"X-Tenant": "2"}},
                   {"capture": [{"name": "a", "json_pointer": "/a"}]}, {"path": "/api/invoices/17?debug=1"}):
         cited = _cited(**{k: v for k, v in extra.items() if k != "path"},
                        **({"path": extra["path"]} if "path" in extra else {}))
