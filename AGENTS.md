@@ -170,6 +170,8 @@ work must not submit legacy `scan_type` or call removed `scan-full`/`scan-smart`
 Read `GET /scan/contracts` before presenting advanced options. Advanced values may only lower the
 selected profile ceiling. Zero is meaningful only for contract-declared zeroable dimensions.
 Family selection narrows capabilities; it cannot grant authority.
+Passive `recon` can visit unlinked paths and inspect API descriptions. If the objective
+forbids those reads, do not start a Scan. Explain the scope conflict to the operator.
 
 Known endpoints seed discovery without expanding scope. Preserve body-spec syntax such as
 `POST /api/search json:{"query":"test"}` so bodies never become part of the URL. Saved request

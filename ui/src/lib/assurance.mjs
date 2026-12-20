@@ -14,8 +14,8 @@ const BANDS = [
 const GAP_LABELS = {
   no_examination_recorded: 'no examination recorded',
   required_actions_complete: 'required work did not finish',
-  selected_families_complete: 'a selected check family is incomplete',
-  candidates_attempted: 'some planned candidates were not attempted',
+  selected_families_complete: 'coverage beyond recon was absent or incomplete',
+  candidates_attempted: 'candidate checks were absent or incomplete',
   active_verification_attempted: 'no active verifier attempted a candidate',
   application_not_observed: 'the application was not examined',
   authenticated_coverage: 'only anonymous traffic',

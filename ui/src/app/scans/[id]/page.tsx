@@ -145,7 +145,8 @@ const LOG_MAX_SKIP = 6
 // families with no candidates, and assurance gaps. Counted on the verdict, listed in Coverage.
 function scanResultLimits(resultPresentation: any, assurance: any) {
   const assuranceGaps: string[] = (assurance?.gaps || [])
-    .filter((gap: string) => !['required work did not finish', 'a selected check family is incomplete'].includes(gap))
+    .filter((gap: string) => gap !== 'required work did not finish'
+      && !(gap === 'coverage beyond recon was absent or incomplete' && resultPresentation.incompleteFamilies.length))
   const limitCount = (resultPresentation.missingHeaders.length > 0 ? 1 : 0)
     + resultPresentation.coverageGapReasons.length
     + (resultPresentation.incompleteFamilies.length > 0 ? 1 : 0)

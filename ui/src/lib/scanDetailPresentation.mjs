@@ -856,8 +856,7 @@ export function scanResultPresentation(scan, assurance) {
   const posturePenalty = finiteNumber(result.posture_penalty, null)
   const policyVersion = Number(scorePolicy.match(/^risk_and_assurance\/v(\d+)$/)?.[1] || 0)
   const coverage = record(report.coverage)
-  // Families the operator selected that never reached a complete state. Naming them is what
-  // turns "a selected check family is incomplete" into something a reader can act on.
+  // Name the selected families that never reached a complete state.
   const templateWindows = templateWindowsPresentation(coverage)
   const windowsCovered = windowsCoverFamily(coverage, templateWindows)
   // A report stored before the finalizer judged a windowed sweep by its (base, window) pairs

@@ -838,6 +838,16 @@ the server's answer still printed as JSON.
 
 ## Scan from a script
 
+Passive Scans send requests. Even when limited to `recon`, a Scan can visit unlinked paths,
+look for API descriptions and launch a browser. If the goal permits only a specific page,
+do not start a Scan. Use a Hunt restricted to the permitted reads with automatic discovery
+off. Target coverage can also include endpoints learned by earlier or concurrent runs.
+Use the Hunt's completed actions and receipts to determine which reads that Hunt performed.
+
+The HTTP budget ledger can charge a conservative estimate for a crawler. Compare the
+observed and charged counts in the Scan diagnostics before comparing the ledger with the
+transaction archive. Check the archive's capture limits and tunnel counts as well.
+
 `shakerscan scan` forwards to the runtime's scan CLI; `shakerscan scan --help` (or `scan help`)
 prints its options and submits nothing. Active testing and credential use need a target-bound
 approval receipt. Without `--approval-receipt` the server uses the target's standing
