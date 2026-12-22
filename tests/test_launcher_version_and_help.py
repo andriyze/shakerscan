@@ -225,20 +225,28 @@ def test_banner_ascii_box_is_aligned_and_honors_skip_env(install):
 
 
 @pytest.mark.parametrize("update,started", [(0, 0), (0, 1), (1, 0), (1, 1)])
-def test_installer_summary_uses_configured_ports(update, started):
+@pytest.mark.parametrize("override", [True, False])
+def test_installer_summary_uses_configured_ports(tmp_path, update, started, override):
+    (tmp_path / ".env").write_bytes(
+        b"SHAKERSCAN_UI_PORT=9000\r\nSHAKERSCAN_UI_PORT = '13001' # local\r\n"
+        b'SHAKERSCAN_API_PORT="18081"\r\n'
+    )
+    env = {"HOME": str(tmp_path), "SHAKERSCAN_HOME": str(tmp_path)}
+    if override:
+        env.update(SHAKERSCAN_UI_PORT="13002", SHAKERSCAN_API_PORT="18082")
     installer = (ROOT / "install" / "index.sh").read_text()
     functions = installer[:installer.index("\n}", installer.index("print_next_steps() {")) + 2]
     result = subprocess.run(
         ["sh", "-c", functions + f"\nIS_UPDATE={update} EXISTING_VERSION=1 release_version=2 "
          f"PATH_NEEDS_ACTIVATION=0 print_next_steps {started}"],
-        env={"HOME": "/tmp", "SHAKERSCAN_UI_PORT": "13001", "SHAKERSCAN_API_PORT": "18081"},
+        env=env,
         capture_output=True, text=True, timeout=5,
     )
     assert result.returncode == 0, result.stderr
-    assert "http://localhost:13001" in result.stdout
+    assert f"http://localhost:{13002 if override else 13001}" in result.stdout
     assert "http://localhost:3000" not in result.stdout
     if update and started:
-        assert "http://localhost:18081" in result.stdout
+        assert f"http://localhost:{18082 if override else 18081}" in result.stdout
         assert "http://localhost:8080" not in result.stdout
 
 

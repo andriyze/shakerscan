@@ -22,9 +22,9 @@ def app(tmp_path):
         (path / "targets" / "routes.py").write_text("current")
     for path in (scanner, root):
         (path / "findings.py").write_text("scanner")
+        (path / "scanner_tools" / "nested").mkdir(parents=True)
+        (path / "scanner_tools" / "nested" / "shared.py").write_text("current")
     (scanner / "api.py").write_text("overridden by api")
-    (root / "scanner_tools").mkdir()
-    (root / "scanner_tools" / "other.py").touch()
     return root
 
 
@@ -63,8 +63,10 @@ def test_reload_confirms_matching_sources(app):
     assert code == 0 and "container source matches host" in output, output
 
 
-@pytest.mark.parametrize("mode", ["stopped", "failed", "missing", "empty"])
+@pytest.mark.parametrize("mode", ["stopped", "failed", "missing", "empty", "missing_tools"])
 def test_reload_never_claims_parity_when_unchecked(app, mode):
+    if mode == "missing_tools":
+        (app / "_src/scanner/scanner_tools").rename(app.parent / "unmounted")
     if mode in ("missing", "empty"):
         api = app / "_src" / "api"
         api.rename(app.parent / "unmounted")
@@ -83,4 +85,15 @@ def test_reload_reports_api_drift_in_both_directions(app, change):
         (app / change).write_text("stale")
     _, output = reload_api(app)
     assert change in output and "./scanner.sh rebuild scanner" in output, output
+    assert "baked /app" in output and "non-root" not in output
+    assert "container source matches host" not in output
+
+
+@pytest.mark.parametrize("change", ["added.py", "removed.py", "shared.py"])
+def test_reload_reports_scanner_tools_drift(app, change):
+    relative = Path("scanner_tools/nested") / change
+    base = app if change == "removed.py" else app / "_src/scanner"
+    (base / relative).write_text("changed")
+    _, output = reload_api(app)
+    assert str(relative) in output and "./scanner.sh rebuild scanner" in output, output
     assert "container source matches host" not in output

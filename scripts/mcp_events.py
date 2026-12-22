@@ -479,7 +479,9 @@ class EventManager:
             marker = _marker(event_id)
             if marker not in known:
                 known.add(marker)
-                if floor is not None and (stamp is None or stamp < floor):
+                # An active Hunt can finish a sweep without a completion time.
+                # Use detection time below unless the source proves it expired.
+                if floor is not None and stamp is not None and stamp < floor:
                     truncated = True
                     seen.append(marker)
                 else:
@@ -564,11 +566,13 @@ class EventManager:
         deadline = time.monotonic() + self.max_stream_seconds
         last_sent = time.monotonic()
         active = False
+        current_cursor = None
+        replay_gap = False
         try:
             while not cancel_flag.is_set() and time.monotonic() < deadline:
                 iter_start = time.monotonic()
                 try:
-                    if not active:
+                    if current_cursor is None:
                         # The first activity read establishes a baseline. The active
                         # cursor must already be resumable before we advertise it.
                         if activity_cursor is None and name in {"hunt.action_settled", "hunt.permission_decided"} and (
@@ -586,7 +590,7 @@ class EventManager:
                         break
                     result, done = self._read(
                         name, arguments, current_cursor, limit=MAX_POLL_LIMIT, streaming=True,
-                        wait_seconds=min(self.activity_wait_seconds, int(heartbeat_seconds / 2)) if active else 0,
+                        wait_seconds=min(self.activity_wait_seconds, int(heartbeat_seconds / 2)) if floor is None else 0,
                         floor=floor,
                     )
                 except self.error_type as exc:
@@ -606,10 +610,19 @@ class EventManager:
                         last_sent = time.monotonic()
                     continue
 
-                if not active or result["truncated"]:
+                # A gap may span several pages. Advertise a single resumable
+                # cursor after the discarded prefix, before the first event.
+                if result["truncated"]:
+                    replay_gap = True
+                    current_cursor = result["cursor"]
+                    if result["hasMore"]:
+                        continue
+                if not result["hasMore"]:
+                    # Late live commits can carry a pre-reconnect timestamp.
+                    floor = None
+                if not active:
                     send("notifications/events/active", {
-                        "cursor": result["cursor"] if result["truncated"] else current_cursor,
-                        "truncated": result["truncated"], "heartbeatMs": heartbeat,
+                        "cursor": current_cursor, "truncated": replay_gap, "heartbeatMs": heartbeat,
                     })
                     active = True
                     last_sent = time.monotonic()
@@ -627,7 +640,7 @@ class EventManager:
                 if now - last_sent >= heartbeat_seconds:
                     send("notifications/events/heartbeat", {"cursor": current_cursor})
                     last_sent = time.monotonic()
-                if result["hasMore"] and (result["events"] or result["truncated"]):
+                if result["hasMore"]:
                     continue
                 remaining_to_hb = max(0.05, heartbeat_seconds - (time.monotonic() - last_sent))
                 elapsed = time.monotonic() - iter_start

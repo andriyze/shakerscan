@@ -18,14 +18,16 @@ def modules(root: Path, *, skip: tuple[str, ...] = ()):
 
 def differences(api: Path, app: Path) -> list[Path]:
     scanner = api.parent / "scanner"
-    if not (api / "api.py").is_file() or not (scanner / "findings.py").is_file():
+    tools = scanner / "scanner_tools"
+    if not (api / "api.py").is_file() or not (scanner / "findings.py").is_file() or not tools.is_dir():
         raise SystemExit("Missing or incomplete API or scanner source mount")
 
     # Docker copies scanner/*.py first, then overlays api/*.py and API packages.
     # The other image trees are independent of these modules.
     source = {Path(p.name): p for p in scanner.iterdir() if p.suffix == ".py" and p.is_file()}
+    source.update((p.relative_to(scanner), p) for p in modules(tools))
     source.update((p.relative_to(api), p) for p in modules(api))
-    other = ("_src", "scanner_tools", "wordlists", "payloads", "data", "skills")
+    other = ("_src", "wordlists", "payloads", "data", "skills")
     installed = {p.relative_to(app): p for p in modules(app, skip=other)}
     changed = source.keys() ^ installed.keys()
     for name in source.keys() & installed.keys():

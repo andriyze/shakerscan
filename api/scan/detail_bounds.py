@@ -238,6 +238,7 @@ __all__ = [
     "MAX_DETAIL_FINDINGS",
     "PARALLEL_CHILDREN_SQL",
     "detail_params",
+    "detail_with_assessment",
     "fetch_scan_detail_row",
     "read_detail_findings",
     "report_select_sql",

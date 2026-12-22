@@ -37,7 +37,7 @@ class ActivitySource(mcp.ArsenalClient):
 
     async def fetchval(self, sql, *args):
         if "pg_current_snapshot" in sql:
-            snapshot = f"1:{len(self.snapshots) + 2}:"
+            snapshot = f"3:{len(self.snapshots) + 4}:"
             self.snapshots[snapshot] = [dict(r) for r in self.actions + self.decisions + self.leads]
             return snapshot
         return (self.clock or datetime.now(timezone.utc)) if "clock_timestamp" in sql else 0
@@ -393,20 +393,86 @@ def test_invalid_max_age_is_rejected_before_io(age):
     assert exc.value.code == -32602 and not source.reads
 
 
-def test_replay_gap_precedes_recent_events_and_keeps_their_original_times():
+def test_active_hunt_sweep_without_completion_time_survives_resume():
+    source = ActivitySource()
+    source.snapshot = lambda path: (
+        {"discovery": {"pending": False, "running": False}} if path.endswith("/coverage")
+        else {"status": "active", "target_kind": "web", "in_flight_actions": [], "completed_at": None}
+    )
+    args = {"hunt_id": HUNT}
+    name = "hunt.sweep_completed"
+    params = dict(name=name, arguments=args, cursor=events.encode_cursor(name, args, []), maxAgeMs=60000)
+    page = manager(source).poll(params)
+    event, = page["events"]
+    assert not page["truncated"] and datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).tzinfo
+    assert not manager(source).poll(dict(params, cursor=page["cursor"]))["events"]
+    messages = []
+    assert manager(source).stream(1, params, messages.append)
+    active, delivered = messages
+    assert not active["params"]["truncated"]
+    assert delivered["params"]["eventId"] == event["eventId"]
+
+
+def test_stream_age_limit_ends_before_live_late_commit():
+    source = ActivitySource()
+    source.clock = datetime.now(timezone.utc)
+    mgr = manager(source)
+    params = dict(name="hunt.action_settled", arguments={"hunt_id": HUNT}, maxAgeMs=0)
+    params["cursor"] = mgr.poll(params)["cursor"]
+    messages = []
+
+    def receive(message):
+        messages.append(message)
+        if len(messages) == 1:
+            source.settle()
+            source.actions[-1]["at"] = source.clock - timedelta(milliseconds=1)
+        else:
+            mgr.cancel(1)
+
+    mgr.stream(1, params, receive)
+    active, delivered = messages
+    assert not active["params"]["truncated"]
+    assert delivered["method"] == "notifications/events/event"
+    assert delivered["params"]["data"]["action_id"] == ACTION
+
+
+def test_snapshot_includes_commit_before_clock_without_later_replay():
+    class CommittingSource(ActivitySource):
+        async def fetchval(self, sql, *args):
+            if "pg_current_snapshot" in sql:
+                self.clock += timedelta(milliseconds=20)
+                self.settle()
+                self.actions[-1]["at"] = self.clock
+            return await super().fetchval(sql, *args)
+
+    source = CommittingSource()
+    start = datetime.now(timezone.utc)
+    cursor = None
+    for offset in (0, 100, 5010, 5015, 5025, 5030):
+        source.clock = start + timedelta(milliseconds=offset)
+        page = asyncio.run(activity.activity_since(source, {"id": HUNT}, cursor))
+        assert not page["changed"]
+        cursor = page["cursor"]
+
+
+@pytest.mark.parametrize("stale_count", [1, 60, 110])
+def test_replay_gap_precedes_recent_events_and_keeps_their_original_times(stale_count):
     source = ActivitySource()
     now = datetime.now(timezone.utc)
     source.clock = now - timedelta(days=2)
     params = dict(name="hunt.action_settled", arguments={"hunt_id": HUNT}, maxAgeMs=60000)
     params["cursor"] = manager(source).poll(params)["cursor"]
     recent = now - timedelta(seconds=3)
-    for stamp in (source.clock + timedelta(seconds=1), recent):
+    for stamp in [source.clock + timedelta(seconds=1)] * stale_count + [recent]:
         source.settle(str(uuid4()))
         source.actions[-1]["at"] = stamp
     source.clock = now
     gap = manager(source).poll(params)
     assert gap["truncated"] and gap["events"] == [] and gap["hasMore"]
     assert gap["cursor"] != params["cursor"]
+    for _ in range(stale_count // activity.MAX_ITEMS):
+        gap = manager(source).poll(dict(params, cursor=gap["cursor"]))
+        assert gap["truncated"] and gap["events"] == [] and gap["hasMore"]
     page = manager(source).poll(dict(params, cursor=gap["cursor"]))
     event, = page["events"]
     assert not page["truncated"] and event["data"]["action_id"] == source.actions[-1]["id"]

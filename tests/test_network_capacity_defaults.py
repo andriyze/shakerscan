@@ -19,7 +19,7 @@ def function(name):
 
 def run(tmp_path, code, **env):
     functions = '\n'.join(function(name) for name in (
-        'read_dotenv_value', 'write_dotenv_value', 'load_access_env', 'devices_cmd',
+        'read_dotenv_value', 'write_dotenv_value', 'dotenv_port', 'load_access_env', 'devices_cmd',
     ))
     return subprocess.run(['bash', '-c', f'''set -eu
 RED=''; GREEN=''; YELLOW=''; NC=''; USE_PREBUILT=1
@@ -31,6 +31,22 @@ compose() {{ printf 'compose:%s\\n' "$*"; return "${{COMPOSE_RESULT:-0}}"; }}
 '''], capture_output=True, text=True,
         env={**{k: v for k, v in os.environ.items() if k != 'SHAKERSCAN_NETWORK_WORKER_ENABLED'}, **env},
         timeout=10)
+
+
+def test_launcher_respects_persisted_ports_and_shell_overrides(tmp_path):
+    (tmp_path / '.env').write_text('SHAKERSCAN_UI_PORT=3100\nSHAKERSCAN_API_PORT="8100" # local\n')
+    result = run(tmp_path, 'load_access_env; echo "$SHAKERSCAN_UI_PORT $SHAKERSCAN_API_PORT"',
+                 SHAKERSCAN_UI_PORT='3200', SHAKERSCAN_API_PORT='')
+    assert result.returncode == 0 and result.stdout.strip() == '3200 8100', result.stderr
+
+
+def test_launcher_rejects_nonliteral_ports_without_running_dotenv(tmp_path):
+    marker = tmp_path / 'executed'
+    (tmp_path / '.env').write_text(f'SHAKERSCAN_UI_PORT=$(touch {marker})\nSHAKERSCAN_API_PORT=65536\n')
+    result = run(tmp_path, 'load_access_env; echo "${SHAKERSCAN_UI_PORT:-3000} ${SHAKERSCAN_API_PORT:-8080}"',
+                 SHAKERSCAN_UI_PORT='', SHAKERSCAN_API_PORT='')
+    assert result.returncode == 0 and result.stdout.strip() == '3000 8080', result.stderr
+    assert not marker.exists()
 
 
 def test_fresh_install_default_and_explicit_stop_start_are_persisted(tmp_path):
