@@ -473,21 +473,65 @@ print_path_activation() {
     say ""
 }
 
-# Read only literal port assignments. Never execute the installation's .env.
+# Resolve numeric Compose port settings without sourcing .env. Skip quoted
+# multiline values as a unit so their contents cannot override a port.
 dotenv_port() {
     [ -f "$1" ] && [ -r "$1" ] || return 0
     awk -v key="$2" '
-        $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "[[:space:]]*=" {
-            value = $0
-            sub(/^[^=]*=[[:space:]]*/, "", value)
-            sub(/[[:space:]]+#.*$/, "", value)
-            sub(/[[:space:]]+$/, "", value)
-            if (value ~ /^"[0-9]+"$/ || value ~ /^\047[0-9]+\047$/)
-                value = substr(value, 2, length(value) - 2)
+        function closing(s, q,    i) {
+            for (i = 1; i <= length(s); i++) {
+                if (substr(s, i, 1) == "\\") i++
+                else if (substr(s, i, 1) == q) return i
+            }
+            return 0
+        }
+        # Only substitute numeric references and literal numeric defaults.
+        function expand(s,    prefix, ref, name, v, missing) {
+            while (match(s, /\$([A-Za-z_][A-Za-z_0-9]*|\{[A-Za-z_][A-Za-z_0-9]*(:?-[0-9]+)?\})/)) {
+                prefix = substr(s, 1, RSTART - 1)
+                ref = substr(s, RSTART + 1, RLENGTH - 1)
+                s = substr(s, RSTART + RLENGTH)
+                gsub(/[{}]/, "", ref)
+                name = ref
+                sub(/:?-.*$/, "", name)
+                missing = !(name in ENVIRON) && !(name in values)
+                v = missing ? "" : ((name in ENVIRON) ? ENVIRON[name] : values[name])
+                if (ref != name && (missing || (v == "" && ref ~ /:-/))) {
+                    sub(/^.*-/, "", ref)
+                    v = ref
+                }
+                if (prefix !~ /^[0-9]*$/ || v !~ /^[0-9]*$/ || length(prefix v) > 5) return "invalid"
+                s = prefix v s
+            }
+            return s
+        }
+        multiline != "" {
+            if (closing($0, multiline)) multiline = ""
+            next
+        }
+        {
+            sub(/^[[:space:]]*/, "")
+            sub(/^export[[:space:]]+/, "")
+            if (!match($0, /^[A-Za-z_][A-Za-z_0-9]*[[:space:]]*[:=][[:space:]]*/)) next
+            value = substr($0, RLENGTH + 1)
+            name = substr($0, 1, RLENGTH)
+            sub(/[[:space:]:=].*$/, "", name)
+            quote = substr(value, 1, 1)
+            if (quote == "\"" || quote == "\047") {
+                value = substr(value, 2)
+                endpos = closing(value, quote)
+                if (!endpos) multiline = quote
+                value = endpos ? substr(value, 1, endpos - 1) : ""
+            } else {
+                sub(/[[:space:]]+#.*$/, "", value)
+                sub(/[[:space:]]+$/, "", value)
+            }
+            if (quote != "\047") value = expand(value)
+            values[name] = value ~ /^[0-9]*$/ ? value : "invalid"
         }
         END {
-            if (value ~ /^[0-9]+$/ && value + 0 > 0 && value + 0 <= 65535)
-                print value + 0
+            v = values[key]
+            if (v ~ /^[0-9]+$/ && v + 0 > 0 && v + 0 <= 65535) print v + 0
         }
     ' "$1"
 }

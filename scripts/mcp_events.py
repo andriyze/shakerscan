@@ -462,9 +462,9 @@ class EventManager:
         limit: int, wait_seconds: int, streaming: bool = False, floor: datetime | None = None,
     ) -> tuple[dict[str, Any], bool]:
         seen, before = decode_cursor(cursor, name, arguments, self.error_type)
-        if seen and "action_id" in arguments:
-            # This subscription has exactly one settlement. A reconnect after
-            # its event but before its final frame should complete immediately.
+        if seen and ("action_id" in arguments or name == "hunt.sweep_completed"):
+            # These subscriptions have exactly one occurrence. Honor older
+            # sweep markers too, which included the Hunt's mutable status.
             batch = _Batch([], before, done=True)
         else:
             batch = self._collect(name, arguments, before, wait_seconds=wait_seconds)
@@ -511,9 +511,9 @@ class EventManager:
         return {
             "events": out,
             "cursor": encode_cursor(name, arguments, seen, activity_cursor=before if partial else batch.cursor),
-            # A full upstream page can consist entirely of the overlap already
-            # delivered. Don't tell the client to hot-loop on that empty page.
-            "hasMore": partial or (bool(out) and batch.more),
+            # A stream needs upstream pagination even on a duplicate-only or
+            # filtered page. Poll clients should still back off on empty reads.
+            "hasMore": partial or (batch.more and (streaming or bool(out))),
             "truncated": False,
             "nextPollMs": int(self.poll_interval_seconds * 1000),
         }, batch.done and not partial
@@ -612,15 +612,19 @@ class EventManager:
 
                 # A gap may span several pages. Advertise a single resumable
                 # cursor after the discarded prefix, before the first event.
-                if result["truncated"]:
-                    replay_gap = True
-                    current_cursor = result["cursor"]
-                    if result["hasMore"]:
-                        continue
-                if not result["hasMore"]:
-                    # Late live commits can carry a pre-reconnect timestamp.
-                    floor = None
                 if not active:
+                    replay_gap |= result["truncated"]
+                    if not result["events"]:
+                        current_cursor = result["cursor"]
+                        if result["hasMore"]:
+                            # The overlap may keep the next page behind its
+                            # watermark for several reads. Avoid a busy loop.
+                            if not result["truncated"]:
+                                cancel_flag.wait(min(self.poll_interval_seconds, 0.25))
+                            continue
+                    # The ordered backlog reached a retained event or ended.
+                    # From activation on, older timestamps can be live commits.
+                    floor = None
                     send("notifications/events/active", {
                         "cursor": current_cursor, "truncated": replay_gap, "heartbeatMs": heartbeat,
                     })
@@ -640,7 +644,7 @@ class EventManager:
                 if now - last_sent >= heartbeat_seconds:
                     send("notifications/events/heartbeat", {"cursor": current_cursor})
                     last_sent = time.monotonic()
-                if result["hasMore"]:
+                if result["hasMore"] and result["events"]:
                     continue
                 remaining_to_hb = max(0.05, heartbeat_seconds - (time.monotonic() - last_sent))
                 elapsed = time.monotonic() - iter_start
@@ -774,7 +778,7 @@ class EventManager:
             "in_flight_actions": len(in_flight),
             "pairs_open": pairs_open,
         }
-        return _Batch([(f"sweep:{hunt_id}:{status}", payload, _event_time(record.get("completed_at")))], done=True)
+        return _Batch([(f"sweep:{hunt_id}", payload, _event_time(record.get("completed_at")))], done=True)
 
     def _query_activity(
         self,

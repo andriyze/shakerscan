@@ -413,6 +413,74 @@ def test_active_hunt_sweep_without_completion_time_survives_resume():
     assert delivered["params"]["eventId"] == event["eventId"]
 
 
+def test_one_sweep_stays_acknowledged_when_hunt_finishes():
+    source = ActivitySource()
+    record = {"status": "active", "target_kind": "web", "in_flight_actions": []}
+    source.snapshot = lambda path: {"discovery": {"pending": False}} if path.endswith("/coverage") else record
+    args = {"hunt_id": HUNT}
+    name = "hunt.sweep_completed"
+    params = dict(name=name, arguments=args, cursor=events.encode_cursor(name, args, []), maxAgeMs=60000)
+    first = manager(source).poll(params)
+    assert len(first["events"]) == 1
+    record.update(status="completed", completed_at=datetime.now(timezone.utc).isoformat())
+    legacy = events.encode_cursor(name, args, [events._marker(f"sweep:{HUNT}:active")])
+    for cursor in (first["cursor"], legacy):
+        resume = dict(params, cursor=cursor)
+        assert not manager(source).poll(resume)["events"]
+        sent = []
+        assert manager(source).stream(1, resume, sent.append)
+        assert [m["method"] for m in sent] == ["notifications/events/active"]
+    assert manager(source).poll(params)["events"][0]["eventId"] == first["events"][0]["eventId"]
+
+
+@pytest.mark.parametrize("case", ["expired", "single_action", "late_commit"])
+def test_stream_resume_inside_multipage_overlap(case):
+    source = ActivitySource()
+    now = source.clock = datetime.now(timezone.utc)
+    name = "hunt.action_settled"
+    args = {"hunt_id": HUNT}
+    baseline = asyncio.run(activity.activity_since(source, {"id": HUNT}, None))
+    ids = [str(uuid4()) for _ in range(60)]
+    for index, item in enumerate(ids):
+        source.settle(item)
+        source.actions[-1]["at"] = now - timedelta(seconds=1) + timedelta(milliseconds=index)
+    if case == "single_action":
+        args["action_id"] = ids[-1]
+    params = dict(name=name, arguments=args, maxAgeMs=2000 if case == "late_commit" else 0,
+                  cursor=events.encode_cursor(name, args, [], activity_cursor=baseline["cursor"]))
+    original = source.request_json
+    pages = []
+
+    def read(*a, **kw):
+        # The first 50 rows remain inside the overlap for two reads. The
+        # second page can be empty even though the ledger still has more.
+        if len(pages) >= 2:
+            source.clock = now + activity.OVERLAP
+        page = original(*a, **kw)
+        pages.append((len(page["actions"]), page["more"]))
+        return dict(page, hunt_finished=not page["more"])
+
+    source.request_json = read
+    sent = []
+
+    def receive(message):
+        sent.append(message)
+        if case == "late_commit" and message["method"].endswith("/active"):
+            source.settle(ACTION)
+            source.actions[-1]["at"] = now - timedelta(seconds=3)
+
+    manager(source).stream(1, params, receive)
+    assert pages[0] == (activity.MAX_ITEMS, True)
+    active = [m["params"] for m in sent if m["method"].endswith("/active")]
+    delivered = [m["params"]["data"]["action_id"] for m in sent if m["method"].endswith("/event")]
+    assert len(active) == 1 and active[0]["truncated"] == (case != "late_commit")
+    if case == "late_commit":
+        assert sorted(delivered) == sorted([*ids, ACTION])
+    else:
+        assert (0, True) in pages and not delivered
+        assert not manager(source).poll(dict(params, cursor=active[0]["cursor"]))["events"]
+
+
 def test_stream_age_limit_ends_before_live_late_commit():
     source = ActivitySource()
     source.clock = datetime.now(timezone.utc)

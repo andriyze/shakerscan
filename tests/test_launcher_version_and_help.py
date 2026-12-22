@@ -250,6 +250,36 @@ def test_installer_summary_uses_configured_ports(tmp_path, update, started, over
         assert "http://localhost:8080" not in result.stdout
 
 
+@pytest.mark.parametrize("settings", [
+    "SHAKERSCAN_UI_PORT: 13001\nSHAKERSCAN_API_PORT: 18081",
+    'WEB=13001\nBACK=18081\nSHAKERSCAN_UI_PORT=${WEB}\nSHAKERSCAN_API_PORT="$BACK"',
+    'SHAKERSCAN_UI_PORT="13001"#local\nSHAKERSCAN_API_PORT=\'18081\'#local',
+    "SHAKERSCAN_UI_PORT=13001\nSHAKERSCAN_API_PORT=18081\n"
+    "NOTES='text\nSHAKERSCAN_UI_PORT=5555\nSHAKERSCAN_API_PORT=5556\nend'",
+    'NOTES="text\nSHAKERSCAN_UI_PORT=5555\nend"\n'
+    'SHAKERSCAN_UI_PORT=${SAVED_UI:-13001}\nSHAKERSCAN_API_PORT=${SAVED_API:-18081}',
+])
+def test_compose_ports_match_installer_and_launcher_probes(tmp_path, settings):
+    (tmp_path / ".env").write_text(settings + "\n")
+    env = {"HOME": str(tmp_path), "SHAKERSCAN_HOME": str(tmp_path), "SCRIPT_DIR": str(tmp_path)}
+    installer = (ROOT / "install" / "index.sh").read_text()
+    functions = installer[:installer.index("\n}", installer.index("print_next_steps() {")) + 2]
+    summary = subprocess.check_output(
+        ["sh", "-c", functions + "\nIS_UPDATE=1 EXISTING_VERSION=1 release_version=2 "
+         "PATH_NEEDS_ACTIVATION=0 print_next_steps 1"], env=env, text=True, timeout=5)
+    assert "http://localhost:13001" in summary and "http://localhost:18081" in summary
+    launcher = (ROOT / "scanner.sh").read_text()
+    functions = []
+    for name in ("read_dotenv_value", "dotenv_port", "load_access_env", "format_url_host",
+                 "probe_access_host", "ui_probe_url", "api_probe_url"):
+        start = launcher.index(f"\n{name}() {{")
+        functions.append(launcher[start:launcher.index("\n}", start) + 2])
+    probes = subprocess.check_output(
+        ["bash", "-ec", "\n".join(functions + ["load_access_env", "ui_probe_url", "api_probe_url"])],
+        env=env, text=True, timeout=5)
+    assert probes.splitlines() == ["http://127.0.0.1:13001", "http://127.0.0.1:18081"]
+
+
 def test_installer_terminal_view_boxes_and_install_vs_update_messages(tmp_path):
     import hashlib
     import re
