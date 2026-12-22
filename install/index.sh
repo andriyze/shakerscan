@@ -21,12 +21,56 @@ INSTALL_BACKUP=""
 INSTALL_MANIFEST_FILE=""
 RUNTIME_MANIFEST_NAME=".shakerscan-runtime-manifest.sha256"
 
+IS_TTY=0
+if [ -t 1 ]; then
+    IS_TTY=1
+fi
+if [ "$IS_TTY" = "1" ] && [ -z "${NO_COLOR:-}" ]; then
+    C_BLUE="$(printf '\033[0;34m')"
+    C_GREEN="$(printf '\033[0;32m')"
+    C_YELLOW="$(printf '\033[1;33m')"
+    C_RED="$(printf '\033[0;31m')"
+    C_BOLD="$(printf '\033[1m')"
+    C_DIM="$(printf '\033[2m')"
+    C_NC="$(printf '\033[0m')"
+else
+    C_BLUE=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_RED=""
+    C_BOLD=""
+    C_DIM=""
+    C_NC=""
+fi
+
 say() {
     printf '%s\n' "$*"
 }
 
+print_box() {
+    title="$1"
+    color="${2:-$C_BLUE}"
+    inner_width=42
+    title_len="${#title}"
+    if [ "$title_len" -ge "$inner_width" ]; then
+        left_pad=0
+        right_pad=0
+    else
+        pad_total=$((inner_width - title_len))
+        left_pad=$((pad_total / 2))
+        right_pad=$((pad_total - left_pad))
+    fi
+    printf '%s╔══════════════════════════════════════════╗%s\n' "$color" "$C_NC"
+    printf '%s║%*s%s%*s║%s\n' "$color" "$left_pad" "" "$title" "$right_pad" "" "$C_NC"
+    printf '%s╚══════════════════════════════════════════╝%s\n' "$color" "$C_NC"
+}
+
 fail() {
-    say "Error: $*" >&2
+    if [ "${IS_TTY:-0}" = "1" ] && [ "${download_progress_active:-0}" = "1" ]; then
+        printf '\n'
+        download_progress_active=0
+    fi
+    printf '%sError:%s %s\n' "${C_RED:-}" "${C_NC:-}" "$*" >&2
     exit 1
 }
 
@@ -127,6 +171,8 @@ install_bootstrap_deps() {
 }
 
 download_count=0
+download_total=0
+download_progress_active=0
 download() {
     src="$1"
     dst="$2"
@@ -157,11 +203,23 @@ download() {
     # installed and supported. Only paths a previous installer wrote are ever removed, so operator
     # data in the same tree (results, .env, backups) is never touched.
     printf '%s\n' "$relative" >> "$INSTALL_STAGE/$OWNED_MANIFEST_NAME"
-    download_count=$((download_count + 1))
-    if [ "$download_count" -eq 1 ]; then
-        say "  Downloaded the release manifest."
-    elif [ $((download_count % 20)) -eq 0 ]; then
-        say "  Downloaded $download_count files (latest: $relative)"
+    download_count=$((${download_count:-0} + 1))
+    if [ "${IS_TTY:-0}" = "1" ]; then
+        download_progress_active=1
+        if [ "${download_total:-0}" -gt 0 ]; then
+            printf '\r  Downloading & verifying runtime files... %d/%d\033[K' "$download_count" "$download_total"
+        else
+            printf '\r  Downloading & verifying runtime files... %d\033[K' "$download_count"
+        fi
+    fi
+}
+
+finish_download_progress() {
+    if [ "${IS_TTY:-0}" = "1" ] && [ "${download_progress_active:-0}" = "1" ]; then
+        printf '\r  %sVerified %d runtime files against the release manifest.%s\033[K\n' "${C_GREEN:-}" "${download_count:-0}" "${C_NC:-}"
+        download_progress_active=0
+    else
+        say "  Verified ${download_count:-0} runtime files against the release manifest."
     fi
 }
 
@@ -416,35 +474,80 @@ print_path_activation() {
 }
 
 print_next_steps() {
+    started="${1:-1}"
     say ""
-    say "--------------------------------------------------------------"
-    say "  ShakerScan is ready. Two ways to use it:"
-    say "--------------------------------------------------------------"
+    if [ "$started" != "1" ]; then
+        if [ "$IS_UPDATE" = "1" ]; then
+            print_box "ShakerScan Updated" "$C_GREEN"
+        else
+            print_box "ShakerScan Installed" "$C_GREEN"
+        fi
+        say ""
+        print_path_activation
+        say "Start ShakerScan when ready:"
+        say "  $(sk) start            # local (UI on http://localhost:3000)"
+        say "  $(sk) start --remote   # VPS access over Tailscale"
+        say ""
+        say "Once running, drive it with an AI agent or the CLI:"
+        say "  $(sk) agent            # auto-detects codex, claude, opencode, pi, omp, or agy"
+        say "  $(sk) opencode         # shorthand for '$(sk) agent opencode' (works for any agent)"
+        say "  $(sk) scan https://example.com"
+        say "  $(sk) status"
+        say ""
+        say "Docs & environment:  $(sk) env   |   $INSTALL_DIR/README.md"
+        say ""
+        return 0
+    fi
+
+    if [ "$IS_UPDATE" = "1" ]; then
+        print_box "ShakerScan Updated" "$C_GREEN"
+        say ""
+        print_path_activation
+        if [ -n "$EXISTING_VERSION" ] && [ "$EXISTING_VERSION" != "$release_version" ]; then
+            say "Updated from v${EXISTING_VERSION} to v${release_version} in $INSTALL_DIR."
+        else
+            say "Running ShakerScan v${release_version} from $INSTALL_DIR."
+        fi
+        say ""
+        if [ "$REMOTE_ACCESS" = "1" ]; then
+            say "  UI:     open the remote URL printed above"
+        else
+            say "  UI:     http://localhost:3000"
+            say "  API:    http://localhost:8080"
+        fi
+        say "  Agent:  $(sk) agent        # codex, claude, opencode, pi, omp, or agy"
+        say "  Check:  $(sk) status       # service health & worker fleet"
+        say ""
+        return 0
+    fi
+
+    print_box "ShakerScan is Ready" "$C_GREEN"
     say ""
     print_path_activation
-    say "1) Drive it with an AI agent (recommended) - just ask in plain English:"
-    say "     $(sk) agent        # auto-detects codex, claude, opencode, or pi"
+    say "1) Drive it with an AI agent (recommended) - ask in plain English:"
+    say "     $(sk) agent        # auto-detects codex, claude, opencode, pi, omp, or agy"
+    say "     $(sk) opencode     # or: codex, claude, pi, omp, agy"
     say ""
-    say "   Then try asking:"
+    say "   Try asking:"
     say "     \"Scan https://example.com and summarize the findings\""
     say "     \"Show me active critical and high findings\""
-    say "     \"Run a Deep Hunt on my authorized staging target\""
+    say "     \"Run a Hunt on my authorized staging target\""
     say "     \"Red team my chatbot API with AI Gate smoke tests\""
     say ""
-    say "2) Or run it yourself from the CLI:"
+    say "2) Or run it yourself from the CLI & Web UI:"
     say "     $(sk) scan https://example.com   # default passive Scan"
-    say "     $(sk) status                     # what's running + UI/API URLs"
-    say "     $(sk) stop                       # stop everything"
+    say "     $(sk) status                     # health, workers & URLs"
+    say "     $(sk) stop                       # stop all services"
     say ""
     if [ "$REMOTE_ACCESS" = "1" ]; then
         say "   Remote mode is on - open the UI from your laptop using the URL printed above."
     else
-        say "   Open the web UI in your browser:  http://localhost:3000"
-        say "   (On a remote server? Re-run with:  $(sk) start --remote)"
+        say "   Web UI:  http://localhost:3000"
+        say "   (On a remote server? Run:  $(sk) start --remote)"
     fi
     say ""
-    say "Optional: for AI semantic judging, add AI_API_KEY to $INSTALL_DIR/.env"
-    say "Docs & more commands:  $(sk) env   |   $INSTALL_DIR/README.md"
+    say "Optional: add AI_API_KEY to $INSTALL_DIR/.env for AI-assisted analysis"
+    say "Docs & environment:  $(sk) env   |   $INSTALL_DIR/README.md"
     say ""
 }
 
@@ -500,11 +603,47 @@ if [ -z "$REPO_RAW_BASE" ]; then
     exit "$delegate_status"
 fi
 
-say "ShakerScan installer"
+EXISTING_VERSION=""
+IS_UPDATE=0
+if [ -f "$INSTALL_DIR/VERSION" ]; then
+    EXISTING_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION" 2>/dev/null || true)"
+    IS_UPDATE=1
+elif [ -f "$INSTALL_DIR/$OWNED_MANIFEST_NAME" ]; then
+    IS_UPDATE=1
+fi
+
+TARGET_VERSION="$INSTALL_VERSION"
+if [ -z "$TARGET_VERSION" ]; then
+    case "$REPO_RAW_BASE" in
+        https://raw.githubusercontent.com/andriyze/shakerscan/v*)
+            TARGET_VERSION="${REPO_RAW_BASE#https://raw.githubusercontent.com/andriyze/shakerscan/v}"
+            ;;
+    esac
+fi
+
+print_box "ShakerScan - Open Source Edition" "$C_BLUE"
 say ""
-say "Install directory: $INSTALL_DIR"
-say "Command path:      $BIN_DIR/shakerscan"
-say "Source:            $REPO_RAW_BASE"
+if [ "$IS_UPDATE" = "1" ]; then
+    if [ -n "$EXISTING_VERSION" ] && [ -n "$TARGET_VERSION" ] && [ "$EXISTING_VERSION" != "$TARGET_VERSION" ]; then
+        printf '%sUpdating ShakerScan%s (v%s -> v%s)\n' "$C_BOLD" "$C_NC" "$EXISTING_VERSION" "$TARGET_VERSION"
+    elif [ -n "$TARGET_VERSION" ]; then
+        printf '%sUpdating ShakerScan%s (v%s)\n' "$C_BOLD" "$C_NC" "$TARGET_VERSION"
+    else
+        printf '%sUpdating ShakerScan%s\n' "$C_BOLD" "$C_NC"
+    fi
+else
+    if [ -n "$TARGET_VERSION" ]; then
+        printf '%sInstalling ShakerScan%s v%s\n' "$C_BOLD" "$C_NC" "$TARGET_VERSION"
+    else
+        printf '%sInstalling ShakerScan%s\n' "$C_BOLD" "$C_NC"
+    fi
+fi
+say "  Directory:  $INSTALL_DIR"
+say "  Command:    $BIN_DIR/shakerscan"
+case "$REPO_RAW_BASE" in
+    https://raw.githubusercontent.com/andriyze/shakerscan/v*) ;;
+    *) say "  Source:     $REPO_RAW_BASE" ;;
+esac
 say ""
 
 # An install directory is where .env secrets, results/ evidence, and the Docker volumes' recorded
@@ -579,12 +718,16 @@ if [ -d "$INSTALL_STAGE/db/configure-model-intake-signer-role.sh" ]; then
         fail "cannot replace non-empty signer role script directory from an earlier broken install"
 fi
 
-say "Downloading ShakerScan runtime files..."
+if [ "$IS_TTY" != "1" ]; then
+    say "Downloading ShakerScan runtime files..."
+fi
 # The manifest is fetched first and every later download is verified against it. Its own digest is
 # checked against the published image lock below, so the whole tree is bound to the certified release.
 download "$REPO_RAW_BASE/install/MANIFEST.sha256" "$INSTALL_DIR/$RUNTIME_MANIFEST_NAME"
 INSTALL_MANIFEST_FILE="$INSTALL_STAGE/$RUNTIME_MANIFEST_NAME"
-[ "$(grep -c . "$INSTALL_MANIFEST_FILE")" -gt 0 ] || fail "release manifest is empty"
+manifest_entry_count="$(grep -c . "$INSTALL_MANIFEST_FILE")"
+[ "$manifest_entry_count" -gt 0 ] || fail "release manifest is empty"
+download_total=$((manifest_entry_count + 2))
 download "$REPO_RAW_BASE/scanner.sh" "$INSTALL_DIR/scanner.sh"
 download "$REPO_RAW_BASE/scripts/target_upgrade_backup.sh" "$INSTALL_DIR/scripts/target_upgrade_backup.sh"
 download "$REPO_RAW_BASE/scripts/upgrade_safety.sh" "$INSTALL_DIR/scripts/upgrade_safety.sh"
@@ -885,38 +1028,46 @@ chmod +x "$INSTALL_STAGE/.claude/hooks/session-start.sh"
 # to share it (the installer run over a checkout used to keep local-build mode and rebuild the
 # 5.7 GB scanner image), and so `./scanner.sh` run directly here resolves the same mode.
 printf 'prebuilt\n' > "$INSTALL_STAGE/.shakerscan-local-build"
-say "Downloaded $download_count files. Installing ShakerScan..."
+finish_download_progress
 commit_staged_downloads
 
 install_command
 
 say ""
-say "Installed ShakerScan to $INSTALL_DIR"
-say ""
+if [ "$IS_UPDATE" = "1" ]; then
+    if [ -n "$EXISTING_VERSION" ] && [ "$EXISTING_VERSION" != "$release_version" ]; then
+        printf '%sUpdated ShakerScan to v%s%s (was v%s) in %s\n' "$C_GREEN" "$release_version" "$C_NC" "$EXISTING_VERSION" "$INSTALL_DIR"
+    else
+        printf '%sRefreshed ShakerScan v%s%s in %s\n' "$C_GREEN" "$release_version" "$C_NC" "$INSTALL_DIR"
+    fi
+else
+    printf '%sInstalled ShakerScan v%s%s to %s\n' "$C_GREEN" "$release_version" "$C_NC" "$INSTALL_DIR"
+fi
 
 if [ "$START_AFTER_INSTALL" != "1" ]; then
-    # Not auto-starting: show how to start, then the usage summary.
-    say "Start the scanner when ready:"
-    say "  $(sk) start            # local (UI stays on http://localhost:3000)"
-    say "  $(sk) start --remote   # VPS access over Tailscale"
-    print_next_steps
+    print_next_steps 0
     say "Upgrade later by re-running:  curl -fsSL https://install.shakerscan.com | sh"
     exit 0
 fi
 
-say "Starting ShakerScan with release Docker Hub images (the first pull may take several minutes)..."
+say ""
+if [ "$IS_UPDATE" = "1" ]; then
+    say "Updating ShakerScan services to v${release_version} (pulling updated images and restarting)..."
+else
+    say "Starting ShakerScan v${release_version} with release Docker images (the first pull may take several minutes)..."
+fi
 say ""
 cd "$INSTALL_DIR"
 start_rc=0
 if [ "$REMOTE_ACCESS" = "1" ]; then
-    "$BIN_DIR/shakerscan" start -y --prebuilt --remote || start_rc=$?
+    SHAKERSCAN_SKIP_BANNER=1 "$BIN_DIR/shakerscan" start -y --prebuilt --remote || start_rc=$?
 else
-    "$BIN_DIR/shakerscan" start -y --prebuilt || start_rc=$?
+    SHAKERSCAN_SKIP_BANNER=1 "$BIN_DIR/shakerscan" start -y --prebuilt || start_rc=$?
 fi
 
 if [ "$start_rc" -ne 0 ]; then
     say ""
-    say "Startup did not finish cleanly (exit $start_rc)."
+    printf '%sStartup did not finish cleanly (exit %s).%s\n' "$C_RED" "$start_rc" "$C_NC"
     say "Check what happened, then retry:"
     say "  $(sk) status"
     say "  $(sk) logs -f"
@@ -924,7 +1075,7 @@ if [ "$start_rc" -ne 0 ]; then
     exit "$start_rc"
 fi
 
-# scanner.sh prints health + UI/API URLs above; add the "what now" guidance last
+# scanner.sh prints health + UI/API URLs above; add the final summary last
 # so it is the final thing on screen rather than a pull progress bar.
-print_next_steps
+print_next_steps 1
 say "Upgrade later by re-running:  curl -fsSL https://install.shakerscan.com | sh"

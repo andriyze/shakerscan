@@ -194,3 +194,96 @@ def test_record_names_the_browser_download_with_the_clients_own_python(install):
     assert result.returncode == 2
     assert f'"{venv_python}" -m playwright install chromium' in result.stderr
     assert "-m shakerscan record" not in result.stdout
+
+
+def test_banner_ascii_box_is_aligned_and_honors_skip_env(install):
+    import re
+
+    ansi = re.compile(r"\x1b\[[0-9;]*m")
+    result = _run(install, "help")
+    assert result.returncode == 0
+    lines = [ansi.sub("", line) for line in result.stdout.splitlines()]
+    top_idx = next(i for i, line in enumerate(lines) if line.startswith("╔") and line.endswith("╗"))
+    box = lines[top_idx : top_idx + 3]
+    assert len(box) == 3
+    assert box[1].startswith("║") and box[1].endswith("║")
+    assert box[2].startswith("╚") and box[2].endswith("╝")
+    assert len(box[0]) == len(box[1]) == len(box[2]), f"Misaligned ASCII box: {box!r}"
+    inner = box[1][1:-1]
+    left_spaces = len(inner) - len(inner.lstrip(" "))
+    right_spaces = len(inner) - len(inner.rstrip(" "))
+    assert abs(left_spaces - right_spaces) <= 1, f"Title not centered in banner box: {box[1]!r}"
+
+    skipped = subprocess.run(
+        ["bash", str(install / "scanner.sh"), "help"],
+        cwd=install,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(install), "SHAKERSCAN_SKIP_BANNER": "1"},
+        capture_output=True, text=True, timeout=60,
+    )
+    assert skipped.returncode == 0
+    assert "╔" not in skipped.stdout and "Usage:" in skipped.stdout
+
+
+def test_installer_terminal_view_boxes_and_install_vs_update_messages(tmp_path):
+    import hashlib
+    import re
+
+    ansi = re.compile(r"\x1b\[[0-9;]*m")
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    manifest_sha = hashlib.sha256((ROOT / "install" / "MANIFEST.sha256").read_bytes()).hexdigest()
+    assets = tmp_path / "assets" / f"v{version}"
+    assets.mkdir(parents=True)
+    (assets / "release-image-lock.env").write_text(
+        f"SCANNER_IMAGE=shakerscan/shakerscan-scanner@sha256:{'1' * 64}\n"
+        f"API_IMAGE=shakerscan/shakerscan-api@sha256:{'2' * 64}\n"
+        f"UI_IMAGE=shakerscan/shakerscan-ui@sha256:{'3' * 64}\n"
+        f"RUNTIME_MANIFEST_SHA256={manifest_sha}\n",
+        encoding="utf-8",
+    )
+
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
+        "HOME": str(home),
+        "SHAKERSCAN_HOME": str(home / ".shakerscan"),
+        "SHAKERSCAN_BIN_DIR": str(home / ".local" / "bin"),
+        "SHAKERSCAN_RAW_BASE": f"file://{ROOT}",
+        "SHAKERSCAN_RELEASE_ASSET_ROOT": f"file://{tmp_path / 'assets'}",
+        "SHAKERSCAN_START": "0",
+        "NO_COLOR": "1",
+    }
+
+    def _assert_aligned_boxes(text: str) -> list[str]:
+        lines = [ansi.sub("", line) for line in text.splitlines()]
+        titles: list[str] = []
+        for idx, line in enumerate(lines):
+            if line.startswith("╔"):
+                box = lines[idx : idx + 3]
+                assert len(box) == 3 and box[0].endswith("╗") and box[1].startswith("║") and box[1].endswith("║")
+                assert box[2].startswith("╚") and box[2].endswith("╝")
+                assert len(box[0]) == len(box[1]) == len(box[2]), f"Misaligned installer box: {box!r}"
+                titles.append(box[1][1:-1].strip())
+        return titles
+
+    fresh = subprocess.run(
+        ["sh", str(ROOT / "install" / "index.sh")],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert fresh.returncode == 0, fresh.stdout + fresh.stderr
+    assert _assert_aligned_boxes(fresh.stdout) == ["ShakerScan - Open Source Edition", "ShakerScan Installed"]
+    assert f"Installed ShakerScan v{version}" in fresh.stdout
+    assert "ShakerScan is Ready" not in fresh.stdout
+    assert "codex, claude, opencode, pi, omp, or agy" in fresh.stdout
+    assert "Deep Hunt" not in fresh.stdout
+
+    # Simulate an in-place upgrade from an older version.
+    (home / ".shakerscan" / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+    updated = subprocess.run(
+        ["sh", str(ROOT / "install" / "index.sh")],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert _assert_aligned_boxes(updated.stdout) == ["ShakerScan - Open Source Edition", "ShakerScan Updated"]
+    assert f"Updated ShakerScan to v{version} (was v2.0.0)" in updated.stdout
+    assert "Deep Hunt" not in updated.stdout

@@ -299,3 +299,42 @@ def test_public_liveness_defaults_to_unchecked():
     assert lv.public_liveness({"liveness_status": "bogus"})["status"] == lv.UNCHECKED
     row = {"liveness_status": "live", "liveness_ports": '[{"port": 443}]', "liveness_addresses": None}
     assert lv.public_liveness(row)["ports"] == [{"port": 443}] and lv.public_liveness(row)["addresses"] == []
+
+
+def test_inventory_route_accepts_every_declared_filter_including_unreachable_any(monkeypatch):
+    from contextlib import asynccontextmanager
+    from typing import get_args, get_origin, get_type_hints
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api.targets import asset_inventory, asset_router
+
+    annotations = get_type_hints(asset_router.target_inventory)
+    for name, allowed in asset_inventory.FILTERS.items():
+        union_args = get_args(annotations[name])
+        literal_arg = next(a for a in union_args if get_origin(a) is not None)
+        assert set(get_args(literal_arg)) == set(allowed), f"/targets/inventory {name} Literal drifted from FILTERS"
+
+    captured = {}
+
+    class _Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield object()
+
+    async def _fake_list_assets_v1(conn, page, **kwargs):
+        captured.update(kwargs)
+        return {"items": [], "next_cursor": None, "total": 0, "total_kind": "exact", "inventory_kind": "assets"}
+
+    monkeypatch.setattr(asset_router, "pool", lambda: _Pool())
+    monkeypatch.setattr(asset_router, "list_assets_v1", _fake_list_assets_v1)
+
+    app = FastAPI()
+    app.include_router(asset_router.router)
+    client = TestClient(app)
+
+    ok = client.get("/targets/inventory?group_by=domain&count=exact&liveness=unreachable_any")
+    assert ok.status_code == 200, ok.text
+    assert captured["liveness"] == "unreachable_any"
+
+    bad = client.get("/targets/inventory?group_by=domain&count=exact&liveness=bogus")
+    assert bad.status_code == 422

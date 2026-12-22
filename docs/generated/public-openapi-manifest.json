@@ -206,7 +206,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "a9e0c81663a3e1dde943f58a922faa6a5ca45e86cd0bd57327fc36babd6f6387",
+  "contract_sha256": "aaf00f5dcf3527693ba9652641a755c85c1931a5c6054f46f16f9bdb7843dd67",
   "openapi": "3.1.0",
   "operation_count": 442,
   "operations": {
@@ -2740,7 +2740,7 @@
     "GET /targets/inventory": {
       "deprecated": false,
       "operation_id": "target_inventory_targets_inventory_get",
-      "parameters_sha256": "124706601b6ec6f45063f489c963a0daff204f07a6bded892393ea99d5857e1e",
+      "parameters_sha256": "ad3e2c9b785c1022ef045dd7a3bf5c7c6bfae61f5f546f35fb610dfacf8eb49b",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",

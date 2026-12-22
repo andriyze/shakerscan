@@ -77,7 +77,7 @@ async def target_inventory(response: Response = None,
                            findings: Literal['any','critical_high','none'] | None = None,
                            activity: Literal['never','scanned','scanning'] | None = None,
                            liveness: Literal['live','reachable','unreachable','no_dns','dns_error',
-                                             'blocked','unchecked'] | None = None,
+                                             'blocked','unchecked','unreachable_any'] | None = None,
                            domain: str | None = Query(None, max_length=253, description=
                                                       "only this domain group (the group's root_domain)"),
                            sort: Literal['name','risk','recent','created',
