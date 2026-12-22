@@ -160,6 +160,8 @@ ALLOWED_PLAIN_DIGESTS = {
     ("api/evidence_storage.py", "_s3_signed_headers"): "integrity",
     ("api/evidence_storage.py", "hydrate_evidence_content"): "integrity",
     ("api/evidence_storage.py", "serialize_evidence_content"): "integrity",
+    # Bounded activity-cursor overlap markers built strictly from engine row ids, status and version.
+    ("api/hunt/activity.py", "_marker"): "canonical",
     ("api/hunt/authorization_evidence.py", "attributed_outcome"): "token",
     ("api/hunt/authorization_evidence.py", "digest"): "canonical",
     ("api/hunt/authz_findings.py", "authz_finding_records"): "finding",
