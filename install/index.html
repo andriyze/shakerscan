@@ -485,7 +485,7 @@ print_next_steps() {
         say ""
         print_path_activation
         say "Start ShakerScan when ready:"
-        say "  $(sk) start            # local (UI on http://localhost:3000)"
+        say "  $(sk) start            # local (UI on http://localhost:${SHAKERSCAN_UI_PORT:-3000})"
         say "  $(sk) start --remote   # VPS access over Tailscale"
         say ""
         say "Once running, drive it with an AI agent or the CLI:"
@@ -512,8 +512,8 @@ print_next_steps() {
         if [ "$REMOTE_ACCESS" = "1" ]; then
             say "  UI:     open the remote URL printed above"
         else
-            say "  UI:     http://localhost:3000"
-            say "  API:    http://localhost:8080"
+            say "  UI:     http://localhost:${SHAKERSCAN_UI_PORT:-3000}"
+            say "  API:    http://localhost:${SHAKERSCAN_API_PORT:-8080}"
         fi
         say "  Agent:  $(sk) agent        # codex, claude, opencode, pi, omp, or agy"
         say "  Check:  $(sk) status       # service health & worker fleet"
@@ -542,7 +542,7 @@ print_next_steps() {
     if [ "$REMOTE_ACCESS" = "1" ]; then
         say "   Remote mode is on - open the UI from your laptop using the URL printed above."
     else
-        say "   Web UI:  http://localhost:3000"
+        say "   Web UI:  http://localhost:${SHAKERSCAN_UI_PORT:-3000}"
         say "   (On a remote server? Run:  $(sk) start --remote)"
     fi
     say ""
@@ -725,7 +725,8 @@ fi
 # checked against the published image lock below, so the whole tree is bound to the certified release.
 download "$REPO_RAW_BASE/install/MANIFEST.sha256" "$INSTALL_DIR/$RUNTIME_MANIFEST_NAME"
 INSTALL_MANIFEST_FILE="$INSTALL_STAGE/$RUNTIME_MANIFEST_NAME"
-manifest_entry_count="$(grep -c . "$INSTALL_MANIFEST_FILE")"
+manifest_entry_count="$(awk 'NF { count++ } END { print count + 0 }' "$INSTALL_MANIFEST_FILE")" || \
+    fail "cannot read release manifest"
 [ "$manifest_entry_count" -gt 0 ] || fail "release manifest is empty"
 download_total=$((manifest_entry_count + 2))
 download "$REPO_RAW_BASE/scanner.sh" "$INSTALL_DIR/scanner.sh"

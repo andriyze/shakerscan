@@ -2751,30 +2751,21 @@ reload_services() {
         done
     fi
 
-    api_container=$(compose ps -q api 2>/dev/null | head -n1)
-    if [ -n "$api_container" ]; then
-        api_diff=$(docker exec "$api_container" python3 -c '
-import hashlib, pathlib
-src = pathlib.Path("/app/_src/api")
-dst = pathlib.Path("/app")
-changed = []
-if src.is_dir():
-    for p in sorted(src.rglob("*.py")):
-        rel = p.relative_to(src)
-        if "__pycache__" in rel.parts:
-            continue
-        target = dst / rel
-        if not target.is_file() or hashlib.sha256(p.read_bytes()).digest() != hashlib.sha256(target.read_bytes()).digest():
-            changed.append(str(rel))
-if changed:
-    shown = ", ".join(changed[:5])
-    extra = f" (+{len(changed) - 5} more)" if len(changed) > 5 else ""
-    print(f"{len(changed)}:{shown}{extra}")
-' 2>/dev/null || true)
-        if [ -n "$api_diff" ]; then
-            echo -e "  ${YELLOW}drift${NC} api (${api_diff#*:})"
-            api_drift=1
-        fi
+    if ! api_container=$(compose ps -q api) || [ -z "$api_container" ]; then
+        echo "  could not verify API source: no running API container found" >&2
+        return 1
+    fi
+    if ! api_diff=$(docker exec -i "$api_container" python3 - /app/_src/api /app \
+            < "$SCRIPT_DIR/scripts/check_reload_sources.py"); then
+        echo "  could not verify API source: check the container and source mounts" >&2
+        return 1
+    fi
+    if [[ "$api_diff" == drift:* ]]; then
+        printf '  %bdrift%b api (%s)\n' "$YELLOW" "$NC" "${api_diff#*:}"
+        api_drift=1
+    elif [ "$api_diff" != match ]; then
+        echo "  could not verify API source: unexpected comparison result" >&2
+        return 1
     fi
 
     if [ "$drift" -eq 0 ] && [ "$api_drift" -eq 0 ]; then
