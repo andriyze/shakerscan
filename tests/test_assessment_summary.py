@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from api.scan.assessment_summary import assessment_summary
 
 
@@ -93,6 +95,8 @@ def test_frozen_plan_counts_missing_actions_and_checks_digest():
     assert snapshot["required_checks"]["succeeded"] == 1
     assert snapshot["required_checks"]["unresolved"] == 1
     assert snapshot["checks"][1]["occurrences"] == 0
+    missing = plan_accounting(scan_id, plan, [{"action_id": "first", "status": "success"}])
+    assert missing["required_checks"]["unresolved"] == 2
     assert "secret" not in json.dumps(snapshot)
     assert plan_accounting(scan_id, {}, rows)["state"] == "unavailable"
     assert plan_accounting("other", plan, rows)["state"] == "invalid"
@@ -257,3 +261,58 @@ def test_parallel_parent_coverage_response_reconciles_plan_accounting_and_summar
     }
     assert cov["assessment_summary"]["application"] == "observed"
     assert cov["assessment_summary"]["required_actions"]["unresolved"] == 1
+
+
+@pytest.mark.parametrize("planned", [True, False])
+@pytest.mark.parametrize("owner_key", ["scan_id", "child_scan_id"])
+def test_parallel_extension_cannot_settle_a_sibling(planned, owner_key):
+    from dataclasses import replace
+    from api.scan.action_plan import ScanActionPlan
+    from api.scan.explanation import build_scan_execution_explanation, coverage_response
+    from tests.test_scan_orchestrator import SCAN_ID, _action
+
+    root = _action("verify.xss", 0)
+    ext = replace(_action("verify.xss.r02", 1), capability_args={"extends": root.action_id},
+                  action_digest=None, required=False)
+    plan = ScanActionPlan(SCAN_ID, "b" * 64, "a" * 64, (root, ext) if planned else (root,))
+    rows = [
+        {owner_key: "left-child", "action_id": root.action_id, "status": "blocked", "required": True},
+        {owner_key: "right-child", "action_id": root.action_id, "status": "partial", "required": True},
+        {owner_key: "right-child", "action_id": ext.action_id, "status": "success",
+         **({} if planned else {"extends": root.action_id})},
+    ]
+    for order in (rows, rows[::-1]):
+        explanation = build_scan_execution_explanation(
+            scan_id=SCAN_ID, scan_status="completed", plan_payload=plan.canonical_dict(),
+            action_rows=[], report={"parallel": {"canonical_action_execution": {"actions": order}}})
+        assert "left-child" not in json.dumps(explanation)
+        cov = coverage_response(explanation)
+        assert cov["assessment_summary"]["required_actions"] == {
+            "total": 2, "blocked": 1, "succeeded": 1, "not_applicable": 0, "unresolved": 0}
+        check, = cov["plan_accounting"]["checks"]
+        assert (check["outcome"], check["occurrences"]) == ("blocked", 2)
+        assert cov["grade_reliability"]["reliable"] is False
+        assert [a["status"] for a in cov["capability_coverage"]["actions"] if "continued_by" in a] == ["partial"]
+
+
+@pytest.mark.parametrize("source", ["ledger", "terminal"])
+def test_runtime_extensions_survive_projection_without_exposing_arguments(source):
+    from api.scan.action_plan import ScanActionPlan
+    from api.scan.explanation import build_scan_execution_explanation, coverage_response
+    from tests.test_scan_orchestrator import SCAN_ID, _action
+
+    plan = ScanActionPlan(SCAN_ID, "b" * 64, "a" * 64, (_action("verify", 0),))
+    rows = [{"action_id": "verify", "status": "partial"},
+            {"action_id": "latest", "status": "success", "extends": "retry"},
+            {"action_id": "retry", "status": "partial", "capability_args": {"extends": "verify", "private": "hidden"}},
+            {"action_id": "unrelated", "status": "success", "extends": "unknown"}]
+    explanation = build_scan_execution_explanation(
+        scan_id=SCAN_ID, scan_status="completed", plan_payload=plan.canonical_dict(),
+        action_rows=rows if source == "ledger" else [],
+        report={"canonical_action_execution": {"actions": rows}} if source == "terminal" else {})
+    assert "hidden" not in json.dumps(explanation)
+    assert {item["action_id"] for item in explanation["actions"]} == {"verify", "retry", "latest"}
+    cov = coverage_response(explanation)
+    assert cov["assessment_summary"]["required_actions"]["succeeded"] == 1
+    check, = cov["plan_accounting"]["checks"]
+    assert (check["outcome"], check["effective_action_id"]) == ("succeeded", "latest")

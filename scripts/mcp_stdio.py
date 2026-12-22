@@ -71,9 +71,10 @@ def serve(server, stdin, stdout, *, limit, error_type, error_response):
                 control_pending = {task for task in control_pending if not task.done()}
                 events_pending = {task for task in events_pending if not task.done()}
                 method = request.get('method')
-                if method=='tools/call':
+                if method in ('tools/call', 'events/poll'):
                     params = request.get('params')
-                    control = isinstance(params, dict) and isinstance(params.get('name'), str) and params['name'] in CONTROL_TOOLS
+                    control = (method == 'tools/call' and isinstance(params, dict)
+                               and isinstance(params.get('name'), str) and params['name'] in CONTROL_TOOLS)
                     tasks, executor, cap = (control_pending, control_pool, 8) if control else (pending, pool, 32)
                     if len(tasks)>=cap:
                         emit(error_response(request.get('id'),error_type(-32009,'Too many concurrent MCP calls')))

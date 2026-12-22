@@ -92,6 +92,8 @@ def test_a_slice_its_continuation_finished_is_not_a_gap_and_names_the_continuati
 
     report = _report({"status": CapabilityResultStatus.SUCCESS})
     coverage = report["coverage"]
+    child = next(r for r in report["canonical_action_execution"]["actions"] if r["action_id"] == EXTENSION)
+    assert child["extends"] == SLICE and "capability_args" not in child
 
     # Every candidate of the family has a verdict: the family is complete, as before.
     family = _family(report)

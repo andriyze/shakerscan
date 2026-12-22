@@ -268,14 +268,19 @@ def test_the_briefing_lists_references_and_user_names_but_never_passwords(monkey
             return []
 
     monkeypatch.delenv("SHAKERSCAN_HUNT_DEFAULT_CREDENTIALS", raising=False)
-    section = asyncio.run(dc.briefing_section(Conn(), {"id": "00000000-0000-4000-8000-000000000001"}))
+    run = {"id": "00000000-0000-4000-8000-000000000001"}
+    passive = asyncio.run(dc.briefing_section(Conn(), run))
+    assert passive["usable_in_this_hunt"] is False
+    assert "pairs" not in passive and "pair_count" not in passive
+    run["policy_json"] = {"active_testing": True}
+    section = asyncio.run(dc.briefing_section(Conn(), run))
     assert section["enabled"] is True and section["pair_count"] == len(dc.PAIRS)
     assert [item["ref"] for item in section["pairs"]][:2] == ["dc-01", "dc-02"]
     assert all(set(item) == {"ref", "username", "source"} for item in section["pairs"])
     assert section["limits"]["attempts_per_login"] == 20
     assert "default_credential" in section["how_to_use"]
     monkeypatch.setenv("SHAKERSCAN_HUNT_DEFAULT_CREDENTIALS", "false")
-    off = asyncio.run(dc.briefing_section(Conn(), {"id": "00000000-0000-4000-8000-000000000001"}))
+    off = asyncio.run(dc.briefing_section(Conn(), run))
     assert off["enabled"] is False and "pairs" not in off
 
 

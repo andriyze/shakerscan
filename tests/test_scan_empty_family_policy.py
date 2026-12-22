@@ -128,6 +128,7 @@ def test_the_worker_hands_the_finalizer_its_resolved_families(monkeypatch):
     dispatcher = object.__new__(adapter_module.DatabaseNeutralScanActionDispatcher)
     dispatcher.plan = SimpleNamespace(actions=(), plan_digest="p" * 64)
     dispatcher.plan_revision = None
+    dispatcher.policy = SimpleNamespace(page_path=None)
     dispatcher.target_url = "https://app.example.test"
     dispatcher.backend = Backend()
     dispatcher.options = {"scan_execution_plan": {"resolved_families": []}}
@@ -137,3 +138,4 @@ def test_the_worker_hands_the_finalizer_its_resolved_families(monkeypatch):
     action = SimpleNamespace(action_id="finalize.report")
     assert _asyncio.run(dispatcher._finalize(action)) == "receipt"
     assert seen["resolved_families"] == ()
+    assert seen["page_path"] is None

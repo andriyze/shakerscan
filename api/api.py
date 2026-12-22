@@ -57,7 +57,7 @@ from scan.list_v1 import scans_page, scan_list_columns
 from scan.live_log import read_scan_log
 from scan.detail_bounds import (
     FINDINGS_LIMIT_QUERY, INCLUDE_RESULT_QUERY, PARALLEL_CHILDREN_SQL, detail_params, fetch_scan_detail_row,
-    read_detail_findings,
+    detail_with_assessment, read_detail_findings,
 )
 from operations.metrics_cache import METRICS_CACHE as _METRICS_CACHE
 from list_compat import direct, mark_deprecated, v1_page, wants_list_v1
@@ -10448,7 +10448,7 @@ async def get_scan(
         execution_explanation = _public_scan_execution_explanation(dict(scan), action_rows)
         await _explain_injection_candidates(conn, scan, execution_explanation)
 
-    result = dict(scan)
+    result = detail_with_assessment(scan, report)
     result['execution_context'] = _json_object(result.get('execution_context'))
     result['result'] = report if include_result else None
     result['findings'], result['findings_total'] = findings, findings_total
