@@ -3,7 +3,7 @@ import asyncio
 import io
 import json
 import urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -25,20 +25,30 @@ class ActivitySource(mcp.ArsenalClient):
         super().__init__("https://instance.invalid")
         self.actions = []
         self.decisions = []
+        self.leads = []
         self.reads = []
+        self.clock = None
 
     def settle(self, action_id=ACTION):
         self.actions.append(dict(id=action_id, capability_name="targets.skill.read",
                                  status="completed", at=datetime.now(timezone.utc)))
 
     async def fetchval(self, sql, *args):
-        return datetime.now(timezone.utc) if "clock_timestamp" in sql else 0
+        return (self.clock or datetime.now(timezone.utc)) if "clock_timestamp" in sql else 0
 
     async def fetch(self, sql, *args):
         if "FROM hunt_actions" in sql:
-            return [row for row in self.actions if row["at"] > args[-2]][:args[-1]]
-        assert "FROM hunt_permission_requests" in sql
-        return [row for row in self.decisions if row["settled_at"] > args[-2]][:args[-1]]
+            rows, key = self.actions, "at"
+        elif "FROM hypotheses" in sql:
+            rows, key = self.leads, "updated_at"
+        else:
+            assert "FROM hunt_permission_requests" in sql
+            rows, key = self.decisions, "settled_at"
+        stamp, row_id, limit = args[-3:]
+        def position(row):
+            return row[key], str(row["id"])
+        return sorted((r for r in rows if position(r) > (stamp, str(row_id))),
+                      key=position, reverse="DESC" in sql)[:limit]
 
     def request_json(self, method, path, body=None):
         self.reads.append((method, path))
@@ -71,7 +81,7 @@ def test_partial_polls_resume_after_last_delivered_occurrence(name, key):
         return result
 
     assert poll()["events"] == []
-    ids = [str(uuid4()) for _ in range(3)]
+    ids = sorted(str(uuid4()) for _ in range(3))
     for item in ids:
         source.settle(item)
         now = datetime.now(timezone.utc)
@@ -87,7 +97,7 @@ def test_partial_polls_resume_after_last_delivered_occurrence(name, key):
 def test_stream_resume_mid_page_and_after_active():
     source = ActivitySource()
     params = dict(name="hunt.action_settled", arguments={"hunt_id": HUNT})
-    ids = [str(uuid4()) for _ in range(3)]
+    ids = sorted(str(uuid4()) for _ in range(3))
     emitted = []
     mgr = manager(source)
 
@@ -116,7 +126,7 @@ def test_full_page_and_accumulated_delivery_markers_fit_reusable_cursors():
         source.settle(str(uuid4()))
     page = mgr.poll(params)
     assert len(page["events"]) == 50
-    assert page["hasMore"]  # the engine signalled a full upstream page
+    assert not page["hasMore"]  # one-row lookahead confirms the page is complete
     assert len(page["cursor"]) <= events.MAX_CURSOR_CHARS
     drained = mgr.poll(dict(params, cursor=page["cursor"]))
     assert drained["events"] == [] and not drained["hasMore"]
@@ -278,3 +288,109 @@ def test_protocol_versions_checked_before_dispatch_without_connection_state():
                 call(method, {events.PROTOCOL_VERSION_META: unknown})
             assert exc.value.code == -32022
             assert exc.value.data == {"requested": unknown, "supported": versions}
+
+
+def test_activity_resumes_tied_rows_independently_with_bounded_cursor():
+    source = ActivitySource()
+    run = {"id": HUNT, "target_id": str(uuid4())}
+
+    def read(cursor=None):
+        page = asyncio.run(activity.activity_since(source, run, cursor))
+        assert len(page["cursor"]) <= activity.MAX_CURSOR_CHARS
+        activity.decode_cursor(page["cursor"])
+        return page
+
+    page = read()
+    now = datetime.now(timezone.utc)
+    source.clock = now + 2 * activity.OVERLAP  # the burst is past the overlap, so pages drain at once
+    ids = sorted(str(uuid4()) for _ in range(117))
+    for item in ids:
+        source.actions.append(dict(id=item, capability_name="http.request", status="completed", at=now))
+        source.decisions.append(dict(id=item, status="granted", kind="budget.raise", decided_at=now, settled_at=now))
+        source.leads.append(dict(id=item, status="open", version=1, claim_owner=None, updated_at=now))
+    source.decisions = source.decisions[:51]
+    source.leads = source.leads[:50]
+    for start in (0, 50, 100):
+        page = read(page["cursor"])
+        assert [r["action_id"] for r in page["actions"]] == ids[start:start + 50]
+        assert [r["request_id"] for r in page["permission_requests"]] == ids[:51][start:start + 50]
+        assert [r["hypothesis_id"] for r in page["leads"]] == ids[:50][start:start + 50]
+        assert page["more"] == (start < 100)
+    assert not read(page["cursor"])["changed"]
+    assert not read(read()["cursor"])["changed"]
+
+
+@pytest.mark.parametrize("baseline_first", [True, False])
+def test_a_late_commit_inside_a_burst_is_still_delivered(baseline_first):
+    source = ActivitySource()
+    start = source.clock = datetime.now(timezone.utc)
+
+    def read(cursor=None):
+        return asyncio.run(activity.activity_since(source, {"id": HUNT}, cursor))
+
+    def row(offset_ms):
+        return dict(id=str(uuid4()), capability_name="http.request", status="completed",
+                    at=start + timedelta(milliseconds=offset_ms))
+
+    page = read() if baseline_first else None
+    burst = [row(10 + index) for index in range(120)]
+    source.actions.extend(burst)
+    source.clock = start + timedelta(seconds=1)
+    page = page or read()
+    received = []
+
+    def follow():
+        nonlocal page
+        page = read(page["cursor"])
+        received.extend(item["action_id"] for item in page["actions"])
+
+    for _ in range(3):
+        follow()
+    late = row(0)  # its transaction began before the burst and commits only now
+    source.actions.append(late)
+    for tick in range(1, 40):
+        source.clock = start + timedelta(seconds=1, milliseconds=250 * tick)
+        follow()
+    assert late["id"] in received
+    if baseline_first:
+        assert {item["id"] for item in burst} <= set(received)
+    assert not page["more"] and not page["changed"]
+
+
+@pytest.mark.parametrize("state", [
+    dict(hunt_status="completed"),  # an engine without hunt_finished
+    dict(hunt_status="completed", hunt_finished=True),
+    dict(hunt_status="budget_exhausted", hunt_finished=True),
+])
+@pytest.mark.parametrize("name", ["hunt.action_settled", "hunt.permission_decided"])
+def test_terminal_stream_drains_then_stops(name, state):
+    source = ActivitySource()
+    pages = iter([{"more": True}, {"more": False}])
+
+    def request(*args):
+        return dict(next(pages), **state, cursor="c2", in_flight_actions=0,
+                    actions=[dict(action_id=str(uuid4()), capability="http.request", status="completed")],
+                    permission_requests=[dict(request_id=str(uuid4()), kind="budget.raise", status="denied")])
+
+    source.request_json = request
+    arguments = {"hunt_id": HUNT}
+    cursor = events.encode_cursor(name, arguments, [], activity_cursor="c1")
+    messages = []
+    manager(source).stream("id", dict(name=name, arguments=arguments, cursor=cursor), messages.append)
+    assert [m["method"].split("/")[-1] for m in messages] == ["active", "event", "event"]
+
+
+def test_stream_stays_open_on_an_exhausted_hunt_that_can_resume():
+    source = ActivitySource()
+    source.request_json = lambda *args: dict(more=False, cursor="c2", hunt_status="budget_exhausted",
+                                             hunt_finished=False, in_flight_actions=0)
+    arguments = {"hunt_id": HUNT}
+    cursor = events.encode_cursor("hunt.action_settled", arguments, [], activity_cursor="c1")
+    _, done = manager(source)._read("hunt.action_settled", arguments, cursor, limit=50, wait_seconds=0)
+    assert not done
+
+
+@pytest.mark.parametrize("grade,expected", [("A", "A"), ("B*", "B*"), ("F*", "F*"), ("B**", None), ("other", None)])
+def test_scan_event_uses_grade_alphabet(grade, expected):
+    result = events._scan_settled_payload(SCAN, dict(status="completed", grade=grade))
+    assert result["grade"] == expected

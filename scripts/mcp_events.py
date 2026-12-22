@@ -341,7 +341,7 @@ def _scan_settled_payload(scan_id: str, row: Mapping[str, Any]) -> dict[str, Any
     return {
         "scan_id": scan_id,
         "status": status,
-        "grade": _safe_token(row.get("grade")),
+        "grade": row["grade"] if re.fullmatch(r"[ABCDF]\*?", str(row.get("grade") or "")) else None,
         "grade_reliable": _safe_bool(row.get("grade_reliable")),
         "assurance_band": _safe_token(row.get("assurance_band")),
         "risk_assessment_state": _safe_token(row.get("risk_assessment_state")),
@@ -484,7 +484,7 @@ class EventManager:
             "hasMore": partial or (bool(out) and batch.more),
             "truncated": False,
             "nextPollMs": int(self.poll_interval_seconds * 1000),
-        }, batch.done
+        }, batch.done and not partial
 
     def poll(self, params: Mapping[str, Any]) -> dict[str, Any]:
         name, arguments = validate_event_request(params.get("name"), params.get("arguments"), self.error_type)
@@ -645,7 +645,15 @@ class EventManager:
                      else _action_payload(hunt_id, row, in_flight_actions=in_flight))
             if built and (action_id is None or built[1]["action_id"] == action_id):
                 events.append(built)
-        done = action_id is not None and bool(events)
+        # A Hunt finished on an exhausted budget keeps that status, which also describes one that can
+        # resume, so the engine says whether it ended. Engines without the field answer by status.
+        finished = _safe_bool(activity.get("hunt_finished"))
+        if finished is None:
+            finished = activity.get("hunt_status") in _TERMINAL_HUNT_STATUSES
+        # Drain every page before releasing the stream worker on a finished Hunt.
+        done = (action_id is not None and bool(events)) or (
+            finished and not activity.get("more") and in_flight == 0
+        )
         return _Batch(events, new_cursor, done=done, more=bool(activity.get("more")) and not done)
 
     def _lookup_action(self, hunt_id: str, action_id: str) -> Mapping[str, Any] | None:

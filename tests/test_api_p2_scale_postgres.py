@@ -741,7 +741,8 @@ def test_scan_detail_reads_only_what_it_answers(monkeypatch):
         proven = {"title": "Proved now", "severity": "high", "tool": "nuclei",
                   "url": "https://web1.example.invalid/p", "template_id": "proved-now",
                   "proof_of_exploitation": True, "verified": True, "confidence": 0.9}
-        report = {"findings": [proven], "coverage": {"reasons": ["r"]}, "body": "b" * 5000,
+        report = {"result": {"application_observed": True, "risk_assessment_state": "observed", "other": "omit"},
+                  "findings": [proven], "coverage": {"reasons": ["r"]}, "body": "b" * 5000,
                   "parallel": {"canonical_action_execution": {"actions": []}, "shards": ["x"] * 10}}
         await conn.execute(
             "INSERT INTO scans(id, target_url, status, run_kind, execution_context, coverage_json, result) "
@@ -766,6 +767,7 @@ def test_scan_detail_reads_only_what_it_answers(monkeypatch):
 
         row = await detail_bounds.fetch_scan_detail_row(conn, scan, include_result=False, with_findings=False)
         assert json.loads(row["result"]) == {"coverage": report["coverage"],
+                                             "result": {"application_observed": True, "risk_assessment_state": "observed"},
                                              "parallel": {"canonical_action_execution": {"actions": []}}}
         assert set(dict(row)) == set(dict(await detail_bounds.fetch_scan_detail_row(
             conn, scan, include_result=True, with_findings=True)))

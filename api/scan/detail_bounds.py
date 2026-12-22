@@ -104,7 +104,10 @@ def report_select_sql(*, include_result: bool, with_findings: bool) -> str:
     if include_result:
         return "s.result"
     keys = _REPORT_SUMMARY_KEYS + (("findings",) if with_findings else ())
-    return f"""(CASE WHEN jsonb_typeof(s.result) = 'object' THEN {_keys('s.result', keys)} || CASE
+    assessment = _keys("s.result -> 'result'", ("application_observed", "risk_assessment_state"))
+    return f"""(CASE WHEN jsonb_typeof(s.result) = 'object' THEN {_keys('s.result', keys)} ||
+        CASE WHEN jsonb_typeof(s.result -> 'result') = 'object'
+        THEN jsonb_build_object('result', {assessment}) ELSE '{{}}'::jsonb END || CASE
         WHEN jsonb_typeof(s.result -> 'parallel') = 'object' AND {_PARALLEL_EXECUTION} IS NOT NULL
         THEN jsonb_build_object('parallel', jsonb_build_object('canonical_action_execution', {_PARALLEL_EXECUTION}))
         ELSE '{{}}'::jsonb END END)"""

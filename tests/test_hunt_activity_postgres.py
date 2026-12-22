@@ -5,6 +5,7 @@ Actions inserted directly are fixture rows: the ledger record of something that 
 """
 import asyncio
 import json
+import os
 import time
 from uuid import UUID, uuid4
 
@@ -126,4 +127,86 @@ def test_a_hunt_waits_for_its_actions_and_its_targets_leads_and_hears_each_chang
                 for bad in ({'after': 'not-a-cursor'}, {'since': 'release'}):
                     refused = await operator.post(f'/hunts/{hunt.id}/query', json={'kind': 'activity', 'filter': bad})
                     assert refused.status_code == 422, (bad, refused.text)
+    asyncio.run(run())
+
+
+def test_same_timestamp_page_boundary_preserves_every_action(monkeypatch):
+    from api.hunt.activity import activity_since
+
+    async def run():
+        async with startup_database() as conn:
+            app = await _prepared(conn, monkeypatch)
+            target = await _web_target(conn, 'https://tied.activity.test')
+            async with AsyncClient(transport=ASGITransport(app=app.app), base_url='http://operator') as client:
+                hunt = (await _hunt(client, target)).hunt
+                record = {"id": hunt.id}
+                before = await conn.fetchval("SELECT clock_timestamp() - interval '1 minute'")
+                ids = sorted(uuid4() for _ in range(101))
+                await conn.execute("""INSERT INTO hunt_actions(id,hunt_run_id,capability_name,status,completed_at)
+                    SELECT id, $1, 'http.request', 'completed', statement_timestamp() - interval '10 seconds'
+                    FROM unnest($2::uuid[]) AS rows(id)""", UUID(hunt.id), ids)
+                page = {"cursor": encode_cursor(before, [])}
+                received = []
+                for _ in range(3):
+                    page = await activity_since(conn, record, page["cursor"])
+                    received.extend(row["action_id"] for row in page["actions"])
+                assert received == list(map(str, ids))
+                assert not page["more"]
+                assert not (await activity_since(conn, record, page["cursor"]))["actions"]
+    asyncio.run(run())
+
+
+def test_a_transaction_that_commits_behind_a_burst_is_still_reported(monkeypatch):
+    from api.hunt.activity import activity_since
+    asyncpg = pytest.importorskip('asyncpg')
+    insert = """INSERT INTO hunt_actions(id,hunt_run_id,capability_name,status,completed_at)
+        VALUES($1,$2,'http.request','completed',NOW())"""
+
+    async def run():
+        async with startup_database() as conn:
+            app = await _prepared(conn, monkeypatch)
+            target = await _web_target(conn, 'https://late.activity.test')
+            async with AsyncClient(transport=ASGITransport(app=app.app), base_url='http://operator') as client:
+                hunt = (await _hunt(client, target)).hunt
+            record = {"id": hunt.id}
+            page = await activity_since(conn, record, None)
+            other = await asyncpg.connect(os.environ['TARGET_ASSET_TEST_DATABASE_URL'],
+                                          database=await conn.fetchval('SELECT current_database()'))
+            try:
+                late, received = uuid4(), []
+                async with other.transaction():
+                    await other.execute(insert, late, UUID(hunt.id))
+                    for _ in range(60):
+                        await conn.execute(insert, uuid4(), UUID(hunt.id))
+                    for _ in range(3):
+                        page = await activity_since(conn, record, page["cursor"])
+                        received.extend(row["action_id"] for row in page["actions"])
+                    assert received and str(late) not in received
+                page = await activity_since(conn, record, page["cursor"])
+                assert str(late) in {row["action_id"] for row in page["actions"]}
+            finally:
+                await other.close()
+    asyncio.run(run())
+
+
+def test_activity_says_an_exhausted_hunt_ended_only_once_it_is_finished(monkeypatch):
+    async def run():
+        async with startup_database() as conn:
+            app = await _prepared(conn, monkeypatch)
+            target = await _web_target(conn, 'https://exhausted.activity.test')
+            async with AsyncClient(transport=ASGITransport(app=app.app), base_url='http://operator') as client:
+                hunt = (await _hunt(client, target)).hunt
+                await conn.execute("UPDATE hunt_runs SET status='budget_exhausted' WHERE id=$1", UUID(hunt.id))
+
+                async def state():
+                    response = await client.post(f'/hunts/{hunt.id}/query', json={'kind': 'activity', 'filter': {}})
+                    assert response.status_code == 200, response.text
+                    body = response.json()
+                    return body['hunt_status'], body['hunt_finished']
+
+                assert await state() == ('budget_exhausted', False)
+                finished = await client.post(f'/hunts/{hunt.id}/finish', json={
+                    'summary': 'Budget exhausted', 'force': True, 'force_reason': 'activity end state fixture'})
+                assert finished.status_code == 200, finished.text
+                assert await state() == ('budget_exhausted', True)
     asyncio.run(run())
