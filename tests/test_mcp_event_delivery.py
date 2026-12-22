@@ -3,7 +3,7 @@ import asyncio
 import io
 import json
 import urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -27,13 +27,14 @@ class ActivitySource(mcp.ArsenalClient):
         self.decisions = []
         self.leads = []
         self.reads = []
+        self.clock = None
 
     def settle(self, action_id=ACTION):
         self.actions.append(dict(id=action_id, capability_name="targets.skill.read",
                                  status="completed", at=datetime.now(timezone.utc)))
 
     async def fetchval(self, sql, *args):
-        return datetime.now(timezone.utc) if "clock_timestamp" in sql else 0
+        return (self.clock or datetime.now(timezone.utc)) if "clock_timestamp" in sql else 0
 
     async def fetch(self, sql, *args):
         if "FROM hunt_actions" in sql:
@@ -301,6 +302,7 @@ def test_activity_resumes_tied_rows_independently_with_bounded_cursor():
 
     page = read()
     now = datetime.now(timezone.utc)
+    source.clock = now + 2 * activity.OVERLAP  # the burst is past the overlap, so pages drain at once
     ids = sorted(str(uuid4()) for _ in range(117))
     for item in ids:
         source.actions.append(dict(id=item, capability_name="http.request", status="completed", at=now))
@@ -315,16 +317,58 @@ def test_activity_resumes_tied_rows_independently_with_bounded_cursor():
         assert [r["hypothesis_id"] for r in page["leads"]] == ids[:50][start:start + 50]
         assert page["more"] == (start < 100)
     assert not read(page["cursor"])["changed"]
-    assert not read(read()["cursor"])["changed"]  # busy baseline
+    assert not read(read()["cursor"])["changed"]
 
 
+@pytest.mark.parametrize("baseline_first", [True, False])
+def test_a_late_commit_inside_a_burst_is_still_delivered(baseline_first):
+    source = ActivitySource()
+    start = source.clock = datetime.now(timezone.utc)
+
+    def read(cursor=None):
+        return asyncio.run(activity.activity_since(source, {"id": HUNT}, cursor))
+
+    def row(offset_ms):
+        return dict(id=str(uuid4()), capability_name="http.request", status="completed",
+                    at=start + timedelta(milliseconds=offset_ms))
+
+    page = read() if baseline_first else None
+    burst = [row(10 + index) for index in range(120)]
+    source.actions.extend(burst)
+    source.clock = start + timedelta(seconds=1)
+    page = page or read()
+    received = []
+
+    def follow():
+        nonlocal page
+        page = read(page["cursor"])
+        received.extend(item["action_id"] for item in page["actions"])
+
+    for _ in range(3):
+        follow()
+    late = row(0)  # its transaction began before the burst and commits only now
+    source.actions.append(late)
+    for tick in range(1, 40):
+        source.clock = start + timedelta(seconds=1, milliseconds=250 * tick)
+        follow()
+    assert late["id"] in received
+    if baseline_first:
+        assert {item["id"] for item in burst} <= set(received)
+    assert not page["more"] and not page["changed"]
+
+
+@pytest.mark.parametrize("state", [
+    dict(hunt_status="completed"),  # an engine without hunt_finished
+    dict(hunt_status="completed", hunt_finished=True),
+    dict(hunt_status="budget_exhausted", hunt_finished=True),
+])
 @pytest.mark.parametrize("name", ["hunt.action_settled", "hunt.permission_decided"])
-def test_terminal_stream_drains_then_stops(name):
+def test_terminal_stream_drains_then_stops(name, state):
     source = ActivitySource()
     pages = iter([{"more": True}, {"more": False}])
 
     def request(*args):
-        return dict(next(pages), cursor="c2", hunt_status="completed", in_flight_actions=0,
+        return dict(next(pages), **state, cursor="c2", in_flight_actions=0,
                     actions=[dict(action_id=str(uuid4()), capability="http.request", status="completed")],
                     permission_requests=[dict(request_id=str(uuid4()), kind="budget.raise", status="denied")])
 
@@ -334,6 +378,16 @@ def test_terminal_stream_drains_then_stops(name):
     messages = []
     manager(source).stream("id", dict(name=name, arguments=arguments, cursor=cursor), messages.append)
     assert [m["method"].split("/")[-1] for m in messages] == ["active", "event", "event"]
+
+
+def test_stream_stays_open_on_an_exhausted_hunt_that_can_resume():
+    source = ActivitySource()
+    source.request_json = lambda *args: dict(more=False, cursor="c2", hunt_status="budget_exhausted",
+                                             hunt_finished=False, in_flight_actions=0)
+    arguments = {"hunt_id": HUNT}
+    cursor = events.encode_cursor("hunt.action_settled", arguments, [], activity_cursor="c1")
+    _, done = manager(source)._read("hunt.action_settled", arguments, cursor, limit=50, wait_seconds=0)
+    assert not done
 
 
 @pytest.mark.parametrize("grade,expected", [("A", "A"), ("B*", "B*"), ("F*", "F*"), ("B**", None), ("other", None)])

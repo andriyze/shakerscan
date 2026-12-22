@@ -8,8 +8,8 @@ claiming or settling it).
 
 ``activity_since`` is that read, as ids and states only: no text from the target, a planner or an
 operator. The cursor is opaque. It restarts slightly before the time of the read, so a row committed
-late is not missed, and carries what was already reported inside that overlap, so nothing is
-reported twice. Reading it grants nothing and changes nothing.
+late is not missed, and carries what was already reported inside that overlap, so a row is normally
+reported once. A burst larger than a page can repeat a row; it never skips one. Reading it grants nothing and changes nothing.
 """
 from __future__ import annotations
 
@@ -118,13 +118,16 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
 
     def page(feed, rows, column):
         # Seek independently so a busy feed never advances a quieter feed's watermark.
-        # On overflow the baseline uses newest-first ordering and suppresses all older rows.
+        # No position passes the horizon, even on overflow: a transaction still open can commit a
+        # row that sorts before this page's last one. Past a full page inside the overlap, the rest
+        # follows as the horizon moves (at most OVERLAP later), and a busy baseline can report rows
+        # that settled just before it.
         nonlocal more
         start = positions.get(feed, (since, _END))
         if len(rows) > MAX_ITEMS:
             rows = rows[:MAX_ITEMS]
             last = rows[-1]
-            positions[feed] = (last[column], uuid.UUID(str(last["id"])))
+            positions[feed] = min((last[column], uuid.UUID(str(last["id"]))), (horizon, _END))
             more = not baseline
         else:
             positions[feed] = max(start, (horizon, _END))

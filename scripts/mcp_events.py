@@ -645,10 +645,14 @@ class EventManager:
                      else _action_payload(hunt_id, row, in_flight_actions=in_flight))
             if built and (action_id is None or built[1]["action_id"] == action_id):
                 events.append(built)
+        # A Hunt finished on an exhausted budget keeps that status, which also describes one that can
+        # resume, so the engine says whether it ended. Engines without the field answer by status.
+        finished = _safe_bool(activity.get("hunt_finished"))
+        if finished is None:
+            finished = activity.get("hunt_status") in _TERMINAL_HUNT_STATUSES
         # Drain every page before releasing the stream worker on a finished Hunt.
         done = (action_id is not None and bool(events)) or (
-            activity.get("hunt_status") in _TERMINAL_HUNT_STATUSES
-            and not activity.get("more") and in_flight == 0
+            finished and not activity.get("more") and in_flight == 0
         )
         return _Batch(events, new_cursor, done=done, more=bool(activity.get("more")) and not done)
 
