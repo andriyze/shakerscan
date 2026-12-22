@@ -127,3 +127,29 @@ def test_a_hunt_waits_for_its_actions_and_its_targets_leads_and_hears_each_chang
                     refused = await operator.post(f'/hunts/{hunt.id}/query', json={'kind': 'activity', 'filter': bad})
                     assert refused.status_code == 422, (bad, refused.text)
     asyncio.run(run())
+
+
+def test_same_timestamp_page_boundary_preserves_every_action(monkeypatch):
+    from api.hunt.activity import activity_since
+
+    async def run():
+        async with startup_database() as conn:
+            app = await _prepared(conn, monkeypatch)
+            target = await _web_target(conn, 'https://tied.activity.test')
+            async with AsyncClient(transport=ASGITransport(app=app.app), base_url='http://operator') as client:
+                hunt = (await _hunt(client, target)).hunt
+                record = {"id": hunt.id}
+                initial = await activity_since(conn, record, None)
+                ids = sorted(uuid4() for _ in range(101))
+                await conn.execute("""INSERT INTO hunt_actions(id,hunt_run_id,capability_name,status,completed_at)
+                    SELECT id, $1, 'http.request', 'completed', statement_timestamp()
+                    FROM unnest($2::uuid[]) AS rows(id)""", UUID(hunt.id), ids)
+                page = initial
+                received = []
+                for _ in range(3):
+                    page = await activity_since(conn, record, page["cursor"])
+                    received.extend(row["action_id"] for row in page["actions"])
+                assert received == list(map(str, ids))
+                assert not page["more"]
+                assert not (await activity_since(conn, record, page["cursor"]))["actions"]
+    asyncio.run(run())
