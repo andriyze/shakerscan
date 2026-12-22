@@ -134,13 +134,21 @@ def test_resolving_the_channel_runs_that_tags_installer(tmp_path):
 
 def test_an_explicit_base_installs_without_delegating(tmp_path):
     script, _ = _runnable_installer(tmp_path)
+    # Stop at the first download and check its destination without network access.
+    curl = tmp_path / "curl"
+    curl.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/curl.args"\nexit 1\n')
+    curl.chmod(0o755)
+    base = "https://example.invalid/base"
     run = subprocess.run(
         ["sh", str(script)], capture_output=True, text=True,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
-             "SHAKERSCAN_RAW_BASE": "https://example.invalid/base"},
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path),
+             "SHAKERSCAN_RAW_BASE": base},
     )
     assert "DELEGATED" not in run.stdout
-    assert "Source:            https://example.invalid/base" in run.stdout
+    assert [line.split() for line in run.stdout.splitlines() if line.strip().startswith("Source:")] == [
+        ["Source:", base]
+    ]
+    assert f"{base}/install/MANIFEST.sha256" in (tmp_path / "curl.args").read_text().splitlines()
 
 
 def test_pinning_a_version_runs_that_tags_installer(tmp_path):
