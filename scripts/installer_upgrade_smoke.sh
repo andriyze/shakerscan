@@ -45,8 +45,11 @@ install_from_checkout() {
 # A pre-manifest installation whose Compose label points at the current directory upgrades in place.
 owned_home="$SMOKE_ROOT/owned-home"
 mkdir -p "$owned_home/.shakerscan"
+printf 'SHAKERSCAN_UI_PORT=13001\n' > "$owned_home/.shakerscan/.env"
 install_from_checkout "$owned_home" \
-    STUB_DOCKER_WORKING_DIR="$owned_home/.shakerscan" STUB_DOCKER_VOLUME_EXISTS=1 >/dev/null
+    STUB_DOCKER_WORKING_DIR="$owned_home/.shakerscan" STUB_DOCKER_VOLUME_EXISTS=1 \
+    SHAKERSCAN_UI_PORT= > "$SMOKE_ROOT/upgrade.log"
+grep -F 'http://localhost:13001' "$SMOKE_ROOT/upgrade.log" >/dev/null
 test "$(tr -d '[:space:]' < "$owned_home/.shakerscan/.shakerscan-local-build")" = prebuilt
 
 # A different working directory owns the project: the default install must fail before download.

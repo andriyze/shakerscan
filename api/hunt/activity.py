@@ -88,7 +88,11 @@ def _read_cursor(cursor: Any) -> tuple[datetime, frozenset[str], dict[str, _Posi
             if at.tzinfo is None or not all(n.isascii() and n.isdecimal() and len(n) <= 20
                                             for n in [low, high, *ids]):
                 raise ValueError
-            if not 0 < int(low) <= int(high) < 2**64 or any(not int(low) <= int(n) < int(high) for n in ids):
+            xmin, xmax, *xip = map(int, [low, high, *ids])
+            # pg_snapshot rejects reserved transaction IDs in every epoch.
+            if xmin > xmax or xmax >= 2**64 or any(x % 2**32 < 3 for x in (xmin, xmax, *xip)):
+                raise ValueError
+            if any(not xmin <= x < xmax for x in xip) or any(a >= b for a, b in zip(xip, xip[1:])):
                 raise ValueError
             baseline = (at, snapshot)
         positions = {}
@@ -123,13 +127,28 @@ def parse_filters(filters: Mapping[str, Any] | None) -> tuple[str | None, int]:
     return after, wait
 
 
+def _after_snapshot(param: str) -> str:
+    """SQL for a row not visible at the baseline. Only bind placeholders go into param."""
+    # xmin stores just the low 32 bits. For rows in the overlap, the nearest
+    # epoch to the snapshot's xmax recovers the full xid even across a wrap.
+    # Keep arithmetic unsigned-range safe at the first and last epoch.
+    return f"""({param}::text IS NULL OR (
+        SELECT NOT pg_visible_in_snapshot(
+            (xid + 4294967296 * greatest(0, least(4294967295,
+                round((pg_snapshot_xmax(snap)::text::numeric - xid) / 4294967296))))::text::xid8,
+            snap)
+        FROM (SELECT xmin::text::bigint AS xid, {param}::text::pg_snapshot AS snap) AS baseline
+    ))"""
+
+
 async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -> dict[str, Any]:
     """This Hunt's settled actions, decided permission requests and its target's moved leads since ``after``."""
     hunt = uuid.UUID(str(run["id"]))
     owner = f"hunt:{run['id']}"
     target = run.get("device_target_id") or run.get("target_id")
-    now = await conn.fetchval("SELECT clock_timestamp()")
+    # Every commit visible in the baseline must precede its retirement time.
     snapshot = await conn.fetchval("SELECT pg_current_snapshot()::text") if after is None else None
+    now = await conn.fetchval("SELECT clock_timestamp()")
     in_flight = int(await conn.fetchval(
         "SELECT count(*) FROM hunt_actions WHERE hunt_run_id=$1 AND status = ANY($2::text[])",
         hunt, list(IN_FLIGHT_STATES)) or 0)
@@ -171,10 +190,10 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
         return marker not in seen and token not in seen
 
     rows = await conn.fetch(
-            """SELECT id, capability_name, status, COALESCE(completed_at, started_at) AS at
+            f"""SELECT id, capability_name, status, COALESCE(completed_at, started_at) AS at
                FROM hunt_actions
                WHERE hunt_run_id=$1 AND status = ANY($2::text[])
-                 AND ($3::text IS NULL OR NOT pg_visible_in_snapshot(xmin::text::xid8, $3::text::pg_snapshot))
+                 AND {_after_snapshot('$3')}
                  AND (COALESCE(completed_at, started_at), id) > ($4::timestamptz, $5::uuid)
                ORDER BY at, id LIMIT $6""", hunt, list(SETTLED_STATES), snapshot,
             *positions.get("actions", (since, _END)), MAX_ITEMS + 1)
@@ -184,10 +203,10 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
             actions.append({"action_id": str(row["id"]), "capability": row["capability_name"],
                             "status": row["status"], "at": row["at"].isoformat()})
     rows = await conn.fetch(
-        """SELECT id, kind, status, COALESCE(updated_at, decided_at) AS settled_at
+        f"""SELECT id, kind, status, COALESCE(updated_at, decided_at) AS settled_at
            FROM hunt_permission_requests
            WHERE hunt_run_id=$1 AND decided_at IS NOT NULL
-             AND ($2::text IS NULL OR NOT pg_visible_in_snapshot(xmin::text::xid8, $2::text::pg_snapshot))
+             AND {_after_snapshot('$2')}
              AND (COALESCE(updated_at, decided_at), id) > ($3::timestamptz, $4::uuid)
            ORDER BY settled_at, id LIMIT $5""",
         hunt, snapshot, *positions.get("permissions", (since, _END)), MAX_ITEMS + 1)
@@ -198,10 +217,10 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
                                 "at": row["settled_at"].isoformat()})
     if target is not None:
         rows = await conn.fetch(
-            """SELECT id, status, version, claim_owner, claim_lease_expires_at, updated_at
+            f"""SELECT id, status, version, claim_owner, claim_lease_expires_at, updated_at
                FROM hypotheses
                WHERE target_id=$1 AND (updated_at, id) > ($3::timestamptz, $4::uuid)
-                 AND ($2::text IS NULL OR NOT pg_visible_in_snapshot(xmin::text::xid8, $2::text::pg_snapshot))
+                 AND {_after_snapshot('$2')}
                  AND NOT (metadata_json ? 'hunt_withheld')
                ORDER BY updated_at, id LIMIT $5""", uuid.UUID(str(target)), snapshot,
             *positions.get("leads", (since, _END)), MAX_ITEMS + 1)

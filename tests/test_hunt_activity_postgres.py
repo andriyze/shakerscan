@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import time
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -44,6 +45,36 @@ def test_a_cursor_round_trips_and_only_the_servers_own_is_accepted():
     assert decode_cursor(cursor) == (now, frozenset(markers))
     # A wait without after waits from now; agents asked for it first and were refused.
     assert parse_filters({'wait_seconds': 5}) == (None, 5)
+
+
+@pytest.mark.parametrize("snapshot", [
+    "10:20:15,12", "10:20:12,12", "4294967296:4294967300:", "10:4294967297:",
+    "10:4294967300:4294967298", "2:20:", "10:20:20", "10:18446744073709551616:",
+])
+def test_invalid_snapshot_rejected_before_query(snapshot):
+    now = datetime.now(timezone.utc)
+    with pytest.raises(ActivityQueryError):
+        parse_filters({"after": encode_cursor(now, [], baseline=(now, snapshot))})
+
+
+def test_activity_visibility_across_xid_wraparound():
+    from api.hunt.activity import _after_snapshot
+
+    async def run():
+        async with startup_database() as conn:
+            sql = f"SELECT {_after_snapshot('$1')} FROM (SELECT $2::text::xid AS xmin) AS fixture"
+            for snapshot, xid, expected in [
+                ("4294967299:4294967310:", "100", True),
+                ("4294967299:4294967310:", "5", False),
+                ("4294967299:4294967310:4294967301", "5", True),
+                ("4294967299:4294967310:", "4294967295", False),
+                ("4294967290:4294967295:", "3", True),
+                ("4294967290:4294967310:4294967294", "4294967294", True),
+                (None, "5", True),
+            ]:
+                assert await conn.fetchval(sql, snapshot, xid) is expected, (snapshot, xid)
+
+    asyncio.run(run())
 
 
 def test_a_hunt_waits_for_its_actions_and_its_targets_leads_and_hears_each_change_once(monkeypatch):

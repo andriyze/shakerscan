@@ -171,8 +171,30 @@ read_dotenv_value() {
         sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
 }
 
+# Read only literal port assignments. Never execute the installation's .env.
+dotenv_port() {
+    [ -f "$1" ] && [ -r "$1" ] || return 0
+    awk -v key="$2" '
+        $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "[[:space:]]*=" {
+            value = $0
+            sub(/^[^=]*=[[:space:]]*/, "", value)
+            sub(/[[:space:]]+#.*$/, "", value)
+            sub(/[[:space:]]+$/, "", value)
+            if (value ~ /^"[0-9]+"$/ || value ~ /^\047[0-9]+\047$/)
+                value = substr(value, 2, length(value) - 2)
+        }
+        END {
+            if (value ~ /^[0-9]+$/ && value + 0 > 0 && value + 0 <= 65535)
+                print value + 0
+        }
+    ' "$1"
+}
+
 load_access_env() {
     local value
+
+    SHAKERSCAN_UI_PORT="${SHAKERSCAN_UI_PORT:-$(dotenv_port "$SCRIPT_DIR/.env" SHAKERSCAN_UI_PORT)}"
+    SHAKERSCAN_API_PORT="${SHAKERSCAN_API_PORT:-$(dotenv_port "$SCRIPT_DIR/.env" SHAKERSCAN_API_PORT)}"
 
     value="${SHAKERSCAN_NETWORK_WORKER_ENABLED:-$(read_dotenv_value SHAKERSCAN_NETWORK_WORKER_ENABLED)}"
     case "${value:-true}" in
@@ -2736,7 +2758,7 @@ reload_services() {
         compose restart agent-tool-worker || return 1
     fi
 
-    # Verify host<->container parity for worker modules and the non-root API image.
+    # Verify host<->container parity for worker modules and the baked API image.
     local host_sha cont_sha drift=0 api_drift=0 worker api_container api_diff
     worker=$(running_scan_worker_containers | head -n1)
     if [ -n "$worker" ]; then
@@ -2772,7 +2794,7 @@ reload_services() {
         echo -e "  ${GREEN}ok${NC} container source matches host"
     else
         if [ "$api_drift" -ne 0 ]; then
-            echo -e "  ${YELLOW}API runs non-root from baked /app; run '${NC}./scanner.sh rebuild scanner${YELLOW}' to apply API edits.${NC}"
+            echo -e "  ${YELLOW}API uses baked /app sources. Run '${NC}./scanner.sh rebuild scanner${YELLOW}' to apply API edits.${NC}"
         fi
         if [ "$drift" -ne 0 ]; then
             echo -e "  ${YELLOW}Some worker modules still differ; try '${NC}./scanner.sh restart${YELLOW}' for a full recreate.${NC}"
@@ -2854,8 +2876,7 @@ show_status() {
         fi
     fi
 
-    # The UI is baked into its image while the API and workers run mounted
-    # source, so a rebuild that recreates the services still leaves the UI on
+    # The UI is baked into its image. Recreating services leaves the UI on
     # whatever artifact was last built. Worker staleness has always been
     # reported here; UI staleness was not, and a UI serving hours-old code
     # reads to an operator as a flaky page rather than a stale build.

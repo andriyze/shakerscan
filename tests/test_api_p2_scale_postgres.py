@@ -744,7 +744,8 @@ def test_scan_detail_reads_only_what_it_answers(monkeypatch):
         report = {"result": {"application_observed": True, "risk_assessment_state": "observed",
                              "assurance_band": "limited", "other": "omit"},
                   "scan_metadata": {"degraded": True, "finalization_error": "omit"},
-                  "findings": [proven], "coverage": {"reasons": ["r"]}, "body": "b" * 5000,
+                  "findings": [proven], "coverage": {"reasons": ["r"], "grade_reliability": {"reliable": True}},
+                  "body": "b" * 5000,
                   "parallel": {"canonical_action_execution": {"actions": []}, "shards": ["x"] * 10}}
         await conn.execute(
             "INSERT INTO scans(id, target_url, status, run_kind, execution_context, coverage_json, result) "
@@ -780,6 +781,8 @@ def test_scan_detail_reads_only_what_it_answers(monkeypatch):
         from scripts.mcp_events import _scan_settled_payload
         event = _scan_settled_payload(str(scan), lean)
         assert event == _scan_settled_payload(str(scan), default)
+        assert event["grade_reliable"] is True and event["application_observed"] is True
+        assert event["risk_assessment_state"] == "observed"
         assert event["degraded"] is True and event["assurance_band"] == "limited"
 
         verified = await api.get_scan(str(scan), verified_only=True, findings_limit=2, include_result=False)

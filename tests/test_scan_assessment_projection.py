@@ -14,6 +14,15 @@ from api.scan.assessment import finalize_parallel_assessment, project_scan_asses
 from tests.test_scan1_review_regressions import redirect_report
 
 
+def test_detail_assessment_public_export_preserves_projected_fields():
+    from api.scan import detail_bounds
+
+    public = {name: getattr(detail_bounds, name) for name in detail_bounds.__all__}
+    row = {"application_observed": False, "grade_reliable": False, "risk_assessment_state": "not_examined"}
+    report = {"result": {"assurance_band": "none"}, "scan_metadata": {"degraded": True}}
+    assert public["detail_with_assessment"](row, report) == {**row, "assurance_band": "none", "degraded": True}
+
+
 def test_redirect_only_result_with_missing_headers_is_ungraded_before_hashing():
     report = redirect_report(missing=("permissions-policy",))
     assert report["findings"] == [] and report["http"]["posture_observed"] is False

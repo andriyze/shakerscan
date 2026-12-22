@@ -473,8 +473,29 @@ print_path_activation() {
     say ""
 }
 
+# Read only literal port assignments. Never execute the installation's .env.
+dotenv_port() {
+    [ -f "$1" ] && [ -r "$1" ] || return 0
+    awk -v key="$2" '
+        $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "[[:space:]]*=" {
+            value = $0
+            sub(/^[^=]*=[[:space:]]*/, "", value)
+            sub(/[[:space:]]+#.*$/, "", value)
+            sub(/[[:space:]]+$/, "", value)
+            if (value ~ /^"[0-9]+"$/ || value ~ /^\047[0-9]+\047$/)
+                value = substr(value, 2, length(value) - 2)
+        }
+        END {
+            if (value ~ /^[0-9]+$/ && value + 0 > 0 && value + 0 <= 65535)
+                print value + 0
+        }
+    ' "$1"
+}
+
 print_next_steps() {
     started="${1:-1}"
+    SHAKERSCAN_UI_PORT="${SHAKERSCAN_UI_PORT:-$(dotenv_port "$INSTALL_DIR/.env" SHAKERSCAN_UI_PORT)}"
+    SHAKERSCAN_API_PORT="${SHAKERSCAN_API_PORT:-$(dotenv_port "$INSTALL_DIR/.env" SHAKERSCAN_API_PORT)}"
     say ""
     if [ "$started" != "1" ]; then
         if [ "$IS_UPDATE" = "1" ]; then
