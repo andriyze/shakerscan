@@ -131,9 +131,10 @@ def _after_snapshot(param: str) -> str:
     """SQL for a row not visible at the baseline. Only bind placeholders go into param."""
     # xmin stores just the low 32 bits. For rows in the overlap, the nearest
     # epoch to the snapshot's xmax recovers the full xid even across a wrap.
+    # Reserved XIDs (including FrozenTransactionId) never acquire an epoch.
     # Keep arithmetic unsigned-range safe at the first and last epoch.
     return f"""({param}::text IS NULL OR (
-        SELECT NOT pg_visible_in_snapshot(
+        SELECT xid >= 3 AND NOT pg_visible_in_snapshot(
             (xid + 4294967296 * greatest(0, least(4294967295,
                 round((pg_snapshot_xmax(snap)::text::numeric - xid) / 4294967296))))::text::xid8,
             snap)

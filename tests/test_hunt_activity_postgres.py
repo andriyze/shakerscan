@@ -64,6 +64,11 @@ def test_activity_visibility_across_xid_wraparound():
         async with startup_database() as conn:
             sql = f"SELECT {_after_snapshot('$1')} FROM (SELECT $2::text::xid AS xmin) AS fixture"
             for snapshot, xid, expected in [
+                ("6442450947:6442450950:", "2", False),
+                ("6442450947:6442450950:", "1", False),
+                ("6442450947:6442450950:", "0", False),
+                ("6442450947:6442450950:", "3", True),
+                (None, "2", True),
                 ("4294967299:4294967310:", "100", True),
                 ("4294967299:4294967310:", "5", False),
                 ("4294967299:4294967310:4294967301", "5", True),
