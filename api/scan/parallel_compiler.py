@@ -24,6 +24,7 @@ from .capability_execution import scan_discovery_reservation
 from .continuation import ScanContinuationAllocation
 from .execution import ScanExecutionPlan
 from .jobs import ScanShardBudget
+from .plan_accounting import Continuations
 from .scoring import DISCOVERY_FAMILIES
 
 
@@ -2114,9 +2115,10 @@ def summarize_parallel_action_coverage(
     ]
     counts = Counter(str(item.get("status") or "missing") for item in actions)
     required = [item for item in actions if item.get("required") is True]
+    effective = Continuations(actions).effective
     # Skipped as not applicable is a settled "nothing to do", not missing work.
     required_incomplete = [
-        item for item in required
+        item for item in map(effective, required)
         if str(item.get("status") or "missing") != "success"
         and not (
             str(item.get("status") or "") == "skipped"
@@ -2146,6 +2148,7 @@ def summarize_parallel_action_coverage(
         for item in actions
         if item.get("required") is not True
         and str(item.get("status") or "missing") != "success"
+        and effective(item)["status"] != "success"
     ]
     return {
         "status": "partial" if sorted_reasons else "complete",

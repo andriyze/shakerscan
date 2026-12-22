@@ -1624,10 +1624,8 @@ def _redirecting_origin_header_matches(landing_url: str, **kwargs):
     ("https://app.example.test", "https://app.example.test/login"),
 ])
 def test_a_redirected_origin_reports_a_missing_baseline_header_once(origin, landing):
-    # The root answers 302 without CSP, so the baseline proves the header missing; the passive
-    # template reports the same header and the redirect landing would verify it too. The origin
-    # gets ONE CSP finding -- the baseline's, carrying the template's matched pages -- never a
-    # baseline finding beside a separately verified nuclei twin.
+    # The root's 302 alone cannot prove missing CSP. The landing response proves
+    # the template match, without a duplicate finding attributed to the redirect.
     report = _redirecting_origin_report(landing, origin=origin, matcher="content-security-policy")
     csp = [
         item for item in report["findings"]
@@ -1636,9 +1634,11 @@ def test_a_redirected_origin_reports_a_missing_baseline_header_once(origin, land
     ]
     assert len(csp) == 1
     [finding] = csp
-    assert finding["tool"] == "http_baseline"
-    assert finding["evidence"]["also_reported_by"] == "nuclei:http-missing-security-headers"
-    # The folded template finding no longer belongs to the passive family; its attempt does.
+    assert finding["tool"] == "nuclei" and finding["proof_state"] == "verified"
+    assert finding["evidence"]["template_id"] == "http-missing-security-headers"
+    observed = finding["evidence"]["observed_response"]
+    assert observed["source_action_id"] == "baseline.http_redirect"
+    assert observed["request_line"] == f"GET {landing}"
     [passive] = [row for row in report["coverage"]["family_coverage"]
                  if row["family"] == "nuclei_passive"]
     assert passive["coverage_status"] == "complete"

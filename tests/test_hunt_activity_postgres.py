@@ -37,6 +37,11 @@ def test_a_cursor_round_trips_and_only_the_servers_own_is_accepted():
         with pytest.raises(ActivityQueryError):
             parse_filters(filters)
     assert parse_filters({}) == (None, 0)
+    markers = [f"{i:032x}" for i in range(150)]
+    now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    snapshot = "100000:100201:" + ",".join(str(x) for x in range(100000, 100200))
+    cursor = encode_cursor(now, markers, baseline=(now, snapshot))
+    assert decode_cursor(cursor) == (now, frozenset(markers))
     # A wait without after waits from now; agents asked for it first and were refused.
     assert parse_filters({'wait_seconds': 5}) == (None, 5)
 
@@ -58,8 +63,11 @@ def test_a_hunt_waits_for_its_actions_and_its_targets_leads_and_hears_each_chang
                     assert response.status_code == 200, response.text
                     return response.json()
 
-                # The first read is a baseline: a cursor, nothing reported as new.
-                await _settle(conn, hunt)
+                # An entire pre-subscription burst, including tied timestamps,
+                # belongs to the baseline even when it exceeds one page.
+                await conn.execute("""INSERT INTO hunt_actions(id,hunt_run_id,capability_name,status,completed_at)
+                    SELECT gen_random_uuid(),$1,'http.request','completed',statement_timestamp()
+                    FROM generate_series(1, 130)""", UUID(hunt.id))
                 start = await activity()
                 assert start['changed'] is False and start['actions'] == [] and start['waited'] is False
                 cursor = start['cursor']
@@ -156,7 +164,8 @@ def test_same_timestamp_page_boundary_preserves_every_action(monkeypatch):
     asyncio.run(run())
 
 
-def test_a_transaction_that_commits_behind_a_burst_is_still_reported(monkeypatch):
+@pytest.mark.parametrize("already_open", [False, True])
+def test_a_transaction_that_commits_behind_a_burst_is_still_reported(monkeypatch, already_open):
     from api.hunt.activity import activity_since
     asyncpg = pytest.importorskip('asyncpg')
     insert = """INSERT INTO hunt_actions(id,hunt_run_id,capability_name,status,completed_at)
@@ -169,13 +178,14 @@ def test_a_transaction_that_commits_behind_a_burst_is_still_reported(monkeypatch
             async with AsyncClient(transport=ASGITransport(app=app.app), base_url='http://operator') as client:
                 hunt = (await _hunt(client, target)).hunt
             record = {"id": hunt.id}
-            page = await activity_since(conn, record, None)
+            page = None if already_open else await activity_since(conn, record, None)
             other = await asyncpg.connect(os.environ['TARGET_ASSET_TEST_DATABASE_URL'],
                                           database=await conn.fetchval('SELECT current_database()'))
             try:
                 late, received = uuid4(), []
                 async with other.transaction():
                     await other.execute(insert, late, UUID(hunt.id))
+                    page = page or await activity_since(conn, record, None)
                     for _ in range(60):
                         await conn.execute(insert, uuid4(), UUID(hunt.id))
                     for _ in range(3):

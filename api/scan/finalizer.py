@@ -3630,6 +3630,8 @@ def finalize_scan_report(
         ))
         action_rows.append({
             "action_id": action.action_id,
+            **({"extends": action.capability_args["extends"]}
+               if action.capability_args.get("extends") in expected_ids else {}),
             "stage": action.stage,
             "capability_name": action.capability_name,
             "required": action.required,

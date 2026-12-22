@@ -94,7 +94,12 @@ def test_connect_shows_the_links_role_and_label_terminal_safe(monkeypatch, tmp_p
         "url": "https://scanner.example", "token": "fixture-token", "role": f"admin{value}", "label": f"laptop{value}",
     })
     monkeypatch.setattr(cli, "verify_token", lambda *_a, **_k: None)
-    monkeypatch.setattr(cli, "save_profile", lambda _url, _token: tmp_path)
+    def save_profile(url, token, *, workspace, ui_url):
+        assert (url, token) == ("https://scanner.example", "fixture-token")
+        assert workspace is None and ui_url is None
+        return tmp_path
+
+    monkeypatch.setattr(cli, "save_profile", save_profile)
     monkeypatch.setattr(cli, "cmd_doctor", lambda _args: 0)
     args = argparse.Namespace(target="https://scanner.example/_enterprise/connect/abc", timeout=5, claude=False,
                               no_token=False, token_stdin=False)

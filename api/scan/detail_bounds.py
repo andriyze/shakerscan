@@ -95,7 +95,7 @@ PARALLEL_CHILDREN_SQL = f"""
 """
 
 
-_REPORT_SUMMARY_KEYS = ("canonical_action_execution", "coverage")
+_REPORT_SUMMARY_KEYS = ("canonical_action_execution", "coverage", "degraded")
 _PARALLEL_EXECUTION = "s.result -> 'parallel' -> 'canonical_action_execution'"
 
 
@@ -104,13 +104,30 @@ def report_select_sql(*, include_result: bool, with_findings: bool) -> str:
     if include_result:
         return "s.result"
     keys = _REPORT_SUMMARY_KEYS + (("findings",) if with_findings else ())
-    assessment = _keys("s.result -> 'result'", ("application_observed", "risk_assessment_state"))
+    assessment = _keys("s.result -> 'result'", ("application_observed", "risk_assessment_state", "assurance_band"))
+    metadata = _keys("s.result -> 'scan_metadata'", ("degraded",))
     return f"""(CASE WHEN jsonb_typeof(s.result) = 'object' THEN {_keys('s.result', keys)} ||
         CASE WHEN jsonb_typeof(s.result -> 'result') = 'object'
         THEN jsonb_build_object('result', {assessment}) ELSE '{{}}'::jsonb END || CASE
+        WHEN jsonb_typeof(s.result -> 'scan_metadata') = 'object'
+        THEN jsonb_build_object('scan_metadata', {metadata}) ELSE '{{}}'::jsonb END || CASE
         WHEN jsonb_typeof(s.result -> 'parallel') = 'object' AND {_PARALLEL_EXECUTION} IS NOT NULL
         THEN jsonb_build_object('parallel', jsonb_build_object('canonical_action_execution', {_PARALLEL_EXECUTION}))
         ELSE '{{}}'::jsonb END END)"""
+
+
+def detail_with_assessment(scan, report) -> dict[str, Any]:
+    """Keep the compact detail's settlement fields identical to the full detail."""
+    row = dict(scan)
+    if isinstance(report, dict):
+        result = report.get("result")
+        if isinstance(result, dict) and isinstance(result.get("assurance_band"), str):
+            row["assurance_band"] = result["assurance_band"]
+        meta = report.get("scan_metadata")
+        flags = (report.get("degraded"), meta.get("degraded") if isinstance(meta, dict) else None)
+        if any(isinstance(flag, bool) for flag in flags):
+            row["degraded"] = any(flag is True for flag in flags)
+    return row
 
 
 _SCAN_COLUMNS: Optional[tuple[str, ...]] = None

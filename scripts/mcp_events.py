@@ -25,7 +25,7 @@ import re
 import threading
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, NamedTuple
 
 EVENTS_EXTENSION = "io.modelcontextprotocol/events"
@@ -190,8 +190,12 @@ EVENT_CATALOG: tuple[dict[str, Any], ...] = (
 EVENT_BY_NAME: dict[str, dict[str, Any]] = {item["name"]: item for item in EVENT_CATALOG}
 
 
-def _utc_now_rfc3339() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+def _event_time(value: Any) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
 
 
 def _safe_token(value: Any, *, allow_none: bool = True) -> str | None:
@@ -389,7 +393,7 @@ def _action_payload(
 
 
 class _Batch(NamedTuple):
-    events: list[tuple[str, dict[str, Any]]]
+    events: list[tuple[str, dict[str, Any], datetime | None]]
     cursor: str | None = None
     done: bool = False
     more: bool = False
@@ -440,9 +444,22 @@ class EventManager:
         for flag in flags:
             flag.set()
 
+    def _replay_floor(self, params: Mapping[str, Any]) -> datetime | None:
+        if "maxAgeMs" not in params:
+            return None
+        age = params["maxAgeMs"]
+        if type(age) is not int or age < 0:
+            raise self.error_type(ERR_INVALID_PARAMS, "maxAgeMs must be a non-negative integer")
+        if params.get("cursor") is None:
+            return None
+        try:
+            return datetime.now(timezone.utc) - timedelta(milliseconds=age)
+        except OverflowError:
+            return datetime.min.replace(tzinfo=timezone.utc)
+
     def _read(
         self, name: str, arguments: Mapping[str, str], cursor: str | None, *,
-        limit: int, wait_seconds: int, streaming: bool = False,
+        limit: int, wait_seconds: int, streaming: bool = False, floor: datetime | None = None,
     ) -> tuple[dict[str, Any], bool]:
         seen, before = decode_cursor(cursor, name, arguments, self.error_type)
         if seen and "action_id" in arguments:
@@ -457,18 +474,31 @@ class EventManager:
         # disconnect between two notifications equivalent to a partial poll.
         pending = []
         known = set(seen)
-        for event_id, data in batch.events:
+        truncated = False
+        for event_id, data, stamp in batch.events:
             marker = _marker(event_id)
             if marker not in known:
-                pending.append((event_id, data, marker))
                 known.add(marker)
+                if floor is not None and (stamp is None or stamp < floor):
+                    truncated = True
+                    seen.append(marker)
+                else:
+                    pending.append((event_id, data, marker, stamp))
+        if truncated:
+            # Report the gap before delivering anything. Re-read a mixed page
+            # from its start, acknowledging only the discarded occurrences.
+            return {
+                "events": [], "truncated": True, "hasMore": bool(pending) or batch.more,
+                "cursor": encode_cursor(name, arguments, seen, activity_cursor=before if pending else batch.cursor),
+                "nextPollMs": int(self.poll_interval_seconds * 1000),
+            }, batch.done and not pending
         out = []
-        for index, (event_id, data, marker) in enumerate(pending[:limit]):
+        for index, (event_id, data, marker, stamp) in enumerate(pending[:limit]):
             seen.append(marker)
             occurrence = {
                 "eventId": event_id,
                 "name": name,
-                "timestamp": _utc_now_rfc3339(),
+                "timestamp": (stamp or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                 "data": data,
             }
             if streaming:
@@ -493,6 +523,7 @@ class EventManager:
             raise self.error_type(ERR_INVALID_PARAMS, "maxEvents must be a positive integer")
         result, _ = self._read(
             name, arguments, params.get("cursor"), limit=min(limit, MAX_POLL_LIMIT), wait_seconds=0,
+            floor=self._replay_floor(params),
         )
         return result
 
@@ -508,6 +539,7 @@ class EventManager:
             raise self.error_type(ERR_INTERNAL, "MCP transport cannot deliver event stream notifications")
         name, arguments = validate_event_request(params.get("name"), params.get("arguments"), self.error_type)
         seen, activity_cursor = decode_cursor(params.get("cursor"), name, arguments, self.error_type)
+        floor = self._replay_floor(params)
         heartbeat = params.get("heartbeatMs", self.heartbeat_ms)
         if type(heartbeat) is not int or heartbeat < 1:
             raise self.error_type(ERR_INVALID_PARAMS, "heartbeatMs must be a positive integer")
@@ -544,16 +576,18 @@ class EventManager:
                         ):
                             _, activity_cursor = self._query_activity(arguments["hunt_id"], None, wait_seconds=0)
                         current_cursor = encode_cursor(name, arguments, seen, activity_cursor=activity_cursor)
-                        send("notifications/events/active", {
-                            "cursor": current_cursor, "truncated": False, "heartbeatMs": heartbeat,
-                        })
-                        active = True
-                        last_sent = time.monotonic()
+                        if floor is None:
+                            send("notifications/events/active", {
+                                "cursor": current_cursor, "truncated": False, "heartbeatMs": heartbeat,
+                            })
+                            active = True
+                            last_sent = time.monotonic()
                     if cancel_flag.is_set():
                         break
                     result, done = self._read(
                         name, arguments, current_cursor, limit=MAX_POLL_LIMIT, streaming=True,
-                        wait_seconds=min(self.activity_wait_seconds, int(heartbeat_seconds / 2)),
+                        wait_seconds=min(self.activity_wait_seconds, int(heartbeat_seconds / 2)) if active else 0,
+                        floor=floor,
                     )
                 except self.error_type as exc:
                     if cancel_flag.is_set():
@@ -572,6 +606,13 @@ class EventManager:
                         last_sent = time.monotonic()
                     continue
 
+                if not active or result["truncated"]:
+                    send("notifications/events/active", {
+                        "cursor": result["cursor"] if result["truncated"] else current_cursor,
+                        "truncated": result["truncated"], "heartbeatMs": heartbeat,
+                    })
+                    active = True
+                    last_sent = time.monotonic()
                 for occurrence in result["events"]:
                     if cancel_flag.is_set():
                         break
@@ -586,7 +627,7 @@ class EventManager:
                 if now - last_sent >= heartbeat_seconds:
                     send("notifications/events/heartbeat", {"cursor": current_cursor})
                     last_sent = time.monotonic()
-                if result["hasMore"] and result["events"]:
+                if result["hasMore"] and (result["events"] or result["truncated"]):
                     continue
                 remaining_to_hb = max(0.05, heartbeat_seconds - (time.monotonic() - last_sent))
                 elapsed = time.monotonic() - iter_start
@@ -608,7 +649,7 @@ class EventManager:
             payload = _scan_settled_payload(scan_id, row)
             if payload is None:
                 return _Batch([])
-            return _Batch([(f"scan:{scan_id}:{payload['status']}", payload)], done=True)
+            return _Batch([(f"scan:{scan_id}:{payload['status']}", payload, _event_time(row.get("completed_at")))], done=True)
 
         hunt_id = arguments["hunt_id"]
         if name == "hunt.sweep_completed":
@@ -619,7 +660,7 @@ class EventManager:
                 "GET", f"/hunts/{_seg(hunt_id)}/permission-requests/{_seg(request_id)}?wait_seconds={wait_seconds}",
             )
             decision = _permission_payload(hunt_id, row)
-            return _Batch([decision] if decision else [], done=decision is not None)
+            return _Batch([(*decision, _event_time(row.get("decided_at")))] if decision else [], done=decision is not None)
 
         action_id = arguments.get("action_id")
         initial = action_id is not None and activity_cursor is None
@@ -634,7 +675,8 @@ class EventManager:
             if action is not None:
                 settled = _action_payload(hunt_id, action, in_flight_actions=in_flight)
                 if settled:
-                    return _Batch([settled], new_cursor, done=True)
+                    return _Batch([(*settled, _event_time(action.get("completed_at") or action.get("at")))],
+                                  new_cursor, done=True)
 
         decisions = name == "hunt.permission_decided"
         events = []
@@ -644,7 +686,7 @@ class EventManager:
             built = (_permission_payload(hunt_id, row) if decisions
                      else _action_payload(hunt_id, row, in_flight_actions=in_flight))
             if built and (action_id is None or built[1]["action_id"] == action_id):
-                events.append(built)
+                events.append((*built, _event_time(row.get("at"))))
         # A Hunt finished on an exhausted budget keeps that status, which also describes one that can
         # resume, so the engine says whether it ended. Engines without the field answer by status.
         finished = _safe_bool(activity.get("hunt_finished"))
@@ -719,7 +761,7 @@ class EventManager:
             "in_flight_actions": len(in_flight),
             "pairs_open": pairs_open,
         }
-        return _Batch([(f"sweep:{hunt_id}:{status}", payload)], done=True)
+        return _Batch([(f"sweep:{hunt_id}:{status}", payload, _event_time(record.get("completed_at")))], done=True)
 
     def _query_activity(
         self,

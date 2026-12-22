@@ -741,7 +741,9 @@ def test_scan_detail_reads_only_what_it_answers(monkeypatch):
         proven = {"title": "Proved now", "severity": "high", "tool": "nuclei",
                   "url": "https://web1.example.invalid/p", "template_id": "proved-now",
                   "proof_of_exploitation": True, "verified": True, "confidence": 0.9}
-        report = {"result": {"application_observed": True, "risk_assessment_state": "observed", "other": "omit"},
+        report = {"result": {"application_observed": True, "risk_assessment_state": "observed",
+                             "assurance_band": "limited", "other": "omit"},
+                  "scan_metadata": {"degraded": True, "finalization_error": "omit"},
                   "findings": [proven], "coverage": {"reasons": ["r"]}, "body": "b" * 5000,
                   "parallel": {"canonical_action_execution": {"actions": []}, "shards": ["x"] * 10}}
         await conn.execute(
@@ -767,12 +769,18 @@ def test_scan_detail_reads_only_what_it_answers(monkeypatch):
 
         row = await detail_bounds.fetch_scan_detail_row(conn, scan, include_result=False, with_findings=False)
         assert json.loads(row["result"]) == {"coverage": report["coverage"],
-                                             "result": {"application_observed": True, "risk_assessment_state": "observed"},
+                                             "result": {"application_observed": True, "risk_assessment_state": "observed",
+                                                        "assurance_band": "limited"},
+                                             "scan_metadata": {"degraded": True},
                                              "parallel": {"canonical_action_execution": {"actions": []}}}
         assert set(dict(row)) == set(dict(await detail_bounds.fetch_scan_detail_row(
             conn, scan, include_result=True, with_findings=True)))
         lean = await api.get_scan(str(scan), findings_limit=0, include_result=False)
         assert lean["result"] is None and lean["execution_explanation"] == default["execution_explanation"]
+        from scripts.mcp_events import _scan_settled_payload
+        event = _scan_settled_payload(str(scan), lean)
+        assert event == _scan_settled_payload(str(scan), default)
+        assert event["degraded"] is True and event["assurance_band"] == "limited"
 
         verified = await api.get_scan(str(scan), verified_only=True, findings_limit=2, include_result=False)
         assert sorted(item["title"] for item in verified["findings"]) == ["F 590", "F 595"]

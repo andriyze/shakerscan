@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 
 from .activity import action_diagnostic_error_class
 from .assessment_summary import assessment_summary
-from .plan_accounting import plan_accounting
+from .plan_accounting import Continuations, action_owner, plan_accounting
 from .finalizer import active_verifier_attempted_nothing
 from .parallel_compiler import (
     parallel_action_occurrence_id,
@@ -273,8 +273,11 @@ def _occurrence_id(
     supplied = str(row.get("occurrence_id") or "").strip().lower()
     if len(supplied) == 64 and all(char in "0123456789abcdef" for char in supplied):
         return supplied
-    owner = str(row.get("scan_id") or default_scan_id).strip()
-    return parallel_action_occurrence_id(owner, action_id)
+    return parallel_action_occurrence_id(action_owner(row) or default_scan_id, action_id)
+
+
+def _extends(row: Mapping[str, Any]) -> str | None:
+    return _text(row.get("extends") or _object(row.get("capability_args")).get("extends"), maximum=128)
 
 
 def _receipt_projection(value: Any, row: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -573,6 +576,22 @@ def build_scan_execution_explanation(
                 "supporting": False,
                 "admission_status": finalization.get("status") or "planned",
             })
+    elif planned:
+        # Some runtime rounds are present only in the ledger or the terminal
+        # report. Include connected extensions without admitting unrelated rows.
+        known = {item["action_id"] for item in planned}
+        extra = {}
+        for item in (*report_actions.values(), *indexed.values()):
+            name = item["action_id"]
+            if name not in known and _extends(item):
+                extra[name] = item
+        while extra:
+            linked = [name for name, item in extra.items() if _extends(item) in known]
+            if not linked:
+                break
+            for name in linked:
+                planned.append(extra.pop(name))
+                known.add(name)
     if not planned:
         planned = [
             {**row, "ordinal": row.get("ordinal", index)}
@@ -582,6 +601,7 @@ def build_scan_execution_explanation(
         ]
 
     actions: list[dict[str, Any]] = []
+    owners = {}
     parity_ok = True
     for fallback_ordinal, raw_plan in enumerate(planned):
         action_id = str(raw_plan.get("action_id") or "")
@@ -595,6 +615,7 @@ def build_scan_execution_explanation(
             if parallel_actions else indexed.get(action_id, {})
         )
         terminal = report_actions.get(occurrence_id, {})
+        owners[occurrence_id] = action_owner(terminal) if parallel_actions else scan_id
         plan_status = _text(raw_plan.get("admission_status"), maximum=40) or "planned"
         row_status = _text(row.get("status"), maximum=40)
         report_status = _text(terminal.get("status"), maximum=40)
@@ -663,10 +684,7 @@ def build_scan_execution_explanation(
         capability = str(
             raw_plan.get("capability_name") or row.get("capability_name") or "unknown"
         )
-        extends = _text(
-            _object(raw_plan.get("capability_args") or row.get("capability_args")).get("extends"),
-            maximum=128,
-        )
+        extends = _extends(raw_plan) or _extends(terminal) or _extends(row)
         action = {
             "action_id": action_id,
             "occurrence_id": occurrence_id,
@@ -763,8 +781,10 @@ def build_scan_execution_explanation(
             "status_counts": dict(sorted(counts.items())),
         })
 
+    # Keep child identity private. Only the aggregation pass needs it.
     capability_rows = [
-        item for item in actions if item["action_id"] != "finalize.report"
+        {**item, "scan_id": owners[item["occurrence_id"]]}
+        for item in actions if item["action_id"] != "finalize.report"
     ]
     grouped: list[dict[str, Any]] = []
     for name in sorted({str(item["capability_name"]) for item in capability_rows}):
@@ -791,18 +811,7 @@ def build_scan_execution_explanation(
     required_rows = [item for item in capability_rows if item["required"]]
     # A slice carried into a later round is decided by its extension's outcome -- the newest
     # one when a SQLi extension was itself extended.
-    extensions = {
-        str(item["extends"]): item for item in capability_rows if item.get("extends")
-    }
-
-    def effective_row(item: Mapping[str, Any]) -> Mapping[str, Any]:
-        seen = {item["action_id"]}
-        while item["action_id"] in extensions:
-            item = extensions[item["action_id"]]
-            if item["action_id"] in seen:
-                break
-            seen.add(item["action_id"])
-        return item
+    effective_row = Continuations(capability_rows).effective
 
     # Skipped as not applicable is a settled "nothing to do", as the report and the parallel
     # merge count it: a required verifier with no candidate on this surface left no work undone.
@@ -890,7 +899,7 @@ def build_scan_execution_explanation(
         for item in capability_rows
         if not item["required"] and item["status"] != "success"
         # A slice its continuation finished left no gap; its own outcome stays on its action row.
-        and not (item["action_id"] in extensions and effective_row(item)["status"] == "success")
+        and effective_row(item)["status"] != "success"
     ]
     capability_coverage = {
         "total": len(capability_rows),
@@ -914,7 +923,7 @@ def build_scan_execution_explanation(
             **({
                 "continued_by": effective_row(item)["action_id"],
                 "continued_status": effective_row(item)["status"],
-            } if item["action_id"] in extensions else {}),
+            } if effective_row(item)["action_id"] != item["action_id"] else {}),
         } for item in capability_rows],
     }
     selected_backends = sorted({

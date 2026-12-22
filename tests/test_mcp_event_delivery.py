@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import threading
 import urllib.error
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -28,12 +29,17 @@ class ActivitySource(mcp.ArsenalClient):
         self.leads = []
         self.reads = []
         self.clock = None
+        self.snapshots = {}
 
     def settle(self, action_id=ACTION):
         self.actions.append(dict(id=action_id, capability_name="targets.skill.read",
                                  status="completed", at=datetime.now(timezone.utc)))
 
     async def fetchval(self, sql, *args):
+        if "pg_current_snapshot" in sql:
+            snapshot = f"1:{len(self.snapshots) + 2}:"
+            self.snapshots[snapshot] = [dict(r) for r in self.actions + self.decisions + self.leads]
+            return snapshot
         return (self.clock or datetime.now(timezone.utc)) if "clock_timestamp" in sql else 0
 
     async def fetch(self, sql, *args):
@@ -44,7 +50,9 @@ class ActivitySource(mcp.ArsenalClient):
         else:
             assert "FROM hunt_permission_requests" in sql
             rows, key = self.decisions, "settled_at"
-        stamp, row_id, limit = args[-3:]
+        snapshot, stamp, row_id, limit = args[-4:]
+        if snapshot:
+            rows = [r for r in rows if r not in self.snapshots[snapshot]]
         def position(row):
             return row[key], str(row["id"])
         return sorted((r for r in rows if position(r) > (stamp, str(row_id))),
@@ -354,7 +362,99 @@ def test_a_late_commit_inside_a_burst_is_still_delivered(baseline_first):
     assert late["id"] in received
     if baseline_first:
         assert {item["id"] for item in burst} <= set(received)
+    else:
+        assert set(received) == {late["id"]}
     assert not page["more"] and not page["changed"]
+
+
+def test_fresh_subscription_excludes_every_preexisting_page():
+    source = ActivitySource()
+    source.clock = datetime.now(timezone.utc)
+    for _ in range(120):
+        source.settle(str(uuid4()))
+        source.actions[-1]["at"] = source.clock - timedelta(seconds=1)
+    params = dict(name="hunt.action_settled", arguments={"hunt_id": HUNT})
+    for tick in (0, 0, 1, 6, 7):
+        source.clock += timedelta(seconds=tick)
+        result = manager(source).poll(params)
+        assert result["events"] == [] and not result["hasMore"]
+        params["cursor"] = result["cursor"]
+
+
+@pytest.mark.parametrize("age", [-1, True, 1.5, "1000", None])
+def test_invalid_max_age_is_rejected_before_io(age):
+    source = ActivitySource()
+    params = dict(name="hunt.action_settled", arguments={"hunt_id": HUNT}, maxAgeMs=age)
+    with pytest.raises(mcp.MCPError) as exc:
+        manager(source).poll(params)
+    assert exc.value.code == -32602 and not source.reads
+    with pytest.raises(mcp.MCPError) as exc:
+        manager(source).stream("id", params, lambda message: None)
+    assert exc.value.code == -32602 and not source.reads
+
+
+def test_replay_gap_precedes_recent_events_and_keeps_their_original_times():
+    source = ActivitySource()
+    now = datetime.now(timezone.utc)
+    source.clock = now - timedelta(days=2)
+    params = dict(name="hunt.action_settled", arguments={"hunt_id": HUNT}, maxAgeMs=60000)
+    params["cursor"] = manager(source).poll(params)["cursor"]
+    recent = now - timedelta(seconds=3)
+    for stamp in (source.clock + timedelta(seconds=1), recent):
+        source.settle(str(uuid4()))
+        source.actions[-1]["at"] = stamp
+    source.clock = now
+    gap = manager(source).poll(params)
+    assert gap["truncated"] and gap["events"] == [] and gap["hasMore"]
+    assert gap["cursor"] != params["cursor"]
+    page = manager(source).poll(dict(params, cursor=gap["cursor"]))
+    event, = page["events"]
+    assert not page["truncated"] and event["data"]["action_id"] == source.actions[-1]["id"]
+    assert datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")) == recent
+    assert not manager(source).poll(dict(params, cursor=page["cursor"]))["events"]
+    messages = []
+    mgr = manager(source)
+
+    def receive(message):
+        messages.append(message)
+        if message["method"] == "notifications/events/event":
+            mgr.cancel("id")
+
+    mgr.stream("id", params, receive)
+    active, delivered = messages
+    assert active["params"]["truncated"] and active["params"]["cursor"] == gap["cursor"]
+    assert delivered["params"]["eventId"] == event["eventId"]
+    assert delivered["params"]["timestamp"] == event["timestamp"]
+
+
+def test_waiting_for_a_poll_does_not_block_stdio_ping():
+    started, release, pong = threading.Event(), threading.Event(), threading.Event()
+    source = ActivitySource()
+
+    def slow(*args):
+        started.set()
+        release.wait(5)
+        return {"status": "running"}
+
+    class Output(io.BytesIO):
+        def write(self, data):
+            if json.loads(data)["id"] == 2:
+                pong.set()
+            return super().write(data)
+
+    source.request_json = slow
+    requests = [dict(id=1, method="events/poll", params=dict(name="scan.settled", arguments={"scan_id": SCAN})),
+                dict(id=2, method="ping")]
+    stdin = io.BytesIO(b"".join((json.dumps(dict(jsonrpc="2.0", **r)) + "\n").encode() for r in requests))
+    out = Output()
+    thread = threading.Thread(target=mcp.serve, args=(mcp.MCPServer(source), stdin, out))
+    thread.start()
+    try:
+        assert started.wait(2) and pong.wait(2)
+    finally:
+        release.set()
+        thread.join(5)
+    assert [json.loads(line)["id"] for line in out.getvalue().splitlines()] == [2, 1]
 
 
 @pytest.mark.parametrize("state", [

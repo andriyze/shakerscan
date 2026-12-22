@@ -14,9 +14,10 @@ from api.scan.assessment import finalize_parallel_assessment, project_scan_asses
 from tests.test_scan1_review_regressions import redirect_report
 
 
-def test_redirect_only_result_with_header_findings_is_ungraded_before_hashing():
+def test_redirect_only_result_with_missing_headers_is_ungraded_before_hashing():
     report = redirect_report(missing=("permissions-policy",))
-    assert report["findings"] and report["http"]["posture_observed"]
+    assert report["findings"] == [] and report["http"]["posture_observed"] is False
+    assert report["result"]["risk_assessment_state"] == "not_examined"
     assert report["reachability"]["status"] == "reachable"
     assert "error" not in report
     assert all(report["result"][key] is None for key in ("score", "grade", "risk_score", "risk_grade"))
