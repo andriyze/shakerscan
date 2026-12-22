@@ -113,6 +113,15 @@ def test_a_matching_tree_installs_and_keeps_the_manifest(tmp_path):
     assert (installed / "scanner.sh").exists()
 
 
+def test_empty_manifest_reports_the_failure_before_activation(tmp_path):
+    tree = _release_tree(tmp_path)
+    (tree / "install" / "MANIFEST.sha256").write_bytes(b"")
+    run = _install(tmp_path, tree, _lock(tmp_path, tree))
+    assert run.returncode != 0
+    assert "release manifest is empty" in run.stderr
+    assert not (tmp_path / "home" / ".shakerscan").exists()
+
+
 def test_a_tampered_runtime_file_is_refused_before_activation(tmp_path):
     tree = _release_tree(tmp_path)
     assets = _lock(tmp_path, tree)

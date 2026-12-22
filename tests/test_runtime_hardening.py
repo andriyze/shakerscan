@@ -663,6 +663,8 @@ def test_source_reload_restarts_every_editable_execution_role():
     assert "compose restart api worker" in reload_body
     assert "compose --profile devices restart device-worker" in reload_body
     assert "compose restart agent-tool-worker" in reload_body
+    assert "/app/_src/api" in reload_body
+    assert "./scanner.sh rebuild scanner" in reload_body
 
 
 def test_runtime_mode_matrix_keeps_source_local_and_curl_prebuilt(tmp_path):

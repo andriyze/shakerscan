@@ -2416,11 +2416,11 @@ confirm_active_testing() {
 }
 
 print_banner() {
-    echo -e "${BLUE}"
-    echo "╔══════════════════════════════════════════╗"
-    echo "║     ShakerScan - Open Source Edition   ║"
-    echo "╚══════════════════════════════════════════╝"
-    echo -e "${NC}"
+    [ "${SHAKERSCAN_SKIP_BANNER:-0}" = "1" ] && return 0
+    printf '%b\n' "${BLUE}╔══════════════════════════════════════════╗"
+    printf '%s\n' "║     ShakerScan - Open Source Edition     ║"
+    printf '%b\n' "╚══════════════════════════════════════════╝${NC}"
+    echo ""
 }
 
 print_help() {
@@ -2431,7 +2431,7 @@ print_help() {
     echo "  start              Start all services (API, workers, UI)"
     echo "  stop               Stop all services"
     echo "  restart            Restart all services"
-    echo "  reload             Reload edited source in local-build mode + verify parity"
+    echo "  reload             Reload edited worker source in local-build mode + verify parity"
     echo "  status             Show services, queue, workers, and access URLs"
     echo "  scale <N>          Scale to N workers (1-20)"
     echo "  logs [service]     View logs (api, worker, ui, postgres, redis)"
@@ -2469,7 +2469,7 @@ print_help() {
     echo "  build              Build Docker images"
     echo "  rebuild [opts]     Rebuild Docker images (cached by default)"
     echo "                       --no-cache  Full rebuild (slow, 10-20 min)"
-    echo "                       scanner     Rebuild scanner/worker only"
+    echo "                       scanner     Rebuild scanner/worker and API images"
     echo "                       ui          Rebuild + recreate UI only; leaves API/workers untouched"
     echo "  backup [dir] [--include-key]  Back up PostgreSQL, results, config, and release metadata"
     echo "                     (the encryption key is left out unless --include-key; keeps the newest"
@@ -2736,8 +2736,8 @@ reload_services() {
         compose restart agent-tool-worker || return 1
     fi
 
-    # Verify host<->container parity for the single-file-mounted modules.
-    local host_sha cont_sha drift=0 worker
+    # Verify host<->container parity for worker modules and the non-root API image.
+    local host_sha cont_sha drift=0 api_drift=0 worker api_container api_diff
     worker=$(running_scan_worker_containers | head -n1)
     if [ -n "$worker" ]; then
         sleep 4
@@ -2745,14 +2745,37 @@ reload_services() {
             host_sha=$(shasum -a 256 "$SCRIPT_DIR/scanner/$f" 2>/dev/null | awk '{print $1}')
             cont_sha=$(docker exec "$worker" sha256sum "/app/$f" 2>/dev/null | awk '{print $1}')
             if [ -n "$host_sha" ] && [ "$host_sha" != "$cont_sha" ]; then
-                echo -e "  ${YELLOW}drift${NC} $f (host $host_sha != container $cont_sha)"
+                echo -e "  ${YELLOW}drift${NC} scanner/$f (host $host_sha != worker $cont_sha)"
                 drift=1
             fi
         done
-        if [ "$drift" -eq 0 ]; then
-            echo -e "  ${GREEN}ok${NC} container source matches host"
-        else
-            echo -e "  ${YELLOW}Some modules still differ; try '${NC}./scanner.sh restart${YELLOW}' for a full recreate.${NC}"
+    fi
+
+    if ! api_container=$(compose ps -q api) || [ -z "$api_container" ]; then
+        echo "  could not verify API source: no running API container found" >&2
+        return 1
+    fi
+    if ! api_diff=$(docker exec -i "$api_container" python3 - /app/_src/api /app \
+            < "$SCRIPT_DIR/scripts/check_reload_sources.py"); then
+        echo "  could not verify API source: check the container and source mounts" >&2
+        return 1
+    fi
+    if [[ "$api_diff" == drift:* ]]; then
+        printf '  %bdrift%b api (%s)\n' "$YELLOW" "$NC" "${api_diff#*:}"
+        api_drift=1
+    elif [ "$api_diff" != match ]; then
+        echo "  could not verify API source: unexpected comparison result" >&2
+        return 1
+    fi
+
+    if [ "$drift" -eq 0 ] && [ "$api_drift" -eq 0 ]; then
+        echo -e "  ${GREEN}ok${NC} container source matches host"
+    else
+        if [ "$api_drift" -ne 0 ]; then
+            echo -e "  ${YELLOW}API runs non-root from baked /app; run '${NC}./scanner.sh rebuild scanner${YELLOW}' to apply API edits.${NC}"
+        fi
+        if [ "$drift" -ne 0 ]; then
+            echo -e "  ${YELLOW}Some worker modules still differ; try '${NC}./scanner.sh restart${YELLOW}' for a full recreate.${NC}"
         fi
     fi
 }
