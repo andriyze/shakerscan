@@ -37,14 +37,14 @@ def test_a_cursor_round_trips_and_only_the_servers_own_is_accepted():
     for filters in ({'since': 'x'}, {'wait_seconds': 16}, {'wait_seconds': True}, {'after': 'nope'}):
         with pytest.raises(ActivityQueryError):
             parse_filters(filters)
-    assert parse_filters({}) == (None, 0)
+    assert parse_filters({}) == (None, 0, None)
     markers = [f"{i:032x}" for i in range(150)]
     now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
     snapshot = "100000:100201:" + ",".join(str(x) for x in range(100000, 100200))
     cursor = encode_cursor(now, markers, baseline=(now, snapshot))
     assert decode_cursor(cursor) == (now, frozenset(markers))
     # A wait without after waits from now; agents asked for it first and were refused.
-    assert parse_filters({'wait_seconds': 5}) == (None, 5)
+    assert parse_filters({'wait_seconds': 5}) == (None, 5, None)
 
 
 @pytest.mark.parametrize("snapshot", [
@@ -190,6 +190,18 @@ def test_same_timestamp_page_boundary_preserves_every_action(monkeypatch):
                     SELECT id, $1, 'http.request', 'completed', statement_timestamp() - interval '10 seconds'
                     FROM unnest($2::uuid[]) AS rows(id)""", UUID(hunt.id), ids)
                 page = {"cursor": encode_cursor(before, [])}
+                url = f"/hunts/{hunt.id}/query"
+
+                async def filtered(action_id):
+                    return await client.post(url, json={"kind": "activity", "filter": {
+                        "after": page["cursor"], "action_id": action_id}})
+
+                assert (await filtered("invalid")).status_code == 422
+                scoped = await filtered(str(ids[-1]))
+                assert scoped.status_code == 200, scoped.text
+                assert [a["action_id"] for a in scoped.json()["actions"]] == [str(ids[-1])]
+                assert not scoped.json()["more"]
+                assert not (await filtered(str(uuid4()))).json()["actions"]
                 received = []
                 for index in range(3):
                     page = await activity_since(conn, record, page["cursor"])
@@ -225,10 +237,14 @@ def test_a_transaction_that_commits_behind_a_burst_is_still_reported(monkeypatch
                     page = page or await activity_since(conn, record, None)
                     for _ in range(60):
                         await conn.execute(insert, uuid4(), UUID(hunt.id))
+                    scoped = await activity_since(conn, record, page["cursor"], action_id=late)
+                    assert not scoped["actions"] and not scoped["more"]
                     for _ in range(3):
                         page = await activity_since(conn, record, page["cursor"])
                         received.extend(row["action_id"] for row in page["actions"])
                     assert received and str(late) not in received
+                scoped = await activity_since(conn, record, scoped["cursor"], action_id=late)
+                assert [row["action_id"] for row in scoped["actions"]] == [str(late)]
                 page = await activity_since(conn, record, page["cursor"])
                 assert str(late) in {row["action_id"] for row in page["actions"]}
             finally:

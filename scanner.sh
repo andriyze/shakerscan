@@ -183,30 +183,50 @@ dotenv_port() {
             }
             return 0
         }
-        # Resolve innermost references first, never shell syntax. Keep only
-        # numeric values or a nonempty sentinel for alternate-value tests.
-        function expand(s,    prefix, ref, name, v, missing, op, arg, n) {
-            while (match(s, /\$([A-Za-z_][A-Za-z_0-9]*|\{[A-Za-z_][A-Za-z_0-9]*(:?[-+?][^{}$]*)?\})/)) {
-                if (++n > 64) return "invalid"
-                prefix = substr(s, 1, RSTART - 1)
-                ref = substr(s, RSTART + 1, RLENGTH - 1)
-                s = substr(s, RSTART + RLENGTH)
-                gsub(/[{}]/, "", ref)
-                name = ref
-                sub(/[:?+-].*$/, "", name)
-                op = substr(ref, length(name) + 1)
+        # Find the outer closing brace without evaluating either branch.
+        function brace_end(s,    i, level, c) {
+            level = 1
+            for (i = 3; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (c == "{") level++
+                else if (c == "}" && --level == 0) return i
+            }
+            return 0
+        }
+        # Only expand the selected branch. Never evaluate shell syntax or
+        # interpret the contents of an environment variable as an expression.
+        function expand(s, depth,    out, pos, last, ref, name, v, missing, op, arg) {
+            if (depth > 16) return "invalid"
+            while ((pos = index(s, "$")) != 0) {
+                if (++refs > 64) return "invalid"
+                out = out substr(s, 1, pos - 1)
+                s = substr(s, pos)
+                if (substr(s, 2, 1) == "{") {
+                    last = brace_end(s)
+                    if (!last) return "invalid"
+                    ref = substr(s, 3, last - 3)
+                    s = substr(s, last + 1)
+                } else {
+                    if (!match(s, /^\$[A-Za-z_][A-Za-z_0-9]*/)) return "invalid"
+                    ref = substr(s, 2, RLENGTH - 1)
+                    s = substr(s, RLENGTH + 1)
+                }
+                if (!match(ref, /^[A-Za-z_][A-Za-z_0-9]*/)) return "invalid"
+                name = substr(ref, 1, RLENGTH)
+                op = substr(ref, RLENGTH + 1)
                 missing = !(name in ENVIRON) && !(name in values)
                 v = missing ? "" : ((name in ENVIRON) ? ENVIRON[name] : values[name])
+                if (op != "" && op !~ /^:?[-+?]/) return "invalid"
                 if (sub(/^:/, "", op) && v == "") missing = 1
                 arg = substr(op, 2)
                 op = substr(op, 1, 1)
-                if (op == "+") v = missing ? "" : arg
-                if (op == "-" && missing) v = arg
+                if (op == "+") v = missing ? "" : expand(arg, depth + 1)
+                if (op == "-" && missing) v = expand(arg, depth + 1)
                 if (op == "?" && missing) return "invalid"
                 if (v !~ /^[0-9]*$/ || length(v) > 5) return "invalid"
-                s = prefix v s
+                out = out v
             }
-            return s
+            return out s
         }
         NR == 1 { sub(/^\357\273\277/, "") }
         multiline != "" {
@@ -216,7 +236,7 @@ dotenv_port() {
         {
             sub(/^[[:space:]]*/, "")
             sub(/^export[[:space:]]+/, "")
-            if (!match($0, /^[A-Za-z_][A-Za-z_0-9.-]*[[:space:]]*[:=][[:space:]]*/)) next
+            if (!match($0, /^[A-Za-z_0-9.-]+[[:space:]]*[:=][[:space:]]*/)) next
             value = substr($0, RLENGTH + 1)
             name = substr($0, 1, RLENGTH)
             sub(/[[:space:]:=].*$/, "", name)
@@ -224,13 +244,19 @@ dotenv_port() {
             if (quote == "\"" || quote == "\047") {
                 value = substr(value, 2)
                 endpos = closing(value, quote)
-                if (!endpos) multiline = quote
-                value = endpos ? substr(value, 1, endpos - 1) : ""
+                if (!endpos) {
+                    # A multiline value contains at least the newline.
+                    multiline = quote
+                    values[name] = "invalid"
+                    next
+                }
+                value = substr(value, 1, endpos - 1)
             } else {
                 sub(/[[:space:]]+#.*$/, "", value)
                 sub(/[[:space:]]+$/, "", value)
             }
-            if (quote != "\047") value = expand(value)
+            refs = 0
+            if (quote != "\047") value = expand(value, 0)
             values[name] = value ~ /^[0-9]*$/ ? value : "invalid"
         }
         END {

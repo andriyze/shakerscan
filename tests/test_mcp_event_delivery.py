@@ -45,6 +45,9 @@ class ActivitySource(mcp.ArsenalClient):
     async def fetch(self, sql, *args):
         if "FROM hunt_actions" in sql:
             rows, key = self.actions, "at"
+            *args, action_id = args
+            if action_id is not None:
+                rows = [r for r in rows if str(r["id"]) == str(action_id)]
         elif "FROM hypotheses" in sql:
             rows, key = self.leads, "updated_at"
         else:
@@ -63,8 +66,8 @@ class ActivitySource(mcp.ArsenalClient):
         if method == "GET":
             return self.snapshot(path)
         assert path == f"/hunts/{HUNT}/query" and body["kind"] == "activity"
-        after, _ = activity.parse_filters(body["filter"])
-        return asyncio.run(activity.activity_since(self, {"id": HUNT}, after))
+        after, _, action_id = activity.parse_filters(body["filter"])
+        return asyncio.run(activity.activity_since(self, {"id": HUNT}, after, action_id=action_id))
 
 
 def manager(source):
@@ -435,7 +438,7 @@ def test_one_sweep_stays_acknowledged_when_hunt_finishes():
     assert manager(source).poll(params)["events"][0]["eventId"] == first["events"][0]["eventId"]
 
 
-@pytest.mark.parametrize("case", ["expired", "single_action", "late_commit"])
+@pytest.mark.parametrize("case", ["expired", "single_action", "legacy_action", "late_commit"])
 def test_stream_resume_inside_multipage_overlap(case):
     source = ActivitySource()
     now = source.clock = datetime.now(timezone.utc)
@@ -446,14 +449,18 @@ def test_stream_resume_inside_multipage_overlap(case):
     for index, item in enumerate(ids):
         source.settle(item)
         source.actions[-1]["at"] = now - timedelta(seconds=1) + timedelta(milliseconds=index)
-    if case == "single_action":
+    if case in {"single_action", "legacy_action"}:
         args["action_id"] = ids[-1]
     params = dict(name=name, arguments=args, maxAgeMs=2000 if case == "late_commit" else 0,
                   cursor=events.encode_cursor(name, args, [], activity_cursor=baseline["cursor"]))
     original = source.request_json
     pages = []
+    rejected = []
 
     def read(*a, **kw):
+        if case == "legacy_action" and "action_id" in a[2]["filter"]:
+            rejected.append(True)
+            raise mcp.MCPError(-32003, "Unsupported activity filters: action_id", http_status=422)
         # The first 50 rows remain inside the overlap for two reads. The
         # second page can be empty even though the ledger still has more.
         if len(pages) >= 2:
@@ -472,15 +479,49 @@ def test_stream_resume_inside_multipage_overlap(case):
             source.actions[-1]["at"] = now - timedelta(seconds=3)
 
     manager(source).stream(1, params, receive)
-    assert pages[0] == (activity.MAX_ITEMS, True)
+    assert pages[0] == ((1, False) if case == "single_action" else (activity.MAX_ITEMS, True))
+    assert len(rejected) == int(case == "legacy_action")
     active = [m["params"] for m in sent if m["method"].endswith("/active")]
     delivered = [m["params"]["data"]["action_id"] for m in sent if m["method"].endswith("/event")]
     assert len(active) == 1 and active[0]["truncated"] == (case != "late_commit")
     if case == "late_commit":
         assert sorted(delivered) == sorted([*ids, ACTION])
     else:
-        assert (0, True) in pages and not delivered
+        if case != "single_action":
+            assert (0, True) in pages
+        assert not delivered
         assert not manager(source).poll(dict(params, cursor=active[0]["cursor"]))["events"]
+
+
+@pytest.mark.parametrize("count", [50, 51, 60])
+def test_filtered_stream_does_not_age_out_live_settlement_behind_other_actions(count):
+    source = ActivitySource()
+    now = source.clock = datetime.now(timezone.utc)
+    source.snapshot = lambda path: {"in_flight_actions": [{"id": ACTION, "status": "running"}]}
+    mgr = manager(source)
+    params = dict(name="hunt.action_settled", arguments={"hunt_id": HUNT, "action_id": ACTION})
+    params.update(cursor=mgr.poll(params)["cursor"], maxAgeMs=250)
+    for _ in range(count):
+        source.settle(str(uuid4()))
+    original = source.request_json
+    reads = []
+
+    def read(*args, **kwargs):
+        report = original(*args, **kwargs)
+        reads.append(report)
+        if len(reads) == 1:
+            # The settlement transaction started before resume and commits after the first read.
+            source.settle()
+            source.actions[-1]["at"] = now - timedelta(seconds=1)
+        return report
+
+    source.request_json = read
+    sent = []
+    assert mgr.stream(1, params, sent.append)
+    assert [m["method"].split("/")[-1] for m in sent] == ["active", "event"]
+    assert not sent[0]["params"]["truncated"]
+    assert sent[1]["params"]["data"]["action_id"] == ACTION
+    assert not mgr.poll(dict(params, cursor=sent[1]["params"]["cursor"]))["events"]
 
 
 @pytest.mark.parametrize("decisions", [True, False])
