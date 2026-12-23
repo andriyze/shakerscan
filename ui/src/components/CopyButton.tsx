@@ -98,13 +98,14 @@ export interface CopyButtonProps {
   children?: React.ReactNode
   /** Keep the click from reaching a surrounding clickable card or summary. */
   stopPropagation?: boolean
+  disabled?: boolean
   size?: 'sm' | 'md'
   className?: string
   testId?: string
 }
 
 /** The one copy button the UI uses: copies in secure and insecure contexts, never fails silently. */
-export function CopyButton({ text, label, children, stopPropagation = false, size = 'sm', className, testId }: CopyButtonProps) {
+export function CopyButton({ text, label, children, stopPropagation = false, disabled, size = 'sm', className, testId }: CopyButtonProps) {
   const { copy, copiedKey, fallback, dismiss } = useCopy()
   const copied = copiedKey !== null
   const name = label || 'Copy'
@@ -123,6 +124,7 @@ export function CopyButton({ text, label, children, stopPropagation = false, siz
       <button
         type="button"
         onClick={handleClick}
+        disabled={disabled}
         className={buttonClass}
         title={name}
         aria-label={children ? undefined : name}

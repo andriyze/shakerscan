@@ -324,6 +324,8 @@ def test_activity_resumes_tied_rows_independently_with_bounded_cursor():
         assert [r["request_id"] for r in page["permission_requests"]] == ids[:51][start:start + 50]
         assert [r["hypothesis_id"] for r in page["leads"]] == ids[:50][start:start + 50]
         assert page["more"] == (start < 100)
+        assert page["more_feeds"] == (["actions", "permissions"] if start == 0 else
+                                      ["actions"] if start == 50 else [])
     assert not read(page["cursor"])["changed"]
     assert not read(read()["cursor"])["changed"]
 
@@ -479,6 +481,51 @@ def test_stream_resume_inside_multipage_overlap(case):
     else:
         assert (0, True) in pages and not delivered
         assert not manager(source).poll(dict(params, cursor=active[0]["cursor"]))["events"]
+
+
+@pytest.mark.parametrize("decisions", [True, False])
+def test_unrelated_backlog_does_not_age_out_a_live_commit(decisions):
+    source = ActivitySource()
+    now = source.clock = datetime.now(timezone.utc)
+    mgr = manager(source)
+    name = "hunt.permission_decided" if decisions else "hunt.action_settled"
+    params = dict(name=name, arguments={"hunt_id": HUNT}, maxAgeMs=0)
+    params["cursor"] = mgr.poll(params)["cursor"]
+
+    def commit(permission, item):
+        if permission:
+            source.decisions.append(dict(id=item, status="denied", kind="budget.raise",
+                                         decided_at=now, settled_at=now))
+        else:
+            source.settle(item)
+            source.actions[-1]["at"] = now
+
+    for _ in range(activity.MAX_ITEMS + 10):
+        commit(not decisions, str(uuid4()))
+    original = source.request_json
+    reads = []
+
+    def read(*a, **kw):
+        page = original(*a, **kw)
+        reads.append(page["more"])
+        if len(reads) == 1:
+            # The transaction began before resume and commits after the first read.
+            commit(decisions, ACTION)
+        return page
+
+    source.request_json = read
+    sent = []
+
+    def receive(message):
+        sent.append(message)
+        if message["method"].endswith("/event"):
+            mgr.cancel(1)
+
+    mgr.stream(1, params, receive)
+    assert reads == [True, True]
+    active, event = sent
+    assert active["method"].endswith("/active") and not active["params"]["truncated"]
+    assert event["params"]["data"]["request_id" if decisions else "action_id"] == ACTION
 
 
 def test_stream_age_limit_ends_before_live_late_commit():

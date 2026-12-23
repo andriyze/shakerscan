@@ -175,7 +175,7 @@ read_dotenv_value() {
 # multiline values as a unit so their contents cannot override a port.
 dotenv_port() {
     [ -f "$1" ] && [ -r "$1" ] || return 0
-    awk -v key="$2" '
+    LC_ALL=C awk -v key="$2" '
         function closing(s, q,    i) {
             for (i = 1; i <= length(s); i++) {
                 if (substr(s, i, 1) == "\\") i++
@@ -183,26 +183,32 @@ dotenv_port() {
             }
             return 0
         }
-        # Only substitute numeric references and literal numeric defaults.
-        function expand(s,    prefix, ref, name, v, missing) {
-            while (match(s, /\$([A-Za-z_][A-Za-z_0-9]*|\{[A-Za-z_][A-Za-z_0-9]*(:?-[0-9]+)?\})/)) {
+        # Resolve innermost references first, never shell syntax. Keep only
+        # numeric values or a nonempty sentinel for alternate-value tests.
+        function expand(s,    prefix, ref, name, v, missing, op, arg, n) {
+            while (match(s, /\$([A-Za-z_][A-Za-z_0-9]*|\{[A-Za-z_][A-Za-z_0-9]*(:?[-+?][^{}$]*)?\})/)) {
+                if (++n > 64) return "invalid"
                 prefix = substr(s, 1, RSTART - 1)
                 ref = substr(s, RSTART + 1, RLENGTH - 1)
                 s = substr(s, RSTART + RLENGTH)
                 gsub(/[{}]/, "", ref)
                 name = ref
-                sub(/:?-.*$/, "", name)
+                sub(/[:?+-].*$/, "", name)
+                op = substr(ref, length(name) + 1)
                 missing = !(name in ENVIRON) && !(name in values)
                 v = missing ? "" : ((name in ENVIRON) ? ENVIRON[name] : values[name])
-                if (ref != name && (missing || (v == "" && ref ~ /:-/))) {
-                    sub(/^.*-/, "", ref)
-                    v = ref
-                }
-                if (prefix !~ /^[0-9]*$/ || v !~ /^[0-9]*$/ || length(prefix v) > 5) return "invalid"
+                if (sub(/^:/, "", op) && v == "") missing = 1
+                arg = substr(op, 2)
+                op = substr(op, 1, 1)
+                if (op == "+") v = missing ? "" : arg
+                if (op == "-" && missing) v = arg
+                if (op == "?" && missing) return "invalid"
+                if (v !~ /^[0-9]*$/ || length(v) > 5) return "invalid"
                 s = prefix v s
             }
             return s
         }
+        NR == 1 { sub(/^\357\273\277/, "") }
         multiline != "" {
             if (closing($0, multiline)) multiline = ""
             next
@@ -210,7 +216,7 @@ dotenv_port() {
         {
             sub(/^[[:space:]]*/, "")
             sub(/^export[[:space:]]+/, "")
-            if (!match($0, /^[A-Za-z_][A-Za-z_0-9]*[[:space:]]*[:=][[:space:]]*/)) next
+            if (!match($0, /^[A-Za-z_][A-Za-z_0-9.-]*[[:space:]]*[:=][[:space:]]*/)) next
             value = substr($0, RLENGTH + 1)
             name = substr($0, 1, RLENGTH)
             sub(/[[:space:]:=].*$/, "", name)
