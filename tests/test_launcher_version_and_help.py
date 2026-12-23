@@ -250,7 +250,23 @@ def test_installer_summary_uses_configured_ports(tmp_path, update, started, over
         assert "http://localhost:8080" not in result.stdout
 
 
+def _nested_default(port, depth):
+    return "${MISSING:-" * depth + port + "}" * depth
+
+
 @pytest.mark.parametrize("settings", [
+    pytest.param("SHAKERSCAN_UI_PORT=13001\nSHAKERSCAN_API_PORT=18081\n"
+                 "APP_CONFIG[0]=\"notes\nSHAKERSCAN_UI_PORT=5555\nend\"\n"
+                 "公司='notes\nSHAKERSCAN_API_PORT=5556\nend'", id="indexed-and-unicode-keys"),
+    pytest.param("UI=013001\nAPI=000018081\nSHAKERSCAN_UI_PORT=$UI\nSHAKERSCAN_API_PORT=${API}",
+                 id="padded-references"),
+    pytest.param("SHAKERSCAN_UI_PORT=${MISSING:-000013001}\nSHAKERSCAN_API_PORT=${MISSING:-018081}",
+                 id="padded-defaults"),
+    pytest.param("PREFIX=000013\nSHAKERSCAN_UI_PORT=${MISSING:-$PREFIX}001\n"
+                 "SHAKERSCAN_API_PORT=18${MISSING:-081}", id="padding-and-branch-boundaries"),
+    *(pytest.param(f"SHAKERSCAN_UI_PORT={_nested_default('13001', depth)}\n"
+                   f"SHAKERSCAN_API_PORT={_nested_default('18081', depth)}", id=f"depth-{depth}")
+      for depth in (16, 17, 18, 24, 64)),
     "A=13001\nSHAKERSCAN_UI_PORT=${A:-${MISSING:?boom}}\nSHAKERSCAN_API_PORT=1${A:+8081}",
     "EMPTY=\nSHAKERSCAN_UI_PORT=${EMPTY+13001}\nSHAKERSCAN_API_PORT=${EMPTY:+5555}18081",
     "A=13001\nB=hello\nSHAKERSCAN_UI_PORT=${A:-${B}}\nSHAKERSCAN_API_PORT=${OFF:+${B}}18081",
@@ -294,6 +310,19 @@ def test_compose_ports_match_installer_and_launcher_probes(tmp_path, settings):
         ["bash", "-ec", "\n".join(functions + ["load_access_env", "ui_probe_url", "api_probe_url"])],
         env=env, text=True, timeout=5)
     assert probes.splitlines() == ["http://127.0.0.1:13001", "http://127.0.0.1:18081"]
+
+
+@pytest.mark.parametrize("port", ["000000", "00065536", "1${PAD}", "12oops", "${MISSING:-1234"])
+def test_dotenv_port_rejects_invalid_expansions(tmp_path, port):
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"PAD=0000001\nSHAKERSCAN_UI_PORT={port}\n")
+    source = (ROOT / "scanner.sh").read_text()
+    start = source.index("\ndotenv_port() {")
+    helper = source[start:source.index("\n}", start) + 2]
+    assert helper in (ROOT / "install/index.sh").read_text()
+    assert not subprocess.check_output(
+        ["sh", "-ec", helper + "\ndotenv_port .env SHAKERSCAN_UI_PORT"],
+        cwd=tmp_path, env={"HOME": str(tmp_path)}, timeout=5)
 
 
 def test_installer_terminal_view_boxes_and_install_vs_update_messages(tmp_path):
