@@ -191,8 +191,9 @@ def test_same_timestamp_page_boundary_preserves_every_action(monkeypatch):
                     FROM unnest($2::uuid[]) AS rows(id)""", UUID(hunt.id), ids)
                 page = {"cursor": encode_cursor(before, [])}
                 received = []
-                for _ in range(3):
+                for index in range(3):
                     page = await activity_since(conn, record, page["cursor"])
+                    assert page["more_feeds"] == (["actions"] if index < 2 else [])
                     received.extend(row["action_id"] for row in page["actions"])
                 assert received == list(map(str, ids))
                 assert not page["more"]

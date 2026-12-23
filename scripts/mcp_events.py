@@ -709,11 +709,13 @@ class EventManager:
         finished = _safe_bool(activity.get("hunt_finished"))
         if finished is None:
             finished = activity.get("hunt_status") in _TERMINAL_HUNT_STATUSES
-        # Drain every page before releasing the stream worker on a finished Hunt.
-        done = (action_id is not None and bool(events)) or (
-            finished and not activity.get("more") and in_flight == 0
-        )
-        return _Batch(events, new_cursor, done=done, more=bool(activity.get("more")) and not done)
+        # Only this subscription's backlog can delay activation. Otherwise a busy
+        # sibling feed keeps the replay age cutoff applied to live commits.
+        feeds = activity.get("more_feeds")
+        feed = "permissions" if decisions else "actions"
+        more = feed in feeds if isinstance(feeds, list) else bool(activity.get("more"))
+        done = (action_id is not None and bool(events)) or (finished and not more and in_flight == 0)
+        return _Batch(events, new_cursor, done=done, more=more and not done)
 
     def _lookup_action(self, hunt_id: str, action_id: str) -> Mapping[str, Any] | None:
         path = f"/hunts/{_seg(hunt_id)}"

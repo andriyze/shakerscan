@@ -162,23 +162,22 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
         # One MVCC snapshot covers any number of already settled rows. A time
         # cutoff alone would also suppress transactions still open at this read.
         return _response(now, in_flight, encode_cursor(horizon, [], baseline=(now, snapshot)),
-                         actions, permissions, leads, False)
+                         actions, permissions, leads, [])
     since, seen, positions, baseline = _read_cursor(after)
     snapshot = baseline[1] if baseline else None
-    more = False
+    more_feeds: list[str] = []
 
     def page(feed, rows, column):
         # Seek independently so a busy feed never advances a quieter feed's watermark.
         # No position passes the horizon, even on overflow: a transaction still open can commit a
         # row that sorts before this page's last one. Past a full page inside the overlap, the rest
         # follows as the horizon moves (at most OVERLAP later).
-        nonlocal more
         start = positions.get(feed, (since, _END))
         if len(rows) > MAX_ITEMS:
             rows = rows[:MAX_ITEMS]
             last = rows[-1]
             positions[feed] = min((last[column], uuid.UUID(str(last["id"]))), (horizon, _END))
-            more = True
+            more_feeds.append(feed)
         else:
             positions[feed] = max(start, (horizon, _END))
         return rows
@@ -237,12 +236,13 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
     if baseline and cursor_time > baseline[0]:
         baseline = None
     cursor = encode_cursor(cursor_time, reported, positions=positions, baseline=baseline)
-    return _response(now, in_flight, cursor, actions, permissions, leads, more)
+    return _response(now, in_flight, cursor, actions, permissions, leads, more_feeds)
 
 
-def _response(now, in_flight, cursor, actions, permissions, leads, more):
+def _response(now, in_flight, cursor, actions, permissions, leads, more_feeds):
     changed = bool(actions or permissions or leads)
-    return {"kind": "activity", "supported": True, "changed": changed, "more": more, "actions": actions,
+    return {"kind": "activity", "supported": True, "changed": changed,
+            "more": bool(more_feeds), "more_feeds": more_feeds, "actions": actions,
             "permission_requests": permissions, "leads": leads, "in_flight_actions": in_flight,
             "cursor": cursor, "as_of": now.astimezone(timezone.utc).isoformat(),
             "rows": [], "count": 0, "has_more": False, "next_cursor": None,
