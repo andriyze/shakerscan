@@ -485,50 +485,63 @@ dotenv_port() {
             }
             return 0
         }
-        # Find the outer closing brace without evaluating either branch.
-        function brace_end(s,    i, level, c) {
-            level = 1
-            for (i = 3; i <= length(s); i++) {
-                c = substr(s, i, 1)
-                if (c == "{") level++
-                else if (c == "}" && --level == 0) return i
-            }
-            return 0
+        # Keep at most six digits. A sixth (zero) digit preserves the
+        # width of padded fragments: 1 followed by 000001 must not become 11.
+        function digits(v) {
+            if (v !~ /^[0-9]*$/) return "invalid"
+            if (length(v) <= 5) return v
+            if (substr(v, 1, length(v) - 5) !~ /^0+$/) return "invalid"
+            return substr(v, length(v) - 5)
         }
-        # Only expand the selected branch. Never evaluate shell syntax or
-        # interpret the contents of an environment variable as an expression.
-        function expand(s, depth,    out, pos, last, ref, name, v, missing, op, arg) {
-            if (depth > 16) return "invalid"
-            while ((pos = index(s, "$")) != 0) {
-                if (++refs > 64) return "invalid"
-                out = out substr(s, 1, pos - 1)
-                s = substr(s, pos)
-                if (substr(s, 2, 1) == "{") {
-                    last = brace_end(s)
-                    if (!last) return "invalid"
-                    ref = substr(s, 3, last - 3)
-                    s = substr(s, last + 1)
-                } else {
-                    if (!match(s, /^\$[A-Za-z_][A-Za-z_0-9]*/)) return "invalid"
-                    ref = substr(s, 2, RLENGTH - 1)
-                    s = substr(s, RLENGTH + 1)
+        # Walk the selected branches in place, without recursion. Skip
+        # unselected arguments as balanced text. Never reparse variable data.
+        function expand(s,    out, i, c, depth, skip, braced, start, name, missing, v, op) {
+            i = 1
+            while (i <= length(s)) {
+                c = substr(s, i++, 1)
+                if (skip) {
+                    if (c == "{") skip++
+                    if (c == "}") skip--
+                    continue
                 }
-                if (!match(ref, /^[A-Za-z_][A-Za-z_0-9]*/)) return "invalid"
-                name = substr(ref, 1, RLENGTH)
-                op = substr(ref, RLENGTH + 1)
+                if (c == "}" && depth) {
+                    depth--
+                    continue
+                }
+                if (c != "$") {
+                    out = digits(out c)
+                    if (out == "invalid") return out
+                    continue
+                }
+                braced = substr(s, i, 1) == "{"
+                if (braced) i++
+                start = i
+                if (substr(s, i, 1) !~ /[A-Za-z_]/) return "invalid"
+                while (substr(s, i, 1) ~ /[A-Za-z_0-9]/) i++
+                name = substr(s, start, i - start)
                 missing = !(name in ENVIRON) && !(name in values)
                 v = missing ? "" : ((name in ENVIRON) ? ENVIRON[name] : values[name])
-                if (op != "" && op !~ /^:?[-+?]/) return "invalid"
-                if (sub(/^:/, "", op) && v == "") missing = 1
-                arg = substr(op, 2)
-                op = substr(op, 1, 1)
-                if (op == "+") v = missing ? "" : expand(arg, depth + 1)
-                if (op == "-" && missing) v = expand(arg, depth + 1)
-                if (op == "?" && missing) return "invalid"
-                if (v !~ /^[0-9]*$/ || length(v) > 5) return "invalid"
-                out = out v
+                if (braced) {
+                    op = substr(s, i++, 1)
+                    if (op == ":") {
+                        if (v == "") missing = 1
+                        op = substr(s, i++, 1)
+                        if (op == "}") return "invalid"
+                    }
+                    if (op != "}") {
+                        if (op !~ /^[-+?]$/ || (op == "?" && missing)) return "invalid"
+                        if ((op == "-" && missing) || (op == "+" && !missing)) {
+                            depth++
+                            continue
+                        }
+                        if (op == "+") v = ""
+                        skip = 1
+                    }
+                }
+                out = digits(out v)
+                if (out == "invalid") return out
             }
-            return out s
+            return (depth || skip) ? "invalid" : out
         }
         NR == 1 { sub(/^\357\273\277/, "") }
         multiline != "" {
@@ -538,7 +551,9 @@ dotenv_port() {
         {
             sub(/^[[:space:]]*/, "")
             sub(/^export[[:space:]]+/, "")
-            if (!match($0, /^[A-Za-z_0-9.-]+[[:space:]]*[:=][[:space:]]*/)) next
+            # Unrelated keys (including Unicode and bracketed keys) can
+            # introduce quoted blocks. Only exact names are used for ports.
+            if (!match($0, /^[^[:space:]#:=]+[[:space:]]*[:=][[:space:]]*/)) next
             value = substr($0, RLENGTH + 1)
             name = substr($0, 1, RLENGTH)
             sub(/[[:space:]:=].*$/, "", name)
@@ -557,9 +572,7 @@ dotenv_port() {
                 sub(/[[:space:]]+#.*$/, "", value)
                 sub(/[[:space:]]+$/, "", value)
             }
-            refs = 0
-            if (quote != "\047") value = expand(value, 0)
-            values[name] = value ~ /^[0-9]*$/ ? value : "invalid"
+            values[name] = quote == "\047" ? digits(value) : expand(value)
         }
         END {
             v = values[key]
