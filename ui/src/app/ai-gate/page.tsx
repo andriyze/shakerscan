@@ -1157,7 +1157,7 @@ export default function AIGateSettingsPage() {
               {saving ? <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
               Save AI Target
             </Button>
-            <CopyButton disabled={invalidPayload} text={() => jsonText(buildPayload())} label="Copy payload" size="md" className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300 hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50">
+            <CopyButton disabled={invalidPayload} text={() => jsonText(buildPayload())} label="Copy payload" size="md" className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300 enabled:hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50">
               Copy payload
             </CopyButton>
           </div>

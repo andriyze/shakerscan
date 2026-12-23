@@ -421,6 +421,7 @@ class EventManager:
         self._lock = threading.Lock()
         self._active: dict[str | int, threading.Event] = {}
         self._closed = False
+        self._action_filter_supported = True
 
     def list_events(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         if params and params.get("cursor") is not None:
@@ -683,6 +684,7 @@ class EventManager:
         initial = action_id is not None and activity_cursor is None
         activity, new_cursor = self._query_activity(
             hunt_id, activity_cursor, wait_seconds=0 if initial else wait_seconds,
+            action_id=None if initial else action_id,
         )
         in_flight = _safe_int(activity.get("in_flight_actions"))
         if initial:
@@ -788,13 +790,26 @@ class EventManager:
         activity_cursor: str | None,
         *,
         wait_seconds: int,
+        action_id: str | None = None,
     ) -> tuple[Mapping[str, Any], str]:
         flt: dict[str, Any] = {"wait_seconds": wait_seconds}
         if activity_cursor is not None:
             flt["after"] = activity_cursor
-        res = self.client.request_json(
-            "POST", f"/hunts/{_seg(hunt_id)}/query", {"kind": "activity", "filter": flt},
-        )
+        # Filter before LIMIT. Otherwise an unrelated full page can keep the
+        # replay age cutoff active while the watched action settles live.
+        path = f"/hunts/{_seg(hunt_id)}/query"
+        if action_id and self._action_filter_supported:
+            flt["action_id"] = action_id
+        try:
+            res = self.client.request_json("POST", path, {"kind": "activity", "filter": flt})
+        except self.error_type as exc:
+            if "action_id" not in flt or _http_status(exc) != 422:
+                raise
+            # Older engines reject unknown filters. Only remember the fallback
+            # after the same cursor succeeds with client-side matching.
+            legacy = {k: v for k, v in flt.items() if k != "action_id"}
+            res = self.client.request_json("POST", path, {"kind": "activity", "filter": legacy})
+            self._action_filter_supported = False
         next_cursor = res.get("cursor")
         if not _valid_activity_cursor(next_cursor):
             raise self.error_type(ERR_INTERNAL, "Missing or invalid Hunt activity cursor")

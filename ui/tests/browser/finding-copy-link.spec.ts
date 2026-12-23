@@ -45,6 +45,21 @@ function insecureUrl(baseURL: string | undefined, path: string): string {
 test.describe('secure context', () => {
   test.use({ permissions: ['clipboard-read', 'clipboard-write'] })
 
+  test('default labeled and icon copy buttons visibly disable without a hover highlight', async ({ page }) => {
+    await mockApi(page)
+    await page.goto(`/findings/${findingId}`)
+    for (const button of [page.getByTestId('finding-copy-link'), page.getByRole('button', { name: 'Copy URL', exact: true })]) {
+      // Exercise the reusable controls' native disabled state independently of this page's data.
+      await expect(button).toBeVisible()
+      await button.evaluate(el => { (el as HTMLButtonElement).disabled = true })
+      await expect(button).toHaveCSS('cursor', 'not-allowed')
+      await expect(button).toHaveCSS('opacity', '0.5')
+      const background = await button.evaluate(el => getComputedStyle(el).backgroundColor)
+      await button.hover()
+      await expect(button).toHaveCSS('background-color', background)
+    }
+  })
+
   test('Copy link puts the absolute finding URL on the clipboard', async ({ page, baseURL }) => {
     await mockApi(page)
     await page.goto(`/findings/${findingId}`)

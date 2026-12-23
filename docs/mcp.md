@@ -352,7 +352,10 @@ a poll. Save the response cursor after processing the batch, poll immediately wh
 `hasMore` is true, then wait `nextPollMs`. For streams, save the active cursor and advance
 it after each processed event or heartbeat. Resume with the same event name and arguments.
 Hunt-wide subscriptions start from the first activity read. A subscription for a specific
-action also checks the Hunt's history in case that action already settled.
+action also checks the Hunt's history in case that action already settled. On resume, the client
+passes `filter.action_id` to the activity query so unrelated actions cannot delay the live
+subscription. Older engines that reject this filter use client-side matching and may delay
+delivery behind other actions. Keep the same filter when reusing an activity cursor.
 
 Event streams run in a dedicated bounded lane (up to 16 concurrent streams) so they never block
 `tools/call` or cancellation requests. Payloads are strictly metadata-only (IDs, closed-set statuses,

@@ -522,7 +522,7 @@ async def _hunt_activity(hunt_id: str, request: HuntQueryRequest) -> dict[str, A
     from .activity import ActivityQueryError, activity_since, parse_filters
     from .permission_grants import hunt_finished
     try:
-        after, wait_seconds = parse_filters(request.filter)
+        after, wait_seconds, action_id = parse_filters(request.filter)
     except ActivityQueryError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if request.cursor is not None:
@@ -531,7 +531,7 @@ async def _hunt_activity(hunt_id: str, request: HuntQueryRequest) -> dict[str, A
     while True:
         async with _pool().acquire() as conn:
             run = await _hunt_run_or_404(conn, hunt_id)
-            report = await activity_since(conn, run, after)
+            report = await activity_since(conn, run, after, action_id=action_id)
         # A Hunt that ended has nothing left to wait for.
         ended = hunt_finished(run)
         if after is None and wait_seconds and not ended:

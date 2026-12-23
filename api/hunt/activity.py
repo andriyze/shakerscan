@@ -111,9 +111,9 @@ def decode_cursor(cursor: Any) -> tuple[datetime, frozenset[str]]:
     return after, seen
 
 
-def parse_filters(filters: Mapping[str, Any] | None) -> tuple[str | None, int]:
+def parse_filters(filters: Mapping[str, Any] | None) -> tuple[str | None, int, uuid.UUID | None]:
     supplied = dict(filters or {})
-    unknown = set(supplied) - {"after", "wait_seconds"}
+    unknown = set(supplied) - {"after", "wait_seconds", "action_id"}
     if unknown:
         raise ActivityQueryError("Unsupported activity filters: " + ", ".join(sorted(unknown)))
     wait = supplied.get("wait_seconds", 0)
@@ -122,9 +122,12 @@ def parse_filters(filters: Mapping[str, Any] | None) -> tuple[str | None, int]:
     after = supplied.get("after")
     if after is not None:
         decode_cursor(after)
-    # A wait without after waits from now (the server takes the baseline read itself): agents kept
-    # asking to wait first and were refused until they read a cursor.
-    return after, wait
+    try:
+        action_id = uuid.UUID(supplied["action_id"]) if "action_id" in supplied else None
+    except (ValueError, TypeError, AttributeError):
+        raise ActivityQueryError("action_id must be a UUID") from None
+    # Waiting without an after cursor takes a baseline at the first read.
+    return after, wait, action_id
 
 
 def _after_snapshot(param: str) -> str:
@@ -142,7 +145,8 @@ def _after_snapshot(param: str) -> str:
     ))"""
 
 
-async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -> dict[str, Any]:
+async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None, *,
+                         action_id: uuid.UUID | None = None) -> dict[str, Any]:
     """This Hunt's settled actions, decided permission requests and its target's moved leads since ``after``."""
     hunt = uuid.UUID(str(run["id"]))
     owner = f"hunt:{run['id']}"
@@ -193,10 +197,11 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None) -
             f"""SELECT id, capability_name, status, COALESCE(completed_at, started_at) AS at
                FROM hunt_actions
                WHERE hunt_run_id=$1 AND status = ANY($2::text[])
+                 AND ($7::uuid IS NULL OR id=$7)
                  AND {_after_snapshot('$3')}
                  AND (COALESCE(completed_at, started_at), id) > ($4::timestamptz, $5::uuid)
                ORDER BY at, id LIMIT $6""", hunt, list(SETTLED_STATES), snapshot,
-            *positions.get("actions", (since, _END)), MAX_ITEMS + 1)
+            *positions.get("actions", (since, _END)), MAX_ITEMS + 1, action_id)
     for row in page("actions", rows, "at"):
         token = f"a:{row['id']}"
         if fresh(token, row["at"], "actions"):

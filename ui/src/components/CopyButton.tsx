@@ -111,8 +111,8 @@ export function CopyButton({ text, label, children, stopPropagation = false, dis
   const name = label || 'Copy'
   const icon = size === 'md' ? 'h-4 w-4' : 'h-3.5 w-3.5'
   const buttonClass = className || (children
-    ? 'inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-1.5 text-xs font-medium text-gray-200 transition-colors hover:bg-gray-800 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500'
-    : `rounded-sm ${size === 'md' ? 'p-1.5' : 'p-1'} transition-colors hover:bg-gray-800 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500`)
+    ? 'inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-1.5 text-xs font-medium text-gray-200 transition-colors enabled:hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500'
+    : `rounded-sm ${size === 'md' ? 'p-1.5' : 'p-1'} transition-colors enabled:hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500`)
 
   const handleClick = (event: React.MouseEvent) => {
     if (stopPropagation) event.stopPropagation()
