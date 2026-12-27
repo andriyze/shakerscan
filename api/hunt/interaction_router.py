@@ -1911,7 +1911,8 @@ async def _execute_hunt_capability_lifecycle(
             "input": _hunt_redacted_capability_input(name, request.input),
             "input_digest": capability_input_digest,
             "idempotency_key_sha256": idempotency_key_digest,
-            **({"engine_work": True} if is_engine_work() else {}),
+            # Record both origins explicitly. Old records without a marker remain unknown.
+            "engine_work": is_engine_work(),
         }
 
     # Grants a pre-authorization applied on an earlier attempt, or the one a parked action
@@ -2731,13 +2732,7 @@ async def _execute_hunt_capability_lifecycle(
                                      CASE WHEN $4='failed' THEN NOW() ELSE NULL END)""",
                         action_id, run["id"], name,
                         admission_action_status,
-                        json.dumps({
-                            "schema_version": "hunt-capability-input-summary/v1",
-                            "input": _hunt_redacted_capability_input(name, request.input),
-                            "input_digest": capability_input_digest,
-                            "idempotency_key_sha256": idempotency_key_digest,
-                            **({"engine_work": True} if is_engine_work() else {}),
-                        }),
+                        json.dumps(admission_input_summary()),
                         json.dumps(admission_result_summary),
                     )
                     if admission_action_status != "failed":

@@ -13,8 +13,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 if __package__:
+    from .hunt_comparison import compare_scan, distinct_ids
     from .hunt_review_metrics import score_review
 else:
+    from hunt_comparison import compare_scan, distinct_ids
     from hunt_review_metrics import score_review
 
 
@@ -22,7 +24,7 @@ def signature(item):
     return str(item.get("cwe") or "").upper(), urlsplit(str(item.get("url") or item.get("path") or "")).path
 
 
-def score_run(record, findings, oracle, *, investigations=None, review=None):
+def score_run(record, findings, oracle, *, investigations=None, review=None, scan=None):
     if record.get("schema_version") != "hunt-record/v1":
         raise ValueError("Expected a canonical hunt-record/v1 export")
     hunt = record["hunt"]
@@ -31,12 +33,24 @@ def score_run(record, findings, oracle, *, investigations=None, review=None):
     if hunt["status"] not in {"completed", "cancelled", "failed", "budget_exhausted"}:
         raise ValueError("Score only terminal Hunt runs")
     actions = record["decision_trace"]
-    linked = {
-        str(finding_id)
-        for action in actions if action["status"] in {"completed", "partial"}
-        for finding_id in action.get("result", {}).get("reference_ids", {}).get("finding_ids", [])
-    }
-    baseline = set(oracle["baseline_fingerprints"])
+    # Legacy records have references only. Never mix those with the stronger
+    # per-action ledger, or give credit for merely mentioning a verified row.
+    total = record.get("decision_trace_count")
+    if "decision_trace_count" in record and (type(total) is not int or total != len(actions)):
+        raise ValueError("Incomplete Hunt trace")
+    ledger = total is not None or any("verified_finding_ids" in action for action in actions)
+    linked = set()
+    for action in actions:
+        if ledger and "verified_finding_ids" not in action:
+            raise ValueError("Incomplete verification ledger. Re-export the Hunt")
+        if action["status"] not in {"completed", "partial"}:
+            continue
+        if ledger:
+            linked.update(distinct_ids(action["verified_finding_ids"], "verification IDs"))
+        else:
+            refs = action.get("result", {}).get("reference_ids", {})
+            linked.update(str(value) for value in refs.get("finding_ids", []))
+    baseline = distinct_ids(oracle["baseline_fingerprints"], "baseline fingerprints")
     missing = linked - {str(item.get("id")) for item in findings}
     if missing:
         raise ValueError("Finding export omits action-linked finding IDs")
@@ -52,6 +66,9 @@ def score_run(record, findings, oracle, *, investigations=None, review=None):
             rejected += 1
             continue
         if finding["fingerprint"] not in baseline:
+            previous = promoted.get(finding["fingerprint"])
+            if previous is not None and signature(previous) != signature(finding):
+                raise ValueError("Conflicting benchmark identities for one fingerprint")
             promoted[finding["fingerprint"]] = finding
     expected = {signature(item) for item in oracle["expected"]}
     negatives = {signature(item) for item in oracle["negative_controls"]}
@@ -60,6 +77,13 @@ def score_run(record, findings, oracle, *, investigations=None, review=None):
     found = {signature(item) for item in promoted.values()}
     matched, false_promotions = expected & found, negatives & found
     unexpected = found - expected - negatives
+    comparison = None
+    if scan is not None:
+        comparison = compare_scan(
+            record, findings, oracle, scan,
+            controls={k for k, item in promoted.items() if signature(item) in negatives},
+            unlisted={k for k, item in promoted.items() if signature(item) in unexpected},
+        )
     measured, upper_bounds, complete_accounting = {}, {}, True
     for action in actions:
         if action["status"] in {"reserved", "running", "queued"}:
@@ -103,6 +127,8 @@ def score_run(record, findings, oracle, *, investigations=None, review=None):
         "action_linked_skill_revisions": len(linked_skills),
         "methodology_compliance_proven": False,
         "operator_review": score_review(record, investigations, review),
+        "finding_linkage": "verification_ledger" if ledger else "legacy_references",
+        "scan_comparison": comparison,
     }
 
 
@@ -111,11 +137,13 @@ def main():
     parser.add_argument("--record", type=Path, required=True)
     parser.add_argument("--findings", type=Path, required=True, help="JSON array of authoritative /findings/{id} responses")
     parser.add_argument("--oracle", type=Path, required=True, help="Operator-only JSON; never send to the planner")
+    parser.add_argument("--scan", type=Path, help="Complete, independently captured paired Scan snapshot")
     parser.add_argument("--investigations", type=Path, help="Optional JSON array of saved authorization-investigation GET responses")
     parser.add_argument("--review", type=Path, help="Optional operator-recorded time and candidate-usefulness labels; never technical proof")
     args = parser.parse_args()
     read = lambda path: json.loads(path.read_text(encoding="utf-8"))
     print(json.dumps(score_run(read(args.record), read(args.findings), read(args.oracle),
+        scan=read(args.scan) if args.scan else None,
         investigations=read(args.investigations) if args.investigations else None,
         review=read(args.review) if args.review else None), indent=2, sort_keys=True, allow_nan=False))
 

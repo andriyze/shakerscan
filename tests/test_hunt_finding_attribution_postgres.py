@@ -116,6 +116,13 @@ def test_a_later_hunt_re_verifying_a_finding_does_not_take_it_over(monkeypatch):
             # Both Hunts' outcomes keep the verified finding their debriefs report.
             assert await _finding_ids(pool, first) == [str(finding)]
             assert await _finding_ids(pool, second) == [str(finding)]
+            # Actions may mention the same finding across runs. Each export
+            # must associate only its own verification with its own action.
+            for run, action in ((first, first_action), (second, second_action)):
+                record = await HuntRunService(lambda: pool).export_record(str(run["id"]), include_http_archive=False)
+                assert [(a["action_id"], a["verified_finding_ids"]) for a in record["decision_trace"]] == [
+                    (str(action), [str(finding)])]
+                assert record["decision_trace"][0]["decision"]["origin"] == "unknown"
             # A replay of the same verification action records nothing new.
             await _verify(second, second_action)
             async with pool.acquire() as conn:

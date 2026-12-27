@@ -367,6 +367,35 @@ def test_an_undecidable_row_is_projected_in_python_and_still_exact(monkeypatch):
     run(scenario)
 
 
+def test_verified_only_uses_canonical_proof_for_rows_and_groups(monkeypatch):
+    async def scenario(conn):
+        await insert_finding(conn, evidence={}, severity="critical", verdict="exploited",
+                             retest=("exploited", "ai_driven"), title="AI verdict")
+        scan = await insert_finding(conn, evidence={"proof_of_exploitation": True}, severity="high",
+                                    verdict=None, retest=None, title="scan proof")
+        retest = await insert_finding(conn, evidence={}, severity="medium", verdict="exploited",
+                                      retest=("exploited", "deterministic"), title="retest proof")
+        expected = {str(scan), str(retest)}
+        legacy = await _list(conn, monkeypatch, verified_only=True, include_candidates=True)[0]
+        assert legacy["total"] == 2
+        assert {str(row["id"]) for row in legacy["findings"]} == expected
+
+        options = dict(verified_only=True, proof_state="verified,suspected", count="exact", limit=1)
+        first = await _list(conn, monkeypatch, **options)[0]
+        assert first["total"] == 2 and first["next_cursor"]
+        second = await _list(conn, monkeypatch, cursor=first["next_cursor"], **options)[0]
+        assert {str(row["id"]) for row in first["items"] + second["items"]} == expected
+        groups = await _list(conn, monkeypatch, verified_only=True, group_by="issue", count="exact")[0]
+        assert groups["findings_total"] == 2
+        assert {str(row["lead"]["id"]) for row in groups["items"]} == expected
+
+        for params in ({"include_candidates": True}, {"count": "exact"}, {"group_by": "issue", "count": "exact"}):
+            result = await _list(conn, monkeypatch, verified_only=True, proof_state="suspected", **params)[0]
+            assert result["total"] == 0
+
+    run(scenario)
+
+
 def test_open_hunt_leads_join_the_suspected_filter_only(monkeypatch):
     async def scenario(conn):
         await insert_finding(conn, evidence={}, severity="high", verdict=None, retest=None, title="suspected finding")
