@@ -85,6 +85,86 @@ Use deterministic local fixture processes only. Compare current Python, correcte
 
 **Release constraint.** Keeping the existing tools does not establish equivalent behavior. The binary, NSE runtime and Nmap-specific execution interfaces cannot remain functional in a fully Nmap-free release. Preserve the underlying supported outcomes through independently licensed capabilities where equivalence is demonstrated. Keep historical identities truthful. If the requirement includes executing arbitrary Nmap scripts or producing identical native output, record that incompatibility explicitly. A compatibility label cannot resolve it.
 
+### C0. What disappears if the scanner image loses Nmap today?
+
+**Audit baseline [3ee4a4b7](https://github.com/andriyze/shakerscan/tree/3ee4a4b7c98eb7be3e3d4fe3a3f1d412aa12567c).** Assume a clean rebuild with the executable absent from every worker, all other tools intact, fresh worker reports and no code or configuration changes. Removing a package from a future build does not change running containers. This analysis separates reachable product behavior from code that remains installed behind a failed readiness check.
+
+| Customer workflow | Day-one result | What remains |
+| --- | --- | --- |
+| Web Scan with network discovery off | No direct loss identified in the standard web action plan. A separate tool health check fails | HTTP and browser workflows, web identification and native HTTPS assessment have independent paths |
+| Full or discovery Scan with network discovery on | Required service identification cannot produce its normal result when applicable. Network coverage can be partial or blocked | The separate open-port action may still supply observations if admitted. It cannot supply the missing service records |
+| New connected-device scan | **HTTP 503** when no qualifying worker remains | Saved devices and prior results remain readable. Installed native checks do not make a new job admissible |
+| Verify an individual device service | **HTTP 503** under the same condition | Earlier verification history remains. The verification implementation also depends on Nmap |
+| Hunt | Three named capabilities lose their execution provider. Existing plans referencing them cannot obtain those receipts | Other eligible capabilities and saved sessions have separate paths. This is not a global Hunt shutdown |
+| Exposure and service intelligence | Fewer fresh identities and fewer ways to refresh them. No automatic deletion implied | Earlier evidence, open-port observations and web-derived identity still have readers |
+| SMTP and TLS | One SMTP detail field and an Nmap-specific TLS evidence path are exposed. Invocation depends on the caller | Independent STARTTLS and native HTTPS evidence survive at the module level |
+| Installation diagnostics | Required-tool health returns failed and readiness false | This diagnostic alone does not establish that the whole API or every web job stops |
+
+#### Evidence from the readiness check
+
+[Worker reporting](../api/worker.py#L20241) inventories binaries found on the worker. [Device readiness](../api/devices/router.py#L722) looks for a fresh, build-current report with **both** tools on the same worker. The [scan route](../api/devices/router.py#L1491) and [verify route](../api/devices/router.py#L1865) check readiness before queue submission.
+
+An isolated check ran the source readiness function, [capacity state](../api/devices/readiness.py) and the initial guards of both routes. Redis reports, build matching, feature enablement and HTTP exceptions were simulated. The check stopped before authorization and dispatch.
+
+| Fresh current worker reports | Capable count | State | Scan guard | Verify guard |
+| --- | ---: | --- | --- | --- |
+| One with both tools | 1 | ready | passed | passed |
+| One with Naabu only | 0 | not_ready | 503 | 503 |
+| One with Naabu only and one with both | 1 | ready | passed | passed |
+
+Mixed fleets can hide a coverage gap. A passing guard proves at least one qualifying report, without proving which worker will run a job. Jobs already in flight and separate scheduling paths need integration tests. The [tool health module](../scanner/scanner_tools/health_check.py#L125) independently marks Nmap required, [fails the aggregate](../scanner/scanner_tools/health_check.py#L252) and [sets ready_to_scan false](../scanner/scanner_tools/health_check.py#L322). Do not conflate this with the HTTP service health endpoint.
+
+#### Scan and Hunt contracts
+
+[Scan policy parsing](../api/scan/contracts.py#L708) defaults network discovery to false. This is a contract default. A caller or product preset can explicitly enable it. [Action planning](../api/scan/action_plan.py#L1542) marks both network actions required for applicable full and discovery plans. [Parallel planning](../api/scan/parallel_compiler.py#L969) also budgets for both. An unaffected endpoint shard does not prove full parent coverage.
+
+| Existing contract | Evidence available without Nmap | Exact gap |
+| --- | --- | --- |
+| [ports.discover](../api/runtime/capability_registry.py#L1402) | Naabu provides open-port observations | No equivalent service identity in that output. The [device receipt](../scanner/scanner_tools/device_posture.py#L947) also explicitly disclaims complete closed versus filtered classification |
+| [service.fingerprint](../api/runtime/capability_registry.py#L1363) | Web-specific observations or previous service evidence may exist separately | Loss of this action's current service and version observations for Scan and Hunt. No interchangeable provider established |
+| [service.nse_check](../api/runtime/capability_registry.py#L1380) | Some HTTP and TLS facts have independent sources | All seven [reviewed NSE checks](../api/capabilities/nse.py#L23) lose this execution path and its script-specific receipts |
+| [service.snmp.inspect](../api/runtime/investigation_specs.py#L23) | No independent equivalent receipt established | The [SNMP adapter](../api/capabilities/snmp.py) also requires the Nmap runtime. This is separate from the seven checks above |
+
+The seven checks cover HTTP security headers, HTTP methods, HTTP TRACE, TLS cipher enumeration, RTSP methods, SSH algorithms and SSH host keys. A web response may contain the same header values. A successful authenticated SSH session does not document an algorithm inventory. No alternative was established for the complete set of observations, their scope and their provenance. The [agent tool registration](../api/agent_tools.py#L849) is another reference to the same binary, not an additional independent capability.
+
+**What a report should say.** The [network receipt reducer](../api/scan/continuation.py#L993) handles these cases differently.
+
+- Successful port action with zero open ports and a service action skipped as not applicable can produce a successful network stage.
+- Open-port observations plus a failed, blocked or missing expected service receipt yield partial network coverage in this reducer. The observed port remains valid. Unknown service identity is not a negative finding.
+- With no receipts at all the reducer returns no summary. With only blocked actions and no observations it reports blocked. Do not infer the overall job status solely from this stage.
+
+#### Connected devices and native overlap
+
+The following code remains in the image. The two API guards above prevent customers from receiving these results through the usual new device jobs on an all-Nmap-free fleet.
+
+| Evidence category | Existing independent contribution | Remaining limitation |
+| --- | --- | --- |
+| Reachability | [Native reachability](../scanner/scanner_tools/device_reachability.py#L188) recognizes direct TCP acceptance and refusal as positive evidence | Loss of the additional Nmap-only positive reason. Some previously resolved cases can become inconclusive |
+| TCP inventory | [Naabu parsing](../scanner/scanner_tools/device_posture.py#L660) records confirmed ports and the known address | A port and an address do not establish product, build, service identity or CPE |
+| Product and protocol | [Native adapters](../scanner/scanner_tools/service_protocols.py) can produce structured identity, version and authentication evidence for supported replies | [Device identification](../scanner/scanner_tools/device_service_identity.py) is part of a larger pipeline. Its supported subset has no measured equivalence to the previous inventory |
+| UDP and device descriptors | [Core device protocols](../scanner/scanner_tools/device_protocols.py#L317) include SSDP and mDNS. Additional native UDP results can confirm selected observations | The [required UDP stage](../scanner/scanner_tools/device_posture.py#L1231) and its unresolved-state counts are distinct. The [later native receipts](../scanner/scanner_tools/device_posture.py#L2220) are optional |
+| Host metadata | Stored device metadata and known addresses remain | [XML-derived fields](../scanner/scanner_tools/device_posture.py#L580) can include vendor, hostname and OS matches when supplied. Parser support does not establish that every profile collected those fields |
+| Web origins, policies and advisories | Existing interpretation and policy modules remain | Missing upstream service records can leave fewer inputs. No fresh whole-device verdict follows from retaining these modules |
+| Individual verification | Existing data and validation rules remain | [device_probe.py](../scanner/scanner_tools/device_probe.py#L162) invokes Nmap directly. Changing only the readiness predicate would still leave this operation broken |
+
+If an incomplete device result reaches [scoring and decision logic](../scanner/scanner_tools/device_posture.py#L1572), the score is capped at 69 and the decision requires review unless a blocking finding takes precedence. A rejected submission instead returns 503 and produces no new score.
+
+#### TLS, mail, reporting and data quality
+
+- **HTTPS.** The [baseline action](../api/scan/action_plan.py#L1432) uses [native TLS inspection](../api/capabilities/tls.py#L207), including protocol, certificate and trust evidence. [testssl.sh is packaged](../scanner/Dockerfile#L206) and has a [separate wrapper](../scanner/scanner_tools/tls_scanner.py#L271). Packaging does not establish that it runs on every assessment. SSLyze is optional in [health checks](../scanner/scanner_tools/health_check.py#L145) and absent from the reviewed scanner requirements and lock file. Do not count it as guaranteed release coverage.
+- **TLS reports.** The [cipher display](../ui/src/lib/tlsPostureModel.mjs#L151) accepts both generic and Nmap-specific data. The [grading branch](../scanner/grading.py#L481) subtracts eight points for Nmap weak indicators on non-local/private targets. Losing that input can remove this particular deduction. It does not predict an eight-point increase for every report. No current default caller of the [standalone cipher helper](../scanner/scanner_tools/nmap.py#L33) was established. Treat this as a conditional or historical compatibility risk.
+- **SMTP.** In the [STARTTLS helper](../scanner/scanner_tools/smtp_scanner.py#L352), OpenSSL supplies negotiated session evidence. The optional offered-cipher list is populated separately from Nmap. The [command wrapper](../scanner/scanner_tools/smtp_scanner.py#L117) returns empty stdout on a missing executable, and the caller ignores the error and exit code. An empty list can therefore mean unavailable evidence. The module also has separate MX and banner logic. Default production invocation was not established.
+- **Exposure.** [Scan sources](../api/exposure/service_sources.py#L109) and [Hunt sources](../api/exposure/hunt_service_sources.py#L24) retain independent HTTP and port evidence. Product/version correlation may lose inputs. A missing refresh does not establish remediation. Preserve prior timestamps, confidence and source. Flag stale evidence separately.
+- **Incorrect attribution risk.** [Interface identity](../scanner/scanner_tools/device_evidence.py#L100) and [service state](../scanner/scanner_tools/device_evidence.py#L133) assign a literal Nmap source. These labels can misrepresent merged evidence. Include a synthetic non-Nmap record in export tests and require its actual source. Preserve accurate historical labels.
+- **Historical data.** Package removal alone does not delete rows or remove readers. Retain old report rendering and export fixtures. A helper definition, parser, UI field or archived tool receipt alone does not prove that a current default scan executes that helper.
+
+#### Release checklist for the gap analysis
+
+1. **Block a drop-in package removal.** The two submission failures, diagnostic failure, three provider-bound capabilities and device verification dependency are concrete incompatibilities. A green web-only test is insufficient.
+2. **Verify independent behavior.** Compare the same offline web, TLS, mail and exposure fixtures before and after removal. Validate that unrelated tools remain installed and that required versus optional evidence is visible. Include zero-port, missing-service, unsupported, mixed-fleet and previously saved records.
+3. **Require a disposition for each unsupported outcome.** Record parity evidence or explicit acceptance of changed scope by product owners. Keep unknown outcomes open. No evidence here establishes an equivalent implementation for every lost function.
+4. **Measure customer impact separately.** From historical assessment records, count distinct jobs requesting each capability, jobs with useful evidence unique to it, affected confirmed findings, score changes and retests. Split web-only, network-enabled, Hunt and device workloads. Deduplicate shared evidence by asset and observation. Report denominators and unknowns. No production telemetry, paired image run or complete integration suite was used for this audit, so no percentage of lost findings is claimed.
+
 ### C1. Freeze a compatibility ledger
 
 At implementation start, inventory tracked references to Nmap, NSE, related packages, paths, data files, output formats and generated contracts. Include runtime images, release archives, SBOMs, installer defaults, UI, documentation and downstream enterprise packaging. Classify each occurrence as execution, readiness, historical reader, presentation, fixture, negative assertion or unrelated match. GitHub search is capped and cannot establish completeness.
