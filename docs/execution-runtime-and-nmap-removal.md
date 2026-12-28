@@ -1,0 +1,139 @@
+# Execution reliability, optional Go migration and Nmap removal
+
+**Proposed engineering design for review.** Baseline [3ee4a4b7](https://github.com/andriyze/shakerscan/tree/3ee4a4b7c98eb7be3e3d4fe3a3f1d412aa12567c). This document changes no shipped behavior.
+
+## Decisions requested
+
+1. Fix the existing Python process lifecycle and evidence accounting first. Treat that version as the production candidate and the baseline a new implementation must beat.
+2. Retire Nmap independently of runtime language. Keep every other tool. Require equivalent customer outcomes for all supported features before declaring a lossless cutover. Several outcomes are unproven today.
+3. Authorize a bounded Go experiment only if measured problems remain. Keep the API, queue ownership, planner, policy, analysis, UI and reporting in their current languages. Leave Docker, legacy queue retirement and installer work outside this change.
+
+The two tracks share contract tests. Neither needs to wait for the other's implementation. Avoid changing the runtime and provider set in the same rollout. A regression should have one plausible cause.
+
+## A. Make the current execution path reliable
+
+### A1. Establish the baseline
+
+Use [common.py](../scanner/scanner_tools/common.py) as the starting point. Inventory callers of both execution paths and direct subprocess calls. For each, record returned type, input mode, accepted exit codes, required output streams, parser ownership, cancellation source, containment, timeout semantics, credential handling and artifact policy. Keep specialized sandbox controls in [bounded_exec.py](../scanner/scanner_tools/bounded_exec.py). Preserve the prohibition on subprocess execution during report-only assembly.
+
+| Observed behavior | Consequence | Regression test |
+| --- | --- | --- |
+| Buffered execution uses `communicate()` | Memory grows with output before any preview limit applies | Generate output above the capture cap on both streams and track peak memory |
+| Streaming uses `readline()` with the default reader limit | A long record can raise before the larger capture cap applies | Exercise 65,535, 65,536 and 70,000 byte records, with and without a final newline |
+| Reader tasks are joined during cleanup | A reader failure can leave a child writing to a pipe nobody drains | Raise from a callback while a synthetic child continues writing. Assert bounded termination and a recorded cause |
+| Streaming status and generic receipt are computed separately | Truncation, memory termination and cancellation can disappear from the receipt | Compare caller result, stored receipt and report for each termination reason |
+| [process_memory.py](../scanner/scanner_tools/process_memory.py) relies on Linux procfs | Enforcement availability varies by platform | Simulate unavailable accounting. Distinguish unavailable, disabled and enforced |
+| [discovery.py](../scanner/scanner_tools/discovery.py) consumes records through a callback | A shortened saved preview can coexist with a complete parser result | Confirm all callback records arrive when only the preview is capped |
+
+An isolated Python 3.12 check with a child printing 70,000 ASCII bytes plus newline raised `ValueError` at the default limit. A 131,072-byte reader accepted all 70,001 bytes. This isolates framing as the cause. A larger fixed limit alone moves the failure boundary. The [Python subprocess documentation](https://docs.python.org/3/library/asyncio-subprocess.html) also explains the memory cost of buffered collection.
+
+### A2. Specify one internal result and preserve existing callers
+
+Create an internal versioned result with adapters back to today's tuple and streaming result. Use additive optional fields in stored receipts. Read old receipts indefinitely with missing facts marked unknown. Generate public contracts from the application. Do not change existing public status enums in place.
+
+| Dimension | Required facts |
+| --- | --- |
+| Identity | Schema version, job and attempt identifiers, execution ID, worker build, backend, tool version |
+| Process | Spawned, exit code or signal, elapsed monotonic time, terminal reason, cleanup outcome |
+| Limits | Requested and effective deadlines, memory enforcement availability, limit reached, cancellation observed |
+| Output per stream | Bytes observed and retained, preview truncated, drain complete, artifact reference if permitted |
+| Interpretation | Parser finished, rejected records, missing required evidence, coverage and reason |
+| Delivery | Existing lease owner and generation, durable result reference and finalization outcome |
+
+Separate process success, evidence retention and assessment completeness. A zero exit with a rejected required record is incomplete. A shortened preview with a complete parse may still be complete. A cancelled run retains whatever evidence policy permits and remains cancelled. A missing provider yields unavailable coverage. No missing evidence becomes a clean result. When evidence is mandatory for verification, a storage failure blocks verification even if parsing succeeded.
+
+### A3. Implement in small Python changes
+
+1. Add failing tests using local fixture programs in [streaming tests](../tests/test_streaming_discovery.py) and [receipt tests](../tests/test_subprocess_receipts.py). Include simultaneous stdout and stderr, large stdin, slow consumers, invalid UTF-8, no newline, a descendant retaining a pipe and a parent that exits first.
+2. Separate byte draining, record framing, capture and parsing. Bound each independently. Start draining before waiting on input writes. On an oversized record, record the failure once, discard to a safe boundary under the existing deadline and never parse a prefix as a whole record. Bound pending callbacks. Surface callback errors immediately.
+3. Give one lifecycle owner responsibility for spawn, deadlines, cancellation, child reaping, reader shutdown and final receipt. Make cleanup idempotent. Preserve the first causal failure and record secondary cleanup errors separately. Exercise cancellation during spawn, output, shutdown and finalization.
+4. Preserve existing argument redaction, stderr withholding, secret isolation, report-only restrictions and resource policies. Avoid persisting raw output by default. Verify synthetic secret markers never appear in previews, logs, metrics or failure messages.
+5. Migrate one caller class at a time behind compatibility adapters. Retain small buffered calls with explicit bounds. Reject incomplete required output explicitly. Remove duplicate lifecycle logic only after all callers pass their contract tests.
+6. Keep [job_queue.py](../api/job_queue.py) authoritative for lease ownership and acknowledgement. A stale attempt cannot publish over its successor. Validate a worker crash before and after durable publication, lease reassignment, duplicate completion and retry. Never silently rerun a job with uncertain side effects.
+
+## B. Decide whether Go earns its operational cost
+
+| Candidate | Reason to consider | Reason to stop |
+| --- | --- | --- |
+| Corrected Python | Existing contracts, low deployment cost, fixes the reproduced issue directly | A remaining measured resource or reliability problem is attributable to supervision |
+| Go helper | Independently packaged process boundary, straightforward concurrent I/O, potential isolation of supervisor failures | Extra process, IPC, packaging and startup costs erase the benefit |
+| Rust | Useful for a demonstrated native memory or latency constraint with maintainers available | No demonstrated requirement beyond what Python or Go can meet |
+| C | Narrow integration with a required OS interface if no maintained binding exists | Manual memory management and unsafe boundary cost for output handling. No current justification for a C runner |
+
+Go's [default scanner token limit](https://pkg.go.dev/bufio#MaxScanTokenSize) is 64 KiB. A direct translation risks repeating the same bug. [Go os/exec](https://pkg.go.dev/os/exec#Cmd) documents cancellation and WaitDelay. Neither proves descendant cleanup on every platform. Require the same failure tests for every candidate.
+
+### B1. Benchmark before building another runtime
+
+Use deterministic local fixture processes only. Compare current Python, corrected Python and, if justified, a Go prototype. Pin toolchain, hardware, container limits and fixture seed. Run Linux amd64 and arm64 on supported images. Include native macOS only where native execution is supported. Record host and guest separately on Docker Desktop.
+
+- Exercise short jobs, idle waits, sustained output, large single records, slow storage, callback failure, cancellation, parent death and concurrent jobs at 1, 4 and 16 within declared capacity.
+- Warm up first, alternate candidate order and run at least 30 paired batches per workload. Collect at least 1,000 completed observations before interpreting p99. Repeat on a second run and publish raw summaries, variance and paired confidence intervals.
+- Measure peak total memory, supervisor-only memory, CPU seconds per job, startup cost, p50/p95/p99 end-to-end latency, cancellation-to-reap time, file descriptor growth, residual processes and incomplete receipts. Include IPC and artifacts. Separate child costs from supervisor costs.
+- Normalize only timestamps and generated IDs when comparing semantic output. Require zero unexplained differences, orphaned processes, duplicate publications, secret leaks or lost required records. Run a sustained mixed-load soak with failure injection.
+
+**Proposed decision thresholds, subject to review before measurements.** Stop with Python if it meets agreed resource and reliability objectives. Otherwise require a repeatable reduction of at least 20% in peak total memory or p95 end-to-end time on the affected representative workload, or resolution of a reproducible reliability failure that remains in corrected Python. Require no greater than 5% regression in unaffected p95 latency or peak memory, no correctness regressions and an identified maintainer. If uncertainty spans the threshold, collect more data or stay with Python. These are decision criteria, not benchmark results.
+
+### B2. Conditional Go migration
+
+1. Build a fixture-only helper against the versioned result. Keep a worker-local boundary with no listening network service. Use a version handshake and bounded messages. Reject unsupported versions before starting work. Keep policy decisions, queue access, database writes and finalization in Python.
+2. Validate parity against stored fixtures, including helper disappearance, malformed responses, blocked consumers and worker shutdown. Maintain a single owner for each child. Never expose a general-purpose command endpoint or pass queue credentials to the helper.
+3. If the benchmark passes, package a pinned, checksummed helper for each supported platform with license inventory and build provenance. Test mixed worker versions. Keep Python the default until readiness and rollback tests pass.
+4. Select one backend per attempt before execution. Roll out to one internal worker, then a small opt-in cohort, then the fleet after two representative clean reporting cycles. Compare aggregate errors, memory, cancellation and receipt completeness. Never execute a customer job twice for comparison.
+5. On any correctness failure stop new assignments to the helper, drain or reconcile in-flight attempts and route new work to corrected Python. Retain both readers for historical results. Remove the experimental helper if it fails the gate. Any later daemon, CLI or queue rewrite needs a separate decision.
+
+## C. Remove Nmap without silently reducing coverage
+
+**Release constraint.** Keeping the existing tools does not establish equivalent behavior. The binary, NSE runtime and Nmap-specific execution interfaces cannot remain functional in a fully Nmap-free release. Preserve the underlying supported outcomes through independently licensed capabilities where equivalence is demonstrated. Keep historical identities truthful. If the requirement includes executing arbitrary Nmap scripts or producing identical native output, record that incompatibility explicitly. A compatibility label cannot resolve it.
+
+### C1. Freeze a compatibility ledger
+
+At implementation start, inventory tracked references to Nmap, NSE, related packages, paths, data files, output formats and generated contracts. Include runtime images, release archives, SBOMs, installer defaults, UI, documentation and downstream enterprise packaging. Classify each occurrence as execution, readiness, historical reader, presentation, fixture, negative assertion or unrelated match. GitHub search is capped and cannot establish completeness.
+
+For each supported outcome record its owner, current public fields, source evidence, supported platforms, current consumers, fixture ID, expected result, candidate evidence, license review, test result and disposition. Use sanitized archived results where permitted and independently authored synthetic fixtures. Keep restricted data and third-party databases out of the fixtures. **Unknown means blocked for a parity release.**
+
+| Surface and source anchors | Preservation requirement | Evidence required before cutover |
+| --- | --- | --- |
+| [Device readiness](../api/devices/router.py), [capacity states](../api/devices/readiness.py), worker projection, health checks | Replace the hardcoded Nmap plus Naabu test with explicit requirements for each supported workflow. Preserve build freshness and separate disabled, starting, stale and unavailable states | Mixed-version worker fixtures show each job eligible only on a capable current worker. Unrelated jobs remain available |
+| Device reachability, posture, device_probe, device_service_identity | Retain evidence strength, uncertainty, identity, timestamps and coverage boundaries | Matched positive, negative, ambiguous, unavailable and partial records. A label inferred from a port never becomes a verified identity |
+| TCP enrichment and UDP coverage, [coverage UI](../ui/src/lib/networkScanCoverage.mjs) | Preserve distinct stages, denominators, no-response semantics and truncated counts. Keep Naabu | Compare normalized coverage summaries and UI snapshots. Silence never becomes confirmed absence |
+| Hunt registry, worker projection, investigation specs, NSE and related capability contracts | Preserve supported observations, authorization boundaries, accounting, provenance and saved investigation history. Retire provider-specific execution IDs explicitly | Generated inventories agree across API, UI and workers. Old writes receive an actionable unsupported response. Saved reads continue. No substitute advertised without evidence |
+| SMTP, TLS, grading and report sections | Preserve supported evidence fields, confidence and score interpretation | Compare archived and synthetic complete, missing and contradictory evidence through JSON, UI and report output. Missing evidence cannot improve a grade |
+| [Service inventory](../api/exposure/service_inventory.py), exposure history and target posture | Preserve stable asset identity, deduplication, prior source and change history | Import historical results twice. No duplicate assets, false closures, artificial new findings or source relabeling |
+| CLI, settings, traffic attribution, help, generated types and skills | Show only available current functionality. Continue displaying historical tool names | Snapshot new and historical views. Deprecated writes fail clearly. Regenerate from authoritative contracts |
+| Scanner image, API image, deployment and enterprise consumers | Keep all unrelated tools, permissions they require and supported packaging paths | Artifact inventory diff, cold start, health and upgrade tests for each supported image and architecture |
+
+At the baseline, [devices/router.py](../api/devices/router.py#L758) explicitly requires both tools and publishes provider details near lines 787–795. [Dockerfile.api](../scanner/Dockerfile.api#L107) already rejects Nmap. Keep that negative assertion. Removing every textual match would break useful guards and historical compatibility.
+
+### C2. Sequence the changes
+
+1. **Readers first.** Introduce an additive internal observation envelope with source and schema version, evidence reference, confidence, time, completeness and reason. Map historic records on read without rewriting originals. Preserve null versus empty, stable IDs and existing export fields. Keep golden reports for previous releases.
+2. **Separate availability from history.** Derive availability from approved current capabilities. Use one definition for health, routing and presentation. Treat missing declarations conservatively. Deploy readers and API compatibility before new worker images. Test old API with new worker and new API with old worker. For incompatible pairs refuse the assignment before execution and surface the upgrade requirement.
+3. **Review each dependency.** For every active row require an independent license review and evidence of equivalent outcomes. Record unresolved gaps separately. Existing tools remain in scope and must pass unchanged regression suites. Never assume two producers are equivalent based on similar names. Do not bundle copied Nmap scripts, probes, databases or derivatives.
+4. **Retire execution.** Once outcomes are accepted, remove active adapters, launch paths, mandatory health checks, provider-specific declarations and installation hooks. Retain only reviewed historical readers, test fixtures and absence checks. Old queued work must be drained before cutover or explicitly held for review. Never translate a queued provider-specific request silently.
+5. **Remove distribution artifacts.** Remove the package from [scanner/Dockerfile](../scanner/Dockerfile), check transitive packages and every shipped layer, local caches included in artifacts, executable paths, bundled scripts and data. Verify a host installation cannot reactivate retired behavior. Review native packages and downstream enterprise images separately. Update [third-party notices](../THIRD_PARTY_NOTICES.md) to match shipped artifacts while preserving historical obligations. Review privileges against all retained tools before making changes.
+6. **Update consumers together.** Regenerate inventories and types, update operator help and release notes, exercise the CLI, UI, reports and enterprise readiness against the candidate. Coordinate the enterprise deployment and documentation work in its own repository. No enterprise changes are included here.
+
+The [Nmap license annotations](https://nmap.org/npsl/npsl-annotated.html) discuss data files and software designed to execute and parse Nmap. Review the actual shipped version and distribution model with counsel, including any retained compatibility code. Moving execution to another language, separating a process or relying on a host install does not establish clearance.
+
+### C3. Release and rollback
+
+- **Parity gate.** Require every supported outcome to have an owner, approved license disposition and passing fixture plus integration evidence. Have maintainers compare supported behavior on independently validated builds. Offline replay proves compatibility of consumers only. It cannot establish current collection equivalence.
+- **Packaging gate.** Require no Nmap runtime dependency or covered material in shipped artifacts, no retired execution paths, no unrelated tool removals and no new unapproved licenses. Require matching release notes, SBOM and inventories.
+- **If a gap remains.** Block the full-parity release. If distribution must stop immediately, hold affected distribution or obtain explicit product approval for a documented reduced-coverage release. Mark unavailable outcomes in advance and in the final report. Do not call that release functionally equivalent.
+- **Rollback.** Keep an approved Nmap-free recovery image and backward-compatible readers. Rehearse restoring the prior compatible API and routing configuration without reintroducing restricted artifacts. If no approved image can supply an outcome, pause those jobs and preserve pending work. Do not roll back to an unapproved image.
+
+## D. Reviewable delivery order
+
+| Change | Responsible area | Dependencies | Acceptance artifact |
+| --- | --- | --- | --- |
+| A1 | Runtime and QA | None | Reproduction tests and baseline metrics |
+| C1 | Product, packaging and QA | None | Outcome ledger and artifact inventory |
+| A2–A3 | Runtime and reporting | A1 | Corrected Python, compatibility tests and failure receipts |
+| C2 readers and readiness | API, UI and data | C1 | Historical report comparisons and mixed-version matrix |
+| B1 | Runtime and operations | A3 | Reproducible benchmark and written go/no-go decision |
+| C2 retirement and C3 | Release, enterprise and licensing reviewers | C1, compatible readers, independently accepted outcomes | Signed-off ledger, image diff and rehearsed recovery |
+| B2, only if justified | Runtime and release | B1 and a stable provider baseline | Canary measurements and tested Python fallback |
+
+Run focused tests first, then the repository's Python, PostgreSQL, generated inventory, UI and image checks applicable to each change. Include [receipt tests](../tests/test_subprocess_receipts.py), [network readiness](../ui/src/lib/networkReadiness.test.mjs), [coverage snapshots](../ui/tests/network-scan-coverage.test.mjs) and [service intelligence](../tests/test_service_intelligence.py). Preserve existing test gates. Replace obsolete execution assertions with behavioral coverage for the corresponding outcome before retiring them.
+
+A successful end state may be corrected Python with no Go helper. A successful Nmap retirement requires both a clean distribution and evidence that each promised outcome survived.
