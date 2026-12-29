@@ -256,6 +256,9 @@ def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     method = text(row.get("method") or row.get("detection_method"), 40) or None
     service = text(row.get("service") or row.get("service_name"), 80).lower() or "unknown"
+    if kind in {"service", "device_service"}:
+        product, version = service_components.web_identity.network_identity(row.get("product"), row.get("version"))
+        row.update(product=product or None, version=version or None)
     # A discovery-only device row can have no detection method at all. Classify
     # it by the evidence present, regardless of which tool supplied the state.
     state_only = (kind == "device_service" and service == "unknown" and not method
@@ -270,7 +273,7 @@ def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     if provenance.get("conflicting_fields"):
         # The adapter's build belongs to its own claim. Keep it in evidence,
         # never on the other product's service row or software component.
-        row.update(version_reported=None, version_basis=None)
+        row.update(version_reported=None, version_basis=None, _conflicts=provenance["conflicting_fields"])
     if app_origin:
         parts = urlsplit(app_origin)
         if transport != "tcp" or port != (parts.port or (443 if parts.scheme == "https" else 80)):
@@ -298,6 +301,7 @@ def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         "detection_confidence": confidence,
         "encrypted": row.get("encrypted") if isinstance(row.get("encrypted"), bool) else True if row.get("tunnel") in {"ssl", "tls"} else None,
         "tunnel": text(row.get("tunnel"), 40) or None,
+        "_distribution": row.get("distribution") if row.get("distribution") in service_components.DISTRIBUTIONS else None,
         "protocol": identity["protocol"],
         "version_reported": identity["version_reported"],
         "version_basis": identity["version_basis"],
@@ -372,7 +376,7 @@ def build_inventory(target: Mapping[str, Any], sources: list[dict[str, Any]], *,
             if key in item:
                 evidence[key] = item.pop(key)
         context = service_components.provenance_context(item, evidence)
-        item.pop("_host", None), item.pop("_sni", None)
+        item.pop("_host", None), item.pop("_sni", None), item.pop("_distribution", None)
         record = services.get(sid)
         history = {key: item.get(key) for key in ("service", "product", "version", "state")}
         history.update({"observed_at": observed_at, "evidence_ref": evidence["ref"]})

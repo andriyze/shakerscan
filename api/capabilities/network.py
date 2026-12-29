@@ -27,11 +27,11 @@ from .network_inputs import (
 
 try:
     from scanner_tools.discovered_names import subdomain_of
-    from scanner_tools import subfinder_providers
+    from scanner_tools import subfinder_providers, web_identity
     from scanner_tools.common import stderr_withheld_from_receipts
 except ModuleNotFoundError:  # package import (api.capabilities.network)
     from scanner.scanner_tools.discovered_names import subdomain_of
-    from scanner.scanner_tools import subfinder_providers
+    from scanner.scanner_tools import subfinder_providers, web_identity
     from scanner.scanner_tools.common import stderr_withheld_from_receipts
 
 
@@ -459,7 +459,8 @@ class ServiceFingerprintAdapter:
         commands = tuple(
             PreparedCommand(
                 "nmap",
-                ("-sT", "-Pn", "-n", "-sV", *version_args, "--reason", "--host-timeout",
+                (*(("-6",) if ipaddress.ip_address(address).version == 6 else ()),
+                 "-sT", "-Pn", "-n", "-sV", *version_args, "--reason", "--host-timeout",
                  "120s", "-p", ",".join(map(str, selected)), "-oX", "-", address),
                 address,
             )
@@ -482,7 +483,13 @@ class ServiceFingerprintAdapter:
         text = str(output or "")
         try:
             root = ET.fromstring(text)
+            # Nmap exits 0 and writes well-formed XML after giving up on a host or refusing its
+            # target. Neither says the requested ports carry no service.
+            if root.find("host") is None and root.find("./runstats/finished") is not None:
+                errors.append("nmap_no_host_scanned")
             for host in root.findall("host"):
+                if str(host.attrib.get("timedout") or "").lower() in {"true", "1", "yes"}:
+                    errors.append("nmap_host_timeout")
                 address_node = host.find("address")
                 address = str((address_node.attrib if address_node is not None else {}).get("addr") or "")
                 try:
@@ -493,6 +500,8 @@ class ServiceFingerprintAdapter:
                     state_node = port_node.find("state")
                     service_node = port_node.find("service")
                     attributes = service_node.attrib if service_node is not None else {}
+                    product, version = web_identity.network_identity(
+                        attributes.get("product"), attributes.get("version"))
                     raw_confidence = attributes.get("conf", "")
                     confidence = int(raw_confidence) if re.fullmatch(r"[0-9]{1,2}", raw_confidence) else None
                     if confidence is not None and not 0 <= confidence <= 10:
@@ -511,6 +520,8 @@ class ServiceFingerprintAdapter:
                             "method": attributes.get("method"),
                             "confidence": confidence,
                             "tunnel": attributes.get("tunnel"),
+                            # Only the distribution's name leaves the free-text field.
+                            "distribution": web_identity.distribution_of(attributes.get("extrainfo")),
                         }.items() if value is not None},
                         "address": address,
                         "port": port,
@@ -518,8 +529,8 @@ class ServiceFingerprintAdapter:
                         "state": state,
                         "reason": (state_node.attrib if state_node is not None else {}).get("reason"),
                         "service": (service_node.attrib if service_node is not None else {}).get("name"),
-                        "product": (service_node.attrib if service_node is not None else {}).get("product"),
-                        "version": (service_node.attrib if service_node is not None else {}).get("version"),
+                        "product": product or None,
+                        "version": version or None,
                         "cpe": [node.text for node in port_node.findall("./service/cpe") if node.text],
                     })
         except (ET.ParseError, ValueError, KeyError) as exc:

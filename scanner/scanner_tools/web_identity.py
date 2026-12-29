@@ -67,13 +67,15 @@ _SERVER_TOKEN = re.compile(
 )
 # Distribution package markers: a vendor may backport a fix without changing the upstream number.
 _DISTRIBUTION = re.compile(
-    r"(ubuntu|debian|deb[0-9]+u[0-9]+|\+deb|raspbian|\bel[5-9]\b|\.el[5-9]|centos|red ?hat|rhel|"
+    r"(ubuntu|debian|deb[0-9]+u[0-9]+|\+deb|raspbian|\bel[0-9]{1,2}\b|\.el[0-9]{1,2}|centos|red ?hat|rhel|"
+    r"rocky ?linux|alma ?linux|oracle linux|"
     r"fedora|\bfc[0-9]{2}\b|amzn|amazon linux|suse|sles|alpine|-r[0-9]+$)",
     re.IGNORECASE,
 )
 _DISTRIBUTION_NAMES = (
     ("ubuntu", "ubuntu"), ("raspbian", "raspbian"), ("deb", "debian"), ("el", "rhel"),
-    ("centos", "centos"), ("red", "rhel"), ("rhel", "rhel"), ("fedora", "fedora"),
+    ("centos", "centos"), ("red", "rhel"), ("rhel", "rhel"), ("rocky", "rhel"), ("alma", "rhel"),
+    ("oracle", "rhel"), ("fedora", "fedora"),
     ("fc", "fedora"), ("amzn", "amazon"), ("amazon", "amazon"), ("suse", "suse"),
     ("sles", "suse"), ("alpine", "alpine"), ("-r", "alpine"),
 )
@@ -209,18 +211,19 @@ def split_package_version(raw: Any, comment: Any = None) -> tuple[str | None, st
     text = str(raw or "").strip()[:80]
     note = str(comment or "").strip()[:80]
     if not text:
-        return None, None, _distribution(note)
+        return None, None, distribution_of(note)
     head = re.match(r"[0-9]{1,6}(?:\.[0-9]{1,9}){0,5}(?:[a-z][0-9]{0,4})?", text)
     # "8.2p1" keeps its letter-suffixed upstream release, which the matcher compares as such.
     upstream = head.group(0) if head else None
-    distribution = _distribution(f"{text} {note}")
+    distribution = distribution_of(f"{text} {note}")
     full = f"{text} ({note})" if note else text
     package = full if (distribution or (upstream and text != upstream)) else None
     return upstream, package, distribution
 
 
-def _distribution(value: str) -> str | None:
-    match = _DISTRIBUTION.search(value or "")
+def distribution_of(value: Any) -> str | None:
+    """The Linux distribution a banner or package text names, else None."""
+    match = _DISTRIBUTION.search(str(value or ""))
     if not match:
         return None
     token = match.group(1).lower().lstrip("+.")
@@ -228,6 +231,28 @@ def _distribution(value: str) -> str | None:
         if token.startswith(prefix):
             return name
     return "distribution"
+
+
+_VERSION_SPAN = re.compile(r"\.x\b|\s-\s|\bor (?:later|newer|earlier|older)\b|^[<>]", re.IGNORECASE)
+_MARIADB_VERSION = re.compile(r"^(?:5\.5\.5-)?([0-9]+\.[0-9]+\.[0-9]+.*)$")
+
+
+def is_version_span(value: Any) -> bool:
+    """``3.X - 4.X`` and ``2.0.8 or later``: Nmap narrowed the release down, it did not read one."""
+    return bool(_VERSION_SPAN.search(str(value or "").strip()))
+
+
+def network_identity(product: Any, version: Any) -> tuple[str, str]:
+    """A fingerprinted (product, version) with MariaDB's replication prefix undone.
+
+    MariaDB 10 and later greets as ``5.5.5-10.6.12-MariaDB`` so that old replicas accept it, and
+    Nmap reports that text as MySQL. 5.5.5 is never the running release.
+    """
+    name, text = str(product or ""), str(version or "")
+    if "mariadb" not in f"{name} {text}".lower():
+        return name, text
+    match = _MARIADB_VERSION.match(text)
+    return "MariaDB", match.group(1) if match else text
 
 
 def component_cpes(key: Any, version: Any) -> list[str]:

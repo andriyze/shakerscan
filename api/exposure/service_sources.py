@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .service_components import web_identity
 from .service_inventory import object_value
 
 MAX_SOURCES = 12
@@ -29,6 +30,8 @@ SELECT ds.id,ds.scan_id,ds.transport,ds.port,ds.state,ds.service_name,ds.product
        ds.metadata_json->>'address' AS observed_address,
        ds.metadata_json->>'detection_method' AS detection_method,
        ds.metadata_json->'identity' AS protocol_identity,
+       ds.metadata_json->>'distribution' AS distribution,
+       ds.metadata_json->>'extra_info' AS extra_info,
        ds.metadata_json->'field_sources' AS field_sources,
        s.target_url AS scanned_locator,s.created_at AS scan_created_at,s.status AS scan_status,
        CASE WHEN s.target_url=d.primary_locator AND s.created_at >= $2
@@ -63,6 +66,8 @@ def device_source(row: dict[str, Any]) -> dict[str, Any]:
             **_adapter_identity(adapter),
             "adapter_claim": adapter if adapter.get("status") == "identified" else {},
             "field_sources": object_value(row.get("field_sources")),
+            # Rows saved before the distribution was named keep Nmap's text for it.
+            "distribution": row.get("distribution") or web_identity.distribution_of(row.get("extra_info")),
             "kind": "device_service", "address": row.get("observed_address") or row.get("scanned_locator"),
         }],
     }

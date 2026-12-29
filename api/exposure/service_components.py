@@ -42,21 +42,35 @@ def network_component(row: Mapping[str, Any]) -> dict[str, Any] | None:
     if not product:
         return None
     raw_version = _clean(row.get("version"), 120)
+    cpes = row.get("cpe") if isinstance(row.get("cpe"), list) else [row.get("cpe")] if row.get("cpe") else []
+    if web_identity.is_version_span(raw_version) or raw_version.isdigit():
+        # "3.X - 4.X", "9.6.0 or later" and a bare "4" name a release line, not a release. Its
+        # lowest member must not be compared with advisory ranges as if the product stated it.
+        raw_version = ""
+        cpes = [":".join(cpe.split(":")[:4]) if str(cpe).startswith("cpe:/") else cpe for cpe in cpes]
+    if product == "MariaDB":
+        # Older Nmap releases attach MySQL's CPE to a MariaDB greeting.
+        cpes = [cpe for cpe in cpes if "mariadb" in str(cpe).lower()]
     upstream, package, distribution = web_identity.split_package_version(raw_version)
     # The exact announced string (``OpenSSH_8.9p1 Ubuntu-3ubuntu0.6``) keeps the build suffix.
     announced = _clean(row.get("version_reported"), 200)
     if announced and announced != raw_version:
         package = announced
         distribution = distribution or web_identity.split_package_version("0", announced)[2]
+    distribution = distribution or (row.get("distribution") if row.get("distribution") in DISTRIBUTIONS else None)
+    conflicts = row.get("_conflicts") or ()
     if raw_version and not upstream and _VERSION.fullmatch(raw_version.split()[0]):
         upstream = raw_version.split()[0]
     return sanitized({
-        "role": "service", "base_path": "/", "product": product, "product_status": "identified",
-        "version": upstream, "version_status": "reported" if upstream else "unknown",
+        "role": "service", "base_path": "/", "product": product,
+        # Two sources that disagree identify nothing exactly until one of them is confirmed.
+        "product_status": "probable" if "product" in conflicts else "identified",
+        "version": upstream,
+        "version_status": "unknown" if not upstream else "inferred_range" if "version" in conflicts else "reported",
         "package_version": package or (raw_version if raw_version and raw_version != upstream else None),
         "distribution": distribution, "basis": "network_fingerprint",
         "product_source_field": "service.product", "version_source_field": "service.version",
-        "cpes": row.get("cpe") if isinstance(row.get("cpe"), list) else [row.get("cpe")] if row.get("cpe") else [],
+        "cpes": cpes,
     }, network_label=True)
 
 
@@ -129,6 +143,9 @@ def merge(record: dict[str, Any], claims: Iterable[Mapping[str, Any]], context: 
                 for name in ("version", "version_status", "package_version", "distribution", "cpes"):
                     current[name] = claim[name]
                 current["claims"]["version"] = _provenance(claim, context, "version")
+        elif not current["version"] and claim["cpes"]:
+            # The fingerprint named the product exactly but not its release.
+            current["cpes"] = claim["cpes"]
         current["last_seen_at"] = observed_at
         entry = {"product_status": current["product_status"], "version": current["version"],
                  "version_status": current["version_status"], "observed_at": observed_at,
