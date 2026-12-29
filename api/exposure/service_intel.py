@@ -118,19 +118,22 @@ def load_service_intelligence() -> tuple[dict[str, Any], Callable[..., Any]]:
         }
 
         @lru_cache(maxsize=256)
-        def lookup(cpe, product, version, limit):
+        def lookup(cpe, product, version, limit, customer_supplied):
             selected = set(products.get(str(product or "").strip().lower(), ())) if product else set()
             identity = device_advisories._cpe_identity(cpe)
             if identity:
                 selected.update(identities.get(tuple(part.value for part in identity[:3]), ()))
             return device_advisories.match_advisories(
                 [records[index] for index in sorted(selected)], cpe=cpe, product=product,
-                version=version, identity_evidence_tier="network_service_fingerprint", limit=limit,
-                vendor_ranges=True,  # indexed for all; enrich_service applies the operator's choice
+                version=version, limit=limit,
+                identity_evidence_tier="customer_supplied" if customer_supplied else "network_service_fingerprint",
+                # The offline inventory command has no operator opt-in for vendor ranges.
+                # The service view applies the operator's choice in enrich_service.
+                vendor_ranges=not customer_supplied,
             )
 
         def indexed_matcher(_records, *, cpe, product, version, identity_evidence_tier=None, limit=50):
-            return lookup(cpe, product, version, limit)
+            return lookup(cpe, product, version, limit, identity_evidence_tier == "customer_supplied")
 
         if snapshot.get("status") == "available":
             _INDEXED["current"] = (key, snapshot, indexed_matcher)

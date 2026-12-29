@@ -1,4 +1,5 @@
 import Link from '@/components/WorkspaceLink'
+import { SoftwareInventoryReport } from './SoftwareInventoryReport'
 import { TerminalHuntStart, useWorkspaceIsManaged } from '@/components/hunt/TerminalHuntStart'
 import { Card, EmptyState } from '@/components/ui'
 import { partitionSharedServices, sharedServiceHuntHref, summarizeEvidence } from '@/lib/sharedServicePorts.mjs'
@@ -16,8 +17,14 @@ export interface SharedServiceKnowledge {
 }
 
 export function SharedServicePorts({knowledge,targetId}: {knowledge?:SharedServiceKnowledge;targetId:string}) {
+  return <>
+    <SoftwareInventoryReport key={targetId} targetId={targetId} />
+    {knowledge && <ServicePorts knowledge={knowledge} targetId={targetId} />}
+  </>
+}
+
+function ServicePorts({knowledge,targetId}: {knowledge:SharedServiceKnowledge;targetId:string}) {
   const managed = useWorkspaceIsManaged()
-  if (!knowledge) return null
   const {confirmed, unconfirmed, notObservedCount} = partitionSharedServices(knowledge.services)
   return <section className="mb-6">
     <h2 className="mb-3 text-lg font-semibold text-white">Ports discovered across Scans and Hunts</h2>

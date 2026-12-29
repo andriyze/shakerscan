@@ -27,6 +27,41 @@ async function deviceApi(page: Page, failure = false) {
   return deletes
 }
 
+test('a local inventory stays separate from saved ports and only opens on its target', async ({ page }) => {
+  await deviceApi(page)
+  const uploads: string[] = []
+  page.on('request', request => {
+    if (request.postData()?.includes('Private package')) uploads.push(request.url())
+  })
+  await page.goto(`/devices/${id}`)
+  await page.getByText('Customer software inventory', { exact: true }).click()
+  const input = page.getByLabel('Open inventory report')
+  const load = (target: string) => input.setInputFiles({
+    name: 'inventory.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({
+      schema: 'shakerscan-software-inventory/v1', evidence_tier: 'customer_supplied', target_id: target,
+      input_sha256: 'a'.repeat(64), format: 'cyclonedx', generated_at: '2026-12-01T00:00:00+00:00',
+      snapshot: { status: 'available' },
+      packages: [{ name: 'Private package', version: '1.2-1', vendor: 'Example', purl: null, cpe: null,
+        review_status: 'candidates', candidates_truncated: false,
+        candidates: [{ id: 'CVE-2026-1234', match_type: 'heuristic_product' }] }],
+    })),
+  })
+  const table = page.getByRole('table', { name: 'Customer software packages' })
+  await load(id)
+  await expect(table).toContainText('Private package')
+  await expect(table).toContainText('CVE-2026-1234 (name only)')
+  await expect(page.getByRole('button', { name: 'Start network scan', exact: true })).toBeDisabled()
+  await load('20000000-0000-4000-8000-000000000002')
+  await expect(page.getByText('This report belongs to a different target.')).toBeVisible()
+  await expect(table).toHaveCount(0)
+  await load(id)
+  await expect(table).toBeVisible()
+  await page.getByRole('button', { name: 'Clear report' }).click()
+  await expect(table).toHaveCount(0)
+  expect(uploads).toEqual([])
+})
+
 test('retirement is available while scanning is paused and requires confirmation', async ({ page }) => {
   const deletes = await deviceApi(page)
   await page.goto('/devices')

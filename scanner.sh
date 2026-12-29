@@ -2554,6 +2554,8 @@ print_help() {
     echo "  knowledge review   Review proposed target-instruction changes (diff, keypress per proposal)"
     echo "  secrets <cmd>      Secrets found on a target: list, revoke, expiry, grant, promote, reveal"
     echo "  intel <cmd>        Vulnerability intelligence: status, install <bundle path or https URL>"
+    echo "  intel inventory <target-uuid> < sbom.json > inventory.json"
+    echo "                     Review customer software locally against the pinned advisory snapshot"
     echo "  record <target>    Browse a target in a recorded browser; keep its traffic as a browser capture"
     echo "                       (runs in the shakerscan client: pipx install 'shakerscan[record]')"
     echo "  credentials <cmd>  Create, rotate, or admission-test encrypted profiles"
@@ -4292,6 +4294,14 @@ manage_intel_bundle() {
         status)
             compose exec -T -w /app -e PYTHONPATH=/app api python -m scanner_tools.intel_bundle status
             ;;
+        inventory)
+            if [ "$#" -ne 2 ] || [[ ! "$source" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] || [ -t 0 ]; then
+                echo "Usage: $(cli_hint) intel inventory <target-uuid> < sbom.json > inventory.json" >&2
+                return 2
+            fi
+            # Pass bytes directly. No host path, raw SBOM or untrusted field enters argv.
+            compose exec -T -w /app -e PYTHONPATH=/app api python -m exposure.software_inventory_report "$source"
+            ;;
         install)
             if [ -n "${SHAKERSCAN_AGENT_NAME:-}" ]; then
                 echo -e "${RED}Error: installing a signed intelligence bundle is a person-only decision and cannot be run by an agent.${NC}" >&2
@@ -4367,7 +4377,7 @@ except Exception:
             return "$status"
             ;;
         *)
-            echo -e "${RED}Usage: $(cli_hint) intel status | install <bundle>${NC}" >&2
+            echo -e "${RED}Usage: $(cli_hint) intel status | install <bundle> | inventory <target-uuid>${NC}" >&2
             return 1
             ;;
     esac
@@ -4865,6 +4875,11 @@ if [ "$COMMAND_HELP_ONLY" -eq 1 ]; then
             echo "Usage: ./scanner.sh devices {start|stop|restart|status|logs}"
             exit 0
             ;;
+        intel)
+            echo "Usage: $(cli_hint) intel status | install <bundle> | inventory <target-uuid> < sbom.json > inventory.json"
+            echo "Inventory accepts CycloneDX JSON, SPDX 2 JSON or a JSON packages list on stdin."
+            exit 0
+            ;;
         model-intake)
             # Help is not a failure: say where Model Intake went, then succeed.
             model_intake_cmd 2>&1 || true
@@ -4900,6 +4915,10 @@ configure_runtime_mode "$COMMAND"
 
 case $COMMAND in
     help|--help|-h|install-deps|doctor|env|agent|ai|record)
+        ;;
+    intel)
+        # Dependency diagnostics must not corrupt a redirected inventory report.
+        ensure_command_dependencies "$COMMAND" "${ARGS[0]:-}" >&2 || exit 1
         ;;
     *)
         if [ "$COMMAND_HELP_ONLY" -ne 1 ] && ! ensure_command_dependencies "$COMMAND" "${ARGS[0]}"; then

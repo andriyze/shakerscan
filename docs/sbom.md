@@ -1,5 +1,7 @@
 # Release SBOMs
 
+For a customer's package list or SBOM, see [Review a customer software inventory](customer-software-inventory.md).
+
 **Status:** Implemented release tooling, stages one and two. Coverage remains explicitly partial.
 **Updated:** 2026-11-29.
 
