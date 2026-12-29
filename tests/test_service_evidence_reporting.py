@@ -95,6 +95,43 @@ def test_disagreement_does_not_attach_another_claims_package(product, version, c
     assert component["claims"]["version"]["provider"] == "nmap"
 
 
+@pytest.mark.parametrize("product,version,adapter,upstream,build,distribution", [
+    ("OpenSSH", "8.9p1 Ubuntu 3ubuntu0.6", "OpenSSH", "8.9p1", "OpenSSH_8.9p1 Ubuntu-3ubuntu0.6", "ubuntu"),
+    ("MySQL", "8.0.35-0ubuntu0.22.04.1", "MySQL", "8.0.35", "8.0.35-0ubuntu0.22.04.1", "ubuntu"),
+    ("Dropbear sshd", "2022.83", "Dropbear SSH", "2022.83", "dropbear_2022.83", None),
+    ("Redis key-value store", "7.0.15", "Redis", "7.0.15", "7.0.15", None),
+])
+def test_the_same_software_named_two_ways_is_not_a_disagreement(product, version, adapter, upstream, build, distribution):
+    row = inventory(source(
+        product=product, version=version, cpe=None,
+        protocol_identity={"status": "identified", "protocol": "example", "product": adapter,
+                           "version": upstream, "version_reported": build, "version_basis": "reported"},
+    ))
+    assert row["evidence"][0]["conflicting_fields"] == []
+    assert row["version_reported"] == build and row["version_basis"] == "reported"
+    assert row["components"][0]["distribution"] == distribution
+
+
+def test_an_agreeing_adapter_keeps_the_backport_warning_on_a_bare_version():
+    row = inventory(source(
+        product="Example httpd",
+        protocol_identity={"status": "identified", "protocol": "example", "product": "Example",
+                           "version": "1.2", "version_reported": "Example_1.2 Ubuntu-3ubuntu0.6",
+                           "version_basis": "reported"},
+    ))
+    enrich_service(row, {"status": "available", "advisories": [record(0)]}, device_advisories.match_advisories)
+    candidate, = row["cve_candidates"]
+    assert candidate["applicability_status"] == "unresolved"
+    assert candidate["unresolved_reason"] == "distribution_package"
+
+
+@pytest.mark.parametrize("version,upstream", [("1.2-1ubuntu1", "1.2-3ubuntu0.6"), ("1.2", "1.20"), ("8.9p1", "8.9p2")])
+def test_different_releases_still_disagree(version, upstream):
+    row = inventory(source(version=version, protocol_identity={
+        "status": "identified", "protocol": "example", "product": "Example", "version": upstream}))
+    assert row["evidence"][0]["conflicting_fields"] == ["version"]
+
+
 def test_port_only_evidence_keeps_presence_and_identity_on_separate_clocks():
     presence = source(id="new", detection_method=None, product="", version="", cpe=None,
                       service_name="unknown", field_sources={"state": "naabu"})

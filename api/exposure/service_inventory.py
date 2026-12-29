@@ -129,6 +129,26 @@ def _cpe_list(value: Any) -> list[str]:
     return sorted({text(item, 500) for item in values[:16] if isinstance(item, str) and item.startswith(("cpe:2.3:", "cpe:/"))})
 
 
+# Words a scanner appends to a product name to say what kind of server it is.
+_SERVER_WORDS = frozenset({"ssh", "sshd", "smtp", "smtpd", "ftpd", "httpd", "server", "key-value", "store"})
+
+
+def _product_name(value: Any) -> str:
+    words = text(value).casefold().split()
+    while len(words) > 1 and words[-1] in _SERVER_WORDS:
+        words.pop()
+    return " ".join(words)
+
+
+def _same_version(left: Any, right: Any) -> bool:
+    """``8.9p1 Ubuntu 3ubuntu0.6`` and ``8.9p1`` are one release, described at two depths."""
+    if text(left).casefold() == text(right).casefold():
+        return True
+    first, first_package, _ = service_components.web_identity.split_package_version(left)
+    second, second_package, _ = service_components.web_identity.split_package_version(right)
+    return bool(first and first == second and not (first_package and second_package))
+
+
 def _device_provenance(row: Mapping[str, Any]) -> dict[str, Any]:
     """Keep provider credit and disagreement local to the retained observation."""
     sources = object_value(row.get("field_sources"))
@@ -145,8 +165,9 @@ def _device_provenance(row: Mapping[str, Any]) -> dict[str, Any]:
             key: identity[key] for key in ("protocol", "product", "version", "version_reported", "version_basis")
         }
         provenance["conflicting_fields"] = [
-            key for key in ("product", "version")
-            if row.get(key) and identity[key] and text(row[key]).casefold() != identity[key].casefold()
+            key for key, same in (
+                ("product", lambda a, b: _product_name(a) == _product_name(b)), ("version", _same_version),
+            ) if row.get(key) and identity[key] and not same(row[key], identity[key])
         ]
     return provenance
 
