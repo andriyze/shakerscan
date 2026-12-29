@@ -173,6 +173,28 @@ def test_current_component_does_not_inherit_a_product_or_version_from_an_older_c
     assert retained["version"] == "2.401.3" and retained["claims"]["version"]["evidence_ref"] == "scan:second"
 
 
+@pytest.mark.parametrize("finished", ["00:00", "00:01", "00:02"])
+def test_previous_locator_is_history_only_even_if_its_receipt_finishes_last(finished):
+    previous = source("hunt:previous", f"2026-11-05T{finished}:00Z",
+                      recipe(version="2.401.3"), recipe("/grafana/", key="grafana", version="10.2.3"))
+    previous["historical_locator"] = True
+    current = source("scan:current", "2026-11-05T00:01:00Z", recipe(version=None))
+    for sources in ([previous, current], [current, previous]):
+        service, = build_inventory(TARGET, sources, now=NOW)[0]
+        assert service["binding_status"] == "observation_only"
+        assert service["first_seen_at"] == service["last_seen_at"] == "2026-11-05T00:01:00+00:00"
+        assert (service["product"], service["version"]) == ("Jenkins", None)
+        component, = service["components"]
+        assert component["version"] is None and component["claims"]["version"] is None
+        assert component["evidence_refs"] == ["scan:current"]
+        assert service["evidence"][-1]["ref"] == "scan:current"
+        assert service["evidence"][0]["historical_locator"]
+        assert any(h.get("historical_locator") and h["version"] == "2.401.3" for h in service["history"])
+    # A previous binding is still inspectable if it is all the inventory has.
+    old, = build_inventory(TARGET, [previous], now=NOW)[0]
+    assert old["binding_status"] == "historical_locator" and len(old["components"]) == 2
+
+
 def test_equal_timestamps_do_not_combine_separate_receipts_in_the_summary():
     stamp = "2026-11-05T00:00:00Z"
     earlier = source("scan:a", stamp, recipe("/grafana/", key="grafana", version="10.2.3"))

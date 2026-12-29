@@ -2742,9 +2742,6 @@ def _web_components_section(rows: list[Mapping[str, Any]]) -> dict[str, Any] | N
     seen = set()
     truncated = False
     for row in rows:
-        if any(row.get(name) is not None and not isinstance(row[name], str)
-               for name in ("basis", "distribution", "recipe")):
-            continue
         claim = sanitized(row)
         if claim is None:
             continue

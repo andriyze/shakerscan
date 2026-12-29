@@ -290,6 +290,9 @@ def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         components = [c for c in map(service_components.sanitized, carried[:24]) if c]
         if identity_basis == "network_fingerprint":
             components = [c for c in (service_components.network_component(row),) if c] + components
+        elif components:
+            # A projected HTTP receipt keeps its validated origin, never raw Host/SNI fields.
+            names = _request_names(app_origin)
     return {
         **provenance,
         "address": network_address, "transport": transport, "port": port,
@@ -356,7 +359,10 @@ def build_inventory(target: Mapping[str, Any], sources: list[dict[str, Any]], *,
             item["locator_generation"] = source.get("locator_generation")
             rank = 0 if raw.get("kind") == "open_port" else 1
             entries.append((when, rank, item, source))
-    entries.sort(key=lambda entry: (entry[0], entry[1], str(entry[3].get("ref") or "")))
+    # A Hunt for a former locator can finish after the current Scan. Retain its
+    # evidence first and use chronology only within each binding.
+    entries.sort(key=lambda entry: (not entry[3].get("historical_locator"), entry[0], entry[1],
+                                    str(entry[3].get("ref") or "")))
     # The component history retains earlier versions. Never use that history to fill
     # a gap in a new receipt, even if it has the same timestamp or reference.
     primary: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
@@ -382,16 +388,27 @@ def build_inventory(target: Mapping[str, Any], sources: list[dict[str, Any]], *,
         item.pop("_host", None), item.pop("_sni", None), item.pop("_distribution", None)
         record = services.get(sid)
         history = {key: item.get(key) for key in ("service", "product", "version", "state")}
+        named = None
+        if claims and not (item["product"] or item["version"]):
+            named = min(claims, key=service_components.display_priority)
+            history.update(product=named["product"], version=named["version"])
         history.update({"observed_at": observed_at, "evidence_ref": evidence["ref"]})
-        if record is None:
+        historical = bool(source.get("historical_locator"))
+        if historical:
+            history["historical_locator"] = evidence["historical_locator"] = True
+        if record is None or record["historical_locator"] != historical:
+            # The same endpoint can recur after a locator change. Keep the audit
+            # trail, but no prior components, package versions or freshness clocks.
+            previous = record or {}
             record = {"id": sid, "target_id": str(target["id"]), "target_kind": target["kind"],
-                      "evidence": [], "history": [], "evidence_truncated": False,
+                      "evidence": previous.get("evidence", []), "history": previous.get("history", []),
+                      "evidence_truncated": previous.get("evidence_truncated", False),
                       "first_seen_at": observed_at, "identity_observed_at": None}
             services[sid] = record
+            primary.pop(sid, None)
         # A status alone confirms presence without dating an old build as current.
-        same_binding = record.get("historical_locator") == bool(source.get("historical_locator"))
         status_only = (
-            same_binding and item["identity_basis"] == "http_response"
+            item["identity_basis"] == "http_response"
             and item["service"] == record.get("service")
             and not (claims or item["product"] or item["version"])
             and bool(record.get("product") or record.get("version"))
@@ -399,18 +416,16 @@ def build_inventory(target: Mapping[str, Any], sources: list[dict[str, Any]], *,
         if item["identity_basis"] != "port_hint" and not status_only:
             record.update(item)
             record["identity_observed_at"] = observed_at
-            if claims and not (item["product"] or item["version"]):
+            if named:
                 held = primary.get(sid)
-                choices = [*claims, held[1]] if held and held[0] is source else claims
-                best = min(choices, key=service_components.display_priority)
-                primary[sid] = (source, best)
-                record["product"], record["version"] = best["product"], best["version"]
+                if held and held[0] is source:
+                    named = min(named, held[1], key=service_components.display_priority)
+                primary[sid] = (source, named)
+                record["product"], record["version"] = named["product"], named["version"]
             else:
                 primary.pop(sid, None)
-        elif not same_binding:
+        elif "identity_basis" not in record:
             record.update(item)
-            record["identity_observed_at"] = None
-            primary.pop(sid, None)
         else:
             record["state"] = item["state"]
         record["last_seen_at"] = observed_at
@@ -424,7 +439,7 @@ def build_inventory(target: Mapping[str, Any], sources: list[dict[str, Any]], *,
         record["evidence"] = record["evidence"][-MAX_EVIDENCE:]
         record["history"] = record["history"][-MAX_HISTORY:]
         record["observation_status"] = evidence["status"]
-        record["historical_locator"] = bool(source.get("historical_locator"))
+        record["historical_locator"] = historical
     for record in services.values():
         last_seen, identified = timestamp(record["last_seen_at"]), timestamp(record["identity_observed_at"])
         record["freshness"] = "unknown" if last_seen is None else "stale" if now - last_seen > STALE_AFTER else "recent"

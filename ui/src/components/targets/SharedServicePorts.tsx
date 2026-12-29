@@ -40,6 +40,8 @@ export function SharedServicePorts({knowledge,targetId}: {knowledge?:SharedServi
       <p className="border-t border-gray-800 px-4 pt-3 text-xs text-gray-500">No reply was received; these ports may be open or filtered. They are not confirmed services and are not offered for Hunt.</p>
       <div className="divide-y divide-amber-500/10 bg-amber-950/10">{unconfirmed.map(service => <div key={service.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-sm">
         <span className="font-mono text-gray-200">{service.port}/{service.transport}</span>
+        <span className="break-all text-gray-400">{service.address || 'Address unattributed'}{service.application_origin && ` · ${service.application_origin}`}</span>
+        {service.binding_status === 'historical_locator' && <span className="text-amber-300">Historical address</span>}
         <span className="text-gray-400">Expected protocol: {service.service || 'unknown'}</span>
         <span className="rounded-sm bg-gray-800 px-2 py-0.5 text-xs text-gray-300">No response</span>
         <span className="text-xs font-medium text-amber-200">Not confirmed open</span>

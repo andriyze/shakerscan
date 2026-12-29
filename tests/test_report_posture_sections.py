@@ -198,6 +198,21 @@ def test_web_claims_report_truncation_only_for_an_omitted_distinct_claim():
     assert section["truncated"] and len(section["items"]) == section["count"] == 60
 
 
+def test_malformed_web_claim_fields_do_not_break_the_report_or_inventory():
+    from api.exposure.service_inventory import build_inventory
+
+    invalid = [_component_row(**{field: {}}) for field in ("basis", "recipe", "distribution")]
+    rows = [*invalid, _component_row(signals=[{}, ["bad"], "header:x-jenkins"]),
+            _component_row(product_key="grafana", version="10.2.3")]
+    section = _posture_sections({"discover.identify": rows})["discovery"]["web_components"]
+    assert [item["product"] for item in section["items"]] == ["Jenkins", "Grafana"]
+    services, rejected = build_inventory({"kind": "web", "id": "example"}, [{"observations": rows}])
+    assert rejected == len(invalid)
+    components = {item["product"]: item for item in services[0]["components"]}
+    assert set(components) == {"Jenkins", "Grafana"}
+    assert components["Jenkins"]["claims"]["product"]["signals"] == ["header:x-jenkins"]
+
+
 def test_a_section_with_no_observations_is_omitted_not_faked():
     # An http-only target has no TLS action, and reporting an empty certificate would imply one was
     # inspected.

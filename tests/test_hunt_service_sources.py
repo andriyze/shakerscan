@@ -181,6 +181,22 @@ def test_legacy_http_fingerprint_without_backend_address_remains_explicitly_unat
     assert service["address"] is None and service["application_origin"] == TARGET["locator"]
 
 
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_saved_web_claims_keep_the_same_request_names_in_hunt_and_scan(scheme):
+    host = "app.example.test"
+    raw = {"kind": "http_fingerprint", "url": f"{scheme}://{host}:8443/?token=PRIVATE",
+           "status": 200, "webserver": "nginx/1.24.0 (Ubuntu)", "pinned_address": "192.0.2.1",
+           "host": "untrusted.example", "sni": "untrusted.example"}
+    row, *_ = fixture(observations=[raw], capability="web.probe", status="partial")
+    source = validated_hunt_source(row, TARGET)
+    hunt, = build_inventory(TARGET, [source], now=NOW)[0]
+    direct, = build_inventory(TARGET, [{**source, "observations": [raw]}], now=NOW)[0]
+    assert hunt["components"] == direct["components"]
+    for claim in hunt["components"][0]["claims"].values():
+        assert claim["host"] == host and claim["sni"] == (host if scheme == "https" else None)
+    assert "PRIVATE" not in json.dumps(hunt) and "untrusted" not in json.dumps(hunt)
+
+
 @pytest.mark.parametrize("changed", [False, True])
 def test_device_locator_changes_preserve_history_and_disable_stale_handoff(changed):
     row, *_ = fixture(kind="device")

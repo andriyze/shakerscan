@@ -193,6 +193,42 @@ test('verify runs the named check as an ordinary Scan only after the person conf
   expect(writes).toEqual([])
 })
 
+test('service links use the latest sources while each claim keeps its own observation date', async ({ page }) => {
+  await mockServices(page)
+  const data = structuredClone(fixture)
+  const service = data.targets[0].services[0]
+  const component = service.components?.[1]
+  if (!component?.claims.version) throw new Error('Expected a versioned fixture component')
+  const original = service.evidence[0]
+  const earlier = '2026-08-10T10:00:00Z'
+  const latest = '2026-09-23T11:00:00Z'
+  Object.assign(service, { evidence: [
+    { ...original, scan_id: 'old-scan', observed_at: earlier },
+    { ...original, scan_id: null, hunt_id: 'old-hunt', observed_at: earlier },
+    { ...original, scan_id: 'new-scan', observed_at: latest },
+    { ...original, scan_id: null, hunt_id: 'new-hunt', observed_at: latest },
+  ] })
+  Object.assign(component.claims.product, { observed_at: latest, provider: 'native_protocol_adapters' })
+  Object.assign(component.claims.version, { observed_at: earlier, provider: 'nmap', evidence_ref: 'scan:old-scan' })
+  component.freshness.version = 'stale'
+  await page.route(`${MOCK_API_ORIGIN}/exposure/services**`, route => route.fulfill({ json: data }))
+  await page.goto('/exposure')
+  await page.getByRole('button', { name: 'Inspect tcp/443 on Fixture app' }).click()
+  const details = page.getByTestId('service-details')
+  await expect(details.getByRole('link', { name: 'Open latest source scan' })).toHaveAttribute('href', /\/scans\/new-scan$/)
+  await expect(details.getByRole('link', { name: 'Open source Hunt' })).toHaveAttribute('href', /run=new-hunt$/)
+  await details.getByRole('tab', { name: 'Components' }).click()
+  const row = details.getByTestId('service-component').nth(1)
+  const product = row.getByTestId('product-evidence')
+  const version = row.getByTestId('version-evidence')
+  await expect(product.locator('time')).toHaveAttribute('datetime', latest)
+  await expect(product).toContainText('native protocol adapters')
+  await expect(version.locator('time')).toHaveAttribute('datetime', earlier)
+  await expect(version).toContainText('stale')
+  await expect(version).toContainText('nmap')
+  await expect(version).toContainText('response.header.x-jenkins')
+})
+
 test('components behind one listener show their own evidence and their unknowns', async ({ page }) => {
   await mockServices(page)
   await page.goto('/exposure')

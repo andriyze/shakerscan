@@ -971,6 +971,9 @@ def sanitized_claim(raw: Any, *, network_label: bool = False) -> dict[str, Any] 
     """One component claim from an observation, or None. Labels never come from free text."""
     if not isinstance(raw, Mapping):
         return None
+    if any(raw.get(name) is not None and not isinstance(raw[name], str)
+           for name in ("basis", "distribution", "recipe")):
+        return None
     role = raw.get("role")
     basis = raw.get("basis")
     status = raw.get("product_status")
@@ -996,7 +999,7 @@ def sanitized_claim(raw: Any, *, network_label: bool = False) -> dict[str, Any] 
         version, version_status = None, "unknown"
     distribution = raw.get("distribution") if raw.get("distribution") in DISTRIBUTIONS else None
     recipe = raw.get("recipe") if raw.get("recipe") in RECIPES_BY_KEY else None
-    signals = [name for name in list(raw.get("signals") or ())[:8] if name in SIGNAL_NAMES] \
+    signals = [name for name in raw["signals"][:8] if isinstance(name, str) and name in SIGNAL_NAMES] \
         if isinstance(raw.get("signals"), (list, tuple)) else []
     cpes = component_cpes(item.key, version) if item is not None else []
     if basis == "network_fingerprint":
