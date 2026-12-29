@@ -403,6 +403,19 @@ def _versionless(cpe: Any) -> str | None:
     return ":".join(parts[:4]) if len(parts) > 4 else cpe
 
 
+def advisory_freshness(service: Mapping[str, Any], component: Mapping[str, Any]) -> dict[str, Any]:
+    """Do not let a presence or product observation refresh an older build claim."""
+    version = (component.get("claims") or {}).get("version") or {}
+    freshness = component.get("freshness") or {}
+    state = freshness.get("version", "unknown")
+    return {
+        "version_observed_at": version.get("observed_at"),
+        "version_freshness": state,
+        "identity_stale": bool(service.get("identity_stale")) or state == "stale"
+                          or freshness.get("product") == "stale",
+    }
+
+
 def applicability(component: Mapping[str, Any], match: Mapping[str, Any]) -> tuple[str, str | None]:
     """affected only for an identified product whose upstream version the product reported, with
     no distribution package that may carry a backport, inside an exact CPE range; else unresolved."""
@@ -447,6 +460,8 @@ def enrich_service(service: dict[str, Any], snapshot: Mapping[str, Any], matcher
     service["cve_candidates"] = []
     service["intelligence_status"] = "identity_unknown"
     service["candidates_truncated"] = False
+    # None means no evaluation. Counts describe returned matches, not the whole snapshot.
+    service["candidate_counts"] = None
     service["advisory_follow_up"] = []
     service["advisory_changes"] = []
     if snapshot.get("status") != "available":
@@ -470,6 +485,7 @@ def enrich_service(service: dict[str, Any], snapshot: Mapping[str, Any], matcher
     use_vendor_ranges = bool(sources and sources.get("vendor_declared_ranges"))
     use_briefings = bool(sources and sources.get("curated_briefings"))
     found: dict[str, dict[str, Any]] = {}
+    component_hits = 0
     follow: dict[tuple[Any, ...], dict[str, Any]] = {}
     by_component = {item["id"]: item for item in service.get("components") or () if isinstance(item, dict) and item.get("id")}
     for component in queries:
@@ -513,6 +529,7 @@ def enrich_service(service: dict[str, Any], snapshot: Mapping[str, Any], matcher
                     aid = str(match.get("advisory_id") or "").upper()
                     if CVE_ID.fullmatch(aid) and aid not in component_matches:
                         not_affected.add(aid)
+        component_hits += len(component_matches)
         target = by_component.get(component.get("id"))
         if target is not None:
             target["advisories_not_affected"] = {"count": len(not_affected), "ids": sorted(not_affected)[:20]}
@@ -557,7 +574,7 @@ def enrich_service(service: dict[str, Any], snapshot: Mapping[str, Any], matcher
                 "local_validation": "no_linked_validation",
                 "exploit_references": list(references.values())[:10],
                 **context,
-                "identity_stale": bool(service.get("identity_stale")),
+                **advisory_freshness(service, component),
                 "prerequisites": ["Confirm exact product/build", "Check affected configuration and vendor backports"],
             }
             prior = found.get(aid)
@@ -577,6 +594,10 @@ def enrich_service(service: dict[str, Any], snapshot: Mapping[str, Any], matcher
                 service["advisory_changes"].append({"kind": "newly_applicable", "advisory_id": aid,
                                                     "component_id": component.get("id")})
     service["candidates_truncated"] = len(found) > MAX_CANDIDATES
+    service["candidate_counts"] = {
+        "component_matches": component_hits, "distinct_advisories": len(found),
+        "displayed": min(len(found), MAX_CANDIDATES),
+    }
     # What to look at first: known exploited in the wild, then named in a curated briefing, then
     # exploitation likelihood, then severity; the cap keeps those, never an alphabetical slice.
     service["cve_candidates"] = sorted(found.values(), key=candidate_priority)[:MAX_CANDIDATES]

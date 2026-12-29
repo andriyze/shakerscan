@@ -29,6 +29,7 @@ SELECT ds.id,ds.scan_id,ds.transport,ds.port,ds.state,ds.service_name,ds.product
        ds.metadata_json->>'address' AS observed_address,
        ds.metadata_json->>'detection_method' AS detection_method,
        ds.metadata_json->'identity' AS protocol_identity,
+       ds.metadata_json->'field_sources' AS field_sources,
        s.target_url AS scanned_locator,s.created_at AS scan_created_at,s.status AS scan_status,
        CASE WHEN s.target_url=d.primary_locator AND s.created_at >= $2
             THEN d.locator_generation ELSE NULL END AS observation_generation
@@ -50,6 +51,7 @@ def _adapter_identity(value: Any) -> dict[str, Any]:
 
 def device_source(row: dict[str, Any]) -> dict[str, Any]:
     """One ``DEVICE_SOURCES_SQL`` row as an inventory source."""
+    adapter = object_value(row.get("protocol_identity"))
     return {
         "ref": f"device-service:{row['id']}", "scan_id": str(row["scan_id"]) if row.get("scan_id") else None,
         "observed_at": row["last_seen_at"], "status": row.get("scan_status") or "unknown",
@@ -58,7 +60,9 @@ def device_source(row: dict[str, Any]) -> dict[str, Any]:
             **{key: row.get(key) for key in ("transport", "port", "state", "service_name", "product", "version", "cpe", "encrypted", "web_origin", "detection_method")},
             # The protocol adapter's separate claims (protocol, reported build string,
             # authentication and its proof); the inventory allowlists them again.
-            **_adapter_identity(row.get("protocol_identity")),
+            **_adapter_identity(adapter),
+            "adapter_claim": adapter if adapter.get("status") == "identified" else {},
+            "field_sources": object_value(row.get("field_sources")),
             "kind": "device_service", "address": row.get("observed_address") or row.get("scanned_locator"),
         }],
     }

@@ -97,7 +97,7 @@ def build_device_evidence_graph(
             "interface_identity",
             interface_id,
             dict(address),
-            source="nmap",
+            source=address["source"] if address.get("source") in ("nmap", "naabu") else "unknown",
             confidence="observed",
         )
         add_edge("identifies", interface_id, device_id, evidence=evidence_id)
@@ -119,6 +119,9 @@ def build_device_evidence_graph(
             confidence=confidence,
         )
         service_ids[(transport, port)] = service_id
+        sources = service.get("field_sources")
+        sources = sources if isinstance(sources, dict) else {}
+        state_source = sources.get("state") or service.get("discovery_tool")
         evidence_id = add_observation(
             "service_state",
             service_id,
@@ -129,8 +132,11 @@ def build_device_evidence_graph(
                 "product": service.get("product"),
                 "version": service.get("version"),
                 "cpe": service.get("cpe"),
+                "field_sources": {k: v for k, v in sources.items()
+                                  if k in ("state", "service_name", "product", "version", "cpe")
+                                  and v in ("nmap", "naabu", "native_protocol_adapters")},
             },
-            source="nmap",
+            source=state_source if state_source in ("nmap", "naabu", "native_protocol_adapters") else "unknown",
             confidence=confidence,
         )
         add_edge("exposes", device_id, service_id, evidence=evidence_id)

@@ -521,6 +521,14 @@ def _service_from_element(port_elem: Any) -> dict[str, Any]:
         "state_reason": state_reason or None,
         "service_name": service_name or "unknown",
         "detection_method": method,
+        "field_sources": {
+            key: "nmap" for key, present in (
+                ("state", state), ("service_name", service_name != "unknown"),
+                ("product", service_elem is not None and service_elem.get("product")),
+                ("version", service_elem is not None and service_elem.get("version")),
+                ("cpe", cp is not None and cp.text),
+            ) if present
+        },
         **({"port_hint": port_hint} if port_hint else {}),
         "product": str(service_elem.get("product") or "") if service_elem is not None else "",
         "version": str(service_elem.get("version") or "") if service_elem is not None else "",
@@ -585,6 +593,7 @@ def parse_nmap_evidence(
                 "address": address.get("addr"),
                 "type": address.get("addrtype"),
                 "vendor": address.get("vendor"),
+                "source": "nmap",
             })
         for hostname in host_elem.findall("./hostnames/hostname"):
             if hostname.get("name"):
@@ -688,6 +697,7 @@ def parse_naabu_evidence(output: str, locator: str) -> tuple[list[dict[str, Any]
             "confidence": "confirmed",
             "policy_eligible": True,
             "discovery_tool": "naabu",
+            "field_sources": {"state": "naabu"},
         }
     return sorted(services.values(), key=lambda item: int(item["port"])), {
         "parsed": malformed_lines == 0,
@@ -695,7 +705,8 @@ def parse_naabu_evidence(output: str, locator: str) -> tuple[list[dict[str, Any]
         "confirmed_open_count": len(services),
         "identity": {
             "hostnames": [],
-            "addresses": [{"address": locator, "type": "ipv6" if ":" in locator else "ipv4", "vendor": None}],
+            "addresses": [{"address": locator, "type": "ipv6" if ":" in locator else "ipv4",
+                           "vendor": None, "source": "naabu"}],
             "os_matches": [],
         },
     }
@@ -977,6 +988,9 @@ def _merge_services(current: dict[tuple[str, int], dict[str, Any]], services: li
         previous = current.get(key, {})
         merged = dict(previous)
         for field, value in service.items():
+            if field == "field_sources":
+                merged[field] = {**previous.get(field, {}), **value}
+                continue
             if value is not None and value != "" or field not in merged:
                 merged[field] = value
         merged["state"] = "open"
@@ -1006,7 +1020,12 @@ def merge_protocol_confirmations(
         if name == "ssdp" and responses:
             product = str((responses[0] or {}).get("server") or "")[:500]
         current = by_key.get((transport, port), {})
+        sources = dict(current.get("field_sources") or {})
+        sources.update(state="native_protocol_adapters", service_name="native_protocol_adapters")
+        if product and not current.get("product"):
+            sources["product"] = "native_protocol_adapters"
         current.update({
+            "field_sources": sources,
             "transport": transport,
             "port": port,
             "state": "open",
@@ -1848,7 +1867,7 @@ def merge_address_children(
             "confirmed_services_count": len(child_posture.get("services") or []),
             "network_role": child_posture.get("network_role"),
             "services": [
-                {key: service.get(key) for key in ("transport", "port", "service_name", "product", "version", "identity")}
+                {key: service.get(key) for key in ("transport", "port", "service_name", "product", "version", "identity", "field_sources")}
                 for service in child_posture.get("services") or [] if isinstance(service, dict)
             ][:256],
         })
@@ -1868,6 +1887,7 @@ def merge_address_children(
                 merged.update({
                     "service_name": "unknown", "product": "", "version": "", "cpe": None,
                     "identity": None, "identity_conflict": True,
+                    "field_sources": {},
                 })
         for finding in child.get("findings") or []:
             if not isinstance(finding, dict):

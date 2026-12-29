@@ -3149,26 +3149,23 @@ async def _verify_device_firmware_candidate(
                 **dict(service),
                 "metadata_json": _decode_json_value(service["metadata_json"]) or {},
             })
+            advisory_id = str(locus.get("advisory_id") or "")
+            # Review the named advisory, independently of the service's display limit.
+            records = [
+                row for row in snapshot.get("advisories") or []
+                if isinstance(row, dict) and advisory_id
+                and str(row.get("advisory_id") or row.get("cve") or "") == advisory_id
+            ]
             matches = device_advisories.match_advisories(
-                snapshot.get("advisories") or [],
+                records,
                 cpe=str(service["cpe"] or "") or None,
                 product=str(service["product"] or service["service_name"] or "") or None,
                 version=str(service["version"] or "") or None,
                 identity_evidence_tier=service_identity["tier"],
                 limit=50,
             )
-            advisory_id = str(locus.get("advisory_id") or "")
             match = next((item for item in matches if str(item.get("advisory_id") or "") == advisory_id), None)
-            evidence = {
-                "exact_product_identity": bool(match and match.get("match_type") == "exact_cpe_version_range"),
-                "authoritative_product_identity": service_identity["authoritative"],
-                "version_in_affected_range": bool(match and match.get("version_evaluation") == "affected"),
-                "advisory_snapshot_verified": True,
-                "version_outside_affected_range": match is None,
-                "heuristic_product_match": bool(match and match.get("match_type") == "heuristic_product"),
-                # Re-reading a persisted service fingerprint is not a live device reproduction.
-                "reexecuted_at_handoff": False,
-            }
+            evidence = device_advisories.review_evidence(match, authoritative=service_identity["authoritative"])
             proof = family_proof.build_proof_contract_result(
                 "device_firmware_advisory",
                 evidence,
@@ -3181,7 +3178,8 @@ async def _verify_device_firmware_candidate(
                     "cpe": str(service["cpe"] or ""),
                     "version": str(service["version"] or ""),
                 },
-                observations=[match or {"advisory_id": advisory_id, "match": "absent"}],
+                observations=[match or {"advisory_id": advisory_id, "match": "absent",
+                                        "reason": "no_comparable_match" if records else "advisory_not_in_snapshot"}],
                 controls=[{
                     "snapshot_sha256": snapshot.get("snapshot_sha256"),
                     "runtime_egress": False,
