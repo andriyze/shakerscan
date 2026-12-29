@@ -980,6 +980,11 @@ service fingerprints and NSE checks require the full build. A new assessment can
 return fewer software identities and CVE candidates. Switching builds keeps the database
 and any existing device-worker preference.
 
+When switching to the Nmap-free build, the launcher recreates a running Gungnir monitor
+with the selected worker image. A stopped monitor stays stopped. If the dashboard reports
+that an older monitor uses a different image, run `./scanner.sh gungnir start` from this
+checkout to recreate it with the verified local image.
+
 Connected-device security is isolated from Web DAST targets. The `/devices` product surface stores
 TVs, cameras, printers, routers, NAS systems, conference equipment, and other network-connected
 assets in dedicated device, interface, and service tables. `device_posture` work uses its own queue,
@@ -3084,7 +3089,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_WORKER_BUILD_REPORT_INTERVAL_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_WORKER_FAIL_CLOSED` | `api/worker.py` |
 | `SHAKERSCAN_WORKER_MEM_LIMIT_GB` | `api/api.py` |
-| `SHAKERSCAN_WORKER_TARGET` | `api/devices/readiness.py`, `scanner/scanner_tools/build_fingerprint.py` |
+| `SHAKERSCAN_WORKER_TARGET` | `api/devices/readiness.py`, `api/operations/router.py`, `scanner/scanner_tools/build_fingerprint.py` |
 | `SHAKERSCAN_WORKSPACE` | `scripts/person_decision.py`, `scripts/shakerscan_mcp.py`, `scripts/v2_cli.py` |
 | `SKS_FIXTURE_AUDIT_URL` | `scripts/real_user_acceptance.py` |
 | `SSL_CERT_FILE` | `scripts/real_user_acceptance.py` |

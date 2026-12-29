@@ -2716,7 +2716,6 @@ start_services() {
             echo -e "${GREEN}Building application images from this checkout...${NC}"
             build_local_images || return 1
         fi
-        record_runtime_mode local || return 1
     fi
     if [ "$USE_PREBUILT" -eq 1 ]; then
         export SHAKERSCAN_DOCKER_GID="$(resolve_docker_socket_gid)"
@@ -2778,6 +2777,9 @@ start_services() {
     if [ "$restore_gungnir" -gt 0 ]; then
         echo -e "${YELLOW}Recreating the Gungnir CT monitor from the selected image...${NC}"
         compose --profile gungnir up --no-build -d --force-recreate gungnir-worker || return 1
+    elif [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ]; then
+        # An in-place start can change variants without changing the release version.
+        refresh_clean_gungnir running || return 1
     fi
     echo ""
     wait_for_url "API" "$(api_probe_url)/health" 120 || return 1
@@ -2794,6 +2796,7 @@ start_services() {
     else
         # Local builds: remember the release (so a restart is not taken for an upgrade); their
         # images are the operator's, never pruned here.
+        record_runtime_mode local || return 1
         record_started_release keep || return 1
     fi
     echo -e "${GREEN}Services started.${NC}"
@@ -3669,16 +3672,6 @@ rebuild_images() {
     existing_agent_tool_worker="$(running_compose_service_count agent-tool-worker)"
     existing_device_workers="$(running_device_worker_count)"
     existing_api="$(running_compose_service_count api)"
-    # A running installation should gain default network capacity on rebuild too.
-    # Building a stopped stack still leaves all services stopped.
-    if [ "$REFRESH_WORKERS" -eq 1 ] && [ "${existing_api:-0}" -gt 0 ]; then
-        if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ] || [ "${SHAKERSCAN_NETWORK_WORKER_ENABLED:-true}" = "false" ]; then
-            compose --profile devices stop device-worker || return 1
-            existing_device_workers=0
-        elif [ "${existing_device_workers:-0}" -eq 0 ]; then
-            existing_device_workers=1
-        fi
-    fi
     existing_ui="$(running_compose_service_count ui)"
 
     if [ "$SERVICES" = "ui" ]; then
@@ -3690,14 +3683,23 @@ rebuild_images() {
         run_build_step ui compose build $NO_CACHE ui
     fi
 
-    record_runtime_mode local
-
+    # Leave running services and the remembered variant intact through builds and backup.
     if [ "$REFRESH_WORKERS" -eq 1 ] && \
         [ "$((${existing_api:-0} + ${existing_workers:-0} + ${existing_device_workers:-0} + ${existing_agent_tool_worker:-0}))" -gt 0 ]; then
         source "$SCRIPT_DIR/scripts/target_upgrade_backup.sh"
         ensure_target_upgrade_backup || return 1
+        # A device worker can survive a stopped API. Never recreate it in a clean image.
+        if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ] || [ "${SHAKERSCAN_NETWORK_WORKER_ENABLED:-true}" = "false" ]; then
+            compose --profile devices stop device-worker || return 1
+            existing_device_workers=0
+        elif [ "${existing_api:-0}" -gt 0 ] && [ "${existing_device_workers:-0}" -eq 0 ]; then
+            existing_device_workers=1
+        fi
     fi
     if [ "$REFRESH_WORKERS" -eq 1 ]; then
+        if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ]; then
+            refresh_clean_gungnir running || return 1
+        fi
         refresh_workers_after_rebuild "$existing_workers"
         refresh_running_service_after_rebuild agent-tool-worker "$existing_agent_tool_worker"
         refresh_device_worker_after_rebuild "$existing_device_workers"
@@ -3729,6 +3731,7 @@ rebuild_images() {
         verify_specialized_worker_identity "$existing_agent_tool_worker" "$existing_device_workers"
     fi
 
+    record_runtime_mode local
     finish_build_receipt
     echo -e "${GREEN}Rebuild complete${NC}"
     echo ""
@@ -3802,6 +3805,37 @@ refresh_device_worker_after_rebuild() {
     fi
     echo -e "${YELLOW}Recreating connected-device worker from rebuilt image...${NC}"
     compose --profile devices up --no-build -d --force-recreate device-worker
+}
+
+refresh_clean_gungnir() {
+    local rows id state config_hash
+    local selection=(--filter status=running)
+    local dependencies=(--no-deps)
+    if [ "$1" = start ]; then
+        # Only an explicit start may replace a stopped monitor or start dependencies.
+        if ! verify_clean_worker "$SCANNER_LOCAL_WORKER_IMAGE"; then
+            echo "Cannot verify the Nmap-free worker. Run ./scanner.sh build --local --without-nmap first." >&2
+            return 1
+        fi
+        selection=(--all)
+        dependencies=()
+    fi
+    rows="$(docker_cli ps --no-trunc "${selection[@]}" \
+        --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-shakerscan}" \
+        --filter "label=com.docker.compose.service=gungnir-worker" \
+        --filter "label=com.docker.compose.oneoff=False" \
+        --format '{{.ID}}|{{.State}}|{{.Label "com.docker.compose.config-hash"}}')" || return 1
+    [ "$1" = start ] || [ -n "$rows" ] || return 0
+    # Compose can replace its own containers. The dashboard creates monitors without
+    # a config hash, so retire those by ID first to free the Compose service name.
+    while IFS='|' read -r id state config_hash; do
+        [ -n "$id" ] && [ -z "$config_hash" ] || continue
+        if [ "$state" = running ]; then
+            docker_cli stop "$id" >/dev/null || return 1
+        fi
+        docker_cli rm "$id" >/dev/null || return 1
+    done <<< "$rows"
+    compose --profile gungnir up --no-build -d "${dependencies[@]}" --force-recreate gungnir-worker
 }
 
 reset_database() {
@@ -4675,6 +4709,8 @@ gungnir_cmd() {
             echo -e "${GREEN}Starting Gungnir CT monitor...${NC}"
             if [ "$USE_PREBUILT" -eq 1 ]; then
                 compose --profile gungnir up --no-build -d gungnir-worker
+            elif [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ]; then
+                refresh_clean_gungnir start || return 1
             else
                 compose --profile gungnir up -d gungnir-worker
             fi

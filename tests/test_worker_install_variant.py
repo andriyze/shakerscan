@@ -85,6 +85,127 @@ def test_incompatible_or_unavailable_modes_fail_before_docker(checkout):
     assert not (checkout / ".shakerscan-local-build").exists()
 
 
+@pytest.fixture
+def switch_worker(checkout):
+    """Run the launcher's build, backup, and service transitions with inert dependencies."""
+    marker = checkout / ".shakerscan-local-build"
+    marker.write_text("local\n")
+    (checkout / "scripts/target_upgrade_backup.sh").write_text("ensure_target_upgrade_backup() { step backup; }\n")
+    with (checkout / "scanner.sh").open("a") as launcher:
+        launcher.write(r'''
+step() { echo "$*" >>events; [ "$*" != "$FAIL_AT" ]; }
+compose() { step "$@"; }
+docker_cli() {
+    case "$1" in
+        ps)
+            [[ "$*" == *"com.docker.compose.project=fixture"* &&
+               "$*" == *"com.docker.compose.service=gungnir-worker"* &&
+               "$*" == *"com.docker.compose.oneoff=False"* ]] || return 1
+            case "$MONITOR" in
+                compose) echo 'abc|running|config' ;;
+                api) echo 'def|running|' ;;
+                stopped) if [[ "$*" = *"--all"* ]]; then echo 'ghi|exited|'; fi ;;
+            esac ;;
+        image) step "inspect ${!#}" || return 1; echo absent ;;
+        *) step docker "$@" ;;
+    esac
+}
+resolve_built_image_id() { echo fixture; }
+docker_storage_free_kb() { echo 100000000; }
+prepare_runtime_files() { :; }
+set_build_env() { :; }
+running_scan_worker_count() { echo 1; }
+running_device_worker_count() { echo 1; }
+running_compose_service_count() { if [ "$1" = api ]; then echo "$API_COUNT"; else echo 1; fi; }
+remove_scan_worker_containers() { :; }
+wait_for_url() { :; }
+verify_running_build_identity() { :; }
+verify_specialized_worker_identity() { :; }
+verify_running_ui_identity() { :; }
+if [ "$COMMAND" = rebuild ]; then
+    rebuild_images "${ARGS[@]}"
+elif [ "$COMMAND" = gungnir ]; then
+    gungnir_cmd "${ARGS[@]}"
+else
+    WORKERS=1
+    note_running_release() { :; }
+    ensure_no_unmigrated_legacy_database() { :; }
+    persist_remote_access_env() { :; }
+    warn_if_ui_port_has_foreign_listener() { :; }
+    ensure_install_dir_space() { :; }
+    ensure_datastores_persisting() { :; }
+    start_clean_slate_reason() { :; }
+    ensure_database_volume_present() { :; }
+    offer_upgrade_backup() { :; }
+    ensure_pre_upgrade_backup() { step pre-upgrade; }
+    ensure_redis_ready() { :; }
+    record_started_release() { :; }
+    start_services 1
+fi
+''')
+
+    def run(*args, fail_at="", monitor="compose", api_count=1):
+        if args[0] == "gungnir":
+            marker.write_text("local-no-nmap\n")
+        previous_mode = marker.read_text()
+        result = subprocess.run(
+            ["bash", "scanner.sh", *args], cwd=checkout, timeout=10, capture_output=True, text=True,
+            env={"PATH": os.environ["PATH"], "COMPOSE_PROJECT_NAME": "fixture",
+                 "FAIL_AT": fail_at, "MONITOR": monitor, "API_COUNT": str(api_count)},
+        )
+        assert (result.returncode != 0) == bool(fail_at), (result.stdout, result.stderr)
+        events = (checkout / "events").read_text().splitlines()
+        if fail_at:
+            assert events[-1] == fail_at
+            assert marker.read_text() == previous_mode
+        else:
+            assert marker.read_text() == "local-no-nmap\n"
+        return events
+
+    return run
+
+
+@pytest.mark.parametrize("command, failure", [
+    ("rebuild", "build worker"), ("rebuild", "build api"), ("rebuild", "build ui"),
+    ("rebuild", "backup"), ("start", "backup"), ("start", "pre-upgrade"),
+])
+def test_failed_variant_switch_leaves_running_roles_and_selection_alone(switch_worker, command, failure):
+    events = switch_worker(command, "--without-nmap", fail_at=failure)
+    assert not any("stop" in event or "recreate" in event for event in events)
+
+
+@pytest.mark.parametrize("args, monitor, api_count", [
+    (("start",), "compose", 1), (("rebuild",), "compose", 1),
+    (("rebuild", "scanner"), "api", 1), (("rebuild", "scanner"), "stopped", 0),
+    (("start",), "stopped", 1),
+])
+def test_clean_switch_refreshes_only_running_monitor(switch_worker, args, monitor, api_count):
+    events = switch_worker(*args, "--without-nmap", monitor=monitor, api_count=api_count)
+    assert events.index("backup") < events.index("--profile devices stop device-worker")
+    assert not any("up" in event and "device-worker" in event for event in events)
+    refresh = [event for event in events if "gungnir-worker" in event]
+    if monitor == "stopped":
+        assert not refresh and "docker rm ghi" not in events
+    else:
+        assert len(refresh) == 1 and "--no-build" in refresh[0] and "--force-recreate" in refresh[0]
+        assert "--no-deps" in refresh[0]
+        if monitor == "api":
+            assert events.index("docker stop def") < events.index("docker rm def") < events.index(refresh[0])
+
+
+def test_explicit_clean_monitor_start_replaces_stopped_dashboard_container(switch_worker):
+    events = switch_worker("gungnir", "start", monitor="stopped")
+    assert events == [
+        "inspect fixture-worker:no-nmap", "docker rm ghi",
+        "--profile gungnir up --no-build -d --force-recreate gungnir-worker",
+    ]
+
+
+def test_explicit_clean_monitor_start_checks_worker_before_removing_container(switch_worker):
+    inspect = "inspect fixture-worker:no-nmap"
+    assert switch_worker("gungnir", "start", monitor="api", fail_at=inspect) == [inspect]
+
+
 def test_compose_uses_one_worker_for_all_roles_and_the_api_build(tmp_path):
     services = yaml.safe_load((ROOT / OVERLAY).read_text())["services"]
     worker = services["worker"]["image"]

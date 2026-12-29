@@ -17,6 +17,8 @@ sys.path.insert(0, str(ROOT / "api"))
 
 from operations import router as operations_router  # noqa: E402
 
+WORKER_ID = "sha256:" + "a" * 64
+
 
 def container(project: str, service: str, state: str = "running") -> dict:
     return {
@@ -36,10 +38,13 @@ class Socket:
         self.containers = containers
         self.changes: list[tuple[str, str]] = []
         self.created: list[dict] = []
+        self.image = {"Id": WORKER_ID, "Config": {"Labels": {"org.shakerscan.worker.nmap": "absent"}}}
 
     def __call__(self, method: str, path: str, body: dict | None = None):
         if method == "GET" and path.startswith("/containers/json"):
             return 200, list(self.containers)
+        if method == "GET" and path == "/images/second-worker:no-nmap/json":
+            return (200, self.image) if self.image else (404, {})
         if method == "GET" and path.startswith("/images/json"):
             return 200, []
         if method == "POST" and path.startswith("/containers/create"):
@@ -152,6 +157,62 @@ def test_start_starts_its_own_stopped_monitor(stack):
     assert answer["status"] == "started"
     assert socket.created == []
     assert socket.changes == [("POST", "/containers/id-second-gungnir-worker/start")]
+
+
+def test_clean_monitor_pins_the_verified_worker_even_with_legacy_images(stack, monkeypatch):
+    monkeypatch.setenv("SHAKERSCAN_WORKER_TARGET", "worker-no-nmap")
+    socket, _ = stack([container("second", "api")])
+
+    def with_legacy_image(method, path, body=None):
+        if path == "/images/json":
+            return 200, [{"RepoTags": ["second-gungnir-worker:latest"]}]
+        return socket(method, path, body)
+
+    monkeypatch.setitem(operations_router._deps, "docker_socket_request", with_legacy_image)
+    assert asyncio.run(operations_router.gungnir_start())["status"] == "started"
+    assert socket.created[0]["Image"] == WORKER_ID
+
+
+@pytest.mark.parametrize("image", [
+    {}, {"Id": WORKER_ID}, {"Id": WORKER_ID, "Config": {"Labels": {"org.shakerscan.worker.nmap": "present"}}},
+    {"Id": "second-worker:no-nmap", "Config": {"Labels": {"org.shakerscan.worker.nmap": "absent"}}},
+])
+def test_clean_monitor_refuses_an_unverified_worker(stack, monkeypatch, image):
+    monkeypatch.setenv("SHAKERSCAN_WORKER_TARGET", "worker-no-nmap")
+    socket, redis = stack([container("second", "worker")])
+    socket.image = image
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(operations_router.gungnir_start())
+    assert refused.value.status_code == 409
+    assert not socket.created and not socket.changes and not redis.status
+
+
+@pytest.mark.parametrize("state", ["running", "exited", "conflict"])
+@pytest.mark.parametrize("image_id", [WORKER_ID, "sha256:" + "b" * 64, None])
+def test_clean_monitor_checks_the_actual_image_before_reuse(stack, monkeypatch, state, image_id):
+    monkeypatch.setenv("SHAKERSCAN_WORKER_TARGET", "worker-no-nmap")
+    monitor = container("second", "gungnir-worker", state)
+    monitor.update(Image="second-worker:no-nmap", ImageID=image_id)
+    socket, redis = stack([container("second", "worker")] if state == "conflict" else [monitor])
+
+    def conflict(method, path, body=None):
+        if path.startswith("/containers/create"):
+            return 409, {}
+        if path == "/containers/second-gungnir-worker-1/json":
+            return 200, {"Id": monitor["Id"], "Image": image_id, "Config": {"Labels": monitor["Labels"]}}
+        return socket(method, path, body)
+
+    if state == "conflict":
+        monkeypatch.setitem(operations_router._deps, "docker_socket_request", conflict)
+    if image_id != WORKER_ID:
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(operations_router.gungnir_start())
+        assert refused.value.status_code == 409
+        assert not socket.changes and not redis.status
+    else:
+        result = asyncio.run(operations_router.gungnir_start())
+        assert result["status"] == ("already_running" if state == "running" else "started")
+        assert socket.changes == ([] if state == "running" else [("POST", "/containers/id-second-gungnir-worker/start")])
 
 
 @pytest.mark.parametrize("route", ["gungnir_start", "gungnir_stop"])

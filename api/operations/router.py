@@ -590,6 +590,24 @@ def _require_own_project(verb: str) -> str:
     return project
 
 
+def _clean_monitor_image(project: str) -> str:
+    """Pin the source overlay's verified image ID before creation or reuse, even with zero workers."""
+    tag = f"{urllib.parse.quote(project, safe='')}-worker:no-nmap"
+    status, image = docker_socket_request("GET", f"/images/{tag}/json")
+    if status == 200 and isinstance(image, dict):
+        image_id, config = image.get("Id"), image.get("Config")
+        labels = config.get("Labels") if isinstance(config, dict) else None
+        if (isinstance(image_id, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
+                and isinstance(labels, dict) and labels.get("org.shakerscan.worker.nmap") == "absent"):
+            return image_id
+    raise HTTPException(409, "Cannot verify the Nmap-free worker image. Rebuild the local worker first.")
+
+
+def _check_monitor_image(expected: str | None, actual: str | None) -> None:
+    if expected and actual != expected:
+        raise HTTPException(409, "The monitor needs the current Nmap-free worker. Run ./scanner.sh gungnir start.")
+
+
 @router.get("/gungnir/status")
 async def gungnir_status():
     """Get Gungnir CT monitor status."""
@@ -622,6 +640,9 @@ async def gungnir_start():
 
     try:
         own_project = await asyncio.to_thread(_require_own_project, "start")
+        clean_image = None
+        if os.environ.get("SHAKERSCAN_WORKER_TARGET") == "worker-no-nmap":
+            clean_image = await asyncio.to_thread(_clean_monitor_image, own_project)
 
         def ensure_gungnir_container() -> dict:
             """Find or create a gungnir container from current compose context."""
@@ -640,9 +661,9 @@ async def gungnir_start():
                     detail="Gungnir container not found and auto-create failed. Start the stack with ./scanner.sh start first."
                 )
 
-            # Look for gungnir-worker image specifically, fall back to worker image.
-            gungnir_image = None
-            if project:
+            # Only a full install may reuse a legacy, separately tagged monitor image.
+            gungnir_image = clean_image
+            if project and not clean_image:
                 img_status, images = docker_socket_request("GET", "/images/json")
                 if img_status == 200 and isinstance(images, list):
                     gungnir_image_name = f"{project}-gungnir-worker"
@@ -691,6 +712,7 @@ async def gungnir_start():
                 labels = config.get("Labels") if isinstance(config, dict) else None
                 if not isinstance(labels, dict) or not _own_gungnir_container([{"Labels": labels}], own_project):
                     raise HTTPException(409, "Monitor container name is in use and ownership could not be verified.")
+                _check_monitor_image(clean_image, inspected.get("Image"))
                 container_id = inspected.get("Id")
 
             if not container_id:
@@ -712,7 +734,9 @@ async def gungnir_start():
         # This stack's gungnir-worker container
         gungnir = _own_gungnir_container(containers, own_project)
 
-        if not gungnir:
+        if gungnir:
+            _check_monitor_image(clean_image, gungnir.get("ImageID"))
+        else:
             gungnir = await asyncio.to_thread(ensure_gungnir_container)
 
         if gungnir.get('State') == 'running':
