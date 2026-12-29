@@ -968,6 +968,18 @@ Dashboard Action Center links operators to the affected schedule plus the latest
 
 ### Connected-device posture
 
+**Installing from source without Nmap.** From a source checkout, run
+`./scanner.sh start --local --without-nmap`. The launcher remembers the selection across
+starts, restarts and rebuilds. To restore the default worker, run
+`./scanner.sh start --local --with-nmap`. The curl installer uses published images that
+include Nmap.
+
+The Nmap-free build keeps saved services, product names, versions and advisory candidates
+available for review. It disables the local device worker. Live device assessments, Nmap
+service fingerprints and NSE checks require the full build. A new assessment can therefore
+return fewer software identities and CVE candidates. Switching builds keeps the database
+and any existing device-worker preference.
+
 Connected-device security is isolated from Web DAST targets. The `/devices` product surface stores
 TVs, cameras, printers, routers, NAS systems, conference equipment, and other network-connected
 assets in dedicated device, interface, and service tables. `device_posture` work uses its own queue,
@@ -2089,7 +2101,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 390 | Python sources + Compose manifests |
+| Runtime environment keys | 391 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
@@ -2773,7 +2785,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `BUDGET_RESERVATION_SWEEP_BATCH_SIZE` | `api/worker.py` |
 | `BUDGET_RESERVATION_SWEEP_INTERVAL_SECONDS` | `api/worker.py` |
 | `BUILD_FINGERPRINT` | `api/worker.py` |
-| `COMPOSE_PROJECT_NAME` | `api/api.py`, `scripts/fleet_cli.py` |
+| `COMPOSE_PROJECT_NAME` | `api/api.py`, `docker-compose.no-nmap.yml`, `scripts/fleet_cli.py` |
 | `COVERAGE_ALLOCATION_DEFAULT` | `api/parallel_scan.py` |
 | `DASHBOARD_CACHE_SECONDS` | `api/operations/dashboard_data.py` |
 | `DATABASE_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/operations/router.py`, `api/worker.py`, `scanner/gungnir_worker.py`, `scanner/scanner_tools/intel_bundle.py`, `scripts/upgrade_schema_smoke.py` |
@@ -3072,6 +3084,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_WORKER_BUILD_REPORT_INTERVAL_SECONDS` | `api/worker.py` |
 | `SHAKERSCAN_WORKER_FAIL_CLOSED` | `api/worker.py` |
 | `SHAKERSCAN_WORKER_MEM_LIMIT_GB` | `api/api.py` |
+| `SHAKERSCAN_WORKER_TARGET` | `api/devices/readiness.py`, `scanner/scanner_tools/build_fingerprint.py` |
 | `SHAKERSCAN_WORKSPACE` | `scripts/person_decision.py`, `scripts/shakerscan_mcp.py`, `scripts/v2_cli.py` |
 | `SKS_FIXTURE_AUDIT_URL` | `scripts/real_user_acceptance.py` |
 | `SSL_CERT_FILE` | `scripts/real_user_acceptance.py` |
