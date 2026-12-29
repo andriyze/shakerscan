@@ -360,6 +360,34 @@ def versionless_derived_cpes(product: Any) -> list[str]:
     return [f"cpe:2.3:{alias}:*:*:*:*:*:*:*:*" for alias in PRODUCT_CPE_ALIASES[name]]
 
 
+# Names Nmap's probe file still emits that no NVD record carries -> the names NVD uses.
+RETIRED_CPES: dict[str, tuple[str, ...]] = {
+    "a:igor_sysoev:nginx": PRODUCT_CPE_ALIASES["nginx"],
+    "a:matt_johnston:dropbear_ssh_server": PRODUCT_CPE_ALIASES["dropbear sshd"],
+    "a:mysql:mysql": PRODUCT_CPE_ALIASES["mysql"],
+    "a:mortbay:jetty": PRODUCT_CPE_ALIASES["jetty"],
+    "a:redislabs:redis": PRODUCT_CPE_ALIASES["redis"],
+}
+
+
+def advisory_cpes(component: Mapping[str, Any]) -> list[str]:
+    """The CPEs to match a component with: its own, else those its product name derives.
+
+    An explicit CPE is kept as it is, unless NVD has retired that name: then the current names
+    are added, because the old one alone finds none of the product's exact ranges.
+    """
+    product, version = component.get("product"), component.get("version")
+    known = list(component.get("cpes") or [])
+    if not known:
+        return derived_cpes(product, version) or (versionless_derived_cpes(product) if not version else [])
+    current = [
+        f"cpe:2.3:{name}:{version or '*'}:*:*:*:*:*:*:*"
+        for cpe in known
+        for name in RETIRED_CPES.get(":".join(str(cpe).lower().removeprefix("cpe:2.3:").removeprefix("cpe:/").split(":")[:3]), ())
+    ]
+    return list(dict.fromkeys([*known, *current]))
+
+
 APPLICABILITY_STATUSES = ("affected", "not_affected", "unresolved")
 # What each unresolved reason still needs; the follow-up names only that missing evidence.
 FOLLOW_UPS: dict[str, dict[str, str]] = {
@@ -491,11 +519,7 @@ def enrich_service(service: dict[str, Any], snapshot: Mapping[str, Any], matcher
     for component in queries:
         product = component.get("advisory_product") or component.get("product")
         version = component.get("version")
-        cpes = (
-            list(component.get("cpes") or [])
-            or derived_cpes(component.get("product"), version)
-            or (versionless_derived_cpes(component.get("product")) if not version else [])
-        )
+        cpes = advisory_cpes(component)
         component_matches: dict[str, dict[str, Any]] = {}
         priority_records = snapshot.get("_priority_advisories")
         for cpe in cpes or [None]:

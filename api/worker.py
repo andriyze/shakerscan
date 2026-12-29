@@ -4028,6 +4028,7 @@ def _authenticated_device_package_identities(posture: dict[str, Any]) -> list[di
                 "product": record["product"],
                 "version": record["version"],
                 "cpe": record["cpe"],
+                "distribution": record["distribution"],
                 "identity_evidence_tier": record["identity_evidence_tier"],
                 "_advisory_identity_source": "authenticated_package",
             })
@@ -4087,7 +4088,7 @@ async def correlate_device_advisory_lifecycle(
             matches = device_advisories.match_advisories(
                 records, cpe=cpe or None, product=product or None, version=version or None,
                 identity_evidence_tier=identity_provenance["tier"],
-                limit=50,
+                limit=50, distribution=service.get("distribution"),
             )
             for match in matches:
                 advisory_id = str(match.get("advisory_id") or "unknown")
