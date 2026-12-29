@@ -12,6 +12,8 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
+from . import web_identity
+
 
 MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 BUNDLED_SNAPSHOT_PATH = os.path.join(
@@ -85,8 +87,9 @@ def upstream_package_version(value: Any) -> str:
         return ""
     if ":" in text:
         text = text.split(":", 1)[1]
-    text = text.split("-", 1)[0]
-    return text.strip()
+    # "2020.81+really2019.78-1" ships 2019.78; "1.2.11.dfsg" is 1.2.11 with files removed.
+    text = text.split("+really", 1)[-1].split("-", 1)[0]
+    return re.split(r"[.+~](?:dfsg|ds|repack)", text, maxsplit=1)[0].strip()
 
 
 def _package_inventory_text(host_review: Any) -> str:
@@ -146,6 +149,7 @@ def parse_authenticated_package_inventory(host_review: Any) -> list[dict[str, An
             "product": (identity[1] if identity else name),
             "version": version,
             "raw_version": raw_version[:120],
+            "distribution": web_identity.distribution_of(raw_version),
             "cpe": cpe,
             "identity_evidence_tier": AUTHENTICATED_PACKAGE_INVENTORY_TIER,
             "curated_identity": bool(identity),
@@ -308,6 +312,9 @@ def _load_pinned_snapshot(
             os.close(descriptor)
 
 
+_PRE_RELEASE = frozenset({"dev", "alpha", "beta", "pre", "preview", "rc"})
+
+
 def _version_parts(value: Any) -> tuple[tuple[int, Any], ...]:
     text = str(value or "").strip().lower()
     parts: list[tuple[int, Any]] = []
@@ -315,7 +322,9 @@ def _version_parts(value: Any) -> tuple[tuple[int, Any], ...]:
         # Numeric segments sort before letter suffixes at the same position
         # (1.0.1 < 1.0.1a < 1.0.1g), matching NVD's letter-suffix release
         # families; zero-padding keeps 1.0 == 1.0.0.
-        parts.append((1, int(token)) if token.isdigit() else (2, token))
+        # A pre-release sorts before the release it leads to (2.4.0-rc1 < 2.4.0).
+        parts.append((1, int(token)) if token.isdigit()
+                     else (0, token) if token in _PRE_RELEASE else (2, token))
     return tuple(parts)
 
 
@@ -455,14 +464,18 @@ def review_evidence(match: dict[str, Any] | None, *, authoritative: bool) -> dic
 def match_advisories(
     records: Any, *, cpe: str | None, product: str | None, version: str | None,
     identity_evidence_tier: str | None = None, limit: int = 50, vendor_ranges: bool = False,
+    distribution: str | None = None,
 ) -> list[dict[str, Any]]:
-    """``vendor_ranges``: also match records whose range the CVE's publisher declared before NVD
+    """``distribution``: the package comes from this Linux distribution, which fixes CVEs without
+    changing the upstream number, so a match stays a candidate and is never promotable.
+
+    ``vendor_ranges``: also match records whose range the CVE's publisher declared before NVD
     analysed it (``range_source: cna``). Off by default, so device posture and every caller that
     did not ask reads NVD-analysed records only."""
     query_cpe = str(cpe or "").strip()
     query_identity = _cpe_identity(query_cpe)
     query_product = str(product or "").strip().lower()
-    query_version = str(version or "").strip()
+    query_version = "" if web_identity.is_version_span(version) else str(version or "").strip()
     if not query_version and query_identity:
         identity_version = query_identity[3]
         if not identity_version.wildcard and not identity_version.not_applicable:
@@ -533,7 +546,7 @@ def match_advisories(
             "confidence": "high" if exact_and_bounded else ("medium" if exact_identity else "low"),
             "proof_basis": (
                 "authoritative_inventory_advisory_match"
-                if exact_and_bounded and authoritative_identity
+                if exact_and_bounded and authoritative_identity and not distribution
                 else "advisory_matched_fingerprint_only" if exact_and_bounded
                 else "signal_only"
             ),
@@ -542,7 +555,7 @@ def match_advisories(
                 identity_evidence_tier or FINGERPRINT_IDENTITY_EVIDENCE_TIER
             ).strip().lower(),
             "authoritative_product_identity": authoritative_identity,
-            "promotable": exact_and_bounded and authoritative_identity,
+            "promotable": exact_and_bounded and authoritative_identity and not distribution,
             "version_range": {
                     key: evaluation_record.get(key) for key in (
                     "version", "version_start_including", "version_start_excluding",

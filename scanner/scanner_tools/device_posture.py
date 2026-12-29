@@ -52,6 +52,7 @@ try:
     )
     from .device_shell import validate_shell_plan
     from .device_protocols import discover_core_device_protocols
+    from . import web_identity
     from .cdn_edges import edge_from_headers, header_network_role, network_role as cdn_network_role
     from .device_service_identity import address_coverage, identify_device_services, identify_device_udp
     from .device_safety import DeviceSafetyGovernor, check_device_health, validate_safety_request
@@ -73,6 +74,7 @@ except ImportError:  # pragma: no cover - flat scanner runtime
     )
     from device_shell import validate_shell_plan
     from device_protocols import discover_core_device_protocols
+    import web_identity
     from cdn_edges import edge_from_headers, header_network_role, network_role as cdn_network_role
     from device_service_identity import address_coverage, identify_device_services, identify_device_udp
     from device_safety import DeviceSafetyGovernor, check_device_health, validate_safety_request
@@ -513,7 +515,14 @@ def _service_from_element(port_elem: Any) -> dict[str, Any]:
     tunnel = str(service_elem.get("tunnel") if service_elem is not None else "").lower()
     if tunnel == "ssl" and service_name == "http":
         service_name = "https"
-    cp = service_elem.find("cpe") if service_elem is not None else None
+    # Nmap lists the operating system and hardware beside the application, in no fixed order.
+    cpes = [node.text for node in service_elem.findall("cpe") if node.text] if service_elem is not None else []
+    cpe = next((item for item in cpes if item.startswith(("cpe:/a:", "cpe:2.3:a:"))), cpes[0] if cpes else None)
+    extra_info = str(service_elem.get("extrainfo") or "") if service_elem is not None else ""
+    product, version = web_identity.network_identity(
+        service_elem.get("product"), service_elem.get("version")) if service_elem is not None else ("", "")
+    # "Apache httpd 2.4.52" with "(Ubuntu)" beside it: the only sign of a distribution package.
+    distribution = web_identity.distribution_of(extra_info)
     return {
         "transport": transport,
         "port": port,
@@ -526,15 +535,16 @@ def _service_from_element(port_elem: Any) -> dict[str, Any]:
                 ("state", state), ("service_name", service_name != "unknown"),
                 ("product", service_elem is not None and service_elem.get("product")),
                 ("version", service_elem is not None and service_elem.get("version")),
-                ("cpe", cp is not None and cp.text),
+                ("cpe", cpe),
             ) if present
         },
         **({"port_hint": port_hint} if port_hint else {}),
-        "product": str(service_elem.get("product") or "") if service_elem is not None else "",
-        "version": str(service_elem.get("version") or "") if service_elem is not None else "",
-        "extra_info": str(service_elem.get("extrainfo") or "") if service_elem is not None else "",
+        **({"distribution": distribution} if distribution else {}),
+        "product": product,
+        "version": version,
+        "extra_info": extra_info,
         "tunnel": tunnel or None,
-        "cpe": str(cp.text or "") if cp is not None else None,
+        "cpe": cpe,
     }
 
 
@@ -645,6 +655,9 @@ def parse_nmap_evidence(
                 # open|filtered ports, but do not have port ids that can be
                 # promoted by a protocol-specific response.
                 scan_status["udp_extraports_inconclusive_count"] += count
+    if finished is not None and not scan_status["host_count"]:
+        # Nmap exits 0 after refusing its target; with -Pn a scanned host is always listed.
+        scan_status["incomplete_reasons"].append("nmap_no_host_scanned")
     if scan_status["host_timed_out"]:
         scan_status["incomplete_reasons"].append("nmap_host_timeout")
     if scan_status["finished_exit"] not in {"success", None}:
@@ -653,6 +666,7 @@ def parse_nmap_evidence(
         scan_status["xml_parsed"]
         and finished is not None
         and scan_status["finished_exit"] == "success"
+        and scan_status["host_count"]
         and not scan_status["host_timed_out"]
     )
     services.sort(key=lambda row: (row["transport"], row["port"]))
@@ -1167,6 +1181,7 @@ async def _nmap_scan(
 
     request_rate = max(1.0, float(max_requests_per_second or 1.0))
     rate_args = ["--max-rate", f"{request_rate:g}"]
+    family_args = ["-6"] if ":" in locator else []
 
     priority_ports = tuple(sorted(
         set(PRIORITY_TCP_PORTS)
@@ -1218,7 +1233,7 @@ async def _nmap_scan(
             break
         batch = tcp_ports[offset:offset + 128]
         fingerprint_cmd = [
-            "nmap", "-Pn", "-n", "-sT", "-sV", "--version-intensity", str(profile.fingerprint_intensity), *rate_args,
+            "nmap", *family_args, "-Pn", "-n", "-sT", "-sV", "--version-intensity", str(profile.fingerprint_intensity), *rate_args,
             "--host-timeout", f"{profile.fingerprint_timeout}s", "-p", ",".join(str(port) for port in batch),
             "-oX", "-", locator,
         ]
@@ -1243,7 +1258,7 @@ async def _nmap_scan(
     udp_stage_halted = not udp_stage_allowed
     if profile.udp_ports and udp_stage_allowed and await ensure_active("UDP discovery"):
         udp_cmd = [
-            "nmap", "-Pn", "-n", "-sU", "-sV", "--version-intensity", "3", *rate_args,
+            "nmap", *family_args, "-Pn", "-n", "-sU", "-sV", "--version-intensity", "3", *rate_args,
             "--max-retries", "1", "--host-timeout", "240s",
             "-p", ",".join(str(port) for port in profile.udp_ports), "-oX", "-", locator,
         ]

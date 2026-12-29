@@ -17,9 +17,9 @@ import threading
 from typing import Any, Iterable, Mapping
 
 from .service_intel import (
-    advisory_freshness,
+    advisory_cpes, advisory_freshness,
     CVE_ID, _briefing, _component_queries, _exploitation_context, _versionless, applicability, candidate_priority,
-    derived_cpes, snapshot_summary, versionless_derived_cpes,
+    snapshot_summary,
 )
 from .service_inventory import text
 
@@ -417,11 +417,7 @@ def evaluate_component(component: Mapping[str, Any], records: list[Mapping[str, 
     advisory does not name this component's product at all."""
     product = component.get("advisory_product") or component.get("product")
     version = component.get("version")
-    cpes = (
-        list(component.get("cpes") or [])
-        or derived_cpes(component.get("product"), version)
-        or (versionless_derived_cpes(component.get("product")) if not version else [])
-    )
+    cpes = advisory_cpes(component)
     chosen: dict[str, Any] | None = None
     for cpe in cpes or [None]:
         for match in _matches(records, cpe=cpe, product=product, version=version):
@@ -559,12 +555,7 @@ def related_advisory_ids(snapshot: Mapping[str, Any], service: Mapping[str, Any]
         product = str(component.get("advisory_product") or component.get("product") or "").strip().lower()
         found.update(index["products"].get(product, ()))
         version = component.get("version")
-        cpes = (
-            list(component.get("cpes") or [])
-            or derived_cpes(component.get("product"), version)
-            or (versionless_derived_cpes(component.get("product")) if not version else [])
-        )
-        for cpe in cpes:
+        for cpe in advisory_cpes(component):
             identity = device_advisories._cpe_identity(cpe)
             if identity:
                 found.update(index["identities"].get(tuple(part.value for part in identity[:3]), ()))
