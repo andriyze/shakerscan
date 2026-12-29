@@ -14,9 +14,10 @@ def _worker_remedy(reports):
         return 'Run shakerscan devices restart. If it remains unavailable, check shakerscan devices logs.'
     missing = [name.capitalize() for name in DEVICE_WORKER_TOOLS if all(name not in tools for tools in current)]
     if missing:
-        problem = f'No current worker reports {" and ".join(missing)}.'
+        problem = f'Current workers are missing {" and ".join(missing)}.'
     else:
-        problem = 'Live scans require Naabu and Nmap on the same worker.'
+        names = ' and '.join(name.capitalize() for name in DEVICE_WORKER_TOOLS)
+        problem = f'Live scans require {names} on the same worker.'
     return f'{problem} Check the network worker image and run shakerscan devices logs.'
 
 
@@ -33,7 +34,8 @@ def capacity_state(*, enabled, configured, reports, capable_count, elapsed=None)
                     message='Network scanning capacity is disabled on this installation.',
                     remedy='Run shakerscan devices start to enable it.')
     if reports:
-        stale = any(report['build_current'] is False for report in reports)
+        stale = (any(report['build_current'] is False for report in reports)
+                 and not any(report['build_current'] is True for report in reports))
         return dict(status='not_ready',
                     reason='device_worker_build_stale' if stale else 'device_worker_missing_nmap_naabu_or_build_identity',
                     message='Network scanning is unavailable. You can still review saved services and results.',
