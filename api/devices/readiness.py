@@ -3,6 +3,21 @@ import time
 
 STARTED_AT = time.monotonic()
 STARTUP_GRACE_SECONDS = 120
+# Live device jobs require these together. Reading saved evidence has no worker dependency.
+DEVICE_WORKER_TOOLS = ("naabu", "nmap")
+
+
+def _worker_remedy(reports):
+    current = [report["tools"] for report in reports
+               if report["build_current"] is True and isinstance(report.get("tools"), list)]
+    if not current:
+        return 'Run shakerscan devices restart. If it remains unavailable, check shakerscan devices logs.'
+    missing = [name.capitalize() for name in DEVICE_WORKER_TOOLS if all(name not in tools for tools in current)]
+    if missing:
+        problem = f'No current worker reports {" and ".join(missing)}.'
+    else:
+        problem = 'Live scans require Naabu and Nmap on the same worker.'
+    return f'{problem} Check the network worker image and run shakerscan devices logs.'
 
 
 def capacity_state(*, enabled, configured, reports, capable_count, elapsed=None):
@@ -21,8 +36,8 @@ def capacity_state(*, enabled, configured, reports, capable_count, elapsed=None)
         stale = any(report['build_current'] is False for report in reports)
         return dict(status='not_ready',
                     reason='device_worker_build_stale' if stale else 'device_worker_missing_nmap_naabu_or_build_identity',
-                    message='Network scanning needs attention.',
-                    remedy='Run shakerscan devices restart. If it remains unavailable, check shakerscan devices logs.')
+                    message='Network scanning is unavailable. You can still review saved services and results.',
+                    remedy=_worker_remedy(reports))
     elapsed = time.monotonic() - STARTED_AT if elapsed is None else elapsed
     if elapsed < STARTUP_GRACE_SECONDS:
         return dict(status='starting', reason='network_worker_starting',

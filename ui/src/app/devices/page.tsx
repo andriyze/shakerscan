@@ -2,13 +2,12 @@
 
 import Link from '@/components/WorkspaceLink'
 import { RetireDeviceButton } from '@/components/RetireDeviceButton'
-import { NetworkScanReadiness, type NetworkReadiness } from '@/components/NetworkScanReadiness'
+import { NetworkScanReadiness, useNetworkReadiness } from '@/components/NetworkScanReadiness'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Plus, ShieldCheck } from 'lucide-react'
 import {
   createDevice,
   getDevicePolicies,
-  getDeviceReadiness,
   getDevices,
   scanDevice,
   type DevicePolicy,
@@ -17,7 +16,6 @@ import {
 import { Button, Card, CardSkeleton, EmptyState, ErrorState, Field, Input, Modal, PageHeader, Select, useToast } from '@/components/ui'
 import { devicePolicyLabel } from '@/lib/devicePolicyLabel.mjs'
 import { deviceTargetScorePresentation } from '@/lib/deviceScanPresentation.mjs'
-import { usePoll } from '@/lib/usePoll'
 
 const DEVICE_CLASSES = [
   ['generic', 'Connected device'], ['media', 'TV or media device'], ['camera', 'Camera'],
@@ -26,8 +24,6 @@ const DEVICE_CLASSES = [
   ['server', 'Server'],
 ] as const
 const PAGE_SIZE = 50
-const READINESS_LIVE_REFRESH_MS = 3_000
-const READINESS_IDLE_REFRESH_MS = 60_000
 
 function parsePortHints(value: string): number[] {
   if (!value.trim()) return []
@@ -46,9 +42,7 @@ export default function DevicesPage() {
   const [policies, setPolicies] = useState<DevicePolicy[]>([])
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
-  const [enabled, setEnabled] = useState(true)
-  const [workerReady, setWorkerReady] = useState(false)
-  const [readinessState, setReadinessState] = useState<NetworkReadiness | null>(null)
+  const { enabled, workerReady, readinessState } = useNetworkReadiness()
   const [search, setSearch] = useState('')
   const [addOpen, setAddOpen] = useState(false)
   const [scanTarget, setScanTarget] = useState<DeviceTarget | null>(null)
@@ -86,22 +80,6 @@ export default function DevicesPage() {
 
   useEffect(() => { const timer = setTimeout(load, 250); return () => clearTimeout(timer) }, [load])
   useEffect(() => { setPage(0) }, [search])
-  // Readiness polls quickly while the network worker is not ready (it is starting or was just
-  // enabled) and slowly once it is; usePoll pauses it in a hidden tab and backs off on errors.
-  usePoll(async (signal) => {
-    try {
-      const readiness = await getDeviceReadiness()
-      if (signal.aborted) return
-      setEnabled(readiness.enabled)
-      setWorkerReady(readiness.enabled && readiness.status === 'ready')
-      setReadinessState(readiness)
-    } catch (error) {
-      if (signal.aborted) return
-      setWorkerReady(false)
-      setReadinessState({status:'not_ready',message:'Network scanning availability could not be checked. Try refreshing the page.'})
-      throw error
-    }
-  }, { intervalMs: READINESS_LIVE_REFRESH_MS, idleIntervalMs: READINESS_IDLE_REFRESH_MS, live: !workerReady })
 
   async function addDevice() {
     if (!form.primary_locator.trim()) return
@@ -127,7 +105,7 @@ export default function DevicesPage() {
   }
 
   async function startScan() {
-    if (!scanTarget) return
+    if (!scanTarget || !workerReady) return
     setScanning(true)
     try {
       const queued = await scanDevice(scanTarget.id, {
@@ -195,7 +173,7 @@ export default function DevicesPage() {
         </div>
       </Modal>
 
-      <Modal open={Boolean(scanTarget)} title={`Scan ${scanTarget?.name || 'device'}`} onClose={() => setScanTarget(null)} footer={<><Button variant="secondary" onClick={() => setScanTarget(null)}>Cancel</Button><Button loading={scanning} disabled={!scanForm.confirm_authorized} onClick={startScan}>Queue scan</Button></>}>
+      <Modal open={Boolean(scanTarget)} title={`Scan ${scanTarget?.name || 'device'}`} onClose={() => setScanTarget(null)} footer={<><Button variant="secondary" onClick={() => setScanTarget(null)}>Cancel</Button><Button loading={scanning} disabled={!workerReady || !scanForm.confirm_authorized} onClick={startScan}>Queue scan</Button></>}>
         <div className="space-y-4">
           <Field label="Coverage"><Select value={scanForm.profile} onChange={(event) => setScanForm({ ...scanForm, profile: event.target.value })}><option value="inventory">Inventory — top 100 TCP ports + curated UDP, lightest</option><option value="posture">Posture — all 65,535 TCP ports + curated UDP, slower</option><option value="thorough">Thorough — all 65,535 TCP ports + deeper fingerprints, heaviest</option></Select></Field>
           {scanForm.profile !== 'inventory' && <p className="rounded-sm border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-200">This profile checks every TCP port and can take hours on slow or filtered devices. Start with Inventory unless complete port coverage is required.</p>}

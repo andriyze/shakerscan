@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 import json
 
+import pytest
+
 from api import family_proof
 from api.exposure.advisory_lookup import evaluate_service
 from api.exposure.service_intel import MAX_CANDIDATES, enrich_service
@@ -69,6 +71,66 @@ def test_separate_provider_credit_and_disagreement_survive_projection():
     assert claims["product"]["provider"] == "nmap"
     assert claims["version"]["provider"] == "native_protocol_adapters"
     assert inventory(source())["components"][0]["claims"]["product"]["provider"] == "unknown"
+
+
+@pytest.mark.parametrize("product,version,conflicts", [
+    ("Other", "1.2", ["product"]),
+    ("Example", "2.7", ["version"]),
+    ("Other", "2.7", ["product", "version"]),
+])
+def test_disagreement_does_not_attach_another_claims_package(product, version, conflicts):
+    build = f"{product}_{version} Ubuntu-3ubuntu0.6"
+    row = inventory(source(
+        field_sources={"product": "nmap", "version": "nmap"},
+        protocol_identity={"status": "identified", "protocol": "example", "product": product,
+                           "version": version, "version_reported": build, "version_basis": "reported"},
+    ))
+    evidence, = row["evidence"]
+    assert evidence["conflicting_fields"] == conflicts
+    assert evidence["adapter_claim"]["version_reported"] == build
+    assert (row["product"], row["version"], row["protocol"]) == ("Example", "1.2", "example")
+    assert row["version_reported"] is None and row["version_basis"] is None
+    component, = row["components"]
+    assert component["package_version"] is None and component["distribution"] is None
+    assert component["claims"]["version"]["provider"] == "nmap"
+
+
+def test_port_only_evidence_keeps_presence_and_identity_on_separate_clocks():
+    presence = source(id="new", detection_method=None, product="", version="", cpe=None,
+                      service_name="unknown", field_sources={"state": "naabu"})
+    bare = inventory(presence)
+    assert bare["presence"] == "observed_open" and bare["identity_basis"] == "port_hint"
+    assert bare["identity_observed_at"] is None and bare["components"] == []
+    assert bare["evidence"][0]["field_sources"] == {"state": "naabu"}
+    old = source(id="old", last_seen_at="2026-12-01T00:00:00Z", service_name="example",
+                 field_sources={"product": "nmap", "version": "nmap", "cpe": "nmap"})
+    row = inventory(presence, old)
+    assert (row["service"], row["product"], row["version"]) == ("example", "Example", "1.2")
+    assert row["freshness"] == "recent" and row["identity_stale"]
+    assert row["identity_observed_at"].startswith("2026-12-01")
+    assert row["evidence"][-1]["field_sources"] == {"state": "naabu"}
+    assert row["components"][0]["claims"]["version"]["provider"] == "nmap"
+
+
+def test_saved_native_identity_and_advisories_do_not_require_installed_tools(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    build = "Example_1.2 Ubuntu-3ubuntu0.6"
+    row = inventory(source(
+        detection_method=None, cpe=None, service_name="example",
+        field_sources={"state": "naabu", "product": "native_protocol_adapters",
+                       "version": "native_protocol_adapters"},
+        protocol_identity={"status": "identified", "protocol": "example", "product": "Example",
+                           "version": "1.2", "version_reported": build, "version_basis": "reported"},
+    ))
+    assert row["version_reported"] == build and row["version_basis"] == "reported"
+    component, = row["components"]
+    assert component["package_version"] == build
+    assert component["claims"]["version"]["provider"] == "native_protocol_adapters"
+    assert row["evidence"][0]["field_sources"]["state"] == "naabu"
+    enrich_service(row, {"status": "available", "advisories": [record(0)]}, device_advisories.match_advisories)
+    candidate, = row["cve_candidates"]
+    assert candidate["id"] == "CVE-2026-1000" and candidate["applicability"] == "candidate"
+    assert row["findings"] == []
 
 
 def test_graph_does_not_default_to_nmap():

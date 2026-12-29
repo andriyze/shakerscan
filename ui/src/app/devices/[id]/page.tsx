@@ -1,6 +1,6 @@
 'use client'
 
-import { NetworkScanReadiness, type NetworkReadiness } from '@/components/NetworkScanReadiness'
+import { NetworkScanReadiness, useNetworkReadiness } from '@/components/NetworkScanReadiness'
 
 import Link from '@/components/WorkspaceLink'
 import { RetireDeviceButton } from '@/components/RetireDeviceButton'
@@ -11,7 +11,7 @@ import { DeviceCollectionEnvironments } from '@/components/DeviceCollectionEnvir
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useSearchParams, useRouter } from 'next/navigation'
 import { Activity, Bot, ChevronDown, ChevronUp, CircleHelp, ExternalLink, FileJson, Globe, KeyRound, MapPin, Pencil, Router, Trash2, Upload, Wifi, WifiOff } from 'lucide-react'
-import { changeDeviceLocator, createDeviceCredential, createDeviceRequestCollection, deactivateDeviceCredential, deactivateDeviceRequestCollection, formatDate, getDevice, getDeviceCredentials, getDeviceReadiness, getDeviceRequestCollection, getDeviceRequestCollections, getDeviceScanActivity, getScan, renameDevice, scanDevice, type DeviceCredentialProfile, type DeviceDetailResponse, type DeviceRequestCollection, type DeviceRequestCollectionRequest, type DeviceScanActivity, type DeviceService, type Scan } from '@/lib/api'
+import { changeDeviceLocator, createDeviceCredential, createDeviceRequestCollection, deactivateDeviceCredential, deactivateDeviceRequestCollection, formatDate, getDevice, getDeviceCredentials, getDeviceRequestCollection, getDeviceRequestCollections, getDeviceScanActivity, getScan, renameDevice, scanDevice, type DeviceCredentialProfile, type DeviceDetailResponse, type DeviceRequestCollection, type DeviceRequestCollectionRequest, type DeviceScanActivity, type DeviceService, type Scan } from '@/lib/api'
 import { Button, Card, EmptyState, ErrorState, Field, Input, Modal, PageHeader, RecordNotFound, ScanStatusBadge, Select, TableSkeleton, Textarea, useToast } from '@/components/ui'
 import { isNotFoundError } from '@/lib/fetchLayer.mjs'
 import { authorizedByPhrase } from '@/lib/assetAuthorization.mjs'
@@ -22,9 +22,9 @@ import { usePoll } from '@/lib/usePoll'
 
 const DEVICE_LIVE_REFRESH_MS = 10_000
 const DEVICE_IDLE_REFRESH_MS = 60_000
-type DevicePagePart = 'credentials' | 'collections' | 'readiness'
+type DevicePagePart = 'credentials' | 'collections'
 const DEVICE_PAGE_PART_LABELS: Record<DevicePagePart, string> = {
-  credentials: 'authentication profiles', collections: 'request collections', readiness: 'network scan readiness',
+  credentials: 'authentication profiles', collections: 'request collections',
 }
 
 const TERMINAL_SCAN_STATUSES: readonly string[] = ['completed', 'failed', 'cancelled']
@@ -94,8 +94,7 @@ function DeviceDetailContent() {
   const [missing, setMissing] = useState(false)
   const [unavailableParts, setUnavailableParts] = useState<DevicePagePart[]>([])
   const [retryingParts, setRetryingParts] = useState(false)
-  const [workerReady, setWorkerReady] = useState(false)
-  const [readinessState, setReadinessState] = useState<NetworkReadiness | null>(null)
+  const { workerReady, readinessState } = useNetworkReadiness(!missing)
   const [scanOpen, setScanOpen] = useState(searchParams.get('action') === 'scan')
   const [credentialOpen, setCredentialOpen] = useState(false)
   const [requestImportOpen, setRequestImportOpen] = useState(false)
@@ -130,17 +129,19 @@ function DeviceDetailContent() {
   }, [scanOpen, data?.device.id])
 
   const load = useCallback(async () => {
-    // Only the device itself is essential: a side request that fails (credentials, collections,
-    // Hunt history, readiness) marks its own section and keeps the rest of the page.
+    // A failed credentials or collections request marks only its own section.
     // The parts stored under the device are read once the device answered, so an id that is no
     // device costs one refused read, not three.
     const deviceRead = getDevice(deviceId)
-    const [device, credentialData, collectionData, readinessData] = await Promise.allSettled([deviceRead, deviceRead.then(() => getDeviceCredentials(deviceId)), deviceRead.then(() => getDeviceRequestCollections(deviceId)), getDeviceReadiness()])
+    const [device, credentialData, collectionData] = await Promise.allSettled([
+      deviceRead,
+      deviceRead.then(() => getDeviceCredentials(deviceId)),
+      deviceRead.then(() => getDeviceRequestCollections(deviceId)),
+    ])
     const unavailable: DevicePagePart[] = []
     if (device.status === 'fulfilled') { setData(device.value); setFailed(false); setMissing(false) } else { setFailed(true); setMissing(isNotFoundError(device.reason)) }
     if (credentialData.status === 'fulfilled') setCredentials(credentialData.value.profiles || []); else unavailable.push('credentials')
     if (collectionData.status === 'fulfilled') setRequestCollections(collectionData.value.collections || []); else unavailable.push('collections')
-    if (readinessData.status === 'fulfilled') { const readiness = readinessData.value; setWorkerReady(readiness.enabled && readiness.status === 'ready'); setReadinessState(readiness) } else unavailable.push('readiness')
     setUnavailableParts(unavailable)
     setLoading(false)
   }, [deviceId])
@@ -183,9 +184,8 @@ function DeviceDetailContent() {
     }
   }, [deviceId])
 
-  // 10 s while a device scan is queued/running or the network worker is not ready yet, then a
-  // slow refresh; usePoll pauses in a hidden tab and backs off on errors.
-  const deviceLive = !workerReady || Boolean(data?.scans?.some((item) => item.status === 'pending' || item.status === 'queued' || item.status === 'running'))
+  // Only a queued or running scan needs a fast refresh of the full inventory.
+  const deviceLive = Boolean(data?.scans?.some((item) => item.status === 'pending' || item.status === 'queued' || item.status === 'running'))
   // An id that is no device is not asked for again.
   useEffect(() => { setMissing(false) }, [deviceId])
   usePoll(load, { intervalMs: DEVICE_LIVE_REFRESH_MS, idleIntervalMs: DEVICE_IDLE_REFRESH_MS, live: deviceLive, enabled: !missing, deps: [load] })

@@ -16,8 +16,13 @@ test('device collection summaries tolerate list responses without request previe
 })
 
 test('device detail and list share the canonical readiness gate', () => {
-  assert.match(page, /getDeviceReadiness\(\)/)
-  assert.match(page, /setWorkerReady\(readiness\.enabled && readiness\.status === 'ready'\)/)
+  const list = fs.readFileSync(path.join(root, 'src/app/devices/page.tsx'), 'utf8')
+  const gate = fs.readFileSync(path.join(root, 'src/components/NetworkScanReadiness.tsx'), 'utf8')
+  assert.match(gate, /getDeviceReadiness\(/)
+  assert.match(gate, /enabled && readinessState\?\.status === 'ready'/)
+  assert.match(page, /useNetworkReadiness\(!missing\)/)
+  assert.match(list, /useNetworkReadiness\(\)/)
+  assert.match(list, /disabled=\{!workerReady \|\| !scanForm\.confirm_authorized\}/)
   assert.match(page, /disabled=\{!workerReady\}/)
   assert.match(page, /if \(!workerReady\) \{/)
 })

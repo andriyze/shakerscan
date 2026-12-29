@@ -4499,7 +4499,7 @@ export async function routeAiOps(payload: {
 }
 
 // Connected devices — a network-oriented view of canonical targets.
-export async function getDeviceReadiness(): Promise<{
+export async function getDeviceReadiness(signal?: AbortSignal): Promise<{
   enabled: boolean
   status: string
   message?: string | null
@@ -4525,7 +4525,7 @@ export async function getDeviceReadiness(): Promise<{
   optional_sensor_capabilities: string[]
   wireless_status: string
 }> {
-  const res = await fetch(`${API_URL}/devices/readiness`, { cache: 'no-store' })
+  const res = await fetch(`${API_URL}/devices/readiness`, { cache: 'no-store', signal })
   if (!res.ok) throw new Error(await getApiErrorMessage(res, 'Failed to fetch device readiness'))
   return res.json()
 }

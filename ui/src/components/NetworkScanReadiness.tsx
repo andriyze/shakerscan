@@ -1,11 +1,42 @@
+'use client'
+
+import { useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { Card } from '@/components/ui'
+import { getDeviceReadiness } from '@/lib/api'
 import { networkReadinessPresentation } from '@/lib/networkReadiness.mjs'
+import { usePoll } from '@/lib/usePoll'
 
 export type NetworkReadiness = {
   status: string
   message?: string | null
   remedy?: string | null
+}
+
+const READINESS_LIVE_REFRESH_MS = 3_000
+const READINESS_IDLE_REFRESH_MS = 60_000
+
+/** Only live actions wait for capacity. A worker outage must not stall or reload saved data. */
+export function useNetworkReadiness(active = true) {
+  const [enabled, setEnabled] = useState(true)
+  const [readinessState, setReadinessState] = useState<NetworkReadiness | null>(null)
+  const workerReady = enabled && readinessState?.status === 'ready'
+  usePoll(async (signal) => {
+    try {
+      const readiness = await getDeviceReadiness(AbortSignal.any([signal, AbortSignal.timeout(10_000)]))
+      if (signal.aborted) return
+      setEnabled(readiness.enabled)
+      setReadinessState(readiness)
+    } catch (error) {
+      if (signal.aborted) return
+      setReadinessState({
+        status: 'not_ready',
+        message: 'Network scanning availability could not be checked. Saved services and results are still accessible.',
+      })
+      throw error
+    }
+  }, { intervalMs: READINESS_LIVE_REFRESH_MS, idleIntervalMs: READINESS_IDLE_REFRESH_MS, live: !workerReady, enabled: active })
+  return { enabled, workerReady, readinessState }
 }
 
 export function NetworkScanReadiness({ readiness }: { readiness: NetworkReadiness | null }) {
