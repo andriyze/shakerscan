@@ -208,6 +208,66 @@ There are three different denominators. **Web jobs unaffected** can be high beca
 4. **Publish two measures.** Outcome retention equals equivalent required outcomes divided by baseline required outcomes. Job retention equals jobs preserving every required outcome divided by baseline jobs requiring any of them. Break down by workflow and severity. Publish counts alongside percentages. A high weighted average cannot waive a failed mandatory workflow or lost critical finding.
 5. **Make a release decision.** Keep the full-parity gate closed until both licensing and functional evidence pass. If removal is urgent, explicitly approve and communicate any reduced scope under C3. A truthful incomplete report protects the customer but does not restore missing coverage.
 
+### C0.2. Which product, version and CVE claims depend on Nmap?
+
+**Decision. Treat device product and version data as mixed-source until individual claims can be attributed.** Exposure's advisory calculation works on stored records without running Nmap. Its inputs can still depend on Nmap. Losing an input can change which advisories appear, even when the advisory snapshot and matcher are unchanged. Keep the device parity gate closed. Treat new device submission availability (C0), surviving software identities and verified findings as three separate measures.
+
+This is a source and offline reporting audit at [3ee4a4b7](https://github.com/andriyze/shakerscan/tree/3ee4a4b7c98eb7be3e3d4fe3a3f1d412aa12567c). No live collection, production database, paired fleet or per-provider coverage experiment was available. The analysis concerns the interpretation of existing evidence. It does not specify a substitute fingerprinting engine.
+
+| Question | What the code establishes | What remains unknown |
+| --- | --- | --- |
+| Is a service label a product? | No. [Identity fields](../scanner/scanner_tools/service_identity.py#L104) separate protocol, product, version, announced build, version basis and authentication. A port hint by itself proves none of these | How many distinct products have independently supported names |
+| Who supplied the displayed product? | [Device XML parsing](../scanner/scanner_tools/device_posture.py#L500) reads product, version and the first CPE. [The merge](../scanner/scanner_tools/device_posture.py#L974) retains nonempty values. [Native identity handling](../scanner/scanner_tools/device_service_identity.py#L75) saves a nested record and only fills empty top-level product and version fields | A populated top-level field does not tell us whether native evidence agrees, disagrees or is absent |
+| Who supplied the version? | Product and version fallbacks are independent. A pre-existing product can be paired with a version from another source. The nested build string has a different meaning from an upstream version | Whether the sources refer to the same product and build. A native identification count cannot be interpreted as version coverage |
+| Does every product need a provider-supplied CPE? | No. [Exposure](../api/exposure/service_intel.py#L475) can use supplied identifiers or derive identifiers from known products. [HTTP and application observations](../api/exposure/service_inventory.py#L167) are separate evidence paths | A derived identifier is an interpretation of its input, not independent corroboration. A web application and its listener can be different components |
+| Does CVE correlation require Nmap at evaluation time? | Neither the [Exposure enrichment path](../api/exposure/service_intel.py#L434) nor [device advisory review](../api/devices/router.py#L3148) runs Nmap to evaluate stored identities. Both consume a snapshot and stored identity data | The share of advisories that would lose their only supporting identity without Nmap |
+| Does losing a candidate mean losing a verified finding? | No. [Exposure candidates](../api/exposure/service_intel.py#L541) start without linked validation. [Device proof](../api/family_proof.py#L97) requires authoritative identity as well as an exact identity, affected range and verified snapshot | How many independently validated findings relied on a particular source |
+
+**Historical evidence limit.** Rechecked the [pre-removal benchmark directory](https://github.com/andriyze/shakerscan/tree/f56580eb50ef73ad6c2a9c40042d0d8541b312d6/results/benchmark-runs) associated with [the scorecard cleanup](https://github.com/andriyze/shakerscan/commit/97e873e53434048787a82143a7b603dc588d6770). The 54 JSON files contain 43 distinct scan IDs after repeats and error-only records are excluded. None contained the checked product or version source fields, protocol identity, identity evidence tier or CVE candidate list. They summarize web benchmarks. Zero of these files supports a field-level dependency estimate. Neither 0% nor 99% follows from them.
+
+#### Findings in the reporting path
+
+**1. Highest priority. Missing evidence can be recorded as a refutation.** [Device advisory review](../api/devices/router.py#L3152) looks for the requested advisory in a result list limited to 50. It sets `version_outside_affected_range` when the match is absent. [The matcher](../scanner/scanner_tools/device_advisories.py#L516) can stop at its limit. Absence can also mean unknown identity or a changed snapshot. [The family evaluator](../api/family_proof.py#L166) treats that flag as refuting evidence. An isolated check of the evaluator produced `inconclusive` for empty evidence and `refuted` with that flag. This demonstrates the predicate, not a count of incorrect production decisions.
+
+Require explicit, comparable version evidence and a specific advisory exclusion before reporting an out-of-range result. Keep missing identity, missing advisory and truncated results inconclusive with distinct reasons. Test that disappearance of a provider never closes a prior finding by itself.
+
+**2. A retained table label can suppress a separately observed identity.** [Device source projection](../api/exposure/service_sources.py#L25) reads both the stored detection method and nested identity. It forwards selected nested metadata while taking product and version from the stored service columns. [Normalization](../api/exposure/service_inventory.py#L214) clears product, version and CPE for a table label and excludes the associated identity fields. This is correct for an uncorroborated hint. The same branch can discard a separate observed claim when both survive in one row.
+
+An offline check passed a fictional product and version with a nested identified record through the actual device source and normalization functions. Only the method varied.
+
+| Stored method | Output product | Output version | Output protocol | Components |
+| --- | --- | --- | --- | ---: |
+| table | absent | absent | absent | 0 |
+| probed | Example | 1.2 | example | 1 |
+| absent | Example | 1.2 | example | 1 |
+
+This reproduces a projection difference. It does not establish how often the persistence layer writes this combination. Add a database round-trip test before estimating prevalence. Keep a bare table hint untrusted. Where separately supported claims exist, report their own provenance and surface conflicts rather than silently combining evidence.
+
+**3. The final source label cannot measure contribution.** [Evidence construction](../scanner/scanner_tools/device_evidence.py#L100) writes a literal Nmap label for interface and service-state observations. [Component provenance](../api/exposure/service_components.py#L79) records basis, evidence reference, recipe and source field, but a merged service row can already contain multiple producers. [Network component conversion](../api/exposure/service_components.py#L39) labels a parsed upstream version as reported. This label alone does not prove who observed it. Count neither literal Nmap labels nor generic network fingerprints as exclusive Nmap credit. Treat untraceable older records as unknown.
+
+**4. A fresh product can coexist with a stale version.** [Component merging](../api/exposure/service_components.py#L91) intentionally retains a version when a later product claim lacks one. A synthetic versioned claim on December 1 and product-only refresh on December 20 yielded recent product and stale version on December 21 under the seven-day policy. [Field freshness](../api/exposure/service_components.py#L157) distinguishes these. The [candidate summary](../api/exposure/service_intel.py#L560) copies service-level identity staleness. Do not present that single flag as evidence of a fresh version. Show the timestamp and freshness of the version actually used for the advisory.
+
+**5. Candidate totals cannot establish source coverage.** The [Exposure component selection](../api/exposure/service_intel.py#L379) prefers named components and falls back to a legacy service identity. [Candidate projection](../api/exposure/service_intel.py#L563) keeps one entry per advisory ID per service and displays at most 30. [Component storage](../api/exposure/service_components.py#L33) also bounds history and references. Review original retained claims before deduplication where available. Report truncation and unavailable history as unknown.
+
+#### How to interpret CVE claims
+
+- [Applicability](../api/exposure/service_intel.py#L406) distinguishes an identified product and reported upstream version in an exact affected range from probable names, inferred or missing versions, distribution packages and unresolved ranges. A candidate labelled affected is still a candidate. Local remediation status is a separate fact.
+- The [identity evidence tier](../scanner/scanner_tools/device_advisories.py#L156) defaults to fingerprint evidence when an authoritative tier is missing or invalid. The [matcher](../scanner/scanner_tools/device_advisories.py#L519) distinguishes an exact fingerprint match from authoritative inventory. Native and external fingerprints both need independent evidence for a stronger claim.
+- [NIST's CPE explanation](https://nvd.nist.gov/general/faq-sections/cpe-faqs) distinguishes product identifiers from applicability statements. [Red Hat's backporting guidance](https://access.redhat.com/security/updates/backporting) explains why an upstream version alone can misrepresent patch status. Preserve package revisions and vendor status. Never present a missing or incomparable version as fixed.
+
+#### Required decision report before removing a provider
+
+Use authorized, retained records only. Hold the advisory snapshot, observation window, freshness cutoff and enabled intelligence sources fixed. Keep device, Scan, Hunt and web application cohorts separate. For each asset and component, report independent counts for protocol, product, exact version or build, CPE, advisory candidate and verified finding. Require compatible component identity, observation time and evidence for each field. A copied claim, derived CPE or repeated export counts once.
+
+| Evidence category | Decision rule |
+| --- | --- |
+| Nmap-only in retained evidence | A traceable Nmap claim exists and the comparable source records are complete with no equivalent independent claim |
+| Independently supported | An independently attributable record supports the same field for the same component and time window. Report agreement with Nmap separately |
+| Conflicting | Product, build, component or time binding disagrees. Do not give either source exclusive credit |
+| Unknown | Missing provider history, incomplete job, stale version, merged-only source, absent comparison or truncated evidence |
+
+Publish the four counts and denominator for each field. Report Nmap-only divided by all eligible records as a documented lower bound, with unknowns and conflicts visible. Distinguish advisory candidates that lose support from independently verified findings whose evidence remains valid. Do not estimate what a different collector would have discovered from historical absence. Require review of all unsupported customer-critical identities before declaring parity.
+
 ### C1. Freeze a compatibility ledger
 
 At implementation start, inventory tracked references to Nmap, NSE, related packages, paths, data files, output formats and generated contracts. Include runtime images, release archives, SBOMs, installer defaults, UI, documentation and downstream enterprise packaging. Classify each occurrence as execution, readiness, historical reader, presentation, fixture, negative assertion or unrelated match. GitHub search is capped and cannot establish completeness.
