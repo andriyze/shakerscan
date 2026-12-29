@@ -34,12 +34,16 @@ def capacity_state(*, enabled, configured, reports, capable_count, elapsed=None)
                     message='Network scanning capacity is disabled on this installation.',
                     remedy='Run shakerscan devices start to enable it.')
     if reports:
-        stale = (any(report['build_current'] is False for report in reports)
-                 and not any(report['build_current'] is True for report in reports))
+        # Keep the existing stale-build reason for clients even when other
+        # workers have a current build but lack one of the live dependencies.
+        stale = any(report['build_current'] is False for report in reports)
+        remedy = _worker_remedy(reports)
+        if stale and any(report['build_current'] is True for report in reports):
+            remedy = f'At least one worker has an outdated build. {remedy}'
         return dict(status='not_ready',
                     reason='device_worker_build_stale' if stale else 'device_worker_missing_nmap_naabu_or_build_identity',
                     message='Network scanning is unavailable. You can still review saved services and results.',
-                    remedy=_worker_remedy(reports))
+                    remedy=remedy)
     elapsed = time.monotonic() - STARTED_AT if elapsed is None else elapsed
     if elapsed < STARTUP_GRACE_SECONDS:
         return dict(status='starting', reason='network_worker_starting',

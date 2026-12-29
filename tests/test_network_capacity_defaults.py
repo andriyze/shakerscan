@@ -129,10 +129,11 @@ def test_disjoint_worker_tools_cannot_be_combined_or_filled_in_by_a_stale_build(
     stale = {'build_current': False, 'tools': ['nmap', 'naabu']}
     result = capacity_state(enabled=True, configured=True, reports=[current, stale], capable_count=0)
     assert result['status'] == 'not_ready' and 'Nmap' in result['remedy']
-    assert result['reason'] == 'device_worker_missing_nmap_naabu_or_build_identity'
+    assert result['reason'] == 'device_worker_build_stale' and 'outdated build' in result['remedy']
     split = [current, {'build_current': True, 'tools': ['nmap']}]
     result = capacity_state(enabled=True, configured=True, reports=split, capable_count=0)
     assert result['status'] == 'not_ready' and 'same worker' in result['remedy']
+    assert result['reason'] == 'device_worker_missing_nmap_naabu_or_build_identity'
 
 
 @pytest.mark.asyncio
