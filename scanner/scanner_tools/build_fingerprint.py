@@ -124,6 +124,11 @@ def source_file_map(workspace_root: str = "/workspace") -> dict[str, str]:
     ):
         _add_tree(files, package_root, logical_root)
     _add_v2_api_packages(files, api_root)
+    # The source checkout contains the NSE asset for the default worker.
+    # Only adjust the expected file set. Always hash every file present in
+    # /app so an accidentally mixed worker cannot report itself as current.
+    if os.environ.get("SHAKERSCAN_WORKER_TARGET") == "worker-no-nmap":
+        files.pop("capabilities/nse_http.nse", None)
     # Bound Hunt methodology changes capability selection, budget narrowing,
     # planner preconditions, and promotion guidance. It is therefore part of
     # the executable API contract and must invalidate fleet freshness.
