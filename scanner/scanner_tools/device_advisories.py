@@ -436,6 +436,22 @@ def readable_advisory_title(title: Any, advisory_id: Any = "") -> str:
     return text or str(advisory_id or "")
 
 
+def review_evidence(match: dict[str, Any] | None, *, authoritative: bool) -> dict[str, bool]:
+    """A verified snapshot is not, by itself, evidence for or against a specific advisory."""
+    if not match:
+        return {}
+    exact = match.get("match_type") == "exact_cpe_version_range"
+    return {
+        "exact_product_identity": exact,
+        "authoritative_product_identity": authoritative,
+        "version_in_affected_range": match.get("version_evaluation") == "affected",
+        "advisory_snapshot_verified": True,
+        "version_outside_affected_range": exact and authoritative and match.get("version_evaluation") == "not_affected",
+        "heuristic_product_match": match.get("match_type") == "heuristic_product",
+        "reexecuted_at_handoff": False,
+    }
+
+
 def match_advisories(
     records: Any, *, cpe: str | None, product: str | None, version: str | None,
     identity_evidence_tier: str | None = None, limit: int = 50, vendor_ranges: bool = False,

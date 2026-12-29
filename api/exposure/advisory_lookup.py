@@ -17,6 +17,7 @@ import threading
 from typing import Any, Iterable, Mapping
 
 from .service_intel import (
+    advisory_freshness,
     CVE_ID, _briefing, _component_queries, _exploitation_context, _versionless, applicability, candidate_priority,
     derived_cpes, snapshot_summary, versionless_derived_cpes,
 )
@@ -509,6 +510,7 @@ def evaluate_service(service: Mapping[str, Any], records: list[Mapping[str, Any]
         return row
     component, result = decided[0]
     row.update(result)
+    row.update(advisory_freshness(service, component))
     row["component"] = {
         "id": component.get("id"), "role": component.get("role"), "base_path": component.get("base_path"),
         "product": text(component.get("product"), 120) or None, "product_status": component.get("product_status"),

@@ -78,12 +78,16 @@ async def identify_device_services(
         service["identity"] = public
         if public["status"] != si.STATUS_IDENTIFIED:
             return
+        sources = service.setdefault("field_sources", {})
         if _unnamed(service) and public["protocol"]:
+            sources["service_name"] = "native_protocol_adapters"
             service["service_name"] = public["protocol"]
             service["identity_basis"] = "protocol_adapter"
         if not service.get("product") and public.get("product"):
+            sources["product"] = "native_protocol_adapters"
             service["product"] = public["product"]
         if not service.get("version") and public.get("version"):
+            sources["version"] = "native_protocol_adapters"
             service["version"] = public["version"]
 
     await asyncio.gather(

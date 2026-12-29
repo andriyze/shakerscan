@@ -78,6 +78,7 @@ def _version_strength(claim: Mapping[str, Any]) -> int:
 
 def _provenance(claim: Mapping[str, Any], context: Mapping[str, Any], field: str) -> dict[str, Any]:
     return {
+        "provider": (context.get("field_sources") or {}).get(field, "unknown"),
         "basis": claim["basis"],
         "source_field": claim["product_source_field" if field == "product" else "version_source_field"],
         "recipe": claim["recipe"], "recipe_version": claim["recipe_version"],
@@ -134,9 +135,13 @@ def merge(record: dict[str, Any], claims: Iterable[Mapping[str, Any]], context: 
                  "evidence_ref": context.get("evidence_ref")}
         last = current["history"][-1] if current["history"] else None
         if last is None or any(last[k] != entry[k] for k in ("product_status", "version", "version_status")):
+            if len(current["history"]) >= MAX_COMPONENT_HISTORY:
+                current["history_truncated"] = True
             current["history"] = [*current["history"], entry][-MAX_COMPONENT_HISTORY:]
         ref = context.get("evidence_ref")
         if ref and ref not in current["evidence_refs"]:
+            if len(current["evidence_refs"]) >= MAX_COMPONENT_EVIDENCE:
+                current["evidence_refs_truncated"] = True
             current["evidence_refs"] = [*current["evidence_refs"], ref][-MAX_COMPONENT_EVIDENCE:]
 
 
@@ -207,6 +212,7 @@ def provenance_context(item: Mapping[str, Any], evidence: Mapping[str, Any]) -> 
     sni = _clean(item.get("_sni"), 255).lower() or None
     return {
         "evidence_ref": evidence.get("ref"), "observed_at": evidence.get("observed_at"),
+        "field_sources": evidence.get("field_sources"),
         "connected_address": item.get("address"),
         "host": host if host and _HOST.fullmatch(host) else None,
         "sni": sni if sni and _HOST.fullmatch(sni) else None,

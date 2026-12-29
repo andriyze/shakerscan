@@ -236,7 +236,27 @@ def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         components = [c for c in map(service_components.sanitized, carried[:24]) if c]
         if identity_basis == "network_fingerprint":
             components = [c for c in (service_components.network_component(row),) if c] + components
+    # Keep independent claims visible even when the listener itself is a port hint.
+    # A hint is never upgraded into an advisory component or an authorization claim.
+    provenance = {}
+    if kind == "device_service":
+        sources = object_value(row.get("field_sources"))
+        provenance["field_sources"] = {
+            key: sources[key] if sources.get(key) in ("nmap", "naabu", "native_protocol_adapters") else "unknown"
+            for key in ("product", "version", "cpe") if row.get(key)
+        }
+        adapter = object_value(row.get("adapter_claim"))
+        if adapter.get("status") == "identified":
+            fields = identity_fields(adapter)
+            provenance["adapter_claim"] = {
+                key: fields[key] for key in ("protocol", "product", "version", "version_reported", "version_basis")
+            }
+            provenance["conflicting_fields"] = [
+                key for key in ("product", "version")
+                if row.get(key) and fields[key] and text(row[key]).casefold() != fields[key].casefold()
+            ]
     return {
+        **provenance,
         "address": network_address, "transport": transport, "port": port,
         "application_origin": app_origin, "state": state,
         "service": service, "product": text(row.get("product")) or None,
@@ -315,6 +335,10 @@ def build_inventory(target: Mapping[str, Any], sources: list[dict[str, Any]], *,
             "status": text(source.get("status"), 40) or "unknown",
         }
         claims = item.pop("components", [])
+        # Scope provenance to this receipt so a later observation cannot inherit it.
+        for key in ("adapter_claim", "field_sources", "conflicting_fields"):
+            if key in item:
+                evidence[key] = item.pop(key)
         context = service_components.provenance_context(item, evidence)
         item.pop("_host", None), item.pop("_sni", None)
         record = services.get(sid)
