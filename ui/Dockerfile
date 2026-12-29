@@ -8,9 +8,9 @@ WORKDIR /app
 # package revisions, and retry only this network-bound repository operation.
 ARG TARGETARCH
 ARG APK_TOOLS_VERSION=3.0.8-r0
-# Alpine v3.24/main serves 1.37.0-r35 on x86_64 (dropping r32) while aarch64 still serves r32.
+# Alpine publishes per architecture and drops the old revision, so each one has its own pin.
 ARG BUSYBOX_VERSION_AMD64=1.37.0-r35
-ARG BUSYBOX_VERSION_ARM64=1.37.0-r32
+ARG BUSYBOX_VERSION_ARM64=1.37.0-r35
 ARG OPENSSL_VERSION=3.5.10-r0
 RUN set -eu; \
     if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
@@ -62,9 +62,9 @@ ENV NODE_ENV=production
 
 ARG TARGETARCH
 ARG APK_TOOLS_VERSION=3.0.8-r0
-# Alpine v3.24/main serves 1.37.0-r35 on x86_64 (dropping r32) while aarch64 still serves r32.
+# Alpine publishes per architecture and drops the old revision, so each one has its own pin.
 ARG BUSYBOX_VERSION_AMD64=1.37.0-r35
-ARG BUSYBOX_VERSION_ARM64=1.37.0-r32
+ARG BUSYBOX_VERSION_ARM64=1.37.0-r35
 ARG OPENSSL_VERSION=3.5.10-r0
 RUN set -eu; \
     if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
