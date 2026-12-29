@@ -104,7 +104,7 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
     done
 
 # --- Stage 2: Runtime with Playwright (Chromium) ---
-FROM mcr.microsoft.com/playwright/python:v1.65.2-noble@sha256:38dd67fc654b56b3cba611e4c8eb71cd33750e1cd29eea2a5dc00b484817a75f
+FROM mcr.microsoft.com/playwright/python:v1.65.2-noble@sha256:38dd67fc654b56b3cba611e4c8eb71cd33750e1cd29eea2a5dc00b484817a75f AS worker-base
 
 # System deps for network tooling and additional scanners. Retry with fresh signed
 # indexes when a mirror rotates between update and install; omit no packages.
@@ -118,7 +118,7 @@ FROM mcr.microsoft.com/playwright/python:v1.65.2-noble@sha256:38dd67fc654b56b3cb
 # login and passwd likewise for CVE-2026-150246 (1:4.13+dfsg1-4ubuntu3.4).
 RUN --mount=type=bind,source=scanner/apt_install.sh,target=/tmp/apt_install.sh,ro \
     sh /tmp/apt_install.sh \
-    ca-certificates curl nmap openssl libbrotli1 apt libapt-pkg6.0t64 \
+    ca-certificates curl openssl libbrotli1 apt libapt-pkg6.0t64 \
     dbus dbus-bin dbus-daemon dbus-session-bus-common dbus-system-bus-common dbus-user-session libdbus-1-3 \
     libc6 libc-bin login passwd \
     bind9-dnsutils jq git bash make gcc libpcap0.8 \
@@ -398,6 +398,14 @@ RUN --network=none /opt/tools/nuclei -duc -silent -no-color -tl >/dev/null && \
 # Entry point
 COPY scanner/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
+ENTRYPOINT ["/app/entrypoint.sh"]
+
+# Opt-in source build. The default target consumes this target's manifest, so
+# every full build checks the clean filesystem and saved-evidence path too.
+FROM worker-base AS worker-no-nmap
+LABEL org.shakerscan.worker.nmap="absent"
+RUN --network=none --mount=type=bind,source=scripts/verify_worker_image.py,target=/tmp/verify_worker_image.py,ro \
+    PYTHONPATH=/app python3 -B /tmp/verify_worker_image.py absent
 
 # Bake the human release/build identity into the image itself. Keep this the
 # LAST layer: a new source revision must not invalidate OS packages, Python
@@ -416,4 +424,17 @@ RUN mkdir -p /opt/shakerscan && \
     python3 -c 'import json, os, pathlib; p=pathlib.Path("/opt/shakerscan/release-manifest.json"); p.write_text(json.dumps({"schema_version":"shakerscan-release-identity/v1","version":os.environ["SHAKERSCAN_BUILD_VERSION"],"source_revision":os.environ["SHAKERSCAN_SOURCE_REVISION"]},sort_keys=True)+"\n")' && \
     chmod 0444 /opt/shakerscan/release-manifest.json
 
-ENTRYPOINT ["/app/entrypoint.sh"]
+# Default worker. Keep the package install independent of the commit-bearing
+# manifest. No layer containing Nmap is an ancestor of worker-no-nmap.
+FROM worker-base AS worker
+LABEL org.shakerscan.worker.nmap="present"
+RUN --mount=type=bind,source=scanner/apt_install.sh,target=/tmp/apt_install.sh,ro \
+    sh /tmp/apt_install.sh nmap
+RUN --network=none --mount=type=bind,source=scripts/verify_worker_image.py,target=/tmp/verify_worker_image.py,ro \
+    PYTHONPATH=/app python3 -B /tmp/verify_worker_image.py present
+ARG SCANNER_VERSION=dev
+ARG SCANNER_SOURCE_REVISION=unknown
+ENV SCANNER_VERSION=${SCANNER_VERSION}
+ENV SHAKERSCAN_BUILD_VERSION=${SCANNER_VERSION}
+ENV SHAKERSCAN_SOURCE_REVISION=${SCANNER_SOURCE_REVISION}
+COPY --from=worker-no-nmap /opt/shakerscan/release-manifest.json /opt/shakerscan/release-manifest.json
