@@ -532,7 +532,7 @@ function ServiceDetails({
                 {[
                   ['Identity evidence', readable(service.identity_basis)],
                   ['Freshness', readable(service.freshness)],
-                  ['Detection', `${service.detection_method || 'Method not retained'}${service.detection_confidence !== null ? ` · Nmap ${service.detection_confidence}/10` : ''}`],
+                  ['Detection', `${service.detection_method || 'Method not retained'}${service.detection_confidence != null ? ` · Confidence ${service.detection_confidence}/10` : ''}`],
                   ['Last observed', when(service.last_seen_at)],
                   ['Identity observed', when(service.identity_observed_at)],
                   ['Source execution', readable(service.observation_status)],

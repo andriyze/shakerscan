@@ -37,16 +37,24 @@ function mergeSamePort(records) {
         continue
       }
       existing.evidence.push(...(record.evidence || []))
-      existing.service ||= record.service
-      existing.application_origin ||= record.application_origin
-      // A current binding from either record keeps the row investigable.
-      if (existing.binding_status === 'historical_locator' && record.binding_status !== 'historical_locator') {
-        existing.binding_status = record.binding_status
+      // Prefer a current observation, even if all it confirms is the port.
+      // A service name and its origin must come from the same observation.
+      const wasHistorical = existing.binding_status === 'historical_locator'
+      const historical = record.binding_status === 'historical_locator'
+      if ((wasHistorical && !historical) ||
+          (wasHistorical === historical && identityRank(record) > identityRank(existing))) {
+        rows.set(address, { ...record, address: address || record.address, evidence: existing.evidence })
       }
     }
     merged.push(...rows.values())
   }
   return merged
+}
+
+function identityRank(record) {
+  const named = !['', 'unknown', 'tcpwrapped'].includes(String(record.service || '').trim().toLowerCase())
+  if (named) return record.application_origin ? 3 : 2
+  return record.application_origin ? 1 : 0
 }
 
 /** Split records into confirmed ports, unconfirmed probes and a count of closed/filtered ones. */
