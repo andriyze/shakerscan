@@ -20,6 +20,8 @@ def check_packages(expected: str, *, root: Path = Path("/")) -> None:
             raise RuntimeError("Default worker is missing Nmap")
         if not (data / "nmap-service-probes").is_file() or not any((data / "scripts").glob("*.nse")):
             raise RuntimeError("Default worker is missing service probes or NSE scripts")
+        if not (root / "app/capabilities/nse_http.nse").is_file():
+            raise RuntimeError("Default worker is missing ShakerScan's NSE script")
         return
 
     forbidden = {"nmap", "nmap-common", "ncat", "nping", "ndiff", "zenmap"}

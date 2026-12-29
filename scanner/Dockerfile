@@ -295,7 +295,8 @@ COPY api/local_agent_routes /app/local_agent_routes
 COPY api/agent_routes /app/agent_routes
 COPY api/investigation_routes /app/investigation_routes
 COPY api/retest_routes /app/retest_routes
-COPY api/capabilities /app/capabilities
+# Only the Python modules are shared. The default target adds the NSE asset.
+COPY api/capabilities/*.py /app/capabilities/
 COPY api/capture /app/capture
 COPY api/devices /app/devices
 COPY api/data_lifecycle /app/data_lifecycle
@@ -430,6 +431,7 @@ FROM worker-base AS worker
 LABEL org.shakerscan.worker.nmap="present"
 RUN --mount=type=bind,source=scanner/apt_install.sh,target=/tmp/apt_install.sh,ro \
     sh /tmp/apt_install.sh nmap
+COPY api/capabilities /app/capabilities
 RUN --network=none --mount=type=bind,source=scripts/verify_worker_image.py,target=/tmp/verify_worker_image.py,ro \
     PYTHONPATH=/app python3 -B /tmp/verify_worker_image.py present
 ARG SCANNER_VERSION=dev

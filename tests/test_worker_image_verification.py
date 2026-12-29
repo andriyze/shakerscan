@@ -53,7 +53,25 @@ def test_full_worker_requires_binary_probes_and_scripts(image, monkeypatch):
     with pytest.raises(RuntimeError, match="NSE"):
         check_packages("present", root=image)
     (data / "scripts/example.nse").touch()
+    with pytest.raises(RuntimeError, match="ShakerScan"):
+        check_packages("present", root=image)
+    capabilities = image / "app/capabilities"
+    capabilities.mkdir(parents=True)
+    (capabilities / "nse_http.nse").touch()
     check_packages("present", root=image)
+
+
+def test_shared_capability_copy_covers_all_non_nse_runtime_files():
+    root = Path(__file__).resolve().parents[1]
+    directory = root / "api/capabilities"
+    # Changing the package layout requires extending the shared image copy.
+    shared = {path for path in directory.rglob("*") if path.is_file()
+              and "__pycache__" not in path.parts and path.suffix != ".nse"}
+    assert shared and shared == set(directory.glob("*.py"))
+    base, full = (root / "scanner/Dockerfile").read_text().split("\nFROM worker-base AS worker\n")
+    assert "COPY api/capabilities/*.py /app/capabilities/" in base
+    assert "COPY api/capabilities /app/capabilities" not in base
+    assert "COPY api/capabilities /app/capabilities" in full
 
 
 def test_worker_replays_saved_service_claims_without_binaries(monkeypatch):
