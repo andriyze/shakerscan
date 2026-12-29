@@ -27,7 +27,7 @@ from typing import Any, Callable, Literal, Mapping, Optional
 import urllib.parse
 import uuid
 
-from .readiness import capacity_state
+from .readiness import DEVICE_WORKER_TOOLS, capacity_state
 
 import asyncpg
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -735,6 +735,8 @@ def _device_worker_readiness() -> dict[str, Any]:
         payload = raw_payload.decode("utf-8", "replace") if isinstance(raw_payload, bytes) else raw_payload
         try:
             report = json.loads(payload) if isinstance(payload, str) else dict(payload)
+            if not isinstance(report, dict):
+                continue
             reported_at = datetime.fromisoformat(str(report.get("reported_at") or "").replace("Z", "+00:00"))
             if reported_at.tzinfo is None:
                 reported_at = reported_at.replace(tzinfo=timezone.utc)
@@ -743,7 +745,9 @@ def _device_worker_readiness() -> dict[str, Any]:
                 continue
         except (TypeError, ValueError, json.JSONDecodeError):
             continue
-        tools = sorted({str(item).strip().lower() for item in report.get("tools", []) if str(item).strip()})
+        reported_tools = report.get("tools")
+        tools = sorted({item.strip().lower() for item in reported_tools
+                        if isinstance(item, str) and item.strip()}) if isinstance(reported_tools, list) else []
         build_current = worker_build_current(
             reported_fingerprint=report.get("build_fingerprint"),
             reported_version=report.get("scanner_version"),
@@ -755,7 +759,7 @@ def _device_worker_readiness() -> dict[str, Any]:
             "build_current": build_current,
             "tools": tools,
             "reported_at": report.get("reported_at"),
-            "capable": build_current is True and {"nmap", "naabu"}.issubset(tools),
+            "capable": build_current is True and all(name in tools for name in DEVICE_WORKER_TOOLS),
         })
     capable_count = sum(1 for report in reports if report["capable"])
     state = capacity_state(
@@ -784,7 +788,7 @@ async def get_device_readiness():
         "coverage_profiles": sorted(DEVICE_PROFILES),
         "profile_requirements": {
             profile: {
-                "required_tools": ["naabu", "nmap"],
+                "required_tools": list(DEVICE_WORKER_TOOLS),
                 "tcp_discovery": "naabu",
                 "tcp_enrichment": "nmap_open_ports_only",
                 "udp_discovery": "nmap_curated_ports",
@@ -792,7 +796,7 @@ async def get_device_readiness():
             for profile in sorted(DEVICE_PROFILES)
         },
         "safety_profiles": safety_profile_catalog(),
-        "required_worker_tools": ["naabu", "nmap"],
+        "required_worker_tools": list(DEVICE_WORKER_TOOLS),
         "optional_sensor_capabilities": ["bluetooth", "ble", "passive_traffic"],
         "wireless_status": "planned_sensor_extension",
     }

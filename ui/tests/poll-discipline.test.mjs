@@ -39,11 +39,12 @@ test('converted polls keep their pace and stop when nothing is live', () => {
   const finding = read('src/app/findings/[id]/page.tsx')
   assert.match(finding, /usePoll\(fetchFinding, \{ intervalMs: 4000, live: hasPendingRetest/)
 
-  const devices = read('src/app/devices/page.tsx')
-  assert.match(devices, /READINESS_LIVE_REFRESH_MS = 3_000/)
-  assert.match(devices, /live: !workerReady/)
+  const readiness = read('src/components/NetworkScanReadiness.tsx')
+  assert.match(readiness, /READINESS_LIVE_REFRESH_MS = 3_000/)
+  assert.match(readiness, /live: !workerReady/)
 
   const device = read('src/app/devices/[id]/page.tsx')
+  assert.doesNotMatch(device, /const deviceLive = !workerReady/)
   assert.match(device, /usePoll\(load, \{ intervalMs: DEVICE_LIVE_REFRESH_MS/)
   assert.match(device, /intervalMs: 5_000, live: selectedScanLive/)
   assert.match(device, /intervalMs: 3_000, live: activityLive/)

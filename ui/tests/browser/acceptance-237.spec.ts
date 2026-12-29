@@ -103,6 +103,45 @@ test('target creation accepts an authorized local service on a nonstandard HTTPS
   expect(submissions).toEqual([{ url: 'https://fixture-255:18443', cohort: 'production' }])
 })
 
+test('saved product and version render while worker readiness is pending and survive failure', async ({ page }) => {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  let ready = false
+  const writes: string[] = []
+  await pinMockApiOrigin(page)
+  await page.route(`${MOCK_API_ORIGIN}/**`, async route => {
+    const request = route.request(), path = new URL(request.url()).pathname
+    if (!['GET', 'OPTIONS'].includes(request.method())) writes.push(path)
+    if (path === '/devices/readiness') {
+      await pending
+      if (!ready) return route.fulfill({ status: 503, json: { detail: 'Unavailable' } })
+      return route.fulfill({ json: { enabled: true, status: 'ready' } })
+    }
+    if (path === `/devices/${id}`) return route.fulfill({ json: {
+      device, interfaces: [], scans: [], locator_history: [],
+      services: [{ id: 'saved', transport: 'tcp', port: 1234, state: 'open', service_name: 'example',
+        product: 'Saved Server', version: '1.2.3', last_seen_at: '2026-12-01T00:00:00Z' }],
+    } })
+    return route.fulfill({ json: { status: 'healthy', profiles: [], collections: [], policies: [], runs: [], total: 0 } })
+  })
+  await page.goto(`/devices/${id}`, { waitUntil: 'domcontentloaded' })
+  const saved = page.getByText('Saved Server 1.2.3', { exact: true })
+  const scan = page.getByRole('button', { name: 'Start network scan', exact: true })
+  try {
+    await expect(saved).toBeVisible()
+    await expect(page.getByText(/Checking network scanning availability/)).toBeVisible()
+    await expect(scan).toBeDisabled()
+  } finally {
+    release()
+  }
+  await expect(page.getByText(/Network scanning availability could not be checked/)).toBeVisible()
+  await expect(saved).toBeVisible()
+  await expect(scan).toBeDisabled()
+  ready = true
+  await expect(scan).toBeEnabled({ timeout: 15_000 })
+  expect(writes).toEqual([])
+})
+
 test('one failed side request keeps the device page and offers a retry for that part', async ({ page }) => {
   let credentialReads = 0
   await pinMockApiOrigin(page)

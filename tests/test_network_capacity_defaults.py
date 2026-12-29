@@ -1,8 +1,11 @@
 """Real launcher functions against inert Compose; no Docker or target traffic."""
+from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -107,6 +110,62 @@ def test_stale_or_incapable_worker_is_never_ready(current, reason):
     assert result['status'] == 'not_ready' and result['reason'] == reason
     assert 'shakerscan devices restart' in result['remedy']
     assert './scanner.sh' not in result['remedy']
+
+
+@pytest.mark.parametrize('tools,missing', [
+    (['naabu'], 'Nmap'), (['nmap'], 'Naabu'), ([], 'Naabu and Nmap'),
+])
+def test_missing_live_tools_do_not_imply_lost_inventory(tools, missing):
+    reports = [{'build_current': True, 'tools': tools}]
+    result = capacity_state(enabled=True, configured=True, reports=reports, capable_count=0)
+    assert result['status'] == 'not_ready'
+    assert 'saved' in result['message'] and 'Nmap' not in result['message']
+    assert missing in result['remedy']
+    assert 'shakerscan devices logs' in result['remedy']
+
+
+def test_disjoint_worker_tools_cannot_be_combined_or_filled_in_by_a_stale_build():
+    current = {'build_current': True, 'tools': ['naabu']}
+    stale = {'build_current': False, 'tools': ['nmap', 'naabu']}
+    result = capacity_state(enabled=True, configured=True, reports=[current, stale], capable_count=0)
+    assert result['status'] == 'not_ready' and 'Nmap' in result['remedy']
+    assert result['reason'] == 'device_worker_build_stale' and 'outdated build' in result['remedy']
+    split = [current, {'build_current': True, 'tools': ['nmap']}]
+    result = capacity_state(enabled=True, configured=True, reports=split, capable_count=0)
+    assert result['status'] == 'not_ready' and 'same worker' in result['remedy']
+    assert result['reason'] == 'device_worker_missing_nmap_naabu_or_build_identity'
+
+
+@pytest.mark.asyncio
+async def test_live_readiness_requires_both_tools_on_one_fresh_current_worker(monkeypatch):
+    from api.devices import router
+
+    now = datetime.now(timezone.utc).isoformat()
+
+    def report(tools, version='current', reported_at=now):
+        return json.dumps(dict(tools=tools, reported_at=reported_at, scanner_version=version))
+
+    registry = {
+        'discovery': report(['naabu']), 'other': report(['nmap']),
+        'old': report(['nmap', 'naabu'], 'old'),
+        'expired': report(['nmap', 'naabu'], reported_at='2000-01-01T00:00:00Z'),
+        'invalid': '[]', 'empty': report(None), 'invalid-tools': report({'nmap': False, 'naabu': False}),
+    }
+    monkeypatch.setenv('DEVICE_POSTURE_ENABLED', 'true')
+    monkeypatch.setenv('SHAKERSCAN_NETWORK_WORKER_ENABLED', 'true')
+    monkeypatch.setattr(router, 'get_redis', lambda: SimpleNamespace(hgetall=lambda key: registry))
+    monkeypatch.setattr(router, 'expected_build_fingerprint', lambda: 'expected')
+    monkeypatch.setattr(router, 'current_scanner_version', lambda: 'current')
+    monkeypatch.setattr(router, 'worker_build_current', lambda **kw: kw['reported_version'] == 'current')
+    state = await router.get_device_readiness()
+    assert state['status'] == 'not_ready' and state['capable_worker_count'] == 0
+    assert state['worker_count'] == 5
+    assert state['required_worker_tools'] == ['naabu', 'nmap']
+    assert all(profile['required_tools'] == state['required_worker_tools']
+               for profile in state['profile_requirements'].values())
+    registry['both'] = report(['Naabu', ' NMAP '])
+    ready = await router.get_device_readiness()
+    assert ready['status'] == 'ready' and ready['capable_worker_count'] == 1
 
 
 def test_disabled_capacity_and_feature_do_not_claim_startup():

@@ -129,6 +129,28 @@ def _cpe_list(value: Any) -> list[str]:
     return sorted({text(item, 500) for item in values[:16] if isinstance(item, str) and item.startswith(("cpe:2.3:", "cpe:/"))})
 
 
+def _device_provenance(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep provider credit and disagreement local to the retained observation."""
+    sources = object_value(row.get("field_sources"))
+    fields = {
+        key: sources[key] if sources.get(key) in ("nmap", "naabu", "native_protocol_adapters") else "unknown"
+        for key in ("state", "service_name", "product", "version", "cpe") if row.get(key)
+        and (key != "service_name" or str(row[key]).lower() != "unknown")
+    }
+    provenance: dict[str, Any] = {"field_sources": fields}
+    adapter = object_value(row.get("adapter_claim"))
+    if adapter.get("status") == "identified":
+        identity = identity_fields(adapter)
+        provenance["adapter_claim"] = {
+            key: identity[key] for key in ("protocol", "product", "version", "version_reported", "version_basis")
+        }
+        provenance["conflicting_fields"] = [
+            key for key in ("product", "version")
+            if row.get(key) and identity[key] and text(row[key]).casefold() != identity[key].casefold()
+        ]
+    return provenance
+
+
 def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     """Allowlisted network and positive HTTP evidence, never port-number guesses."""
     row = dict(raw)
@@ -213,13 +235,21 @@ def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     method = text(row.get("method") or row.get("detection_method"), 40) or None
     service = text(row.get("service") or row.get("service_name"), 80).lower() or "unknown"
-    # Nmap's table method is a port-name lookup, not a protocol fingerprint.
-    identity_basis = "port_hint" if method == "table" or kind == "open_port" else "network_fingerprint"
-    if method == "http_response":
-        identity_basis = "http_response"
-    if identity_basis == "port_hint":
+    # A discovery-only device row can have no detection method at all. Classify
+    # it by the evidence present, regardless of which tool supplied the state.
+    state_only = (kind == "device_service" and service == "unknown" and not method
+                  and not any(row.get(key) for key in ("protocol", "product", "version", "cpe")))
+    if method == "table" or kind == "open_port" or state_only:
+        identity_basis = "port_hint"
         service = "unknown"
-        row = {**row, "product": None, "version": None, "cpe": []}
+        row.update(service_name=None, product=None, version=None, cpe=[])
+    else:
+        identity_basis = "http_response" if method == "http_response" else "network_fingerprint"
+    provenance = _device_provenance(row) if kind == "device_service" else {}
+    if provenance.get("conflicting_fields"):
+        # The adapter's build belongs to its own claim. Keep it in evidence,
+        # never on the other product's service row or software component.
+        row.update(version_reported=None, version_basis=None)
     if app_origin:
         parts = urlsplit(app_origin)
         if transport != "tcp" or port != (parts.port or (443 if parts.scheme == "https" else 80)):
@@ -236,25 +266,6 @@ def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         components = [c for c in map(service_components.sanitized, carried[:24]) if c]
         if identity_basis == "network_fingerprint":
             components = [c for c in (service_components.network_component(row),) if c] + components
-    # Keep independent claims visible even when the listener itself is a port hint.
-    # A hint is never upgraded into an advisory component or an authorization claim.
-    provenance = {}
-    if kind == "device_service":
-        sources = object_value(row.get("field_sources"))
-        provenance["field_sources"] = {
-            key: sources[key] if sources.get(key) in ("nmap", "naabu", "native_protocol_adapters") else "unknown"
-            for key in ("product", "version", "cpe") if row.get(key)
-        }
-        adapter = object_value(row.get("adapter_claim"))
-        if adapter.get("status") == "identified":
-            fields = identity_fields(adapter)
-            provenance["adapter_claim"] = {
-                key: fields[key] for key in ("protocol", "product", "version", "version_reported", "version_basis")
-            }
-            provenance["conflicting_fields"] = [
-                key for key in ("product", "version")
-                if row.get(key) and fields[key] and text(row[key]).casefold() != fields[key].casefold()
-            ]
     return {
         **provenance,
         "address": network_address, "transport": transport, "port": port,
@@ -350,9 +361,11 @@ def build_inventory(target: Mapping[str, Any], sources: list[dict[str, Any]], *,
                       "first_seen_at": observed_at, "identity_observed_at": None}
             services[sid] = record
         # A port-only observation refreshes presence, not software identity.
-        if item["identity_basis"] != "port_hint" or not record.get("service"):
+        if item["identity_basis"] != "port_hint":
             record.update(item)
             record["identity_observed_at"] = observed_at
+        elif not record.get("service"):
+            record.update(item)
         else:
             record["state"] = item["state"]
         record["last_seen_at"] = observed_at
