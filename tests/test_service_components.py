@@ -134,6 +134,66 @@ def test_freshness_is_per_field_and_a_versionless_observation_keeps_the_reported
     assert jenkins["claims"]["product"]["evidence_ref"] == "scan:new"
 
 
+def test_status_only_response_preserves_the_identity_clock_for_the_same_origin():
+    old = source("scan:first", "2026-10-01T00:00:00Z", {
+        "kind": "http_fingerprint", "url": TARGET["locator"], "status": 200,
+        "pinned_address": "192.0.2.10", "webserver": "Example/1.2.3",
+    })
+    response = {"kind": "http_observation", "response": {"status": 200},
+                "request": {"origin": TARGET["locator"], "pinned_address": "192.0.2.10"}}
+    new = source("scan:second", "2026-11-05T00:00:00Z", response)
+    services, rejected = build_inventory(TARGET, [new, old], now=NOW)
+    service, = services
+    assert not rejected and service["freshness"] == "recent"
+    assert (service["product"], service["version"]) == ("Example", "1.2.3")
+    assert service["identity_observed_at"].startswith("2026-10-01") and service["identity_stale"]
+    assert service["history"][-1]["product"] is None
+    assert service["evidence"][-1]["ref"] == "scan:second"
+    response["request"]["pinned_address"] = "192.0.2.11"
+    separate, _ = build_inventory(TARGET, [old, new], now=NOW)
+    assert len(separate) == 2
+    assert next(row for row in separate if row["address"] == "192.0.2.11")["product"] is None
+    response["request"]["pinned_address"] = "192.0.2.10"
+    old["historical_locator"] = True
+    current, = build_inventory(TARGET, [old, new], now=NOW)[0]
+    assert current["binding_status"] == "observation_only"
+    assert current["product"] is None and current["version"] is None
+
+
+def test_current_component_does_not_inherit_a_product_or_version_from_an_older_claim():
+    old = source("scan:first", "2026-10-01T00:00:00Z", recipe("/grafana/", key="grafana", version="10.2.3"))
+    current = source("scan:second", "2026-11-05T00:00:00Z", recipe("/jenkins/", version="2.401.3"))
+    service, = build_inventory(TARGET, [current, old], now=NOW)[0]
+    assert (service["product"], service["version"]) == ("Jenkins", "2.401.3")
+    assert len(service["components"]) == 2
+    latest = source("scan:third", "2026-11-05T01:00:00Z", recipe("/jenkins/", version=None))
+    service, = build_inventory(TARGET, [latest, old, current], now=NOW)[0]
+    assert service["product"] == "Jenkins" and service["version"] is None
+    retained = by_role(service)[("application", "Jenkins", "/jenkins/")]
+    assert retained["version"] == "2.401.3" and retained["claims"]["version"]["evidence_ref"] == "scan:second"
+
+
+def test_equal_timestamps_do_not_combine_separate_receipts_in_the_summary():
+    stamp = "2026-11-05T00:00:00Z"
+    earlier = source("scan:a", stamp, recipe("/grafana/", key="grafana", version="10.2.3"))
+    later = source("scan:b", stamp, recipe("/jenkins/", version=None))
+    for receipts in ([earlier, later], [later, earlier]):
+        row, = build_inventory(TARGET, receipts, now=NOW)[0]
+        assert (row["product"], row["version"]) == ("Jenkins", None)
+
+
+@pytest.mark.parametrize("version", ["9.0", None])
+def test_new_protocol_cannot_be_paired_with_an_old_product(version):
+    service = {"kind": "service", "address": "192.0.2.10", "port": 1234, "transport": "tcp",
+               "state": "open", "method": "probed"}
+    old = source("scan:first", "2026-10-01T00:00:00Z",
+                 dict(service, service="one", product="Example", version="1.2"))
+    new = source("scan:second", "2026-11-05T00:00:00Z", dict(service, service="other", version=version))
+    row, = build_inventory(TARGET, [new, old], now=NOW)[0]
+    assert (row["service"], row["product"], row["version"]) == ("other", None, version)
+    assert row["components"][0]["freshness"]["version"] == "stale"
+
+
 def test_new_component_on_a_known_listener_is_a_material_change():
     services, _ = build_inventory(TARGET, [
         source("scan:1", "2026-11-01T00:00:00Z", recipe("/jenkins/")),

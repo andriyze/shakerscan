@@ -7,10 +7,12 @@ observation ledger or write-on-GET backfill is needed to reuse these observation
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
+from .service_components import web_identity
 from .service_inventory import address, normalized_observation, object_value, origin, timestamp
 
 try:
@@ -67,6 +69,28 @@ def _addresses(value: Any) -> frozenset[str]:
     if not isinstance(value, list):
         return frozenset()
     return frozenset(item for raw in value if (item := address(raw)))
+
+
+def _reported_build(item: Mapping[str, Any]) -> str | None:
+    """Keep a declared package revision tied to this release, never arbitrary banner text."""
+    build, version = item["version_reported"], item["version"]
+    if not build or item["version_basis"] != "reported":
+        return None
+    if not re.fullmatch(r"[0-9][\w.+~-]{0,59}", version or "", re.ASCII):
+        return None
+    product = item["product"] or ""
+    release = build
+    if product and build.casefold().startswith(product.casefold() + "_"):
+        release = build[len(product) + 1:]
+    if not release.startswith(version):
+        return None
+    revision = release[len(version):]
+    if not revision or re.fullmatch(r"[-+~][a-zA-Z0-9._+~-]{1,60}", revision):
+        return build
+    if (re.fullmatch(r" [a-zA-Z0-9._+~-]{1,60}(?: [0-9][a-zA-Z0-9._+~-]{0,39})?", revision)
+            and web_identity.distribution_of(revision)):
+        return build
+    return None
 
 
 def validated_hunt_source(row: Mapping[str, Any], target: Mapping[str, Any]) -> dict[str, Any]:
@@ -145,6 +169,8 @@ def validated_hunt_source(row: Mapping[str, Any], target: Mapping[str, Any]) -> 
                 "address": item["address"], "transport": item["transport"], "port": item["port"],
                 "state": item["state"], "service": item["service"], "product": item["product"],
                 "version": item["version"], "cpe": item["cpes"], "web_origin": item["application_origin"],
+                "protocol": item["protocol"] if re.fullmatch(r"[a-z][a-z0-9.+_-]*", item["protocol"] or "") else None,
+                "version_basis": item["version_basis"], "version_reported": _reported_build(item),
                 "method": item["detection_method"], "confidence": item["detection_confidence"],
                 "encrypted": item["encrypted"], "tunnel": item["tunnel"], "distribution": item["_distribution"],
                 # Network components are re-derived from product/version; HTTP ones are carried.

@@ -357,6 +357,9 @@ def build_inventory(target: Mapping[str, Any], sources: list[dict[str, Any]], *,
             rank = 0 if raw.get("kind") == "open_port" else 1
             entries.append((when, rank, item, source))
     entries.sort(key=lambda entry: (entry[0], entry[1], str(entry[3].get("ref") or "")))
+    # The component history retains earlier versions. Never use that history to fill
+    # a gap in a new receipt, even if it has the same timestamp or reference.
+    primary: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for when, _, item, source in entries:
         sid = service_id(target, item)
         observed_at = when.isoformat() if when.year > 1 else None
@@ -385,12 +388,29 @@ def build_inventory(target: Mapping[str, Any], sources: list[dict[str, Any]], *,
                       "evidence": [], "history": [], "evidence_truncated": False,
                       "first_seen_at": observed_at, "identity_observed_at": None}
             services[sid] = record
-        # A port-only observation refreshes presence, not software identity.
-        if item["identity_basis"] != "port_hint":
+        # A status alone confirms presence without dating an old build as current.
+        same_binding = record.get("historical_locator") == bool(source.get("historical_locator"))
+        status_only = (
+            same_binding and item["identity_basis"] == "http_response"
+            and item["service"] == record.get("service")
+            and not (claims or item["product"] or item["version"])
+            and bool(record.get("product") or record.get("version"))
+        )
+        if item["identity_basis"] != "port_hint" and not status_only:
             record.update(item)
             record["identity_observed_at"] = observed_at
-        elif not record.get("service"):
+            if claims and not (item["product"] or item["version"]):
+                held = primary.get(sid)
+                choices = [*claims, held[1]] if held and held[0] is source else claims
+                best = min(choices, key=service_components.display_priority)
+                primary[sid] = (source, best)
+                record["product"], record["version"] = best["product"], best["version"]
+            else:
+                primary.pop(sid, None)
+        elif not same_binding:
             record.update(item)
+            record["identity_observed_at"] = None
+            primary.pop(sid, None)
         else:
             record["state"] = item["state"]
         record["last_seen_at"] = observed_at
