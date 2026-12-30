@@ -1767,6 +1767,23 @@ def test_authz_surface_batch_proves_bfla_only_with_an_established_boundary(monke
         item for item in second.observations
         if item.get("kind") == "authz_surface_proof"
     ]) == 1
+    # Use the producer's actual observations, including the resumed comparison that
+    # consumed no new requests. A valid negative and a verified finding both count.
+    from asm_inventory import normalize_path
+    from scan.asm_batch_helpers import project_canonical_v2_endpoint_outcomes
+
+    for receipt in (first, second):
+        outcomes = project_canonical_v2_endpoint_outcomes(
+            claimed=[{"id": path, "path": path, "method": "GET"} for path in ("/admin", "/api/Users")],
+            work_manifests=[{"kind": "endpoint", "content_json": {"entries": list(endpoint_manifest.entries)}}],
+            observation_rows=[{"action_id": action.action_id, "observations_json": list(receipt.observations)}],
+            check_family="auth", result={}, normalize_path=normalize_path,
+        )
+        assert {path: row["verdict"] for path, row in outcomes.items()} == {
+            "/admin": "clean", "/api/Users": "findings",
+        }
+        assert all(row["completed_count"] == 1 for row in outcomes.values())
+    assert second.budget_consumed["http_requests"] == 0
 
 
 def test_authz_surface_batch_reports_another_accounts_password_hash(monkeypatch):

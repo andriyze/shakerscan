@@ -126,6 +126,33 @@ def test_url_only_receipts_must_match_target_and_variant():
     assert _project(claims, [], [attempt])["query"]["outcome"] == "no_evidence"
 
 
+def test_auth_comparison_needs_complete_responses_for_both_lanes_and_a_matching_read():
+    claims = [_claim("get"), _claim("post", method="POST")]
+    statuses = {"anonymous": [401, 401], "authenticated": [200, 200]}
+    attempts = [_attempt(
+        cid, "authz_surface", budget_consumed={}, comparison_statuses=statuses,
+    ) for cid in ("get", "post")]
+
+    def project():
+        return project_canonical_v2_endpoint_outcomes(
+            claimed=claims, check_family="auth", normalize_path=normalize_path, result={},
+            work_manifests=[{"kind": "endpoint", "content_json": {"entries": [
+                {"route_id": c["id"], "method": c["method"], "canonical_path": c["path"]} for c in claims
+            ]}}],
+            observation_rows=[{"observations_json": attempts}],
+        )
+
+    outcomes = project()
+    assert outcomes["get"]["outcome"] == "completed"
+    assert outcomes["post"]["outcome"] == "no_evidence"
+    for bad in ([], [200], [200, None], [0, 200], [True, 200]):
+        statuses["authenticated"] = bad
+        outcome = project()["get"]
+        assert outcome["outcome"] == "partial"
+        assert outcome["error_summary"] == "missing_wire_evidence"
+        assert outcome["completed_count"] == 0
+
+
 def test_bola_credits_only_verified_consumer_never_other_routes_or_aggregate_counts():
     claims = [_claim("producer"), _claim("consumer", path="/items/42"), _claim("other", path="/other")]
     receipt = {
