@@ -393,11 +393,25 @@ def _component_queries(service: Mapping[str, Any]) -> list[dict[str, Any]]:
     components = [c for c in service.get("components") or () if isinstance(c, Mapping) and c.get("product")]
     if components:
         queries = []
+        platform_refs = set()
+        for component in components:
+            claim = (component.get("claims") or {}).get("version") or {}
+            if claim.get("source_field") == "service.cpe" and claim.get("evidence_ref"):
+                platform_refs.add(claim["evidence_ref"])
         for component in components:
             # Older saved components sometimes attach a platform CPE to the
             # application's version. Keep a current platform claim intact.
             source = ((component.get("claims") or {}).get("version") or {}).get("source_field")
             cpes = component.get("cpes") or []
+            # A normalized observation can split one banner and its explicit
+            # hardware CPE into two claims. Don't infer a second platform from
+            # that same banner. Independent application claims still apply.
+            product_claim = (component.get("claims") or {}).get("product") or {}
+            if (not cpes and product_claim.get("source_field") == "service.product"
+                    and product_claim.get("evidence_ref") in platform_refs
+                    and any(cpe.startswith(("cpe:2.3:o:", "cpe:2.3:h:"))
+                            for cpe in versionless_derived_cpes(component["product"]))):
+                continue
             if source == "service.cpe" or not any(
                 str(cpe).startswith(("cpe:/o:", "cpe:/h:", "cpe:2.3:o:", "cpe:2.3:h:")) for cpe in cpes
             ):
@@ -405,7 +419,8 @@ def _component_queries(service: Mapping[str, Any]) -> list[dict[str, Any]]:
                 continue
             queries.extend(platform_components(cpes))
             applications = [cpe for cpe in cpes if str(cpe).startswith(("cpe:/a:", "cpe:2.3:a:"))]
-            queries.append({**component, "cpes": applications})
+            if applications:
+                queries.append({**component, "cpes": applications})
         return queries
     if not service.get("product") and not service.get("cpes"):
         return []
@@ -414,7 +429,7 @@ def _component_queries(service: Mapping[str, Any]) -> list[dict[str, Any]]:
     cpes = list(service.get("cpes") or ())
     platforms = platform_components(cpes)
     applications = [cpe for cpe in cpes if str(cpe).startswith(("cpe:/a:", "cpe:2.3:a:"))]
-    if platforms and not applications and not service.get("product"):
+    if platforms and not applications:
         return platforms
     version = service.get("version")
     return [*platforms, {
