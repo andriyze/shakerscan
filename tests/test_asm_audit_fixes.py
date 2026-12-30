@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -177,28 +178,134 @@ def test_gungnir_zero_hit_timeout_does_not_mask_total_discovery_failure():
     assert "crtsh" in res["source_errors"]
 
 
-def test_v2_asm_completion_telemetry_counts_as_completed_in_attempt_coverage():
-    from api.scan.asm_batch_helpers import record_canonical_v2_asm_completion
+def test_v2_asm_zero_attempted_candidates_never_marks_endpoints_clean():
+    from api.scan.asm_batch_helpers import (
+        canonical_v2_asm_batch_completed,
+        project_canonical_v2_endpoint_outcomes,
+    )
 
-    captured = {}
+    synthetic_report = {
+        "canonical_action_execution": {"actions": [{"status": "success"}]},
+        "coverage": {
+            "status": "complete",
+            "reasons": ["selected_family_no_candidates"],
+            "family_coverage": [
+                {
+                    "family": "sqli",
+                    "reason": "no_candidates",
+                    "coverage_status": "complete",
+                    "planned_candidates": 0,
+                    "attempted_candidates": 0,
+                    "unattempted_candidates": 0,
+                }
+            ],
+        },
+    }
+    assert canonical_v2_asm_batch_completed(synthetic_report) is False
+    claimed = [
+        {"id": "00000000-0000-0000-0000-000000000001", "method": "GET", "path": "/robots.txt"},
+        {"id": "00000000-0000-0000-0000-000000000002", "method": "GET", "path": "/healthcheck"},
+    ]
+    outcomes = project_canonical_v2_endpoint_outcomes(
+        claimed=claimed,
+        work_manifests=[],
+        observation_rows=[],
+        check_family="sqli",
+        result=synthetic_report,
+        normalize_path=asm_inventory.normalize_path,
+    )
+    for eid in ("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"):
+        assert outcomes[eid]["outcome"] == "no_evidence"
+        assert outcomes[eid]["ledger_status"] == "partial"
+        assert outcomes[eid]["per_endpoint_telemetry"] is False
+
+
+def test_v2_asm_per_endpoint_receipt_evidence_separates_completed_auth_blocked_and_unattempted():
+    from api.scan.asm_batch_helpers import record_canonical_v2_asm_evidence
+
+    claimed = [
+        {"id": "00000000-0000-0000-0000-000000000001", "method": "GET", "path": "/books/v1/42"},
+        {"id": "00000000-0000-0000-0000-000000000002", "method": "GET", "path": "/users/v1/alice"},
+        {"id": "00000000-0000-0000-0000-000000000003", "method": "GET", "path": "/robots.txt"},
+    ]
+    manifests = [
+        {
+            "kind": "candidate",
+            "content_json": {
+                "entries": [
+                    {
+                        "candidate_id": "cand-books",
+                        "method": "GET",
+                        "canonical_path": "/books/v1/{int}",
+                        "family_hints": ["sqli"],
+                    },
+                    {
+                        "candidate_id": "cand-users",
+                        "method": "GET",
+                        "canonical_path": "/users/v1/alice",
+                        "family_hints": ["sqli"],
+                    },
+                ]
+            },
+        }
+    ]
+    observations = [
+        {
+            "action_id": "verify.sqli.r01",
+            "observations_json": [
+                {
+                    "kind": "candidate_attempt",
+                    "family": "sqli",
+                    "candidate_id": "cand-books",
+                    "attempt_id": "att-1",
+                    "status": "success",
+                    "budget_consumed": {"http_requests": 4},
+                },
+                {
+                    "kind": "candidate_attempt",
+                    "family": "sqli",
+                    "candidate_id": "cand-users",
+                    "attempt_id": "att-2",
+                    "status": "partial",
+                    "verdict": "inconclusive",
+                    "inconclusive_reason": "authentication_required",
+                    "budget_consumed": {"http_requests": 1},
+                },
+            ],
+        }
+    ]
+
+    class _FakeConn:
+        async def fetch(self, sql, *_args):
+            if "scan_work_manifests" in sql:
+                return manifests
+            return observations
+
+    recorded_attempts = []
+    tested_calls = []
+    partial_calls = []
 
     class _FakeAsmInventory:
         ENDPOINT_ATTEMPT_SCHEMA_V1 = asm_inventory.ENDPOINT_ATTEMPT_SCHEMA_V1
-
-        async def mark_tested(self, conn, endpoint_ids, *, verdict):
-            captured["verdict"] = verdict
+        normalize_path = staticmethod(asm_inventory.normalize_path)
 
         async def record_endpoint_attempts(self, conn, endpoint_ids, **kwargs):
-            captured.update(kwargs)
+            recorded_attempts.append((list(endpoint_ids), kwargs))
 
-    asyncio.run(
-        record_canonical_v2_asm_completion(
-            object(),
+        async def mark_tested(self, conn, endpoint_ids, *, verdict, lease_owner=None):
+            tested_calls.append((list(endpoint_ids), verdict, lease_owner))
+
+        async def mark_partial(self, conn, endpoint_ids, *, verdict, lease_owner=None):
+            partial_calls.append((list(endpoint_ids), verdict, lease_owner))
+
+    completed_n, incomplete_n = asyncio.run(
+        record_canonical_v2_asm_evidence(
+            _FakeConn(),
             _FakeAsmInventory(),
-            endpoint_ids=["00000000-0000-0000-0000-000000000001"],
+            claimed=claimed,
             findings=[],
-            result={"canonical_action_execution": {"actions": [{"status": "completed"}]}},
-            scan_id="00000000-0000-0000-0000-000000000002",
+            result={"coverage": {"status": "partial", "reasons": ["authentication_required"]}},
+            scan_id="00000000-0000-0000-0000-000000000099",
             parent_id=None,
             campaign_id=None,
             worker_id="w1",
@@ -206,13 +313,75 @@ def test_v2_asm_completion_telemetry_counts_as_completed_in_attempt_coverage():
             check_family="sqli",
             started_at=None,
             completed_at=None,
+            lease_owner="job-owner-1",
         )
     )
-    assert captured["verdict"] == "clean"
+    assert (completed_n, incomplete_n) == (1, 2)
+    assert tested_calls == [(["00000000-0000-0000-0000-000000000001"], "clean", "job-owner-1")]
+    partial_map = {ids[0]: (verdict, owner) for ids, verdict, owner in partial_calls}
+    assert partial_map["00000000-0000-0000-0000-000000000002"] == ("auth_blocked", "job-owner-1")
+    assert partial_map["00000000-0000-0000-0000-000000000003"] == ("missing_endpoint_telemetry", "job-owner-1")
+
+    by_eid = {ids[0]: kw for ids, kw in recorded_attempts}
     assert (
         asm_inventory.normalize_attempt_status_for_coverage(
-            captured["status"], captured["scanner_telemetry_json"]
+            by_eid["00000000-0000-0000-0000-000000000001"]["status"],
+            by_eid["00000000-0000-0000-0000-000000000001"]["scanner_telemetry_json"],
         )
         == "completed"
     )
+    assert by_eid["00000000-0000-0000-0000-000000000002"]["status"] == "auth_failed"
+    assert by_eid["00000000-0000-0000-0000-000000000003"]["status"] == "partial"
+
+
+def test_pinned_resolve_arg_uses_real_action_scope_policy():
+    with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+        assert asm_inventory._pinned_resolve_arg("https://example.test/api") == "example.test:443:93.184.216.34"
+    with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("169.254.169.254", 80))]):
+        assert asm_inventory._pinned_resolve_arg("http://metadata.test/latest") == ""
+    with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 80))]):
+        assert asm_inventory._pinned_resolve_arg("http://localhost.test/") == ""
+
+
+def test_permission_bounds_do_not_escalate_narrow_capabilities():
+    from api.hunt.permission_bounds import parse_bounds
+
+    narrow = parse_bounds(["capability:state-changing"])
+    assert narrow.covers_capability("state-changing") is True
+    assert narrow.covers_capability("active-replay") is False
+    assert narrow.covers_capability("active-testing") is False
+    assert narrow.covers_capability("account-creation") is False
+    assert narrow.covers_capability("full-hunt") is False
+
+    full = parse_bounds(["capability:full-hunt"])
+    assert full.covers_capability("state-changing") is True
+    assert full.covers_capability("proxy-headers") is True
+    assert full.covers_capability("crafted-auth-headers") is True
+    assert full.covers_capability("auth-path-probes") is True
+    assert full.covers_capability("unknown-flag") is False
+
+
+def test_mark_tested_and_mark_partial_enforce_lease_owner_guard():
+    executed = []
+
+    class _FakeConn:
+        async def execute(self, sql, *args):
+            executed.append((sql, args))
+            return "UPDATE 1"
+
+    asyncio.run(asm_inventory.mark_tested(_FakeConn(), ["e1"], verdict="clean", lease_owner="owner-A"))
+    asyncio.run(asm_inventory.mark_partial(_FakeConn(), ["e1"], verdict="error", lease_owner="owner-A"))
+    assert len(executed) == 2
+    for sql, args in executed:
+        assert "test_status = 'in_progress'" in sql
+        assert "lease_owner = $3" in sql
+        assert args[2] == "owner-A"
+
+
+def test_gungnir_asm_policy_inheritance_is_tenant_isolated():
+    src = Path("api/gungnir_worker.py").read_text(encoding="utf-8")
+    assert "RETURNING id, tenant_id" in src
+    assert "AND tenant_id = $3" in src
+    assert "WHERE t.id = $1 AND t.tenant_id = $3" in src
+
 

@@ -10544,24 +10544,9 @@ async def process_discovery_job(job_data: dict):
         """, now, uuid.UUID(discovery_id))
 
     # Run discovery with bounded DNS planning and guaranteed terminal state on error
-    result: dict[str, Any] = {}
-    error: str | None = None
-    try:
-        result = await run_discovery(root_domain)
-        error = result.get('error')
-        dns_plan = (
-            None
-            if error
-            else await target_resolution.plan_discovered_targets(
-                result.get('subdomains', []),
-                root_domain=root_domain,
-                evidence=result.get('name_sources'),
-                deadline_seconds=120.0,
-            )
-        )
-    except Exception as exc:
-        error = f"{type(exc).__name__}: {str(exc)[:400]}"
-        dns_plan = None
+    result, dns_plan, error = await _run_bounded_discovery(
+        run_discovery, target_resolution, root_domain, deadline_seconds=120.0,
+    )
 
     completed_at = utc_now()
     error = await _persist_discovery_result(
@@ -10721,20 +10706,24 @@ try:
         canonical_v2_asm_batch_completed as _canonical_v2_asm_batch_completed,
         handle_rate_deferral_leases as _handle_rate_deferral_leases,
         harvest_asm_batch_worklist as _harvest_asm_batch_worklist,
+        maybe_fail_unadmittable_canonical_batch as _maybe_fail_unadmittable_canonical_batch,
         persist_discovery_result as _persist_discovery_result,
-        record_canonical_v2_asm_completion as _record_canonical_v2_asm_completion,
+        record_canonical_v2_asm_evidence as _record_canonical_v2_asm_evidence,
         release_canonical_lease_best_effort as _release_canonical_lease_best_effort,
         resolve_worker_authz_routes as _resolve_worker_authz_routes,
+        run_bounded_discovery as _run_bounded_discovery,
     )
 except ModuleNotFoundError:
     from api.scan.asm_batch_helpers import (
         canonical_v2_asm_batch_completed as _canonical_v2_asm_batch_completed,
         handle_rate_deferral_leases as _handle_rate_deferral_leases,
         harvest_asm_batch_worklist as _harvest_asm_batch_worklist,
+        maybe_fail_unadmittable_canonical_batch as _maybe_fail_unadmittable_canonical_batch,
         persist_discovery_result as _persist_discovery_result,
-        record_canonical_v2_asm_completion as _record_canonical_v2_asm_completion,
+        record_canonical_v2_asm_evidence as _record_canonical_v2_asm_evidence,
         release_canonical_lease_best_effort as _release_canonical_lease_best_effort,
         resolve_worker_authz_routes as _resolve_worker_authz_routes,
+        run_bounded_discovery as _run_bounded_discovery,
     )
 
 
@@ -14034,6 +14023,7 @@ async def process_exploit_batch_job(job_data: dict):
         for c in claimed
     ]
     endpoint_ids = [c['id'] for c in claimed]
+    batch_lease_owner = job_id if canonical_claim_ids is not None else f"{worker_id}:{job_id}"
 
     try:
         async with db_pool.acquire() as conn:
@@ -14043,13 +14033,24 @@ async def process_exploit_batch_job(job_data: dict):
                 target_id=target_id,
                 amount=len(endpoint_ids),
                 already_reserved=int(job_data.get('domain_rate_reserved') or 0),
-                all_or_nothing=False,
+                all_or_nothing=(canonical_claim_ids is not None),
                 entry_id=str(job_data.get('domain_rate_hold_id') or scan_id),
             )
     except Exception as exc:
         rate = {"granted": 0, "limited": True, "requested": len(endpoint_ids), "reason": str(exc)}
     rate_entry = str(rate.get("entry_id") or job_data.get('domain_rate_hold_id') or scan_id)
     granted, reduction = max(0, int(rate.get("granted") or 0)), None
+    if await _maybe_fail_unadmittable_canonical_batch(
+        db_pool, r, asm_inventory, domain_rate,
+        canonical_claim_ids=canonical_claim_ids, endpoint_ids=endpoint_ids,
+        rate=rate, rate_entry=rate_entry, scan_id=scan_id, job_id=job_id,
+        campaign_id=campaign_id, finish_campaign_on_complete=finish_campaign_on_complete,
+        completed_at=utc_now(),
+    ):
+        if slot_acquired:
+            _release_parallel_shard_slot(r, parent_id, slot_id)
+        await _reconcile_parallel_child_completion(parent_id, r, f"asm {job_id[:8]}")
+        return
     defer_canonical_partial = bool(canonical_claim_ids is not None and 0 < granted < len(endpoint_ids))
     if (granted <= 0 or defer_canonical_partial) and endpoint_ids:
         if defer_canonical_partial:
@@ -14488,6 +14489,7 @@ async def process_exploit_batch_job(job_data: dict):
                                 conn,
                                 completed_ids,
                                 verdict=('findings' if findings else 'clean'),
+                                lease_owner=batch_lease_owner,
                             )
                         domain_rate.measure(rate_entry, len(endpoint_ids) - len(completed_ids))
                         if missing_ids:
@@ -14516,20 +14518,20 @@ async def process_exploit_batch_job(job_data: dict):
                         incomplete_ids = list(dict.fromkeys(incomplete_ids))
                         if incomplete_ids:
                             verdict = 'partial_findings' if findings else ('partial_timeout' if meta.get('timed_out') else 'partial')
-                            await asm_inventory.mark_partial(conn, incomplete_ids, verdict=verdict)
-                    elif not partial and not batch_cancelled and _canonical_v2_asm_batch_completed(result):
-                        domain_rate.measure(rate_entry, 0)
-                        await _record_canonical_v2_asm_completion(
+                            await asm_inventory.mark_partial(conn, incomplete_ids, verdict=verdict, lease_owner=batch_lease_owner)
+                    elif not batch_cancelled and isinstance(result.get('canonical_action_execution'), Mapping):
+                        _, incomplete_n = await _record_canonical_v2_asm_evidence(
                             conn, asm_inventory,
-                            endpoint_ids=endpoint_ids, findings=findings, result=result,
+                            claimed=claimed, findings=findings, result=result,
                             scan_id=scan_id, parent_id=parent_id, campaign_id=campaign_id,
                             worker_id=worker_id, auth_state=auth_state, check_family=check_family,
-                            started_at=now, completed_at=completed_at,
+                            started_at=now, completed_at=completed_at, lease_owner=batch_lease_owner,
                         )
+                        domain_rate.measure(rate_entry, incomplete_n)
                     elif partial:
                         verdict = 'partial_findings' if findings else ('partial_timeout' if meta.get('timed_out') else 'partial')
                         domain_rate.measure(rate_entry, len(endpoint_ids))
-                        await asm_inventory.mark_partial(conn, endpoint_ids, verdict=verdict)
+                        await asm_inventory.mark_partial(conn, endpoint_ids, verdict=verdict, lease_owner=batch_lease_owner)
                         await asm_inventory.record_endpoint_attempts(
                             conn,
                             endpoint_ids,
@@ -14556,7 +14558,7 @@ async def process_exploit_batch_job(job_data: dict):
                     else:
                         verdict = 'partial_findings' if findings else 'missing_endpoint_telemetry'
                         domain_rate.measure(rate_entry, len(endpoint_ids))
-                        await asm_inventory.mark_partial(conn, endpoint_ids, verdict=verdict)
+                        await asm_inventory.mark_partial(conn, endpoint_ids, verdict=verdict, lease_owner=batch_lease_owner)
                         await asm_inventory.record_endpoint_attempts(
                             conn,
                             endpoint_ids,
@@ -14582,7 +14584,7 @@ async def process_exploit_batch_job(job_data: dict):
                     if finish_campaign_on_complete and not batch_cancelled:
                         await asm_inventory.finish_campaign(conn, campaign_id, status='completed')
                     wl = await _harvest_asm_batch_worklist(
-                        db_pool, result, scan_id=scan_id, target_url=target, scan_opts=scan_opts,
+                        conn, result, scan_id=scan_id, target_url=target, scan_opts=scan_opts,
                     )
                     if wl:  # keep inventory fresh with anything new this run surfaced
                         await asm_inventory.upsert_endpoints(
@@ -14594,9 +14596,9 @@ async def process_exploit_batch_job(job_data: dict):
         else:
             try:
                 async with db_pool.acquire() as conn:
-                    # Release leased endpoints immediately so failed batches do not strand
-                    # inventory rows in_progress for the full 60-minute lease TTL.
-                    await asm_inventory.mark_partial(conn, endpoint_ids, verdict='error')
+                    # Release leased endpoints still owned by this job so failed batches do not
+                    # strand inventory rows in_progress or clobber a newer worker's lease.
+                    await asm_inventory.mark_partial(conn, endpoint_ids, verdict='error', lease_owner=batch_lease_owner)
                     await asm_inventory.record_endpoint_attempts(
                         conn,
                         endpoint_ids,

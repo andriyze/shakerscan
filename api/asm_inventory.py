@@ -700,7 +700,7 @@ def _probe_auth_curl_config(options: dict[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
-def _pinned_resolve_arg(url: str) -> str | None:
+def _pinned_resolve_arg(url: str, *, environment: str = "production") -> str | None:
     """Resolve and validate the target host against deployment/SSRF address policy, returning a
     curl ``--resolve host:port:ip`` entry or ``""`` when policy blocks the destination (``None``
     when the address is a literal IP already validated or DNS is unavailable)."""
@@ -714,15 +714,20 @@ def _pinned_resolve_arg(url: str) -> str | None:
         return ""
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     try:
+        import action_scope as _action_scope
+    except ModuleNotFoundError:
+        from api import action_scope as _action_scope
+    try:
         import target_address_policy as _tap
     except ModuleNotFoundError:
-        try:
-            from api import target_address_policy as _tap
-        except ModuleNotFoundError:
-            _tap = None  # type: ignore[assignment]
+        from api import target_address_policy as _tap
+
+    def _is_admitted(addr: str) -> bool:
+        return _action_scope._ip_scope_block_reason(addr, environment) is None
+
     try:
         ip = _ipaddress.ip_address(host.strip("[]"))
-        if _tap is not None and not _tap.ip_allowed(str(ip)):
+        if not _is_admitted(str(ip)):
             return ""
         return None
     except ValueError:
@@ -735,9 +740,9 @@ def _pinned_resolve_arg(url: str) -> str | None:
     if not addresses:
         return None
     for addr in addresses:
-        if _tap is not None and not _tap.ip_allowed(addr):
+        if not _is_admitted(addr):
             return ""
-    chosen = addresses[0]
+    chosen = _tap.primary_frozen_address(addresses)
     formatted = f"[{chosen}]" if ":" in chosen else chosen
     return f"{host}:{port}:{formatted}"
 
@@ -2308,46 +2313,101 @@ async def endpoint_ids_for_worklist(
     return [by_fp[fp] for fp in fingerprints if fp in by_fp]
 
 
-async def mark_tested(conn, endpoint_ids: list, *, verdict: str | None = None) -> int:
-    """Stamp claimed endpoints as tested. Returns rows updated."""
+async def mark_tested(
+    conn,
+    endpoint_ids: list,
+    *,
+    verdict: str | None = None,
+    lease_owner: str | None = None,
+) -> int:
+    """Stamp claimed endpoints as tested. Returns rows updated.
+
+    When ``lease_owner`` is provided, only rows still leased to that exact owner
+    are updated so a late worker cannot clear another worker's newly acquired lease.
+    """
     if not endpoint_ids:
         return 0
-    result = await conn.execute(
-        """
-        UPDATE target_endpoints
-        SET test_status = 'tested', last_tested_at = NOW(),
-            last_verdict = COALESCE($2, last_verdict),
-            last_attempt_status = 'completed',
-            lease_owner = NULL,
-            lease_expires_at = NULL,
-            updated_at = NOW()
-        WHERE id = ANY($1::uuid[])
-        """,
-        endpoint_ids, verdict,
-    )
+    if lease_owner is not None:
+        result = await conn.execute(
+            """
+            UPDATE target_endpoints
+            SET test_status = 'tested', last_tested_at = NOW(),
+                last_verdict = COALESCE($2, last_verdict),
+                last_attempt_status = 'completed',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = NOW()
+            WHERE id = ANY($1::uuid[])
+              AND test_status = 'in_progress'
+              AND lease_owner = $3
+            """,
+            endpoint_ids, verdict, str(lease_owner),
+        )
+    else:
+        result = await conn.execute(
+            """
+            UPDATE target_endpoints
+            SET test_status = 'tested', last_tested_at = NOW(),
+                last_verdict = COALESCE($2, last_verdict),
+                last_attempt_status = 'completed',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = NOW()
+            WHERE id = ANY($1::uuid[])
+            """,
+            endpoint_ids, verdict,
+        )
     try:
         return int(result.split()[-1])
     except (ValueError, IndexError):
         return 0
 
 
-async def mark_partial(conn, endpoint_ids: list, *, verdict: str | None = "partial") -> int:
-    """Mark claimed endpoints as incomplete so coverage is not overstated."""
+async def mark_partial(
+    conn,
+    endpoint_ids: list,
+    *,
+    verdict: str | None = "partial",
+    lease_owner: str | None = None,
+) -> int:
+    """Mark claimed endpoints as incomplete so coverage is not overstated.
+
+    When ``lease_owner`` is provided, only rows still leased to that exact owner
+    are updated so a late worker cannot clear another worker's newly acquired lease
+    or overwrite a fresher completed verdict.
+    """
     if not endpoint_ids:
         return 0
-    result = await conn.execute(
-        """
-        UPDATE target_endpoints
-        SET test_status = 'stale',
-            last_verdict = COALESCE($2, last_verdict),
-            last_attempt_status = COALESCE($2, 'partial'),
-            lease_owner = NULL,
-            lease_expires_at = NULL,
-            updated_at = NOW()
-        WHERE id = ANY($1::uuid[])
-        """,
-        endpoint_ids, verdict,
-    )
+    if lease_owner is not None:
+        result = await conn.execute(
+            """
+            UPDATE target_endpoints
+            SET test_status = 'stale',
+                last_verdict = COALESCE($2, last_verdict),
+                last_attempt_status = COALESCE($2, 'partial'),
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = NOW()
+            WHERE id = ANY($1::uuid[])
+              AND test_status = 'in_progress'
+              AND lease_owner = $3
+            """,
+            endpoint_ids, verdict, str(lease_owner),
+        )
+    else:
+        result = await conn.execute(
+            """
+            UPDATE target_endpoints
+            SET test_status = 'stale',
+                last_verdict = COALESCE($2, last_verdict),
+                last_attempt_status = COALESCE($2, 'partial'),
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = NOW()
+            WHERE id = ANY($1::uuid[])
+            """,
+            endpoint_ids, verdict,
+        )
     try:
         return int(result.split()[-1])
     except (ValueError, IndexError):
