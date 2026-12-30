@@ -213,6 +213,60 @@ def test_a_cve_past_the_candidate_cap_is_still_evaluated():
     assert full["status_counts"]["affected"] == MAX_CANDIDATES + 2 and full["advisories"][-1]["id"] == "CVE-2026-9000"
 
 
+def stored_listener(product, version, cpe):
+    row = {"kind": "device_service", "address": "192.0.2.1", "transport": "tcp", "port": 443, "state": "open",
+           "service_name": "https", "product": product, "version": version, "cpe": cpe, "detection_method": "probed",
+           "field_sources": {"version": "native_protocol_adapters", "cpe": "nmap"}}
+    services, _ = build_inventory(DEVICE, [{"ref": "device-service:1", "observed_at": "2026-11-20T00:00:00Z",
+                                            "status": "success", "locator_generation": 1, "observations": [row]}])
+    return services[0]
+
+
+@pytest.mark.parametrize("cpe", ["cpe:/o:acme:os:10.0.0", "cpe:2.3:o:acme:os:10.0.0:*:*:*:*:*:*:*"])
+def test_platform_and_service_have_independent_versions_and_provenance(cpe):
+    service = stored_listener("Acme Server", "1.2.0", cpe)
+    components = {c["product"]: c for c in service["components"]}
+    assert components["Acme Server"]["cpes"] == []
+    assert components["Acme Server"]["claims"]["version"]["provider"] == "native_protocol_adapters"
+    platform = components["acme os"]
+    assert platform["claims"]["version"]["provider"] == "nmap"
+    assert platform["claims"]["version"]["source_field"] == "service.cpe"
+    os_identity = {"product": "os", "cpe": "cpe:2.3:o:acme:os:*:*:*:*:*:*:*:*"}
+    snap = snapshot(record("CVE-2026-1000", **os_identity, version_end_excluding="2.0"),
+                    record("CVE-2026-1001", **os_identity, version_start_including="9.0", version_end_excluding="10.0.1"))
+    enrich_service(service, snap, device_advisories.match_advisories)
+    candidate, = service["cve_candidates"]
+    assert (candidate["id"], candidate["component"]["version"]) == ("CVE-2026-1001", "10.0.0")
+    for row in (service, listener(product="Acme Server", version="1.2.0", cpes=[cpe]),
+                listener(component(version="1.2.0", cpes=[cpe]))):
+        assert evaluate(row, snap)["status"] == "not_affected"
+        assert evaluate(row, snap, "CVE-2026-1001")["status"] == "affected"
+
+
+@pytest.mark.parametrize("version", ["2.0.0-rc1", "2.0.0-beta.2", "2.0.0~rc1", "2.0.0RC2"])
+def test_prerelease_survives_component_and_package_normalization(version):
+    service = stored_listener("Acme Server", version, f"cpe:/a:acme:server:{version}")
+    snap = snapshot(record("CVE-2026-1000", version_end_excluding="2.0.0"))
+    result = evaluate(service, snap)
+    assert result["component"]["version"] == version
+    assert result["status"] == "affected"
+    assert device_advisories.upstream_package_version(f"1:{version}-2ubuntu1") == version
+
+
+@pytest.mark.parametrize("name", ["igor_sysoev:nginx", "nginx:nginx", "f5:nginx", "f5:nginx_open_source"])
+def test_nginx_index_and_full_report_match_direct_advisory_evaluation(name):
+    snap, indexed = load_service_intelligence()
+    cpe = f"cpe:/a:{name}:1.26.0"
+    options = dict(cpe=cpe, product="nginx", version="1.26.0", identity_evidence_tier="network_service_fingerprint")
+    expected = device_advisories.match_advisories(snap["advisories"], vendor_ranges=True, **options)
+    assert expected and indexed(snap["advisories"], **options) == expected
+    service = stored_listener("nginx", "1.26.0", cpe)
+    enrich_service(service, snap, indexed, ON)
+    ids = {match["advisory_id"] for match in expected}
+    assert {row["id"] for row in service["cve_candidates"]} == ids
+    assert {row["id"] for row in full_advisories(service, snap, ON)["advisories"] if row["status"] == "affected"} == ids
+
+
 def test_the_bundled_snapshot_agrees_with_the_candidate_list():
     """Where the capped candidate list is complete, the per-CVE evaluation finds the same CVEs with
     the same applicability, on the real bundled snapshot and the indexed matcher."""

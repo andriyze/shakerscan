@@ -277,6 +277,16 @@ def verified_candidate_sql(*, evidence: str, verdict: str) -> str:
     return f"({scan_time_proof_gate_sql(evidence)} OR {verdict} IS NOT NULL)"
 
 
+def latest_retest_mode_query(finding_id: str) -> str:
+    """Read the newest retest, even if it has no verdict yet."""
+    return (
+        "SELECT CASE WHEN fv.verdict IS NOT NULL THEN fv.verification_mode END"
+        " FROM finding_verifications fv"
+        f" WHERE fv.finding_id = {finding_id}"
+        " ORDER BY fv.created_at DESC, fv.id DESC LIMIT 1"
+    )
+
+
 def latest_retest_mode_sql(*, finding_id: str, verdict: str) -> str:
     """The latest retest's mode wherever the proof projection reads it, with no join.
 
@@ -285,13 +295,7 @@ def latest_retest_mode_sql(*, finding_id: str, verdict: str) -> str:
     gets NULL, which the projection treats the same. A list can then filter on proof without a
     per-row LATERAL over every candidate row.
     """
-    return (
-        f"(CASE WHEN {_is_exploited(verdict)} THEN ("
-        "SELECT CASE WHEN fv.verdict IS NOT NULL THEN fv.verification_mode END"
-        " FROM finding_verifications fv"
-        f" WHERE fv.finding_id = {finding_id}"
-        " ORDER BY fv.created_at DESC, fv.id DESC LIMIT 1) END)"
-    )
+    return f"(CASE WHEN {_is_exploited(verdict)} THEN ({latest_retest_mode_query(finding_id)}) END)"
 
 
 def proof_state_sql(*, evidence: str, severity: str, verdict: str, retest_mode: str) -> str:
@@ -341,6 +345,7 @@ __all__ = [
     "FOLD_FROM",
     "FOLD_TO",
     "PY_WHITESPACE",
+    "latest_retest_mode_query",
     "latest_retest_mode_sql",
     "proof_state_sql",
     "scan_time_proof_gate_sql",

@@ -89,6 +89,21 @@ def _has_satisfied_proof_contract(evidence: dict[str, Any]) -> bool:
     )
 
 
+def has_verified_proof(finding: dict[str, Any], scan_fields: dict[str, Any] | None) -> bool:
+    """One decision for stored finding updates and the public proof projection.
+
+    A bare proof_state or an AI verdict is not proof. A deterministic retest
+    can prove a finding even when its original evidence contains no markers.
+    """
+    return (
+        str((scan_fields or {}).get("last_verification_verdict") or "").lower() == "exploited"
+        or (
+            str(finding.get("last_verification_verdict") or "").lower() == "exploited"
+            and str(finding.get("latest_retest_mode") or "").lower() == "deterministic"
+        )
+    )
+
+
 def scan_time_verification_fields(finding: dict[str, Any]) -> dict[str, Any] | None:
     """Return DB verification fields implied by fresh scan-time proof.
 

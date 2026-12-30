@@ -481,7 +481,7 @@ try:
     from scan.finding_reconciliation import (
         existing_finding_is_verified, merge_preserved_evidence,
         preserve_cross_tool_severity, preserve_verified_existing_finding,
-        reconcile_legacy_finding_row,
+        reconcile_legacy_finding_row, with_locked_retest_mode,
     )
     from scan.retired_findings import retire_after_scan, without_superseded_duplicates
     from devices.posture_completeness import device_missing_resolution
@@ -492,7 +492,7 @@ except ModuleNotFoundError as exc:
     from api.scan.finding_reconciliation import (
         existing_finding_is_verified, merge_preserved_evidence,
         preserve_cross_tool_severity, preserve_verified_existing_finding,
-        reconcile_legacy_finding_row,
+        reconcile_legacy_finding_row, with_locked_retest_mode,
     )
     from api.scan.retired_findings import retire_after_scan, without_superseded_duplicates
     from api.devices.posture_completeness import device_missing_resolution
@@ -3116,6 +3116,7 @@ async def save_findings(scan_id: str, target_id: str, findings: list) -> int:
                     conn, target_uuid=target_uuid, fingerprint=fingerprint, finding=finding)
 
                 if existing:
+                    existing = await with_locked_retest_mode(conn, existing)
                     incoming_verified = str(scan_verification_verdict or "").strip().lower() == "exploited"
                     if preserve_verified_existing_finding(
                         existing, incoming_verified=incoming_verified,
@@ -3523,7 +3524,7 @@ async def save_device_findings(
                 UPDATE findings
                 SET status='resolved', resolved_at=NOW(), updated_at=NOW()
                 WHERE device_target_id=$1 AND source='device' AND status='active'
-                  AND tool NOT IN ('device_policy','device_ssh','device_posture')
+                  AND tool NOT IN ('device_policy','device_ssh','device_posture','device_candidate_verifier')
                   AND NOT (fingerprint = ANY($2::text[]))
                 """,
                 device_uuid,
@@ -4017,7 +4018,7 @@ async def correlate_device_advisory_lifecycle(
     records = snapshot.get("advisories") or []
     device_uuid = uuid.UUID(device_target_id)
     findings = result.setdefault("findings", [])
-    evaluated_loci: set[tuple[str, int]] = set()
+    evaluated_loci: dict[tuple[str, int], list[dict[str, Any]]] = {}
     current_candidate_ids: set[uuid.UUID] = set()
     summary["authenticated_packages_evaluated"] = 0
     identity_sources = list(posture.get("services") or []) + _authenticated_device_package_identities(posture)
@@ -4032,10 +4033,8 @@ async def correlate_device_advisory_lifecycle(
                 continue
             identity_provenance = device_advisories.identity_evidence_tier(service)
             try:
-                evaluated_loci.add((
-                    str(service.get("transport") or "tcp").lower(),
-                    int(service.get("port") or 0),
-                ))
+                key = (str(service.get("transport") or "tcp").lower(), int(service.get("port") or 0))
+                evaluated_loci.setdefault(key, []).append(service)
             except (TypeError, ValueError):
                 continue
             summary["services_evaluated"] += 1
@@ -4167,10 +4166,7 @@ async def correlate_device_advisory_lifecycle(
                     f"device-advisory|{device_target_id}|{advisory_id}|{cpe}|{version}".encode()
                 ).hexdigest()
                 findings.append(finding)
-        # Re-evaluate prior verified advisory candidates only when their exact service locus was
-        # observed in this run. If the pinned snapshot no longer matches that observed service
-        # (fixed version, withdrawn record, or changed identity), retire the candidate and resolve
-        # its generated finding. An unscanned or silent port is never treated as remediation.
+        # Absence from this run's first 50 matches says nothing about remediation.
         prior_verified = await conn.fetch(
             """SELECT id, canonical_locus
                FROM investigation_candidates
@@ -4178,11 +4174,15 @@ async def correlate_device_advisory_lifecycle(
                  AND family='device_firmware_advisory' AND status='verified'""",
             device_uuid,
         )
-        for prior in prior_verified:
-            prior_id = prior["id"]
-            if prior_id in current_candidate_ids:
-                continue
-            prior_locus = parse_json_field(prior["canonical_locus"]) or {}
+        pending = {row["id"]: parse_json_field(row["canonical_locus"]) or {}
+                   for row in prior_verified if row["id"] not in current_candidate_ids}
+        by_advisory = {item["advisory_id"]: [] for item in pending.values() if item.get("advisory_id")}
+        if by_advisory:
+            for record in records:
+                advisory_id = record.get("advisory_id") or record.get("cve")
+                if advisory_id in by_advisory:
+                    by_advisory[advisory_id].append(record)
+        for prior_id, prior_locus in pending.items():
             try:
                 prior_key = (
                     str(prior_locus.get("transport") or "tcp").lower(),
@@ -4190,30 +4190,31 @@ async def correlate_device_advisory_lifecycle(
                 )
             except (TypeError, ValueError):
                 continue
-            if prior_key not in evaluated_loci:
+            if not device_advisories.observed_advisory_fix(
+                prior_locus, evaluated_loci.get(prior_key, []), by_advisory.get(prior_locus.get("advisory_id"), []),
+            ):
                 continue
-            await conn.execute(
-                """UPDATE investigation_candidates
-                   SET status='refuted', verification_context=verification_context ||
-                       jsonb_build_object(
-                           'lifecycle_reason','no_longer_matches_pinned_snapshot',
-                           'snapshot_sha256',$2::text,
-                           'reevaluated_at',NOW()::text
-                       ), updated_at=NOW()
-                   WHERE id=$1""",
-                prior_id, str(snapshot.get("snapshot_sha256") or ""),
-            )
             resolved = await conn.fetchval(
-                """WITH changed AS (
+                """WITH refuted AS (
+                       UPDATE investigation_candidates
+                       SET status='refuted', verification_context=verification_context ||
+                           jsonb_build_object(
+                               'lifecycle_reason','observed_version_outside_affected_range',
+                               'snapshot_sha256',$3::text,
+                               'reevaluated_at',NOW()::text
+                           ), updated_at=NOW()
+                       WHERE id=$2 AND device_target_id=$1 AND status='verified'
+                       RETURNING id
+                   ), changed AS (
                        UPDATE findings
                        SET status='resolved', resolved_at=NOW(), updated_at=NOW(),
                            notes=concat_ws(E'\n',NULLIF(notes,''),
-                               'Resolved automatically: the observed service no longer matches the pinned advisory snapshot.')
+                               'Resolved automatically after authoritative inventory confirmed a version outside the affected range.')
                        WHERE device_target_id=$1 AND status='active'
-                         AND evidence->>'candidate_id'=$2::text
+                         AND evidence->>'candidate_id' IN (SELECT id::text FROM refuted)
                        RETURNING id
                    ) SELECT COUNT(*) FROM changed""",
-                device_uuid, prior_id,
+                device_uuid, prior_id, str(snapshot.get("snapshot_sha256") or ""),
             )
             summary["resolved_stale_matches"] += int(resolved or 0)
     return summary

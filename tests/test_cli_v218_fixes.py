@@ -133,14 +133,16 @@ def clean_environ(monkeypatch, tmp_path):
 def test_api_cli_accepts_url_alias_and_timeout(monkeypatch, capsys):
     seen = {}
 
-    def fake_send(request, api_url, token, *, timeout):
-        seen.update(url=request.full_url, api_url=api_url, timeout=timeout)
+    def fake_send(request, api_url, token, *, timeout, workspace=None):
+        seen.update(url=request.full_url, api_url=api_url, timeout=timeout, workspace=workspace)
         return 200, '{"ok": true}'
 
     monkeypatch.delenv("SHAKERSCAN_API_TOKEN", raising=False)
     monkeypatch.setattr(api_cli, "with_person_decision", fake_send)
-    assert api_cli.main(["--url", "https://scanner.example.com", "--timeout", "7", "GET", "/health"]) == 0
+    assert api_cli.main(["--url", "https://scanner.example.com", "--timeout", "7",
+                         "--workspace", "alpha", "GET", "/health"]) == 0
     assert seen["url"] == "https://scanner.example.com/health"
+    assert seen["workspace"] == "alpha"
     assert seen["timeout"] == 7.0
     assert '"ok"' in capsys.readouterr().out
 

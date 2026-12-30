@@ -11,6 +11,13 @@ import hashlib
 import json
 from typing import Any
 
+try:
+    from finding_routes.proof_sql import latest_retest_mode_query
+    from scan_verification_state import has_verified_proof
+except ModuleNotFoundError:
+    from ..finding_routes.proof_sql import latest_retest_mode_query
+    from ..scan_verification_state import has_verified_proof
+
 
 def legacy_finding_fingerprint(legacy_identity: str | None, fingerprint: str) -> str | None:
     """The fingerprint a pre-2.3.8 installation stored for this identity, if it differs."""
@@ -181,6 +188,19 @@ def _evidence_dict(raw: Any) -> dict[str, Any]:
     return {}
 
 
+async def with_locked_retest_mode(conn: Any, existing: Any) -> Any:
+    """Read retest provenance *after* locking the canonical or adopted legacy row.
+
+    A SELECT FOR UPDATE that waits for Hunt can return the newly committed
+    finding while a subquery in that same statement still sees old retests.
+    Use a fresh READ COMMITTED snapshot while we hold the finding lock.
+    """
+    if str(existing.get("last_verification_verdict") or "").lower() != "exploited":
+        return existing
+    mode = await conn.fetchval(latest_retest_mode_query("$1"), existing["id"])
+    return {**existing, "latest_retest_mode": mode}
+
+
 def existing_finding_is_verified(
     existing: Any,
     *,
@@ -190,12 +210,8 @@ def existing_finding_is_verified(
     if not existing:
         return False
     ev = _evidence_dict(existing.get("evidence"))
-    fields = scan_time_verifier({"evidence": ev, "tool": existing.get("tool")}) or {}
-    if str(fields.get("last_verification_verdict") or "").strip().lower() == "exploited":
-        return True
-    verdict = str(existing.get("last_verification_verdict") or "").strip().lower()
-    proof_state = str(ev.get("proof_state") or "").strip().lower()
-    return verdict == "exploited" and proof_state == "verified"
+    fields = scan_time_verifier({"evidence": ev, "tool": existing.get("tool")})
+    return has_verified_proof(existing, fields)
 
 
 def preserve_verified_existing_finding(

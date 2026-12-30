@@ -290,19 +290,21 @@ def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     # Protocol, version build and authentication are separate claims (service_identity); a
     # port hint carries none of them, and authentication defaults to "not tested".
     identity = identity_fields(row if identity_basis != "port_hint" else {})
+    cpes = _cpe_list(row.get("cpe"))
     if kind in {"service", "device_service"} and identity_basis != "port_hint":
         # A retained Hunt projection carries the components its own normalization produced.
         carried = row.get("components") if isinstance(row.get("components"), list) else []
         components = [c for c in map(service_components.sanitized, carried[:24]) if c]
         if identity_basis == "network_fingerprint":
             components = [c for c in (service_components.network_component(row),) if c] + components
+            components.extend(service_components.platform_components(cpes))
     return {
         **provenance,
         "address": network_address, "transport": transport, "port": port,
         "application_origin": app_origin, "state": state,
         "service": service, "product": text(row.get("product")) or None,
         "version": text(row.get("version"), 120) or None,
-        "cpes": _cpe_list(row.get("cpe")),
+        "cpes": cpes,
         "identity_basis": identity_basis, "detection_method": method,
         "detection_confidence": confidence,
         "encrypted": row.get("encrypted") if isinstance(row.get("encrypted"), bool) else True if row.get("tunnel") in {"ssl", "tls"} else None,

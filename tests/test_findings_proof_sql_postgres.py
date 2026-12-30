@@ -367,6 +367,42 @@ def test_an_undecidable_row_is_projected_in_python_and_still_exact(monkeypatch):
     run(scenario)
 
 
+def test_partial_recovery_keeps_retest_proof_and_lock_until_the_write():
+    import api as app
+    if not hasattr(app, "save_findings_from_partial"):
+        from importlib import import_module
+        app = import_module("api.api")
+
+    async def scenario(conn):
+        lead = {"title": "Unconfirmed lead", "severity": "low", "tool": "test",
+                "url": "https://app.example.test/", "evidence": {"proof_state": "likely_vulnerable"}}
+        finding_id = await insert_finding(conn, evidence={}, severity="medium", verdict="exploited",
+                                          retest=("exploited", "deterministic"), title="Retest proof")
+        await conn.execute("UPDATE findings SET fingerprint=$1 WHERE id=$2",
+                           app.generate_finding_fingerprint(lead), finding_id)
+        scan_id = await conn.fetchval(
+            "INSERT INTO scans (target_id, target_url) VALUES ($1, $2) RETURNING id", TARGET, lead["url"])
+        other = await asyncpg.connect(require_disposable_database(DSN or "", "shakerscan_proof_sql_test"))
+
+        class CheckWriterLock(_Recording):
+            async def execute(self, query, *args):
+                # A competing verifier cannot take the row between the check and the write.
+                with pytest.raises(asyncpg.LockNotAvailableError):
+                    await other.fetchval("SELECT id FROM findings WHERE id=$1 FOR UPDATE NOWAIT", finding_id)
+                return await self._conn.execute(query, *args)
+
+        try:
+            assert await app.save_findings_from_partial(CheckWriterLock(conn), scan_id, TARGET, [lead]) == 1
+            row = await other.fetchrow(
+                "SELECT title, severity, scan_id, last_verification_verdict FROM findings WHERE id=$1 FOR UPDATE NOWAIT",
+                finding_id)
+            assert tuple(row) == ("Retest proof", "medium", scan_id, "exploited")
+        finally:
+            await other.close()
+
+    run(scenario)
+
+
 def test_verified_only_uses_canonical_proof_for_rows_and_groups(monkeypatch):
     async def scenario(conn):
         await insert_finding(conn, evidence={}, severity="critical", verdict="exploited",

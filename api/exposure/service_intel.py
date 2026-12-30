@@ -12,6 +12,7 @@ import threading
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
+from .service_components import platform_components
 from .service_inventory import text, timestamp
 
 try:
@@ -120,9 +121,8 @@ def load_service_intelligence() -> tuple[dict[str, Any], Callable[..., Any]]:
         @lru_cache(maxsize=256)
         def lookup(cpe, product, version, limit):
             selected = set(products.get(str(product or "").strip().lower(), ())) if product else set()
-            identity = device_advisories._cpe_identity(cpe)
-            if identity:
-                selected.update(identities.get(tuple(part.value for part in identity[:3]), ()))
+            for key in device_advisories.cpe_lookup_keys(cpe):
+                selected.update(identities.get(key, ()))
             return device_advisories.match_advisories(
                 [records[index] for index in sorted(selected)], cpe=cpe, product=product,
                 version=version, identity_evidence_tier="network_service_fingerprint", limit=limit,
@@ -360,32 +360,16 @@ def versionless_derived_cpes(product: Any) -> list[str]:
     return [f"cpe:2.3:{alias}:*:*:*:*:*:*:*:*" for alias in PRODUCT_CPE_ALIASES[name]]
 
 
-# Names Nmap's probe file still emits that no NVD record carries -> the names NVD uses.
-RETIRED_CPES: dict[str, tuple[str, ...]] = {
-    "a:igor_sysoev:nginx": PRODUCT_CPE_ALIASES["nginx"],
-    "a:matt_johnston:dropbear_ssh_server": PRODUCT_CPE_ALIASES["dropbear sshd"],
-    "a:mysql:mysql": PRODUCT_CPE_ALIASES["mysql"],
-    "a:mortbay:jetty": PRODUCT_CPE_ALIASES["jetty"],
-    "a:redislabs:redis": PRODUCT_CPE_ALIASES["redis"],
-}
-
-
 def advisory_cpes(component: Mapping[str, Any]) -> list[str]:
     """The CPEs to match a component with: its own, else those its product name derives.
 
-    An explicit CPE is kept as it is, unless NVD has retired that name: then the current names
-    are added, because the old one alone finds none of the product's exact ranges.
+    The matcher and both candidate indexes expand aliases for explicit CPEs.
     """
     product, version = component.get("product"), component.get("version")
     known = list(component.get("cpes") or [])
     if not known:
         return derived_cpes(product, version) or (versionless_derived_cpes(product) if not version else [])
-    current = [
-        f"cpe:2.3:{name}:{version or '*'}:*:*:*:*:*:*:*"
-        for cpe in known
-        for name in RETIRED_CPES.get(":".join(str(cpe).lower().removeprefix("cpe:2.3:").removeprefix("cpe:/").split(":")[:3]), ())
-    ]
-    return list(dict.fromkeys([*known, *current]))
+    return list(dict.fromkeys(known))
 
 
 APPLICABILITY_STATUSES = ("affected", "not_affected", "unresolved")
@@ -408,15 +392,36 @@ def _component_queries(service: Mapping[str, Any]) -> list[dict[str, Any]]:
     """What to match: each named component, or the service's own identity (older records)."""
     components = [c for c in service.get("components") or () if isinstance(c, Mapping) and c.get("product")]
     if components:
-        return [dict(c) for c in components]
+        queries = []
+        for component in components:
+            # Older saved components sometimes attach a platform CPE to the
+            # application's version. Keep a current platform claim intact.
+            source = ((component.get("claims") or {}).get("version") or {}).get("source_field")
+            cpes = component.get("cpes") or []
+            if source == "service.cpe" or not any(
+                str(cpe).startswith(("cpe:/o:", "cpe:/h:", "cpe:2.3:o:", "cpe:2.3:h:")) for cpe in cpes
+            ):
+                queries.append(dict(component))
+                continue
+            queries.extend(platform_components(cpes))
+            applications = [cpe for cpe in cpes if str(cpe).startswith(("cpe:/a:", "cpe:2.3:a:"))]
+            queries.append({**component, "cpes": applications})
+        return queries
     if not service.get("product") and not service.get("cpes"):
         return []
+    # Legacy listeners lack component claims. An explicit platform CPE can name
+    # only its own release, even if the service banner also states a version.
+    cpes = list(service.get("cpes") or ())
+    platforms = platform_components(cpes)
+    applications = [cpe for cpe in cpes if str(cpe).startswith(("cpe:/a:", "cpe:2.3:a:"))]
+    if platforms and not applications and not service.get("product"):
+        return platforms
     version = service.get("version")
-    return [{
+    return [*platforms, {
         "id": None, "role": "service", "base_path": "/", "product": service.get("product"),
         "product_key": None, "product_status": "identified", "version": version,
         "version_status": "reported" if version else "unknown", "distribution": None,
-        "cpes": list(service.get("cpes") or ()), "advisory_product": None, "claims": {},
+        "cpes": applications, "advisory_product": None, "claims": {},
     }]
 
 
