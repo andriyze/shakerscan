@@ -10,15 +10,18 @@ import asyncio
 from collections import Counter
 import time
 from typing import Any, Callable, Mapping, Sequence
+from urllib.parse import parse_qsl
 
 try:
-    from runtime.hunt_http_contract import WRITE_METHODS, validate_http_request_input
+    from runtime.archive_body_masking import active_withheld_values, bounded_masked_text, mask_body_text
+    from runtime.hunt_http_contract import http_request_writes, measure_http_dispatches, validate_http_request_input
     from runtime.models import TargetBinding
 except ModuleNotFoundError:  # package import layout
-    from api.runtime.hunt_http_contract import WRITE_METHODS, validate_http_request_input
+    from api.runtime.archive_body_masking import active_withheld_values, bounded_masked_text, mask_body_text
+    from api.runtime.hunt_http_contract import http_request_writes, measure_http_dispatches, validate_http_request_input
     from api.runtime.models import TargetBinding
 
-from .http import execute_bound_http_request
+from .http import MAX_REDIRECT_HOPS, agent_tools, execute_bound_http_request
 
 MIN_BATCH_REQUESTS = 2
 MAX_BATCH_REQUESTS = 20
@@ -55,12 +58,15 @@ def expand_concurrent_batch_requests(values: Mapping[str, Any]) -> list[dict[str
         if top_origin and "origin" not in item:
             item["origin"] = top_origin
         validate_http_request_input(item)
+        agent_tools.validate_same_origin_path(item.get("path"))
+        if item.get("form_prefetch") and item.get("form_page"):
+            agent_tools.validate_same_origin_path(item["form_page"])
     return expanded
 
 
 def batch_uses_write_method(values: Mapping[str, Any]) -> bool:
     """Return True if any request in the batch uses a state-changing HTTP method."""
-    return any(str(item.get("method") or "GET").upper() in WRITE_METHODS for item in expand_concurrent_batch_requests(values))
+    return any(http_request_writes(item) for item in expand_concurrent_batch_requests(values))
 
 
 def batch_origins(values: Mapping[str, Any]) -> list[str]:
@@ -73,14 +79,15 @@ def batch_origins(values: Mapping[str, Any]) -> list[str]:
     return origins
 
 
-def batch_budget_requirements(values: Mapping[str, Any], *, max_redirect_hops: int = 5) -> dict[str, int]:
+def batch_budget_requirements(values: Mapping[str, Any], *, max_redirect_hops: int = MAX_REDIRECT_HOPS) -> dict[str, int]:
     """Exact budget envelope required for one ``http.concurrent_batch`` call."""
     items = expand_concurrent_batch_requests(values)
     http_requests = sum(
-        (1 + max_redirect_hops) if item.get("follow_redirects") is True else 1
+        1 + (max_redirect_hops if item.get("follow_redirects") is True else 0)
+        + int(item.get("form_prefetch") is True and item["method"] == "POST" and "form_body" in item)
         for item in items
     )
-    writes = sum(1 for item in items if str(item.get("method") or "GET").upper() in WRITE_METHODS)
+    writes = sum(http_request_writes(item) for item in items)
     budget = {
         "http_requests": http_requests,
         "active_actions": 1,
@@ -111,6 +118,10 @@ async def execute_concurrent_http_batch(
     allow_crafted_auth = policy.get("allow_crafted_auth_headers") is True
     direct_origins: Sequence[str] = tuple(policy.get("direct_origin_addresses") or ())
     synchronized = values.get("synchronized", True) is not False
+    has_writes = any(http_request_writes(item) for item in items)
+    unstarted = {"http_requests": 0, "active_actions": 0, "tool_wall_seconds": 1}
+    if has_writes:
+        unstarted["state_changing_requests"] = 0
 
     if trusted_headers:
         # Never forward one origin's managed credentials or session to a different bound service.
@@ -129,8 +140,23 @@ async def execute_concurrent_http_batch(
             "status": "cancelled",
             "execution_started": False,
             "error": "cancelled",
-            "budget_consumed": {"tool_wall_seconds": 1},
+            "budget_consumed": unstarted,
         }
+    if policy.get("active_testing") is not True or (has_writes and not allow_write):
+        return {"ok": False, "status": "blocked", "execution_started": False,
+                "error": "HTTP batch authority withdrawn", "budget_consumed": unstarted}
+
+    collector = active_withheld_values()
+    if collector is not None:
+        # A response can echo another item's query or the shared principal's credentials.
+        private = list(agent_tools.scanner_credential_redaction_values(trusted_headers))
+        for item in items:
+            query = str(item["path"]).partition("?")[2].partition("#")[0]
+            private.extend(value for _, value in parse_qsl(query))
+            if isinstance(item.get("query"), Mapping):
+                for value in item["query"].values():
+                    private.extend(value if isinstance(value, list) else [value])
+        collector.bind_unreferenced(private)
 
     ready_count = 0
     release_gate = asyncio.Event()
@@ -159,36 +185,36 @@ async def execute_concurrent_http_batch(
             raise asyncio.CancelledError()
         t0 = time.perf_counter()
         method = str(item.get("method") or "GET").upper()
-        is_write = method in WRITE_METHODS
-        dispatched_requests += 1
-        if is_write:
-            dispatched_writes += 1
-        res = await execute_bound_http_request(
-            base_url,
-            item,
-            target=target,
-            allow_write=allow_write and is_write,
-            trusted_headers=trusted_headers,
-            allow_identity_headers=allow_identity,
-            allow_proxy_override_headers=allow_proxy_override,
-            allow_crafted_auth_headers=allow_crafted_auth,
-            direct_origin_addresses=direct_origins,
-            transaction_recorder=transaction_recorder,
-            principal_slot=principal_slot,
-            timeout_seconds=timeout_seconds,
-        )
+        is_write = http_request_writes(item)
+        with measure_http_dispatches(is_cancelled) as usage:
+            try:
+                res = await execute_bound_http_request(
+                    base_url, item, target=target, allow_write=allow_write and is_write,
+                    trusted_headers=trusted_headers, allow_identity_headers=allow_identity,
+                    allow_proxy_override_headers=allow_proxy_override,
+                    allow_crafted_auth_headers=allow_crafted_auth,
+                    direct_origin_addresses=direct_origins, transaction_recorder=transaction_recorder,
+                    principal_slot=principal_slot, timeout_seconds=timeout_seconds,
+                )
+                usage.reconcile(res, write=is_write)
+            except Exception as exc:
+                # One malformed item must not drop its peers' receipts or expose its contents.
+                res = {"ok": False, "error": f"request_error:{type(exc).__name__}"}
+            finally:
+                dispatched_requests += usage.requests
+                dispatched_writes += usage.writes
         elapsed_ms = round((time.perf_counter() - t0) * 1000)
         resp = res.get("response") if isinstance(res.get("response"), Mapping) else {}
         return {
             "index": index,
             "ok": bool(res.get("ok")),
             "method": method,
-            "path": str(item.get("path") or "/"),
+            "path": str(item.get("path") or "/").partition("?")[0].partition("#")[0],
             "status": resp.get("status"),
             "elapsed_ms": elapsed_ms,
             "body_sha256": resp.get("body_sha256"),
             "body_bytes": resp.get("body_bytes"),
-            "body_sample": str(resp.get("body_sample") or "")[:512],
+            "body_sample": bounded_masked_text(mask_body_text(str(resp.get("body_sample") or ""), edges=False), 512),
             **({"error": res["error"]} if res.get("error") else {}),
             **({"headers_rejected": res["headers_rejected"]} if res.get("headers_rejected") else {}),
         }
@@ -199,8 +225,7 @@ async def execute_concurrent_http_batch(
         pending = set(tasks)
         while pending:
             done, pending = await asyncio.wait(pending, timeout=0.05)
-            del done
-            if pending and is_cancelled():
+            if any(task.cancelled() for task in done) or (pending and is_cancelled()):
                 was_cancelled = True
                 release_gate.set()
                 for task in pending:
@@ -239,7 +264,7 @@ async def execute_concurrent_http_batch(
     write_successes = sum(
         1
         for entry in outcomes
-        if entry.get("method") in WRITE_METHODS
+        if http_request_writes(items[entry["index"]])
         and isinstance(entry.get("status"), int)
         and 200 <= int(entry["status"]) < 300
     )
@@ -248,12 +273,13 @@ async def execute_concurrent_http_batch(
     # multiple concurrent 2xx writes or mixed status/body divergence under concurrency.
     race_signal = (write_successes > 1) or (len(distinct_statuses) > 1 and rate_limited_count == 0)
     budget_consumed: dict[str, int] = {
-        "http_requests": max(dispatched_requests, len(outcomes)),
-        "active_actions": 1,
+        "http_requests": dispatched_requests,
+        "active_actions": int(dispatched_requests > 0),
         "tool_wall_seconds": max(1, round(total_elapsed_ms / 1000)),
     }
-    if dispatched_writes > 0:
+    if has_writes:
         budget_consumed["state_changing_requests"] = dispatched_writes
+    entries = collector.entries(*(entry["body_sample"] for entry in outcomes)) if collector and outcomes else []
     return {
         "ok": not was_cancelled,
         "status": "cancelled" if was_cancelled else ("success" if all(e.get("ok") for e in outcomes) else "partial"),
@@ -272,6 +298,7 @@ async def execute_concurrent_http_batch(
             "rate_limited_429_count": rate_limited_count,
             "race_anomaly_signal": race_signal,
             "results": outcomes,
+            **({"withheld_values": entries} if entries else {}),
         },
         "budget_consumed": budget_consumed,
     }

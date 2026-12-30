@@ -40,6 +40,7 @@ try:
     from capabilities.replay import RecordedHuntReplayTransport
     from runtime.auth_refusal import is_authentication_path
     from runtime.capability_registry import CAPABILITY_REGISTRY
+    from runtime.hunt_http_contract import http_request_writes, protect_managed_headers
     from runtime.pinned_http_replay import PinnedAiohttpReplayTransport
     from runtime.request_verify_contract import CHECKS, HOLD as REQUEST_VERIFY_HOLD
 except ModuleNotFoundError:  # package import layout
@@ -52,6 +53,7 @@ except ModuleNotFoundError:  # package import layout
     from ..capabilities.replay import RecordedHuntReplayTransport
     from ..runtime.auth_refusal import is_authentication_path
     from ..runtime.capability_registry import CAPABILITY_REGISTRY
+    from ..runtime.hunt_http_contract import http_request_writes, protect_managed_headers
     from ..runtime.pinned_http_replay import PinnedAiohttpReplayTransport
     from ..runtime.request_verify_contract import CHECKS, HOLD as REQUEST_VERIFY_HOLD
 
@@ -80,7 +82,7 @@ class RequestVerificationRefused(ValueError):
 
 def writes(values: Mapping[str, Any]) -> bool:
     """Whether the call sends a state-changing request (an upload always does)."""
-    return str(values.get("method") or "GET").upper() in WRITE_METHODS or values.get("check") == "file_upload"
+    return http_request_writes(values) or values.get("check") == "file_upload"
 
 
 def admission_refusal(values: Mapping[str, Any], policy: Mapping[str, Any]) -> str | None:
@@ -192,6 +194,7 @@ def build_request(
         allow_proxy_override_headers=allow_proxy_override_headers,
         allow_crafted_auth_headers=allow_crafted_auth_headers,
     )
+    protect_managed_headers(accepted, rejected, headers)
     if rejected:
         raise RequestVerificationRefused(
             "headers refused: " + ", ".join(f"{name} ({reason})" for name, reason in sorted(rejected.items())))

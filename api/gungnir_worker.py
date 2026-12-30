@@ -10,7 +10,7 @@ Discovered subdomains are automatically added as targets, bounded:
   wildcard is dropped;
 - roots come from the targets a person or a Scan added, never from this monitor's own targets,
   so a name it added cannot widen what it watches;
-- each apex (eTLD+1) gains at most ``SHAKERSCAN_CT_MONITOR_DAILY_CAP`` new targets per UTC day
+- each tenant's apex (eTLD+1) gains at most ``SHAKERSCAN_CT_MONITOR_DAILY_CAP`` new targets per UTC day
   (default 100, as the scan-path discovery cap); the names over the cap are counted per apex and
   day in Redis ``gungnir:suppressed`` and in the status, not inserted.
 
@@ -29,6 +29,7 @@ import os
 import signal
 import tempfile
 from datetime import datetime, timezone
+from functools import partial
 
 import asyncpg
 import redis
@@ -163,42 +164,50 @@ async def init_db():
     db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=3)
 
 
-async def get_monitored_domains() -> list[str]:
-    """Unique roots to watch. A legacy spanning root (co.uk, stored before 2.8.2 and not yet
+async def get_monitored_domains() -> dict[str, list[str]]:
+    """Unique roots per owner. A legacy spanning root (co.uk, stored before 2.8.2 and not yet
     recomputed by the startup migration) is replaced by the root each of its targets has now
     (example.co.uk), so monitoring continues for the customer and never covers the suffix."""
     async with db_pool.acquire() as conn:
         # Never this monitor's own targets: under a root a later list marks as shared hosting
         # (azurecontainerapps.io), every stranger's name it took would become a root of its own.
         rows = await conn.fetch(f"""
-            SELECT DISTINCT root_domain FROM targets
+            SELECT DISTINCT root_domain, tenant_id FROM targets
             WHERE root_domain IS NOT NULL AND is_active = true
               AND {ROOT_SOURCE_SQL}
         """)
-        stored = [r['root_domain'] for r in rows if r['root_domain']]
-        legacy = [root for root in stored if spans_public_suffix(root)]
-        roots = [root for root in stored if root not in legacy]
+        roots: dict[str, list[str]] = {}
+        legacy: set[str] = set()
+        for row in rows:
+            root = row['root_domain']
+            if not root or not row['tenant_id']:
+                continue
+            if spans_public_suffix(root):
+                legacy.add(root)
+            else:
+                roots.setdefault(row['tenant_id'], []).append(root)
         if legacy:
             for row in await conn.fetch(f"""
-                SELECT root_domain, url FROM targets
+                SELECT root_domain, url, tenant_id FROM targets
                 WHERE root_domain = ANY($1::text[]) AND is_active = true
                   AND {ROOT_SOURCE_SQL}
-            """, legacy):
+            """, sorted(legacy)):
                 root = monitored_root(row['root_domain'], row['url'])
-                if root:
-                    roots.append(root)
-        return list(dict.fromkeys(roots))
+                if root and row['tenant_id']:
+                    roots.setdefault(row['tenant_id'], []).append(root)
+        return {owner: monitored_roots(names) for owner, names in roots.items()}
 
 
-async def count_added_today(apex: str, day) -> int:
+async def count_added_today(apex: str, day, *, tenant_id: str = "default") -> int:
     """New CT-monitor targets already recorded under ``apex`` since the start of ``day`` (UTC)."""
     start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
     async with db_pool.acquire() as conn:
         return int(await conn.fetchval("""
             SELECT COUNT(*) FROM targets
             WHERE discovery_source = 'gungnir-monitor' AND created_at >= $2
+              AND tenant_id = $3
               AND (root_domain = $1 OR root_domain LIKE '%.' || $1)
-        """, apex, start) or 0)
+        """, apex, start, tenant_id) or 0)
 
 
 def match_root_domain(subdomain: str, domains: list[str]) -> str | None:
@@ -211,7 +220,7 @@ def match_root_domain(subdomain: str, domains: list[str]) -> str | None:
     return max(matches, key=lambda domain: len(canonical_name(domain) or "")) if matches else None
 
 
-async def store_subdomain(subdomain: str, root_domain: str) -> bool:
+async def store_subdomain(subdomain: str, root_domain: str, *, tenant_id: str = "default") -> bool:
     """Insert discovered subdomain as target. Returns True if new.
 
     Continuous ASM (docs §16 Phase 4): if the root domain already has ASM
@@ -223,11 +232,11 @@ async def store_subdomain(subdomain: str, root_domain: str) -> bool:
     async with db_pool.acquire() as conn:
         try:
             row = await conn.fetchrow("""
-                INSERT INTO targets (url, root_domain, is_root, discovery_source)
-                VALUES ($1, $2, false, 'gungnir-monitor')
+                INSERT INTO targets (url, root_domain, is_root, discovery_source, tenant_id)
+                VALUES ($1, $2, false, 'gungnir-monitor', $3)
                 ON CONFLICT (tenant_id, canonical_key) DO NOTHING
                 RETURNING id, tenant_id
-            """, f"https://{subdomain}", root_domain)
+            """, f"https://{subdomain}", root_domain, tenant_id)
             if not row:
                 return False  # already existed
 
@@ -301,7 +310,6 @@ async def handle_ct_name(raw: str, domains: list[str], seen: set[str], cap: Apex
         return "invalid"
     if subdomain in seen:
         return "duplicate"
-    seen.add(subdomain)
     # Find the monitored root this name belongs to (dot boundary, most specific root)
     domain = match_root_domain(subdomain, domains)
     if not domain:
@@ -311,6 +319,8 @@ async def handle_ct_name(raw: str, domains: list[str], seen: set[str], cap: Apex
     apex = registrable_domain(domain)
     if not apex or spans_public_suffix(domain) or registrable_domain(subdomain) != apex:
         return "out_of_scope"
+    # The stream is shared. Never retain another tenant's unrelated names in this cache.
+    seen.add(subdomain)
     if not await cap.allows(apex, count_today or count_added_today):
         field = cap.record_suppressed(apex)
         stats['suppressed_count'] += 1
@@ -333,12 +343,30 @@ async def handle_ct_name(raw: str, domains: list[str], seen: set[str], cap: Apex
     return "added"
 
 
-async def run_gungnir(domains: list[str], cap: "ApexDailyCap | None" = None):
+class TenantMonitor:
+    """One owner's matching, deduplication and accounting on the shared CT stream."""
+
+    def __init__(self, tenant_id: str, roots: list[str], cap: ApexDailyCap):
+        self.roots = roots
+        self.cap = cap
+        self.seen: set[str] = set()
+        self.store = partial(store_subdomain, tenant_id=tenant_id)
+        self.count_today = partial(count_added_today, tenant_id=tenant_id)
+
+    async def accept(self, line: str) -> str:
+        return await handle_ct_name(
+            line, self.roots, self.seen, self.cap, store=self.store, count_today=self.count_today,
+        )
+
+
+async def run_gungnir(domains: list[str], cap: "ApexDailyCap | None" = None,
+                      *, monitors: list[TenantMonitor] | None = None):
     """Run gungnir with given domains and process output."""
-    cap = cap or ApexDailyCap(daily_cap())
     if not domains:
         print("[gungnir] No domains to monitor", flush=True)
         return
+    if monitors is None:
+        monitors = [TenantMonitor("default", domains, cap or ApexDailyCap(daily_cap()))]
 
     # Create temp file with domains
     with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
@@ -359,15 +387,14 @@ async def run_gungnir(domains: list[str], cap: "ApexDailyCap | None" = None):
             start_new_session=True,
         )
 
-        # Track seen subdomains to avoid duplicate DB calls
-        seen = set()
-
         async def read_stdout():
             while True:
                 line = await proc.stdout.readline()
                 if not line:
                     break
-                await handle_ct_name(line.decode(errors="replace"), domains, seen, cap)
+                raw = line.decode(errors="replace")
+                for monitor in monitors:
+                    await monitor.accept(raw)
 
         async def read_stderr():
             while True:
@@ -459,12 +486,14 @@ async def monitor_loop():
     stats['session_found'] = 0
 
     print("[gungnir] Monitor started", flush=True)
-    cap = ApexDailyCap(daily_cap())
+    limit = daily_cap()
+    caps: dict[str, ApexDailyCap] = {}
 
     while not shutdown_event.is_set():
         # Load current domains
         try:
-            domains = monitored_roots(await get_monitored_domains())
+            tenant_roots = await get_monitored_domains()
+            domains = list(dict.fromkeys(root for owner in tenant_roots for root in tenant_roots[owner]))
         except Exception as e:
             print(f"[gungnir] Error loading monitored domains: {e}", flush=True)
             await idle(10)
@@ -476,10 +505,13 @@ async def monitor_loop():
             await idle(60)
             continue
 
+        # Keep daily caps across reloads but discard caches for owners no longer monitored.
+        caps = {owner: caps.get(owner) or ApexDailyCap(limit) for owner in tenant_roots}
+        monitors = [TenantMonitor(owner, tenant_roots[owner], caps[owner]) for owner in tenant_roots]
         # Run gungnir with timeout for domain reload
         try:
             await asyncio.wait_for(
-                run_gungnir(domains, cap),
+                run_gungnir(domains, monitors=monitors),
                 timeout=DOMAIN_RELOAD_INTERVAL
             )
         except asyncio.TimeoutError:

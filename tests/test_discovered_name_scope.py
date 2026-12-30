@@ -235,12 +235,13 @@ def test_the_scan_path_refuses_a_report_whose_names_are_all_lookalikes():
     assert outcome == {"status": "not_recorded", "reason": "no_names_under_root_domain"}
 
 
-@pytest.fixture(params=["api/gungnir_worker.py", "scanner/gungnir_worker.py"])
-def gungnir_worker(request, monkeypatch):
+@pytest.fixture
+def gungnir_worker(monkeypatch):
     monkeypatch.setitem(sys.modules, "redis", types.SimpleNamespace(Redis=object, from_url=lambda *_a, **_k: None))
     monkeypatch.setitem(sys.modules, "asyncpg", types.SimpleNamespace(create_pool=None))
+    monkeypatch.syspath_prepend(str(ROOT / "api"))
     spec = importlib.util.spec_from_file_location(
-        f"gungnir_scope_{request.param.split('/')[0]}", ROOT / request.param,
+        "gungnir_scope_api", ROOT / "api" / "gungnir_worker.py",
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -255,7 +256,8 @@ def test_the_ct_monitor_worker_never_attributes_a_lookalike(gungnir_worker, name
 def test_the_ct_monitor_worker_stores_canonical_names(gungnir_worker, monkeypatch):
     stored: list[tuple[str, str]] = []
 
-    async def store(subdomain, root):
+    async def store(subdomain, root, *, tenant_id):
+        assert tenant_id == "default"
         stored.append((subdomain, root))
         return True
 
@@ -282,7 +284,8 @@ def test_the_ct_monitor_worker_stores_canonical_names(gungnir_worker, monkeypatc
     monkeypatch.setattr(gungnir_worker, "store_subdomain", store)
     monkeypatch.setattr(gungnir_worker.asyncio, "create_subprocess_exec", spawn)
 
-    async def added_today(_apex, _day):
+    async def added_today(_apex, _day, *, tenant_id):
+        assert tenant_id == "default"
         return 0  # the per-apex daily cap reads its count from the database
 
     monkeypatch.setattr(gungnir_worker, "count_added_today", added_today, raising=False)

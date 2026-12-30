@@ -1589,7 +1589,7 @@ ASM = Tool(
      "stale_days": {"type": "integer", "minimum": 0, "maximum": 3650, "description": "stale window days"},
      "exploit_depth": {"type": "boolean", "description": "deep test"},
      "status": {"type": "string", "enum": ["untested", "in_progress", "tested", "stale", "gone"], "description": "endpoint status"},
-     "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "lookback days"},
+     "days": {"type": "integer", "minimum": 1, "maximum": 90, "description": "lookback days"},
      "since": {"type": "string", "maxLength": 64, "description": "ISO timestamp"},
      "cohort": {"type": "string", "maxLength": 64, "description": "target cohort"},
      "kind": {"type": "string", "maxLength": 64, "description": "asset kind"},

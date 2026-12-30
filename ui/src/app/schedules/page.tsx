@@ -752,20 +752,19 @@ function SchedulesContent() {
                   </label>
                   <div className="sm:col-span-2">
                     <label htmlFor="schedule-asm-approval" className="block text-sm font-medium text-gray-400 mb-1">
-                      asm.improve approval receipt
+                      asm.improve approval receipt (optional)
                     </label>
                     <input
                       id="schedule-asm-approval"
                       type="text"
                       value={formAsmApprovalReceiptId}
                       onChange={(e) => setFormAsmApprovalReceiptId(e.target.value)}
-                      required
                       placeholder="Target-bound approval receipt UUID"
                       autoComplete="off"
                       className="w-full px-3 py-2 bg-gray-800 border border-gray-700 rounded-lg text-white font-mono text-sm focus:outline-hidden focus:border-blue-500"
                     />
                     <p className="mt-1 text-xs text-gray-500">
-                      Revalidated before every wave. Expired or revoked receipts disable the schedule.
+                      Leave blank to use standing target authorization. Approval is revalidated before every wave.
                     </p>
                   </div>
                 </div>

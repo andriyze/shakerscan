@@ -5341,15 +5341,15 @@ async def _requeue_for_domain_rate(
     await asyncio.sleep(DOMAIN_RATE_REQUEUE_DELAY_SECONDS)
 
 
-async def _release_claimed_endpoints_for_domain_rate(conn, endpoint_ids: list[Any]) -> None:
+async def _release_claimed_endpoints_for_domain_rate(conn, endpoint_ids: list[Any], lease_owner: str) -> None:
     if not endpoint_ids:
         return
     await conn.execute(
         """UPDATE target_endpoints
            SET test_status='stale', last_attempt_status='rate_limited',
                lease_owner=NULL, lease_expires_at=NULL, updated_at=NOW()
-           WHERE id = ANY($1::uuid[]) AND test_status='in_progress'""",
-        endpoint_ids,
+           WHERE id = ANY($1::uuid[]) AND test_status='in_progress' AND lease_owner=$2""",
+        endpoint_ids, lease_owner,
     )
 
 
@@ -10873,6 +10873,7 @@ async def _record_endpoint_telemetry_attempts(
     completed_at: datetime | None = None,
     source: str,
     replace_existing: bool = False,
+    owned_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Persist scanner-proven endpoint attempts and return resolved IDs by status."""
     completed_ids: list[Any] = []
@@ -10889,6 +10890,8 @@ async def _record_endpoint_telemetry_attempts(
             [custom_endpoint],
             auth_state=auth_state,
         )
+        if owned_ids is not None:
+            endpoint_ids = [eid for eid in endpoint_ids if str(eid) in owned_ids]
         if not endpoint_ids:
             continue
         status, error_summary = _ledger_status_from_endpoint_attempt(attempt)
@@ -14058,7 +14061,7 @@ async def process_exploit_batch_job(job_data: dict):
         await _handle_rate_deferral_leases(
             db_pool, asm_inventory,
             canonical_claim_ids=canonical_claim_ids, endpoint_ids=endpoint_ids,
-            job_id=job_id, legacy_release_fn=_release_claimed_endpoints_for_domain_rate,
+            job_id=job_id, legacy_release_fn=lambda conn, ids: _release_claimed_endpoints_for_domain_rate(conn, ids, batch_lease_owner),
         )
         if slot_acquired:
             _release_parallel_shard_slot(r, parent_id, slot_id)
@@ -14093,7 +14096,7 @@ async def process_exploit_batch_job(job_data: dict):
         denied_ids = endpoint_ids[granted:]
         try:
             async with db_pool.acquire() as conn:
-                await _release_claimed_endpoints_for_domain_rate(conn, denied_ids)
+                await _release_claimed_endpoints_for_domain_rate(conn, denied_ids, batch_lease_owner)
         except Exception as exc:
             print(f"[asm {job_id[:8]}] partial domain-rate release error: {exc}", flush=True)
         claimed = claimed[:granted]
@@ -14128,19 +14131,13 @@ async def process_exploit_batch_job(job_data: dict):
                 'claimed_endpoints': len(endpoint_ids),
             },
         }
-        filepath = await persist_result_artifact(
-            result,
-            job_id,
-            scan_id,
-            parent_scan_id=parent_id,
-            shard_index=job_data.get('shard_index'),
-        )
         try:
-            async with db_pool.acquire() as conn:
-                await asm_inventory.mark_partial(conn, endpoint_ids, verdict='auth_missing')
+            async with db_pool.acquire() as conn, conn.transaction():
+                owned = await asm_inventory.lock_owned_endpoint_ids(conn, endpoint_ids, batch_lease_owner)
+                await asm_inventory.mark_partial(conn, owned, verdict='auth_missing', lease_owner=batch_lease_owner)
                 await asm_inventory.record_endpoint_attempts(
                     conn,
-                    endpoint_ids,
+                    owned,
                     scan_id=scan_id,
                     parent_scan_id=parent_id,
                     campaign_id=campaign_id,
@@ -14317,8 +14314,8 @@ async def process_exploit_batch_job(job_data: dict):
                     """UPDATE target_endpoints
                        SET test_status='untested', last_attempt_status='cancelled',
                            lease_owner=NULL, lease_expires_at=NULL, updated_at=NOW()
-                       WHERE id = ANY($1::uuid[]) AND test_status='in_progress'""",
-                    endpoint_ids,
+                       WHERE id = ANY($1::uuid[]) AND test_status='in_progress' AND lease_owner=$2""",
+                    endpoint_ids, batch_lease_owner,
                 )
                 await _record_asm_executor_tool_receipt(
                     conn,
@@ -14462,7 +14459,8 @@ async def process_exploit_batch_job(job_data: dict):
                 print(f"[asm {job_id[:8]}] save_findings error: {e}", flush=True)
         if not error:
             try:
-                async with db_pool.acquire() as conn:
+                async with db_pool.acquire() as conn, conn.transaction():
+                    owned = await asm_inventory.lock_owned_endpoint_ids(conn, endpoint_ids, batch_lease_owner)
                     if telemetry_present:
                         recorded = {'completed_ids': [], 'partial_ids': [], 'error_ids': []}
                         if attempts:
@@ -14479,11 +14477,12 @@ async def process_exploit_batch_job(job_data: dict):
                                 started_at=now,
                                 completed_at=completed_at,
                                 source='dynamic_full_coverage_batch' if coverage_dynamic_worker else 'asm_exploit_batch',
+                                owned_ids={str(eid) for eid in owned},
                             )
                         completed_ids = list(dict.fromkeys(recorded['completed_ids']))
                         incomplete_ids = list(dict.fromkeys(recorded['partial_ids'] + recorded['error_ids']))
                         accounted = {str(eid) for eid in completed_ids + incomplete_ids}
-                        missing_ids = [eid for eid in endpoint_ids if str(eid) not in accounted]
+                        missing_ids = [eid for eid in owned if str(eid) not in accounted]
                         if completed_ids:
                             await asm_inventory.mark_tested(
                                 conn,
@@ -14531,10 +14530,10 @@ async def process_exploit_batch_job(job_data: dict):
                     elif partial:
                         verdict = 'partial_findings' if findings else ('partial_timeout' if meta.get('timed_out') else 'partial')
                         domain_rate.measure(rate_entry, len(endpoint_ids))
-                        await asm_inventory.mark_partial(conn, endpoint_ids, verdict=verdict, lease_owner=batch_lease_owner)
+                        await asm_inventory.mark_partial(conn, owned, verdict=verdict, lease_owner=batch_lease_owner)
                         await asm_inventory.record_endpoint_attempts(
                             conn,
-                            endpoint_ids,
+                            owned,
                             scan_id=scan_id,
                             parent_scan_id=parent_id,
                             campaign_id=campaign_id,
@@ -14558,10 +14557,10 @@ async def process_exploit_batch_job(job_data: dict):
                     else:
                         verdict = 'partial_findings' if findings else 'missing_endpoint_telemetry'
                         domain_rate.measure(rate_entry, len(endpoint_ids))
-                        await asm_inventory.mark_partial(conn, endpoint_ids, verdict=verdict, lease_owner=batch_lease_owner)
+                        await asm_inventory.mark_partial(conn, owned, verdict=verdict, lease_owner=batch_lease_owner)
                         await asm_inventory.record_endpoint_attempts(
                             conn,
-                            endpoint_ids,
+                            owned,
                             scan_id=scan_id,
                             parent_scan_id=parent_id,
                             campaign_id=campaign_id,
@@ -14595,13 +14594,12 @@ async def process_exploit_batch_job(job_data: dict):
                 print(f"[asm {job_id[:8]}] inventory stamp error: {e}", flush=True)
         else:
             try:
-                async with db_pool.acquire() as conn:
-                    # Release leased endpoints still owned by this job so failed batches do not
-                    # strand inventory rows in_progress or clobber a newer worker's lease.
-                    await asm_inventory.mark_partial(conn, endpoint_ids, verdict='error', lease_owner=batch_lease_owner)
+                async with db_pool.acquire() as conn, conn.transaction():
+                    owned = await asm_inventory.lock_owned_endpoint_ids(conn, endpoint_ids, batch_lease_owner)
+                    await asm_inventory.mark_partial(conn, owned, verdict='error', lease_owner=batch_lease_owner)
                     await asm_inventory.record_endpoint_attempts(
                         conn,
-                        endpoint_ids,
+                        owned,
                         scan_id=scan_id,
                         parent_scan_id=parent_id,
                         campaign_id=campaign_id,
@@ -14625,9 +14623,9 @@ async def process_exploit_batch_job(job_data: dict):
                 print(f"[asm {job_id[:8]}] attempt-ledger error stamp failed: {e}", flush=True)
         terminal_phase = 'failed' if error else ('partial' if partial else 'completed')
         final_status = 'failed' if error else 'completed'
-        async with db_pool.acquire() as conn:
-            current = await conn.fetchrow("SELECT status FROM scans WHERE id = $1", uuid.UUID(scan_id))
-            if current and current['status'] in ('failed', 'cancelled'):
+        async with db_pool.acquire() as conn, conn.transaction():
+            current = await conn.fetchrow("SELECT status FROM scans WHERE id = $1 FOR UPDATE", uuid.UUID(scan_id))
+            if current and current['status'] in ('failed', 'cancelled', 'completed'):
                 final_status = current['status']
                 terminal_phase = current['status']
             elif batch_cancelled:
@@ -14679,8 +14677,8 @@ async def process_exploit_batch_job(job_data: dict):
                     """UPDATE target_endpoints
                        SET test_status='untested', last_attempt_status='failed',
                            lease_owner=NULL, lease_expires_at=NULL, updated_at=NOW()
-                       WHERE id = ANY($1::uuid[]) AND test_status='in_progress'""",
-                    endpoint_ids,
+                       WHERE id = ANY($1::uuid[]) AND test_status='in_progress' AND lease_owner=$2""",
+                    endpoint_ids, batch_lease_owner,
                 )
         except Exception:
             pass

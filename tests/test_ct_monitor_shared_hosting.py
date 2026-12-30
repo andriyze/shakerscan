@@ -183,8 +183,8 @@ def test_roots_never_come_from_the_monitors_own_targets(gungnir):
         async def fetch(self, query, *args):
             queries.append(" ".join(query.split()))
             if "DISTINCT root_domain" in query:
-                return [{"root_domain": "azurecontainerapps.io"}]
-            return [{"root_domain": "azurecontainerapps.io", "url": f"https://{ACA_OWN}"}]
+                return [{"root_domain": "azurecontainerapps.io", "tenant_id": "default"}]
+            return [{"root_domain": "azurecontainerapps.io", "url": f"https://{ACA_OWN}", "tenant_id": "default"}]
 
     class Pool:
         def acquire(self):
@@ -198,7 +198,7 @@ def test_roots_never_come_from_the_monitors_own_targets(gungnir):
             return Acquire()
 
     gungnir.db_pool = Pool()
-    assert gungnir.monitored_roots(asyncio.run(gungnir.get_monitored_domains())) == [ACA_ENV]
+    assert asyncio.run(gungnir.get_monitored_domains()) == {"default": [ACA_ENV]}
     assert len(queries) == 2
     assert all("discovery_source IS DISTINCT FROM 'gungnir-monitor'" in query for query in queries)
     assert "gungnir-monitor" in scope_roots.ROOT_SOURCE_SQL and "declared" in scope_roots.ROOT_SOURCE_SQL

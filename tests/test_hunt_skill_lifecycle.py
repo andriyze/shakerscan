@@ -229,6 +229,22 @@ def test_progressive_methodology_is_compact_read_once_and_never_changes_authorit
     assert deferred["skill_activity"][-1]["reason"].startswith("Direct-origin")
 
 
+def test_auto_read_archives_an_already_bound_revision_once_without_rebinding():
+    connection = _Connection()
+    service = HuntRunService(lambda: _Pool(connection))
+    hunt_id = str(connection.hunt_id)
+    first = asyncio.run(service.bind_skill(hunt_id, SKILL_ID, auto_read=True))
+    # Simulate a start-time binding without a Hunt-scoped read event.
+    connection.events[:] = [e for e in connection.events if e["event_type"] != "read"]
+    previously_bound = list(connection.events)
+    for _ in range(2):
+        result = asyncio.run(service.bind_skill(hunt_id, SKILL_ID, auto_read=True))
+        assert result["methodology"] == first["methodology"]
+    assert connection.events[:-1] == previously_bound
+    assert connection.events[-1]["event_type"] == "read"
+    assert connection.events[-1]["body_sha256"] == first["methodology"]["body_sha256"]
+
+
 def test_runtime_binding_requires_that_exact_methodology_revision_to_be_read():
     connection = _Connection()
     service = HuntRunService(lambda: _Pool(connection))

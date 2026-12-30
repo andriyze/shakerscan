@@ -5,18 +5,56 @@ module-size gate.
 """
 from __future__ import annotations
 
+from collections import Counter
 import json
-import re
 from typing import Any, Mapping, Sequence
 import urllib.parse
 import uuid
 
-_PLACEHOLDER_RE = re.compile(r"\{[^/}]+\}")
+_Variant = tuple[str, str, str, tuple[str, ...]]
 
 
-def _canonical_route_path(path: str, normalize_path: Any) -> str:
-    """Normalize both numeric segments and typed V2 placeholders ({int}, {uuid}, ...) to {id}."""
-    return _PLACEHOLDER_RE.sub("{id}", normalize_path(path))
+def _variant_key(method, path, location, names, normalize_path) -> _Variant:
+    """Mirror the inventory fingerprint within a single target and auth-state claim."""
+    if isinstance(names, str):
+        names = names.split(",")
+    shape = tuple(sorted({str(name).strip() for name in names or () if name}))
+    return (
+        str(method or "GET").strip().upper(),
+        normalize_path(str(path or "/")).replace("{int}", "{id}"),
+        str(location or ("query" if shape else "none")).lower(),
+        shape,
+    )
+
+
+def _claim_variant(endpoint: Mapping[str, Any], normalize_path: Any) -> _Variant:
+    return _variant_key(
+        endpoint.get("method"), endpoint.get("path"), endpoint.get("param_location"),
+        endpoint.get("param_shape"), normalize_path,
+    )
+
+
+def _manifest_variant(entry: Mapping[str, Any], normalize_path: Any) -> _Variant | None:
+    path = entry.get("canonical_path") or entry.get("path")
+    if not path or entry.get("browser_fragment_path"):
+        return None
+    query = entry.get("query_parameter_names") or ()
+    fields = entry.get("body_field_names") or ()
+    location = entry.get("parameter_location")
+    if fields or location in {"body", "json", "form"}:
+        content_type = str(entry.get("content_type") or "").split(";")[0].lower()
+        if content_type.endswith("json"):
+            location = "json"
+        elif content_type == "application/x-www-form-urlencoded":
+            location = "form"
+        if location not in {"json", "form"}:
+            return None
+    elif location == "path":
+        # ASM represents path segments in the normalized path, never the parameter list.
+        location = None
+    elif not query and entry.get("parameter_name"):
+        query = (entry["parameter_name"],)
+    return _variant_key(entry.get("method"), path, location, (*query, *fields), normalize_path)
 
 
 _ACTIVE_VERIFICATION_FAMILIES: frozenset[str] = frozenset({
@@ -40,7 +78,7 @@ _ACTIVE_VERIFICATION_FAMILIES: frozenset[str] = frozenset({
 _CHECK_FAMILY_MAP: Mapping[str, frozenset[str]] = {
     "sqli": frozenset({"sqli", "sqli_proof"}),
     "xss": frozenset({"xss", "xss_browser_proof"}),
-    "bola": frozenset({"bola", "authz", "authz_surface"}),
+    "bola": frozenset({"bola", "authz"}),
     "auth": frozenset({"auth", "authz", "authz_surface"}),
 }
 
@@ -105,12 +143,57 @@ def _decode_json(raw: Any) -> Any:
     return raw
 
 
-def _route_key_from_url(method: str, raw_url: str, normalize_path: Any) -> tuple[str, str] | None:
+def _origin(parsed: urllib.parse.SplitResult) -> tuple:
+    return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)
+
+
+def _url_variant(method, raw_url, normalize_path, target=None) -> _Variant | None:
     if not raw_url:
         return None
-    parsed = urllib.parse.urlsplit(str(raw_url))
-    path = parsed.path or "/"
-    return (str(method or "GET").strip().upper() or "GET", _canonical_route_path(path, normalize_path))
+    try:
+        parsed = urllib.parse.urlsplit(str(raw_url))
+        if target and parsed.netloc and _origin(parsed) != _origin(urllib.parse.urlsplit(str(target))):
+            return None
+    except ValueError:
+        return None
+    names = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+    return _variant_key(method, parsed.path, None, names, normalize_path)
+
+
+def _wire_evidence(attempt: Mapping[str, Any]) -> bool:
+    budget = attempt.get("budget_consumed")
+    requests = budget.get("http_requests") if isinstance(budget, Mapping) else None
+    if type(requests) is int and requests > 0:
+        return True
+    hashes = attempt.get("response_hashes")
+    if isinstance(hashes, (list, tuple)) and any(isinstance(h, str) and h.strip() for h in hashes):
+        return True
+    examined = attempt.get("examined")
+    if not isinstance(examined, Mapping) or not examined.get("request_url"):
+        return False
+    status = examined.get("response_status")
+    return type(status) is int and 100 <= status <= 599
+
+
+def _bola_variant(item, variants, normalize_path, target) -> _Variant | None:
+    """Only the compared consumer is evidence. Producer counts have no endpoint identity."""
+    if not (
+        item.get("proof_state") == "verified"
+        and item.get("proof_type") == "cross_principal_replay"
+        and item.get("principal_contexts_distinct") is True
+        and item.get("object_absent_from_secondary_listing") is True
+        and item.get("responses_equivalent") is True
+    ):
+        return None
+    key = _url_variant(item.get("method"), item.get("consumer_url"), normalize_path, target)
+    if not key or "<owner-object>" not in key[1]:
+        return key
+    # Public proof URLs replace the resource ID. Resolve a typed inventory path only if unique.
+    matches = [
+        variant for marker in ("{id}", "{uuid}", "{hash}")
+        if (variant := (key[0], key[1].replace("<owner-object>", marker), *key[2:])) in variants
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def project_canonical_v2_endpoint_outcomes(
@@ -124,182 +207,153 @@ def project_canonical_v2_endpoint_outcomes(
 ) -> dict[str, dict[str, Any]]:
     """Derive per-endpoint execution evidence from V2 work manifests and observation manifests.
 
-    Every claimed endpoint is evaluated strictly on its own receipted ``candidate_attempt``
-    records — never from batch-level ``coverage.status == 'complete'`` alone. An endpoint
-    with zero executed candidates is never marked completed.
+    Credit requires endpoint-specific work. A candidate ID can be shared by several
+    families, so one successful family cannot finish another family's plan.
     """
-    allowed_families = _allowed_families_for_check(check_family)
+    allowed = _allowed_families_for_check(check_family)
+    target = (result or {}).get("target")
+    coverage = (result or {}).get("coverage") or {}
+    rows = [row for row in coverage.get("family_coverage") or () if isinstance(row, Mapping)]
+    selected = {
+        str(row["family"]).lower() for row in rows if row.get("family")
+        and row.get("selected") is not False
+    } & _ACTIVE_VERIFICATION_FAMILIES
+    focused = str(check_family or "all").strip().lower() != "all"
+    if selected and not focused:
+        allowed = allowed & selected
+    # NoSQLi and server injection also consume this manifest. The generator
+    # only supplies XSS/SQLi hints, even for those families.
+    shared = {"nosqli", "server_injection"} & (allowed if focused else selected)
+    no_candidates = "selected_family_no_candidates" in (coverage.get("reasons") or ()) or any(
+        row.get("reason") == "no_candidates" and row.get("family") in allowed for row in rows
+    )
 
-    candidate_to_route: dict[str, tuple[str, str]] = {}
-    planned_by_route: dict[tuple[str, str], set[str]] = {}
-    route_id_to_route: dict[str, tuple[str, str]] = {}
-
+    # A claimed batch is scoped to one auth state. Never share a receipt if an
+    # ambiguous claim or conflicting manifest maps an identity to multiple rows.
+    variants = Counter(_claim_variant(endpoint, normalize_path) for endpoint in claimed)
+    by_id: dict[str, _Variant | None] = {}
+    planned: dict[_Variant, set[tuple[str, str]]] = {}
     for manifest in work_manifests or ():
-        kind = str(manifest.get("kind") or "").strip().lower()
+        kind = manifest.get("kind")
         content = _decode_json(manifest.get("content_json"))
         entries = content.get("entries") if isinstance(content, Mapping) else None
-        if not isinstance(entries, list):
+        if kind not in {"candidate", "endpoint"} or not isinstance(entries, list):
             continue
         for entry in entries:
             if not isinstance(entry, Mapping):
                 continue
-            method = str(entry.get("method") or "GET").strip().upper() or "GET"
-            cpath = str(entry.get("canonical_path") or entry.get("path") or "").strip()
-            if not cpath:
+            field = "candidate_id" if kind == "candidate" else "route_id"
+            cid = str(entry.get(field) or "").strip()
+            if not cid:
                 continue
-            key = (method, _canonical_route_path(cpath, normalize_path))
-            if kind == "candidate":
-                cid = str(entry.get("candidate_id") or "").strip()
-                if not cid:
-                    continue
-                hints = {str(h).strip().lower() for h in (entry.get("family_hints") or ()) if str(h).strip()}
-                candidate_to_route[cid] = key
-                if not hints or (hints & allowed_families):
-                    planned_by_route.setdefault(key, set()).add(cid)
-            elif kind == "endpoint":
-                rid = str(entry.get("route_id") or "").strip()
-                if rid:
-                    route_id_to_route[rid] = key
+            key = _manifest_variant(entry, normalize_path)
+            if key not in variants or variants[key] != 1:
+                key = None
+            if by_id.setdefault(cid, key) != key:
+                by_id[cid] = None
+            if kind != "candidate" or key is None:
+                continue
+            hints = {str(h).lower() for h in entry.get("family_hints") or ()}
+            required = (hints | shared) & allowed
+            if hints and not required:
+                by_id[cid] = None
+            planned.setdefault(key, set()).update((cid, family) for family in required)
 
-    attempts_by_route: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    attempts: dict[_Variant, list[Mapping[str, Any]]] = {}
+    verified: dict[_Variant, str] = {}
     for row in observation_rows or ():
-        obs_list = _decode_json(row.get("observations_json"))
-        if not isinstance(obs_list, list):
+        observations = _decode_json(row.get("observations_json"))
+        if not isinstance(observations, list):
             continue
-        for item in obs_list:
-            if not isinstance(item, Mapping) or item.get("kind") != "candidate_attempt":
+        for item in observations:
+            if not isinstance(item, Mapping):
+                continue
+            kind = item.get("kind")
+            if kind == "authz_differential" and "bola" in allowed:
+                key = _bola_variant(item, variants, normalize_path, target)
+                if key and variants[key] == 1:
+                    verified[key] = str(row.get("action_id") or "")
                 continue
             family = str(item.get("family") or "").strip().lower()
-            if family and family not in allowed_families:
+            if kind not in {"candidate_attempt", "candidate_inapplicable"} or family not in allowed:
                 continue
             cid = str(item.get("candidate_id") or "").strip()
-            route_key = candidate_to_route.get(cid) or route_id_to_route.get(cid)
-            if route_key is None:
-                examined = item.get("examined") if isinstance(item.get("examined"), Mapping) else {}
-                raw_url = examined.get("request_url") or item.get("url") or item.get("path")
-                if raw_url:
-                    route_key = _route_key_from_url(
-                        str(item.get("method") or "GET"), str(raw_url), normalize_path,
-                    )
-            if route_key is None:
+            key = by_id.get(cid)
+            if cid not in by_id:
+                examined = item.get("examined")
+                url = examined.get("request_url") if isinstance(examined, Mapping) else None
+                key = _url_variant(
+                    item.get("method"), url or item.get("url") or item.get("path"), normalize_path, target,
+                )
+            if not key or variants[key] != 1:
                 continue
-            attempts_by_route.setdefault(route_key, []).append(dict(item))
-
-    coverage = (result or {}).get("coverage") if isinstance(result, Mapping) else {}
-    coverage_reasons = {str(r).strip().lower() for r in ((coverage or {}).get("reasons") or ())}
-    family_no_candidates = "selected_family_no_candidates" in coverage_reasons or any(
-        isinstance(f, Mapping) and str(f.get("reason") or "").lower() == "no_candidates"
-        for f in ((coverage or {}).get("family_coverage") or ())
-    )
+            if kind == "candidate_inapplicable":
+                planned.get(key, set()).discard((cid, family))
+            else:
+                attempts.setdefault(key, []).append(item)
 
     outcomes: dict[str, dict[str, Any]] = {}
     for endpoint in claimed:
-        eid = str(endpoint["id"])
-        key = (
-            str(endpoint.get("method") or "GET").strip().upper() or "GET",
-            _canonical_route_path(str(endpoint.get("path") or "/"), normalize_path),
-        )
-        planned_ids = planned_by_route.get(key, set())
-        route_attempts = attempts_by_route.get(key, [])
-
-        attempted_cids: set[str] = set()
-        completed_cids: set[str] = set()
+        key = _claim_variant(endpoint, normalize_path)
+        attempted: set[tuple[str, str]] = set()
+        completed: set[tuple[str, str]] = set()
         attempt_ids: list[str] = []
-        families_seen: set[str] = set()
         auth_blocked = False
-        has_incomplete = False
         last_reason: str | None = None
+        if key in verified:
+            action = verified[key]
+            attempted.add((action, "bola"))
+            completed.add((action, "bola"))
+            if action:
+                attempt_ids.append(action)
 
-        for att in route_attempts:
-            cid = str(att.get("candidate_id") or att.get("attempt_id") or "").strip()
+        for att in attempts.get(key, ()):
             aid = str(att.get("attempt_id") or "").strip()
-            if cid:
-                attempted_cids.add(cid)
+            cid = str(att.get("candidate_id") or aid).strip()
+            family = str(att.get("family")).strip().lower()
+            attempted.add((cid, family))
             if aid:
                 attempt_ids.append(aid)
-            fam = str(att.get("family") or "").strip().lower()
-            if fam:
-                families_seen.add(fam)
-
             status = str(att.get("status") or "").strip().lower()
             verdict = str(att.get("verdict") or "").strip().lower()
             inconclusive = str(att.get("inconclusive_reason") or "").strip().lower()
-            budget = att.get("budget_consumed") if isinstance(att.get("budget_consumed"), Mapping) else {}
-            http_reqs = int(budget.get("http_requests") or 0)
-            has_wire_proof = (
-                http_reqs > 0
-                or bool(att.get("response_hashes"))
-                or isinstance(att.get("examined"), Mapping)
-            )
             if inconclusive in _AUTH_INCONCLUSIVE_REASONS or status in {"auth_missing", "auth_failed"}:
                 auth_blocked = True
-                has_incomplete = True
                 last_reason = inconclusive or status
-            elif (
-                status in {"success", "succeeded", "completed"}
-                and not inconclusive
-                and verdict != "inconclusive"
-                and has_wire_proof
-            ):
-                if cid:
-                    completed_cids.add(cid)
-            else:
-                has_incomplete = True
+            elif inconclusive or verdict == "inconclusive" or status not in {"success", "succeeded", "completed"}:
                 last_reason = inconclusive or verdict or status or "incomplete"
+            elif cid and _wire_evidence(att):
+                completed.add((cid, family))
+            else:
+                last_reason = "missing_wire_evidence" if cid else "missing_candidate_id"
 
-        if not route_attempts:
-            reason = "no_applicable_candidates" if family_no_candidates else "missing_endpoint_telemetry"
-            outcomes[eid] = {
-                "endpoint_id": endpoint["id"],
-                "outcome": "no_evidence",
-                "ledger_status": "partial",
-                "verdict": reason,
-                "error_summary": reason,
-                "attempted_count": 0,
-                "completed_count": 0,
-                "per_endpoint_telemetry": False,
-                "attempt_ids": [],
-                "families": [],
-            }
-        elif completed_cids and not has_incomplete and (not planned_ids or planned_ids.issubset(completed_cids)):
-            outcomes[eid] = {
-                "endpoint_id": endpoint["id"],
-                "outcome": "completed",
-                "ledger_status": "completed",
-                "verdict": "clean",
-                "error_summary": None,
-                "attempted_count": len(attempted_cids),
-                "completed_count": len(completed_cids),
-                "per_endpoint_telemetry": True,
-                "attempt_ids": attempt_ids[:20],
-                "families": sorted(families_seen),
-            }
+        missing = (planned.get(key, set()) | attempted) - completed
+        ledger_status = "partial"
+        if not attempted:
+            outcome = "no_evidence"
+            last_reason = verdict = "no_applicable_candidates" if no_candidates else "missing_endpoint_telemetry"
         elif auth_blocked:
-            outcomes[eid] = {
-                "endpoint_id": endpoint["id"],
-                "outcome": "auth_blocked",
-                "ledger_status": "auth_failed",
-                "verdict": "auth_blocked",
-                "error_summary": last_reason or "authentication_required",
-                "attempted_count": len(attempted_cids),
-                "completed_count": len(completed_cids),
-                "per_endpoint_telemetry": True,
-                "attempt_ids": attempt_ids[:20],
-                "families": sorted(families_seen),
-            }
+            outcome = verdict = "auth_blocked"
+            ledger_status = "auth_failed"
+        elif missing or last_reason:
+            outcome = verdict = "partial"
+            last_reason = last_reason or "incomplete_candidates"
         else:
-            outcomes[eid] = {
-                "endpoint_id": endpoint["id"],
-                "outcome": "partial",
-                "ledger_status": "partial",
-                "verdict": "partial",
-                "error_summary": last_reason or "incomplete_candidates",
-                "attempted_count": len(attempted_cids),
-                "completed_count": len(completed_cids),
-                "per_endpoint_telemetry": True,
-                "attempt_ids": attempt_ids[:20],
-                "families": sorted(families_seen),
-            }
+            outcome = ledger_status = "completed"
+            verdict = "findings" if key in verified else "clean"
+
+        outcomes[str(endpoint["id"])] = {
+            "endpoint_id": endpoint["id"],
+            "outcome": outcome,
+            "ledger_status": ledger_status,
+            "verdict": verdict,
+            "error_summary": last_reason,
+            "attempted_count": len({cid for cid, _ in attempted}),
+            "completed_count": len({cid for cid, _ in completed} - {cid for cid, _ in missing}),
+            "per_endpoint_telemetry": bool(attempted),
+            "attempt_ids": attempt_ids[:20],
+            "families": sorted({family for _, family in attempted}),
+        }
     return outcomes
 
 
@@ -344,69 +398,83 @@ async def record_canonical_v2_asm_evidence(
         normalize_path=asm_inventory.normalize_path,
     )
     schema_version = getattr(asm_inventory, "ENDPOINT_ATTEMPT_SCHEMA_V1", "endpoint_attempt/v1")
-    completed_ids: list[Any] = []
-    incomplete_by_verdict: dict[str, list[Any]] = {}
-
-    for info in outcomes.values():
-        eid = info["endpoint_id"]
-        if info["outcome"] == "completed":
-            completed_ids.append(eid)
+    variants = {str(row["id"]): _claim_variant(row, asm_inventory.normalize_path) for row in claimed}
+    counts: dict[_Variant, int] = {}
+    unmatched = False
+    for finding in findings:
+        item = finding if isinstance(finding, Mapping) else {}
+        key = _url_variant(
+            item.get("method"), item.get("url") or item.get("endpoint"),
+            asm_inventory.normalize_path, result.get("target"),
+        )
+        if key is None or key not in variants.values():
+            unmatched = True
         else:
-            incomplete_by_verdict.setdefault(str(info["verdict"]), []).append(eid)
+            counts[key] = counts.get(key, 0) + 1
 
-        telemetry: dict[str, Any] = {
-            "claimed_endpoints": len(claimed),
-            "findings_count": len(findings),
-            "per_endpoint_telemetry": bool(info["per_endpoint_telemetry"]),
-            "telemetry_source": "canonical_v2_receipt_projection",
-            "attempt_ids": info["attempt_ids"],
-            "families": info["families"],
-            "attempted_candidates": info["attempted_count"],
-            "completed_candidates": info["completed_count"],
-        }
-        if info["outcome"] == "completed":
-            telemetry["endpoint_attempt"] = {
-                "schema_version": schema_version,
-                "status": "completed",
+    completed = 0
+    # The guarded update holds the row lock until its matching attempt commits.
+    # A superseded claim must never become the latest coverage ledger entry.
+    async with conn.transaction():
+        for eid_key, info in sorted(outcomes.items()):
+            eid = info["endpoint_id"]
+            count = counts.get(variants[eid_key], 0)
+            verdict = info["verdict"]
+            if info["outcome"] == "completed":
+                if count or verdict == "findings":
+                    verdict = "findings"
+                elif unmatched:
+                    verdict = "completed"
+                updated = await asm_inventory.mark_tested(conn, [eid], verdict=verdict, lease_owner=lease_owner)
+            else:
+                if count and verdict == "partial":
+                    verdict = "partial_findings"
+                updated = await asm_inventory.mark_partial(conn, [eid], verdict=verdict, lease_owner=lease_owner)
+            if not updated:
+                continue
+            completed += int(info["outcome"] == "completed")
+
+            telemetry: dict[str, Any] = {
+                "claimed_endpoints": len(claimed),
+                "findings_count": count,
+                "batch_findings_count": len(findings),
+                "per_endpoint_telemetry": bool(info["per_endpoint_telemetry"]),
                 "telemetry_source": "canonical_v2_receipt_projection",
-                "attempted_candidates": info["attempted_count"],
-                "completed_candidates": info["completed_count"],
                 "attempt_ids": info["attempt_ids"],
                 "families": info["families"],
+                "attempted_candidates": info["attempted_count"],
+                "completed_candidates": info["completed_count"],
             }
-        await asm_inventory.record_endpoint_attempts(
-            conn,
-            [eid],
-            scan_id=scan_id,
-            parent_scan_id=parent_id,
-            campaign_id=campaign_id,
-            worker_id=worker_id,
-            auth_state=auth_state,
-            check_family=check_family,
-            started_at=started_at,
-            completed_at=completed_at,
-            status=info["ledger_status"],
-            attempted_params_count=info["attempted_count"],
-            completed_params_count=info["completed_count"],
-            error_summary=info["error_summary"],
-            scanner_telemetry_json=telemetry,
-        )
-
-    if completed_ids:
-        await asm_inventory.mark_tested(
-            conn,
-            completed_ids,
-            verdict=("findings" if findings else "clean"),
-            lease_owner=lease_owner,
-        )
-    for verdict, ids in incomplete_by_verdict.items():
-        await asm_inventory.mark_partial(
-            conn,
-            ids,
-            verdict=("partial_findings" if findings and verdict == "partial" else verdict),
-            lease_owner=lease_owner,
-        )
-    return len(completed_ids), len(claimed) - len(completed_ids)
+            if info["outcome"] == "completed":
+                telemetry["endpoint_attempt"] = {
+                    "schema_version": schema_version,
+                    "status": "completed",
+                    "telemetry_source": "canonical_v2_receipt_projection",
+                    "attempted_candidates": info["attempted_count"],
+                    "completed_candidates": info["completed_count"],
+                    "attempt_ids": info["attempt_ids"],
+                    "families": info["families"],
+                }
+            written = await asm_inventory.record_endpoint_attempts(
+                conn,
+                [eid],
+                scan_id=scan_id,
+                parent_scan_id=parent_id,
+                campaign_id=campaign_id,
+                worker_id=worker_id,
+                auth_state=auth_state,
+                check_family=check_family,
+                started_at=started_at,
+                completed_at=completed_at,
+                status=info["ledger_status"],
+                attempted_params_count=info["attempted_count"],
+                completed_params_count=info["completed_count"],
+                error_summary=info["error_summary"],
+                scanner_telemetry_json=telemetry,
+            )
+            if written != 1:
+                raise RuntimeError("ASM inventory stamp has no matching endpoint attempt")
+    return completed, len(claimed) - completed
 
 
 def resolve_worker_authz_routes(
@@ -558,11 +626,8 @@ async def fail_unadmittable_canonical_batch(
         f"Canonical ASM batch ({len(endpoint_ids)} endpoints) exceeds domain hourly rate cap ({cap}); "
         "reduce batch_size or raise the domain rate limit."
     )
-    async with db_pool.acquire() as conn:
-        await asm_inventory.release_leased_test_batch(
-            conn, endpoint_ids, lease_owner=job_id, reason="plan_exceeds_domain_cap",
-        )
-        await conn.execute(
+    async with db_pool.acquire() as conn, conn.transaction():
+        transition = await conn.execute(
             """
             UPDATE scans
             SET status = 'failed',
@@ -576,6 +641,11 @@ async def fail_unadmittable_canonical_batch(
             completed_at,
             uuid.UUID(str(scan_id)),
         )
+        await asm_inventory.release_leased_test_batch(
+            conn, endpoint_ids, lease_owner=job_id, reason="plan_exceeds_domain_cap",
+        )
+        if transition != "UPDATE 1":
+            return
         if finish_campaign_on_complete and campaign_id:
             await asm_inventory.finish_campaign(conn, campaign_id, status="failed")
     r.hset(
@@ -610,7 +680,7 @@ async def maybe_fail_unadmittable_canonical_batch(
     if canonical_claim_ids is None or not endpoint_ids:
         return False
     cap = int(rate.get("cap") or 0)
-    if not (rate.get("unadmittable") or (cap > 0 and len(endpoint_ids) > cap)):
+    if not (rate.get("unadmittable") or (rate.get("limited") and cap > 0 and len(endpoint_ids) > cap)):
         return False
     domain_rate.measure(rate_entry, 0)
     await fail_unadmittable_canonical_batch(

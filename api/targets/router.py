@@ -6294,7 +6294,9 @@ async def _canonical_asm_scan_options(
     )
     include_families = list(existing_policy.get("include_families") or ())
     if family and family != "all":
-        include_families = [family]
+        # Keep the ASM selector and credential checks. V2 names the existing
+        # read-only anonymous / signed-in comparison "authz_surface".
+        include_families = ["authz_surface" if family == "auth" else family]
     elif not active_testing:
         include_families = ["recon"]
     approval_receipt_id = str(

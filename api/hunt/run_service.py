@@ -1557,7 +1557,7 @@ class HuntRunService:
                     if isinstance(item, Mapping)
                 }
                 changed = changed or previous_revisions.get(skill_id) != explicit.body_sha256
-                if changed:
+                if changed or auto_read:
                     was_read = await connection.fetchval(
                         """SELECT EXISTS(
                                SELECT 1 FROM hunt_skill_events
@@ -1590,6 +1590,7 @@ class HuntRunService:
                                     "before binding it (or pass auto_read=true)"
                                 ),
                             )
+                if changed:
                     for spec in specs:
                         if previous_revisions.get(spec.skill_id) == spec.body_sha256:
                             continue

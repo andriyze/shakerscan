@@ -1478,6 +1478,23 @@ def test_probe_auth_curl_config_builds_header_and_cookie_lines():
     assert 'header = "X-API-Key: key-987"' in cfg
 
 
+@pytest.mark.parametrize("answer", [[], OSError("DNS unavailable"), [(2, 1, 6, "", ("127.0.0.1", 443))]])
+def test_probe_never_dispatches_when_address_cannot_be_pinned(monkeypatch, answer):
+    from unittest.mock import AsyncMock
+
+    def resolve(*_args, **_kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    dispatch = AsyncMock()
+    monkeypatch.setattr("socket.getaddrinfo", resolve)
+    monkeypatch.setattr(a.asyncio, "create_subprocess_exec", dispatch)
+    for host in ("https://app.test", "https://app.test:invalid"):
+        assert asyncio.run(a._probe_path_status(host, "/", "", timeout=2)) == ("ERR", -1)
+    dispatch.assert_not_awaited()
+
+
 def test_probe_path_status_keeps_auth_off_argv(monkeypatch):
     """The reachability probe must not expose auth secrets on the curl argv."""
     captured = {}
@@ -1496,12 +1513,14 @@ def test_probe_path_status_keeps_auth_off_argv(monkeypatch):
         captured["cmd"] = list(cmd)
         return _FakeProc()
 
+    monkeypatch.setattr("socket.getaddrinfo", lambda *_args, **_kwargs: [(2, 1, 6, "", ("93.184.216.34", 443))])
     monkeypatch.setattr(a.asyncio, "create_subprocess_exec", fake_exec)
 
     auth_config = a._probe_auth_curl_config({"auth_header": "Bearer secret-token-xyz"})
     code, size = asyncio.run(a._probe_path_status("https://app.test", "/api/orders", auth_config, timeout=5))
 
     assert code == "200"
+    assert captured["cmd"][captured["cmd"].index("--resolve") + 1] == "app.test:443:93.184.216.34"
     # The secret is passed via `-K -` on stdin, never on argv.
     assert "secret-token-xyz" not in " ".join(captured["cmd"])
     assert "-K" in captured["cmd"] and "-" in captured["cmd"]

@@ -15,8 +15,10 @@ except ModuleNotFoundError:  # package import
 
 try:
     from ..runtime.capability_registry import CAPABILITY_REGISTRY
+    from ..runtime.hunt_http_contract import uses_privileged_headers
 except (ImportError, ModuleNotFoundError):
     from runtime.capability_registry import CAPABILITY_REGISTRY
+    from runtime.hunt_http_contract import uses_privileged_headers
 
 
 class ActionAuthorityDecision(str, Enum):
@@ -114,10 +116,11 @@ def _requires_approval(action: Any) -> bool | None:
         specification = CAPABILITY_REGISTRY.require(capability_name)
         values = _value(action, "capability_input", {})
         method = str(_value(values, "method", "") or "").upper()
-        # Writes must not inherit http.request's passive baseline shortcut.
+        # A privileged read needs the same fresh approval it required at admission.
         return specification.requires_active_approval or (
             capability_name == "http.request"
             and (method in {"POST", "PUT", "PATCH", "DELETE"}
+                 or uses_privileged_headers(_value(values, "headers"))
                  or bool(_value(values, "capture") or _value(values, "request_bindings")))
         )
     except KeyError:

@@ -341,6 +341,15 @@ def test_a_web_hunt_names_its_first_calls_ready_to_send():
     assert "next_calls" not in host and host["next_action"].endswith("/query")
 
 
+def test_compact_bind_preserves_explicit_methodology_without_disabling_other_limits():
+    body = "operator-selected methodology " * 500
+    record = {"hunt_id": "h", "capabilities": [], "methodology": {"body": body}, "other": body}
+    compact = shakerscan_mcp._compact_hunt(record)
+    assert compact["methodology"]["body"] == body
+    assert "methodology" not in compact["mcp_view"]["omitted"]
+    assert "other" in compact["mcp_view"]["omitted"]
+
+
 def test_the_mcp_server_instructions_carry_the_hunt_playbook():
     playbook = shakerscan_mcp.HUNT_PLAYBOOK
     assert "Map first" in playbook and "next_calls" in playbook and "sqli.verify" in playbook

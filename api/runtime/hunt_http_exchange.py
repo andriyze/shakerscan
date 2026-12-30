@@ -313,7 +313,7 @@ def _private_payload(run_id: str, action_id: str, target: TargetBinding) -> dict
 
 
 # Capabilities whose planner-facing output carries target response content.
-WITHHOLDING_CAPABILITIES = frozenset({"artifact.inspect", "javascript.analyze", "http.request"})
+WITHHOLDING_CAPABILITIES = frozenset({"artifact.inspect", "javascript.analyze", "http.request", "http.concurrent_batch"})
 
 
 # Seeding is bounded by the text it scans for, most recent first: a long Hunt's oldest values
@@ -512,7 +512,7 @@ def known_values_seed(pool: Any, run_id: Any, target: TargetBinding) -> Callable
 
 
 def withholding_operation(
-    capability_name: str, action_id: Any, operation: Callable[[], Awaitable[Any]],
+    capability_name: str, action_id: Any, operation: Callable[..., Awaitable[Any]],
     seed: Callable[[], Awaitable[list[str]]] | None = None,
 ):
     """``(operation, collector)``: run a body-sampling capability with a withheld-value collector.
@@ -527,7 +527,7 @@ def withholding_operation(
     from .archive_body_masking import WithheldValues, collecting_withheld_values
     collector = WithheldValues(str(action_id))
 
-    async def collecting() -> Any:
+    async def collecting(*args: Any, **kwargs: Any) -> Any:
         if seed is not None:
             knowledge = await seed()
             if isinstance(knowledge, Mapping):
@@ -540,7 +540,7 @@ def withholding_operation(
             else:
                 collector.bind_known(knowledge, found=True)
         with collecting_withheld_values(collector):
-            return await operation()
+            return await operation(*args, **kwargs)
 
     return collecting, collector
 

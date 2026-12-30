@@ -32,6 +32,9 @@ from runtime.archive_body_masking import (
     mask_public_http_urls,
 )
 from runtime import origin_pace
+from runtime.hunt_http_contract import (
+    bound_http_usage, overrides_to_write, protect_managed_headers, uses_privileged_headers,
+)
 from runtime.target_backoff import BACKOFF as TARGET_BACKOFF
 from capabilities import stealth_http
 from runtime.models import TargetBinding
@@ -583,6 +586,7 @@ async def execute_bound_http_request(
     """
     import httpx
 
+    usage = bound_http_usage()
     method = agent_tools.coerce_method(args.get("method"))
     path = agent_tools.validate_same_origin_path(args.get("path"))
     if agent_tools.is_write_method(method) and not allow_write:
@@ -666,16 +670,12 @@ async def execute_bound_http_request(
         allow_crafted_auth_headers=allow_crafted_auth_headers,
     )
     resolved_trusted = _trusted_headers(trusted_headers)
-    if resolved_trusted:
-        trusted_lower = {str(name).strip().lower() for name in resolved_trusted}
-        protected_lower = trusted_lower | agent_tools.CRAFTED_AUTH_HEADERS
-        colliding = [
-            name for name in list(headers)
-            if str(name).strip().lower() in protected_lower
-        ]
-        for name in colliding:
-            headers.pop(name, None)
-            rejected_headers[str(name).strip().lower()] = "conflicts_with_managed_principal"
+    protect_managed_headers(headers, rejected_headers, resolved_trusted)
+    override_write = overrides_to_write(headers)
+    if override_write and not allow_write:
+        return {"ok": False, "needs_approval": True, "error": "method override requires write approval"}
+    if override_write and follow_redirects:
+        return {"ok": False, "error": "write redirects are returned without replay"}
     accepted_header_names = sorted(str(name).strip().lower() for name in headers)
     headers.update(resolved_trusted)
     # Declared identification (traffic_attribution): the run header, and the ShakerScan token on
@@ -858,7 +858,9 @@ async def execute_bound_http_request(
                 response = None
                 stealth_read_result: tuple[bytes, str, int, bool, bool] | None = None
                 del body_lookahead[:]  # this hop's own
-                for candidate_address in socket_factory.connection_addresses:
+                # Address retries happen before connect. Charge once per HTTP dispatch,
+                # after all holds and local checks, even if the response is lost.
+                for address_index, candidate_address in enumerate(socket_factory.connection_addresses):
                     pinned_url, sni_hostname, host_header = (
                         agent_tools._pinned_scanner_url(
                             current_url, candidate_address,
@@ -869,6 +871,8 @@ async def execute_bound_http_request(
                         host_header = virtual_host + _host_port_suffix(current_url)
                     if use_curl_stealth:
                         connection_attempts += 1
+                        if usage is not None and address_index == 0:
+                            usage.sent(override_write or agent_tools.is_write_method(current_method))
                         try:
                             (
                                 response,
@@ -935,6 +939,8 @@ async def execute_bound_http_request(
                     except httpx.RequestNotRead:  # a streamed body: not comparable with another request
                         sent_body = ""
                     connection_attempts += 1
+                    if usage is not None and address_index == 0:
+                        usage.sent(override_write or agent_tools.is_write_method(current_method))
                     try:
                         response = await client.send(request, stream=True)
                     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
@@ -1061,6 +1067,7 @@ async def execute_bound_http_request(
                     break
                 if _origin_key(next_url) != _origin_key(current_url) and (
                     trusted_headers or cookies or (allow_identity_headers and identity_headers)
+                    or uses_privileged_headers(identity_headers)
                     or getattr(client, "cookies", None)
                 ):
                     # Target scope may include several services on one host. It

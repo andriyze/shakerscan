@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import inspect
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -276,6 +277,8 @@ def test_v2_asm_per_endpoint_receipt_evidence_separates_completed_auth_blocked_a
     ]
 
     class _FakeConn:
+        transaction = staticmethod(nullcontext)
+
         async def fetch(self, sql, *_args):
             if "scan_work_manifests" in sql:
                 return manifests
@@ -291,12 +294,15 @@ def test_v2_asm_per_endpoint_receipt_evidence_separates_completed_auth_blocked_a
 
         async def record_endpoint_attempts(self, conn, endpoint_ids, **kwargs):
             recorded_attempts.append((list(endpoint_ids), kwargs))
+            return len(endpoint_ids)
 
         async def mark_tested(self, conn, endpoint_ids, *, verdict, lease_owner=None):
             tested_calls.append((list(endpoint_ids), verdict, lease_owner))
+            return len(endpoint_ids)
 
         async def mark_partial(self, conn, endpoint_ids, *, verdict, lease_owner=None):
             partial_calls.append((list(endpoint_ids), verdict, lease_owner))
+            return len(endpoint_ids)
 
     completed_n, incomplete_n = asyncio.run(
         record_canonical_v2_asm_evidence(
@@ -375,6 +381,7 @@ def test_mark_tested_and_mark_partial_enforce_lease_owner_guard():
     for sql, args in executed:
         assert "test_status = 'in_progress'" in sql
         assert "lease_owner = $3" in sql
+        assert "lease_expires_at > NOW()" in sql
         assert args[2] == "owner-A"
 
 
