@@ -161,6 +161,17 @@ def _url_variant(method, raw_url, normalize_path, target=None) -> _Variant | Non
 
 
 def _wire_evidence(attempt: Mapping[str, Any]) -> bool:
+    if attempt.get("family") == "authz_surface" and "comparison_statuses" in attempt:
+        statuses = attempt["comparison_statuses"]
+        if not isinstance(statuses, Mapping):
+            return False
+        for lane in ("anonymous", "authenticated"):
+            pair = statuses.get(lane)
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                return False
+            if not all(type(code) is int and 100 <= code <= 599 for code in pair):
+                return False
+        return True
     budget = attempt.get("budget_consumed")
     requests = budget.get("http_requests") if isinstance(budget, Mapping) else None
     if type(requests) is int and requests > 0:
@@ -287,6 +298,10 @@ def project_canonical_v2_endpoint_outcomes(
                 )
             if not key or variants[key] != 1:
                 continue
+            # The surface comparison reads a GET route even for a manifest entry
+            # describing a mutation. Never credit a POST/body variant for those reads.
+            if family == "authz_surface" and (key[0] != "GET" or key[2] not in {"none", "query"}):
+                continue
             if kind == "candidate_inapplicable":
                 planned.get(key, set()).discard((cid, family))
             else:
@@ -299,6 +314,7 @@ def project_canonical_v2_endpoint_outcomes(
         completed: set[tuple[str, str]] = set()
         attempt_ids: list[str] = []
         auth_blocked = False
+        has_findings = key in verified
         last_reason: str | None = None
         if key in verified:
             action = verified[key]
@@ -324,6 +340,8 @@ def project_canonical_v2_endpoint_outcomes(
                 last_reason = inconclusive or verdict or status or "incomplete"
             elif cid and _wire_evidence(att):
                 completed.add((cid, family))
+                if family == "authz_surface" and att.get("proof_state") == "verified":
+                    has_findings = True
             else:
                 last_reason = "missing_wire_evidence" if cid else "missing_candidate_id"
 
@@ -340,7 +358,7 @@ def project_canonical_v2_endpoint_outcomes(
             last_reason = last_reason or "incomplete_candidates"
         else:
             outcome = ledger_status = "completed"
-            verdict = "findings" if key in verified else "clean"
+            verdict = "findings" if has_findings else "clean"
 
         outcomes[str(endpoint["id"])] = {
             "endpoint_id": endpoint["id"],
@@ -562,6 +580,30 @@ async def harvest_asm_batch_worklist(
         max_endpoints=max_endpoints,
     )
     return list(worklist or [])
+
+
+def mark_inventory_gap(report: dict, *, reason: str, lost_leases: int = 0) -> None:
+    """Retain findings and existing gaps while withholding a complete coverage claim."""
+    metadata = dict(report.get("scan_metadata") or {})
+    coverage = dict(report.get("coverage") or {})
+    reasons = list(coverage.get("reasons") or ())
+    if reason not in reasons:
+        reasons.append(reason)
+    if lost_leases:
+        metadata["asm_lost_leases"] = lost_leases
+    if coverage.get("status") not in {"cancelled", "failed"}:
+        coverage["status"] = "partial"
+    reliability = dict(coverage.get("grade_reliability") or {})
+    gaps = list(dict.fromkeys([
+        *(metadata.get("grade_reliability_reasons") or ()), *(reliability.get("reasons") or ()), reason,
+    ]))
+    report["scan_metadata"] = {
+        **metadata, "status": coverage["status"], "partial": True,
+        "grade_reliable": False, "grade_reliability_reasons": gaps,
+    }
+    report["coverage"] = {
+        **coverage, "reasons": reasons, "grade_reliability": {**reliability, "reliable": False, "reasons": gaps},
+    }
 
 
 async def handle_rate_deferral_leases(

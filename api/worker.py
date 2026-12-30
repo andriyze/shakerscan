@@ -196,6 +196,7 @@ from scan.parallel_outcome import (
     mark_parallel_parent_degraded as _mark_parallel_parent_degraded,
 )
 from scan.assessment import finalize_parallel_assessment
+from scan.deployment_evidence import device_finding_blocks
 from scan.capability_execution import (
     ScanCapabilityContractError,
     fit_prepared_scan_capability,
@@ -7982,10 +7983,7 @@ def _device_score_with_web_findings(result: dict[str, Any]) -> None:
         evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
         disposition = str(evidence.get("disposition") or "").lower()
         severity = str(item.get("severity") or "info").lower()
-        tool = str(item.get("tool") or "")
-        if disposition in {"deny", "require"} or (
-            tool != "device_policy" and severity in {"critical", "high"}
-        ):
+        if device_finding_blocks(item):
             blocking.append(item)
         elif severity != "info" or disposition == "review":
             review.append(item)
@@ -10706,6 +10704,7 @@ try:
         canonical_v2_asm_batch_completed as _canonical_v2_asm_batch_completed,
         handle_rate_deferral_leases as _handle_rate_deferral_leases,
         harvest_asm_batch_worklist as _harvest_asm_batch_worklist,
+        mark_inventory_gap as _mark_inventory_gap,
         maybe_fail_unadmittable_canonical_batch as _maybe_fail_unadmittable_canonical_batch,
         persist_discovery_result as _persist_discovery_result,
         record_canonical_v2_asm_evidence as _record_canonical_v2_asm_evidence,
@@ -10718,6 +10717,7 @@ except ModuleNotFoundError:
         canonical_v2_asm_batch_completed as _canonical_v2_asm_batch_completed,
         handle_rate_deferral_leases as _handle_rate_deferral_leases,
         harvest_asm_batch_worklist as _harvest_asm_batch_worklist,
+        mark_inventory_gap as _mark_inventory_gap,
         maybe_fail_unadmittable_canonical_batch as _maybe_fail_unadmittable_canonical_batch,
         persist_discovery_result as _persist_discovery_result,
         record_canonical_v2_asm_evidence as _record_canonical_v2_asm_evidence,
@@ -14003,7 +14003,8 @@ async def process_exploit_batch_job(job_data: dict):
     if not claimed:
         async with db_pool.acquire() as conn:
             await conn.execute(
-                "UPDATE scans SET status='completed', current_phase='no_untested_endpoints', progress=100, completed_at=$1, findings_count=0 WHERE id=$2",
+                """UPDATE scans SET status='completed', current_phase='no_untested_endpoints',
+                       coverage_status='partial', progress=100, completed_at=$1, findings_count=0 WHERE id=$2""",
                 utc_now(), uuid.UUID(scan_id),
             )
             if finish_campaign_on_complete:
@@ -14128,6 +14129,8 @@ async def process_exploit_batch_job(job_data: dict):
             'scan_metadata': {
                 'asm_auth_state': auth_state,
                 'auth_missing': True,
+                'partial': True,
+                'grade_reliable': False,
                 'claimed_endpoints': len(endpoint_ids),
             },
         }
@@ -14184,7 +14187,7 @@ async def process_exploit_batch_job(job_data: dict):
                 transition = await conn.execute(
                     """UPDATE scans SET status='completed', result=$1, score=NULL, grade=NULL,
                            findings_count=0, completed_at=$2, duration_seconds=0,
-                           progress=100, current_phase='auth_missing', error_message=NULL
+                           progress=100, current_phase='auth_missing', coverage_status='partial', error_message=NULL
                        WHERE id=$3 AND status IN ('running', 'pending')""",
                     json.dumps(result), completed_at, uuid.UUID(scan_id),
                 )
@@ -14372,6 +14375,9 @@ async def process_exploit_batch_job(job_data: dict):
     )
     hb.start()
     error = None
+    lease_task = asyncio.create_task(asm_inventory.keep_test_batch_leased(
+        db_pool, endpoint_ids, lease_owner=batch_lease_owner, scan_id=scan_id,
+    ))
     try:
         try:
             scan_opts = await _hydrate_generic_scan_credentials(scan_opts, scan_id)
@@ -14460,10 +14466,18 @@ async def process_exploit_batch_job(job_data: dict):
                 saved = await save_findings(scan_id, target_id, findings)
             except Exception as e:
                 print(f"[asm {job_id[:8]}] save_findings error: {e}", flush=True)
+        # The final transaction takes over from periodic renewals with a row lock.
+        lease_task.cancel()
+        await asyncio.gather(lease_task, return_exceptions=True)
+        inventory_gap = None
+        lost_leases = 0
         if not error:
             try:
                 async with db_pool.acquire() as conn, conn.transaction():
                     owned = await asm_inventory.lock_owned_endpoint_ids(conn, endpoint_ids, batch_lease_owner)
+                    lost_leases = len(endpoint_ids) - len(owned)
+                    if lost_leases:
+                        inventory_gap = "asm_lease_lost"
                     if telemetry_present:
                         recorded = {'completed_ids': [], 'partial_ids': [], 'error_ids': []}
                         if attempts:
@@ -14493,7 +14507,8 @@ async def process_exploit_batch_job(job_data: dict):
                                 verdict=('findings' if findings else 'clean'),
                                 lease_owner=batch_lease_owner,
                             )
-                        domain_rate.measure(rate_entry, len(endpoint_ids) - len(completed_ids))
+                        incomplete_n = len(endpoint_ids) - len(completed_ids)
+                        domain_rate.measure(rate_entry, incomplete_n)
                         if missing_ids:
                             incomplete_ids.extend(missing_ids)
                             await asm_inventory.record_endpoint_attempts(
@@ -14530,61 +14545,34 @@ async def process_exploit_batch_job(job_data: dict):
                             started_at=now, completed_at=completed_at, lease_owner=batch_lease_owner,
                         )
                         domain_rate.measure(rate_entry, incomplete_n)
-                    elif partial:
-                        verdict = 'partial_findings' if findings else ('partial_timeout' if meta.get('timed_out') else 'partial')
-                        domain_rate.measure(rate_entry, len(endpoint_ids))
-                        await asm_inventory.mark_partial(conn, owned, verdict=verdict, lease_owner=batch_lease_owner)
-                        await asm_inventory.record_endpoint_attempts(
-                            conn,
-                            owned,
-                            scan_id=scan_id,
-                            parent_scan_id=parent_id,
-                            campaign_id=campaign_id,
-                            worker_id=worker_id,
-                            auth_state=auth_state,
-                            check_family=check_family,
-                            started_at=now,
-                            completed_at=completed_at,
-                            status='timeout' if meta.get('timed_out') else 'partial',
-                            attempted_params_count=0,
-                            completed_params_count=0,
-                            error_summary=verdict,
-                            scanner_telemetry_json={
-                                "claimed_endpoints": len(endpoint_ids),
-                                "findings_count": len(findings),
-                                "per_endpoint_telemetry": False,
-                                "partial": True,
-                                "timed_out": bool(meta.get('timed_out')),
-                            },
-                        )
                     else:
-                        verdict = 'partial_findings' if findings else 'missing_endpoint_telemetry'
-                        domain_rate.measure(rate_entry, len(endpoint_ids))
-                        await asm_inventory.mark_partial(conn, owned, verdict=verdict, lease_owner=batch_lease_owner)
-                        await asm_inventory.record_endpoint_attempts(
-                            conn,
-                            owned,
-                            scan_id=scan_id,
-                            parent_scan_id=parent_id,
-                            campaign_id=campaign_id,
-                            worker_id=worker_id,
-                            auth_state=auth_state,
-                            check_family=check_family,
-                            started_at=now,
-                            completed_at=completed_at,
-                            status='partial',
-                            attempted_params_count=0,
-                            completed_params_count=0,
-                            error_summary='completed_without_endpoint_telemetry',
-                            scanner_telemetry_json={
-                                "claimed_endpoints": len(endpoint_ids),
-                                "findings_count": len(findings),
-                                "per_endpoint_telemetry": False,
-                                "completed_without_endpoint_telemetry": True,
-                            },
+                        incomplete_n = len(endpoint_ids)
+                        domain_rate.measure(rate_entry, incomplete_n)
+                        await asm_inventory.record_incomplete_batch(
+                            conn, owned, lease_owner=batch_lease_owner, partial=partial,
+                            timed_out=bool(meta.get('timed_out')), claimed_count=len(endpoint_ids),
+                            findings_count=len(findings), scan_id=scan_id, parent_scan_id=parent_id,
+                            campaign_id=campaign_id, worker_id=worker_id, auth_state=auth_state,
+                            check_family=check_family, started_at=now, completed_at=completed_at,
                         )
+                    if incomplete_n and not inventory_gap:
+                        inventory_gap = "asm_endpoint_coverage_incomplete"
                     if finish_campaign_on_complete and not batch_cancelled:
-                        await asm_inventory.finish_campaign(conn, campaign_id, status='completed')
+                        # Campaigns have no partial terminal state. Preserve the partial
+                        # report but fail a standalone campaign that lost ownership.
+                        await asm_inventory.finish_campaign(
+                            conn, campaign_id, status='failed' if lost_leases else 'completed',
+                        )
+            except Exception as e:
+                inventory_gap = "asm_inventory_stamp_failed"
+                print(f"[asm {job_id[:8]}] inventory stamp error: {e}", flush=True)
+            if inventory_gap and not batch_cancelled:
+                partial = True
+                _mark_inventory_gap(result, reason=inventory_gap, lost_leases=lost_leases)
+                filepath = await persist_result_artifact(
+                    result, job_id, scan_id, parent_scan_id=parent_id, shard_index=job_data.get('shard_index'),
+                )
+            try:
                 # Worklist refresh is best effort and must not roll back committed evidence.
                 async with db_pool.acquire() as conn:
                     wl = await _harvest_asm_batch_worklist(
@@ -14596,7 +14584,7 @@ async def process_exploit_batch_job(job_data: dict):
                             scan_id=scan_id,
                         )
             except Exception as e:
-                print(f"[asm {job_id[:8]}] inventory stamp error: {e}", flush=True)
+                print(f"[asm {job_id[:8]}] inventory worklist refresh error: {e}", flush=True)
         else:
             try:
                 async with db_pool.acquire() as conn, conn.transaction():
@@ -14645,14 +14633,22 @@ async def process_exploit_batch_job(job_data: dict):
                 # Stored beside the score so a list view can show that a clean grade came
                 # from a shallow scan without opening the report.
                 assurance = (result.get("result") or {}).get("assurance_score")
+                coverage = dict(result.get("coverage") or {})
+                if error:
+                    coverage["status"] = "failed"
+                elif partial and coverage.get("status") not in {"failed", "cancelled"}:
+                    coverage["status"] = "partial"
+                else:
+                    coverage["status"] = coverage.get("status") or "complete"
                 await conn.execute(
                     """UPDATE scans SET status=$1, result=$2, score=$3, grade=$4, findings_count=$5,
                            completed_at=$6, duration_seconds=$7, progress=100, current_phase=$8,
-                           error_message=$10, assurance_score=$11 WHERE id=$9""",
+                           error_message=$10, assurance_score=$11, coverage_status=$12, coverage_json=$13 WHERE id=$9""",
                     final_status, json.dumps(result), score, grade, len(findings),
                     completed_at, duration, terminal_phase, uuid.UUID(scan_id),
                     (error if error else None),
                     int(assurance) if isinstance(assurance, int) else None,
+                    coverage["status"], json.dumps(coverage),
                 )
         if batch_cancelled and final_status == 'cancelled':
             # The row stays cancelled; it stores the kept report the merge unions.
@@ -14673,6 +14669,9 @@ async def process_exploit_batch_job(job_data: dict):
             flush=True,
         )
     finally:
+        if not lease_task.done():
+            lease_task.cancel()
+            await asyncio.gather(lease_task, return_exceptions=True)
         stop_heartbeat.set()
         hb.join(timeout=max(1.0, HEARTBEAT_INTERVAL_SECONDS / 2))
         # Release any endpoints still 'in_progress' (error/crash) back to 'untested' to retry later.

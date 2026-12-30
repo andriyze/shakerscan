@@ -17,6 +17,7 @@ from .contracts import (
     resolve_scan_contract,
     scan_family_resolution,
 )
+from .deployment_evidence import execution_complete
 from .explanation import (
     action_list_response,
     build_scan_execution_explanation,
@@ -24,6 +25,7 @@ from .explanation import (
     coverage_response,
     injection_candidate_gap,
 )
+from .finding_observations import observed_by_scan_sql
 from .manifest_store import PostgresScanManifestStore, ScanManifestStoreError
 from .work_manifests import ScanWorkManifestKind, state_changing_body_endpoint_count
 from .parity import build_scan_semantic_parity_artifact
@@ -388,7 +390,8 @@ async def get_scan_sarif(scan_id: str):
     async with _pool().acquire() as conn:
         scan_row = await conn.fetchrow(
             """
-            SELECT id, target_url, status, completed_at, score, grade, assurance_score, result
+            SELECT id, target_url, status, current_phase, coverage_status, run_kind,
+                   completed_at, score, grade, assurance_score, findings_count, result
               FROM scans
              WHERE id=$1
             """,
@@ -396,18 +399,23 @@ async def get_scan_sarif(scan_id: str):
         )
         if not scan_row:
             raise HTTPException(status_code=404, detail="Scan not found")
+        if scan_row["status"] not in {"completed", "failed", "cancelled", "partial", "timed_out"}:
+            raise HTTPException(status_code=409, detail="SARIF is available after the scan finishes")
         raw_result = _decode_json_value(scan_row["result"])
         result_dict = raw_result if isinstance(raw_result, Mapping) else {}
         result_findings = result_dict.get("findings")
+        # An empty snapshot is authoritative. For older scans membership is
+        # stable across rescans, but the details on a finding can change.
+        snapshot = isinstance(result_findings, list)
         finding_rows = []
-        if not isinstance(result_findings, list) or not result_findings:
+        if not snapshot:
             finding_rows = await conn.fetch(
-                """
+                f"""
                 SELECT id, tool, severity, title, description, url,
                        cwe, owasp, cvss_score, evidence, fingerprint,
                        last_verification_verdict, last_verification_confidence
                   FROM findings
-                 WHERE scan_id=$1
+                 WHERE {observed_by_scan_sql("id", "$1")}
                  ORDER BY id
                 """,
                 parsed_scan_id,
@@ -415,7 +423,7 @@ async def get_scan_sarif(scan_id: str):
 
     secrecy = PublicSecrecy()
     findings: list[dict[str, Any]] = []
-    if isinstance(result_findings, list) and result_findings:
+    if snapshot:
         for item in result_findings:
             if isinstance(item, Mapping):
                 findings.append(secrecy.value(dict(item)))
@@ -426,7 +434,7 @@ async def get_scan_sarif(scan_id: str):
             item["evidence"] = _decode_json_value(item.get("evidence"))
             if item.get("cvss_score") is not None:
                 item["cvss_score"] = float(item["cvss_score"])
-            if item.get("last_verification_verdict") == "confirmed":
+            if item.get("last_verification_verdict") in {"exploited", "confirmed"}:
                 item["verified"] = True
             if item.get("last_verification_confidence") is not None:
                 item["confidence"] = float(item["last_verification_confidence"])
@@ -445,10 +453,24 @@ async def get_scan_sarif(scan_id: str):
     if scan_row["assurance_score"] is not None and "assurance_score" not in nested_result:
         nested_result["assurance_score"] = scan_row["assurance_score"]
 
+    # An unavailable or truncated history is still useful, but cannot certify
+    # success. Preserve the actual execution status and identify the fallback.
+    expected = len(result_findings) if snapshot else max(1, int(scan_row.get("findings_count") or 0))
+    findings_complete = len(findings) >= expected
+    is_ai = result_dict.get("ai_gate") or str(scan_row.get("run_kind") or "").startswith("ai_")
+    product = "ai_gate" if is_ai else "dast"
+    if result_dict.get("device_posture") or scan_row.get("run_kind") == "device_posture":
+        product = "device_posture"
+    complete = findings_complete and execution_complete(
+        scan_row, {**result_dict, "findings": findings}, product,
+    )
     report_payload: dict[str, Any] = {
         "scan_id": str(parsed_scan_id),
-        "target_url": str(scan_row["target_url"] or ""),
-        "status": str(scan_row["status"] or "completed"),
+        "target_url": secrecy.text(str(scan_row["target_url"] or "")),
+        "status": scan_row["status"],
+        "execution_complete": complete,
+        "findings_source": "snapshot" if snapshot else "finding_scan_observations",
+        "findings_complete": findings_complete,
         "completed_at": completed_at.isoformat() if hasattr(completed_at, "isoformat") else completed_at,
         "scan_metadata": {
             **(result_dict.get("scan_metadata") if isinstance(result_dict.get("scan_metadata"), Mapping) else {}),

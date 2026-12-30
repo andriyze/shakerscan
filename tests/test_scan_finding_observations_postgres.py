@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 from pathlib import Path
 import sys
 import uuid
@@ -35,8 +36,9 @@ from targets.asset_migration import BoundConnectionPool  # noqa: E402
 pytest_plugins = ["tests.test_scan_local_revocation_postgres"]
 import finding_routes.router as findings_router  # noqa: E402
 from scan.detail_bounds import scan_detail_findings  # noqa: E402
-from scan.deployment_gate_rows import SCAN_FINDING_IDS_SQL  # noqa: E402
+from scan.deployment_gate_rows import SCAN_FINDING_IDS_SQL, load_target_blocking_rows  # noqa: E402
 from scan.finding_observations import OBSERVATIONS_MIGRATION, OBSERVATION_TRIGGER  # noqa: E402
+from scan import read_router  # noqa: E402
 from scan_finding_proof import SCAN_DETAIL_FINDINGS_SQL  # noqa: E402
 
 
@@ -75,6 +77,38 @@ async def _three_scans(conn) -> dict[str, uuid.UUID]:
 
 def _ids(rows) -> set[str]:
     return {str(row["id"]) for row in rows}
+
+
+def test_gate_counts_and_loads_the_same_active_rows_under_each_policy(template_database):
+    async def run():
+        async with scan_database(template_database) as pool:
+            async with pool.acquire() as conn:
+                ids = await _three_scans(conn)
+                await _first_seen(conn, ids["target"], ids["first"], "Earlier medium", "medium")
+                levels = ["critical", "high", "medium", "low", "info"]
+                for index, minimum in enumerate(levels):
+                    selected = await load_target_blocking_rows(conn, [ids["target"]], minimum=minimum)
+                    assert selected["complete"] is True and selected["total"] == index + 1
+                    assert [row["severity"] for row in selected["rows"]] == levels[:index + 1]
+                truncated = await load_target_blocking_rows(conn, [ids["target"]], minimum="medium", cap=2)
+                assert truncated["complete"] is False and truncated["total"] == 3
+                assert [row["severity"] for row in truncated["rows"]] == ["critical", "high"]
+    asyncio.run(run())
+
+
+def test_historical_sarif_uses_observations_after_the_finding_has_moved(template_database, monkeypatch):
+    async def run():
+        async with scan_database(template_database) as pool:
+            async with pool.acquire() as conn:
+                ids = await _three_scans(conn)
+            monkeypatch.setattr(read_router, "_pool_provider", lambda: pool)
+            response = await read_router.get_scan_sarif(str(ids["first"]))
+            exported = json.loads(response.body)["runs"][0]
+            assert exported["properties"]["findings_source"] == "finding_scan_observations"
+            assert {item["message"]["text"] for item in exported["results"]} == {
+                "Missing HSTS header", "SQL injection in id", "Missing referrer policy",
+            }
+    asyncio.run(run())
 
 
 def test_a_scan_lists_and_counts_what_it_observed_after_later_runs_see_it_again(template_database, monkeypatch):

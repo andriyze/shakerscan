@@ -4928,6 +4928,12 @@ class DatabaseNeutralScanActionDispatcher:
                 "family": "authz_surface",
                 "status": "success",
                 "proof_state": "verified" if proven or disclosed else "not_proven",
+                # Resumed and repeated routes reuse this comparison. Preserve the evidence
+                # without reporting additional traffic or exposing response content.
+                "comparison_statuses": {
+                    "anonymous": [None if p.error else p.status for p in comparison.anonymous],
+                    "authenticated": [None if p.error else p.status for p in comparison.authenticated],
+                },
             })
             # One finding per route, however many entries the route has.
             if comparison.route_id not in reported and (proven or disclosed):

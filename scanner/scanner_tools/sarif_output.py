@@ -112,17 +112,18 @@ CWE_DESCRIPTIONS = {
 def get_rule_id(finding: dict[str, Any]) -> str:
     """Generate a stable rule ID for a finding."""
     tool = str(finding.get("tool") or "shakerscan").strip().lower() or "shakerscan"
-    for candidate_key in ("rule_id", "template_id", "check_id", "finding_type", "category"):
+    for candidate_key in ("rule_id", "template_id", "check_id", "finding_type"):
         raw = str(finding.get(candidate_key) or "").strip()
         if raw and not _UUID_RE.match(raw):
-            return f"{tool}/{raw.split(':', 1)[0]}"
+            return f"{tool}/{raw}"
 
+    # normalize_finding emits <tool>:<instance hash>. Neither the tool nor
+    # the hash identifies the check. Group its instances by the check title.
     finding_id = str(finding.get("id") or "").strip()
-    if finding_id and not _UUID_RE.match(finding_id):
-        base_rule = finding_id.split(":", 1)[0]
-        return f"{tool}/{base_rule}"
+    if finding_id and not _UUID_RE.match(finding_id) and not finding_id.lower().startswith(tool + ":"):
+        return f"{tool}/{finding_id}"
 
-    title = str(finding.get("title") or "finding").strip().lower()
+    title = str(finding.get("title") or finding.get("category") or "finding").strip().lower()
     slug = _SLUG_RE.sub("-", title).strip("-")[:64] or "finding"
     return f"{tool}/{slug}"
 
@@ -192,11 +193,20 @@ def create_rule(finding: dict[str, Any]) -> dict[str, Any]:
     return rule
 
 
+def _export_evidence(value: Any) -> Any:
+    """Historical cookie findings can contain an entire Set-Cookie value."""
+    if isinstance(value, dict):
+        return {k: _export_evidence(v) for k, v in value.items() if k != "raw_sample"}
+    if isinstance(value, (list, tuple)):
+        return [_export_evidence(v) for v in value]
+    return value
+
+
 def create_result(finding: dict[str, Any], target_url: str) -> dict[str, Any]:
     """Create a SARIF result from a finding."""
     rule_id = get_rule_id(finding)
     severity = str(finding.get("severity") or "medium").lower()
-    evidence = finding.get("evidence")
+    evidence = _export_evidence(finding.get("evidence"))
     location_uri = (
         (evidence.get("url") or evidence.get("endpoint") if isinstance(evidence, dict) else None)
         or finding.get("url")
@@ -241,7 +251,7 @@ def create_result(finding: dict[str, Any], target_url: str) -> dict[str, Any]:
         result["message"]["text"] += f"\n\nEvidence:\n{evidence_text}"
 
     # Add properties
-    result["properties"] = {}
+    result["properties"] = {"severity": severity}
 
     if finding.get("tool"):
         result["properties"]["tool"] = finding["tool"]
@@ -251,13 +261,33 @@ def create_result(finding: dict[str, Any], target_url: str) -> dict[str, Any]:
         result["properties"]["owasp"] = finding["owasp"]
     if finding.get("verified") is not None:
         result["properties"]["verified"] = bool(finding["verified"])
-    if finding.get("confidence"):
+    if finding.get("confidence") is not None:
         result["properties"]["confidence"] = finding["confidence"]
     cwe_id = get_cwe_id(finding)
     if cwe_id:
         result["properties"]["cwe"] = cwe_id
 
     return result
+
+
+def _invocation(report: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+    # V1 files can omit status, while V2 stores it on scan_metadata.
+    status = str(report.get("status") or metadata.get("status") or "completed").lower()
+    coverage = report.get("coverage") if isinstance(report.get("coverage"), dict) else {}
+    successful = (
+        status in {"completed", "complete", "success"}
+        and isinstance(report.get("findings"), list)
+        and report.get("execution_complete") is not False
+        and report.get("technical_outcome") != "INCOMPLETE"
+        and not (report.get("error") or metadata.get("partial") or metadata.get("cancelled")
+                 or metadata.get("auth_missing") or metadata.get("degraded"))
+        and coverage.get("status") in (None, "complete", "completed")
+    )
+    invocation = {"executionSuccessful": successful}
+    end_time = report.get("completed_at") or metadata.get("completed_at") or report.get("timestamp_utc")
+    if end_time and status not in {"pending", "running", "queued", "cancelling"}:
+        invocation["endTimeUtc"] = end_time
+    return invocation
 
 
 def convert_to_sarif(
@@ -300,11 +330,16 @@ def convert_to_sarif(
         if not isinstance(finding, dict):
             continue
         rule_id = get_rule_id(finding)
-        if rule_id not in rules:
+        # A rule's default describes its strongest instance. Keep the exact
+        # severity on every result, including when a rule occurs at many URLs.
+        severity = str(finding.get("severity") or "medium").lower()
+        score = float(SEVERITY_TO_SECURITY_SEVERITY.get(severity, "5.0"))
+        if rule_id not in rules or score > float(rules[rule_id]["properties"]["security-severity"]):
             rules[rule_id] = create_rule(finding)
 
         results.append(create_result(finding, target))
 
+    scan_metadata = report.get("scan_metadata") if isinstance(report.get("scan_metadata"), dict) else {}
     # Build SARIF document
     sarif: dict[str, Any] = {
         "$schema": SARIF_SCHEMA,
@@ -321,12 +356,7 @@ def convert_to_sarif(
                     }
                 },
                 "results": results,
-                "invocations": [
-                    {
-                        "executionSuccessful": str(report.get("status") or "completed").lower() != "failed",
-                        "endTimeUtc": report.get("timestamp_utc") or report.get("completed_at") or datetime.now(UTC).isoformat()
-                    }
-                ],
+                "invocations": [_invocation(report, scan_metadata)],
                 "originalUriBaseIds": {
                     "ROOTPATH": {
                         "uri": root_uri
@@ -337,10 +367,12 @@ def convert_to_sarif(
     }
 
     # Add scan metadata & Risk/Assurance scoring if available
-    scan_metadata = report.get("scan_metadata") if isinstance(report.get("scan_metadata"), dict) else {}
     score_block = report.get("result") if isinstance(report.get("result"), dict) else {}
     run_props = {
         "scan_id": scan_metadata.get("scan_id") or report.get("scan_id"),
+        "status": report.get("status") or scan_metadata.get("status"),
+        "findings_source": report.get("findings_source"),
+        "findings_complete": report.get("findings_complete"),
         "target": target,
         "score": score_block.get("score"),
         "grade": score_block.get("grade"),
@@ -408,27 +440,22 @@ def quality_gate_check(
         "info": 0
     }
 
+    execution_ok = True
     for run in sarif.get("runs", []):
-        for rule in run.get("tool", {}).get("driver", {}).get("rules", []):
-            # Get security-severity score
-            props = rule.get("properties", {})
-            sec_severity = float(props.get("security-severity", "5.0"))
-
-            # Count results for this rule
-            rule_id = rule.get("id")
-            rule_results = [r for r in run.get("results", []) if r.get("ruleId") == rule_id]
-
-            # Map security-severity to category
-            if sec_severity >= 9.0:
-                counts["critical"] += len(rule_results)
-            elif sec_severity >= 7.0:
-                counts["high"] += len(rule_results)
-            elif sec_severity >= 4.0:
-                counts["medium"] += len(rule_results)
-            elif sec_severity >= 1.0:
-                counts["low"] += len(rule_results)
-            else:
-                counts["info"] += len(rule_results)
+        if any(inv.get("executionSuccessful") is False for inv in run.get("invocations", [])):
+            execution_ok = False
+        rules = {r.get("id"): r for r in run.get("tool", {}).get("driver", {}).get("rules", [])}
+        for result in run.get("results", []):
+            severity = result.get("properties", {}).get("severity")
+            if severity == "informational":
+                severity = "info"
+            if severity not in counts:
+                # Prior SARIF documents only included rule-level scores.
+                rule = rules.get(result.get("ruleId"), {})
+                score = float(rule.get("properties", {}).get("security-severity", "5.0"))
+                thresholds = ((9, "critical"), (7, "high"), (4, "medium"), (1, "low"))
+                severity = next((name for floor, name in thresholds if score >= floor), "info")
+            counts[severity] += 1
 
     # Check gates
     gates = {
@@ -442,7 +469,7 @@ def quality_gate_check(
         if gate["max"] >= 0 and gate["count"] > gate["max"]:
             gate["passed"] = False
 
-    overall_passed = all(g["passed"] for g in gates.values())
+    overall_passed = execution_ok and all(g["passed"] for g in gates.values())
 
     return {
         "passed": overall_passed,

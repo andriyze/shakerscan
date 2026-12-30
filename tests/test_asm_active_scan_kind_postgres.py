@@ -59,6 +59,19 @@ def test_late_asm_attempts_only_settle_an_unexpired_owned_lease(template_databas
                     RETURNING id, method, path, param_shape, param_location
                 """, target)
                 ids = {row["path"]: row["id"] for row in rows}
+                # A heartbeat cannot revive an expired row or claim another job's work.
+                assert await asm_inventory.renew_leased_test_batch(
+                    conn, list(ids.values()), lease_owner="job", running_scan_id=scan, lease_seconds=7200,
+                ) == 1
+                assert await conn.fetchval(
+                    "SELECT lease_expires_at > NOW() + interval '90 min' FROM target_endpoints WHERE id=$1",
+                    ids["/owned"],
+                )
+                await conn.execute("UPDATE scans SET status='cancelled' WHERE id=$1", scan)
+                assert await asm_inventory.renew_leased_test_batch(
+                    conn, list(ids.values()), lease_owner="job", running_scan_id=scan,
+                ) == 0
+                await conn.execute("UPDATE scans SET status='running' WHERE id=$1", scan)
                 async with conn.transaction():
                     assert await asm_inventory.lock_owned_endpoint_ids(conn, list(ids.values()), "job") == [ids["/owned"]]
                 # No execution manifests means the valid lease is partial. The others stay untouched.

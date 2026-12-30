@@ -2,14 +2,61 @@
 import asyncio
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
-from api.asm_inventory import normalize_path
+from api.asm_inventory import DEFAULT_LEASE_TTL_SECONDS, keep_test_batch_leased, normalize_path
 from api.scan.asm_batch_helpers import (
     maybe_fail_unadmittable_canonical_batch,
+    mark_inventory_gap,
     record_canonical_v2_asm_evidence,
 )
+
+
+def test_running_batch_refreshes_immediately_and_beyond_the_first_lease_window():
+    endpoint_id, scan_id = uuid4(), uuid4()
+    now, expires = 0, 2  # Queue time already consumed nearly all the initial lease.
+    updates = []
+
+    async def refresh(_query, ids, owner, ttl, running_scan_id):
+        nonlocal expires
+        updates.append((now, ids, owner, running_scan_id))
+        if now >= expires or now >= 1.5 * DEFAULT_LEASE_TTL_SECONDS:
+            return "UPDATE 0"
+        expires = now + int(ttl)
+        return "UPDATE 1"
+
+    async def advance(seconds):
+        nonlocal now
+        now += seconds
+        assert now <= 2 * DEFAULT_LEASE_TTL_SECONDS
+
+    pool = SimpleNamespace(acquire=lambda: nullcontext(SimpleNamespace(execute=refresh)))
+    with patch("api.asm_inventory.asyncio.sleep", advance):
+        asyncio.run(keep_test_batch_leased(
+            pool, [endpoint_id], lease_owner="original", scan_id=str(scan_id),
+        ))
+    assert updates[0][0] == 0
+    assert updates[-1][0] >= 1.5 * DEFAULT_LEASE_TTL_SECONDS
+    assert all(row[1:] == ([endpoint_id], "original", scan_id) for row in updates)
+
+
+def test_inventory_loss_qualifies_the_report_without_discarding_other_evidence():
+    report = {
+        "scan_metadata": {"grade_reliable": True, "scan_id": "first"},
+        "coverage": {"status": "complete", "reasons": ["other"]},
+        "findings": [{"title": "preserve"}],
+    }
+    mark_inventory_gap(report, reason="asm_lease_lost", lost_leases=1)
+    assert report["coverage"] == {
+        "status": "partial", "reasons": ["other", "asm_lease_lost"],
+        "grade_reliability": {"reliable": False, "reasons": ["asm_lease_lost"]},
+    }
+    assert report["scan_metadata"] == {
+        "partial": True, "grade_reliable": False, "asm_lost_leases": 1, "scan_id": "first",
+        "status": "partial", "grade_reliability_reasons": ["asm_lease_lost"],
+    }
+    assert report["findings"] == [{"title": "preserve"}]
 
 
 def test_partial_lease_loss_never_appends_stale_evidence_or_credits_other_routes():

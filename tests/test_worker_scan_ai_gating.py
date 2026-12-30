@@ -6264,10 +6264,12 @@ def test_asm_attempt_ledger_excludes_reassigned_endpoint(monkeypatch):
     assert result["written"] == 1
 
 
-def test_dynamic_coverage_batch_records_parent_attempts_and_reconciles(monkeypatch):
+@pytest.mark.parametrize("reassigned", [False, True])
+def test_dynamic_coverage_batch_records_parent_attempts_and_reconciles(monkeypatch, reassigned):
     endpoint_id = "11111111-1111-1111-1111-111111111111"
     calls = {"claim": None, "run": None, "record": None, "mark_tested": None, "reconcile": None}
     redis = _FakeJobRedis()
+    pool = _FakeAsmPool()
 
     async def fake_claim_test_batch(conn, target_id, **kwargs):
         conn.leases[endpoint_id] = kwargs["lease_owner"]
@@ -6287,6 +6289,8 @@ def test_dynamic_coverage_batch_records_parent_attempts_and_reconciles(monkeypat
     async def fake_run_scan(target, options, *, scan_id=None, job_id=None):
         calls["run"] = dict(options)
         assert options["custom_endpoints"] == ["GET /api/users?id=1"]
+        if reassigned:
+            pool.conn.leases[endpoint_id] = "other-worker"
         return {
             "target": target,
             "findings": [{"title": "Proof", "severity": "high", "tool": "test"}],
@@ -6307,6 +6311,8 @@ def test_dynamic_coverage_batch_records_parent_attempts_and_reconciles(monkeypat
 
     async def fake_record_endpoint_telemetry_attempts(conn, **kwargs):
         calls["record"] = kwargs
+        if not kwargs["owned_ids"]:
+            return {"written": 0, "completed_ids": [], "partial_ids": [], "error_ids": []}
         return {"written": 1, "completed_ids": [endpoint_id], "partial_ids": [], "error_ids": []}
 
     async def fake_mark_tested(conn, endpoint_ids, *, verdict, lease_owner):
@@ -6320,7 +6326,7 @@ def test_dynamic_coverage_batch_records_parent_attempts_and_reconciles(monkeypat
     async def fake_upsert_endpoints(*args, **kwargs):
         return 0
 
-    monkeypatch.setattr(worker, "db_pool", _FakeAsmPool())
+    monkeypatch.setattr(worker, "db_pool", pool)
     monkeypatch.setattr(worker, "get_redis", lambda: redis)
     monkeypatch.setattr(worker, "save_result_file", lambda result, job_id: f"/tmp/{job_id}.json")
     monkeypatch.setattr(worker, "_execute_reserved_deterministic_scan", fake_run_scan)
@@ -6374,8 +6380,20 @@ def test_dynamic_coverage_batch_records_parent_attempts_and_reconciles(monkeypat
     assert calls["record"]["campaign_id"] == "44444444-4444-4444-4444-444444444444"
     assert calls["record"]["check_family"] == "xss"
     assert calls["record"]["source"] == "dynamic_full_coverage_batch"
-    assert calls["record"]["owned_ids"] == {endpoint_id}
-    assert calls["mark_tested"] == {"endpoint_ids": [endpoint_id], "verdict": "findings"}
+    final = next(args for sql, args in pool.conn.executions if "coverage_status=$12" in sql)
+    assert final[0] == "completed"
+    if reassigned:
+        assert not calls["record"]["owned_ids"]
+        assert calls["mark_tested"] is None
+        assert final[7] == final[11] == "partial"
+        assert "asm_lease_lost" in json.loads(final[12])["reasons"]
+        report = json.loads(final[1])
+        assert report["scan_metadata"]["asm_lost_leases"] == 1
+        assert report["findings"][0]["title"] == "Proof"
+    else:
+        assert calls["record"]["owned_ids"] == {endpoint_id}
+        assert calls["mark_tested"] == {"endpoint_ids": [endpoint_id], "verdict": "findings"}
+        assert final[7] == "completed" and final[11] == "complete"
     assert calls["reconcile"]["parent_id"] == "55555555-5555-5555-5555-555555555555"
     assert worker._parallel_shard_slot_key("55555555-5555-5555-5555-555555555555") not in redis.values
 

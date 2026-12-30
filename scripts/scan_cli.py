@@ -630,13 +630,33 @@ def _active_template_hint(args: argparse.Namespace, contract: dict[str, Any]) ->
 FOLLOW_COMMANDS = ("status", "coverage", "result", "sarif", "gate", "list", "cancel")
 
 
-def _gate_exit_code(decision: Any, *, allow_review: bool = False) -> int:
-    normalized = str(decision or "needs_review").strip().lower()
-    if normalized == "allow":
-        return 0
-    if normalized == "block":
+def _gate_exit_code(answer: dict[str, Any], *, allow_review: bool = False) -> int:
+    """Only an explicit review of a complete, unblocked run can be waived."""
+    raw = answer.get("decision")
+    decision = raw.strip().lower() if isinstance(raw, str) else ""
+    if decision == "block":
         return 1
-    if normalized in {"needs_approval", "needs_review"} and allow_review:
+    count = answer.get("blocking_count")
+    blockers = answer.get("blocking_findings", [])
+    if type(count) is not int or count < 0 or not isinstance(blockers, list):
+        return 2
+    if count or blockers:
+        return 1
+    if answer.get("status") != "completed" or answer.get("execution_complete", True) is not True:
+        return 2
+    # Older engines report partial execution or truncated target history only in this list.
+    missing = answer.get("required_evidence_missing", [])
+    if not isinstance(missing, list):
+        return 2
+    for item in missing:
+        reason = item.get("id") if isinstance(item, dict) else item
+        if not isinstance(reason, str) or not reason.strip() or reason in {
+            "dast_complete_execution", "ai_gate_complete_execution", "target_active_findings_complete",
+        }:
+            return 2
+    if decision == "allow" and not missing:
+        return 0
+    if decision in {"needs_approval", "needs_review"} and allow_review:
         return 0
     return 2
 
@@ -660,7 +680,7 @@ def _follow_parser(prog: str | None) -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-review",
         action="store_true",
-        help="gate: exit 0 on needs_review/needs_approval (block still exits 1)",
+        help="gate: accept needs_review/needs_approval only for complete scans with no blockers",
     )
     parser.add_argument("--json", action="store_true", help="print the API answer as JSON")
     parser.add_argument("--api-url", required=True, help=argparse.SUPPRESS)
@@ -716,12 +736,12 @@ def _follow(argv: list[str], prog: str | None) -> int:
             print(rendered)
         return 0
     if args.command == "gate":
-        exit_code = _gate_exit_code(answer.get("decision"), allow_review=bool(args.allow_review))
+        exit_code = _gate_exit_code(answer, allow_review=args.allow_review)
         if args.json:
             print(json.dumps(answer, sort_keys=True))
         else:
             print(f"Scan ID: {answer.get('scan_id') or args.scan_id}")
-            print(f"Decision: {answer.get('decision') or 'needs_review'}")
+            print(f"Decision: {answer.get('decision') or 'unknown'}")
             if answer.get("status"):
                 print(f"Status: {answer['status']}")
             policy_name = answer.get("policy_name")
@@ -735,7 +755,7 @@ def _follow(argv: list[str], prog: str | None) -> int:
             if answer.get("rationale"):
                 print(f"Rationale: {answer['rationale']}")
             missing = answer.get("required_evidence_missing") or []
-            if missing:
+            if isinstance(missing, list) and missing:
                 formatted_missing = []
                 for item in missing:
                     if isinstance(item, dict):

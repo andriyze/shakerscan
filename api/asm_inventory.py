@@ -2117,8 +2117,9 @@ async def renew_leased_test_batch(
     *,
     lease_owner: str,
     lease_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
+    running_scan_id: str | None = None,
 ) -> int:
-    """Extend an existing canonical batch lease without clearing ownership (used on rate-limit requeue)."""
+    """Extend live claims only, including when a queue deferral preserves the same batch."""
     import uuid as _uuid
 
     normalized_ids = [_uuid.UUID(str(item)) for item in endpoint_ids]
@@ -2127,20 +2128,44 @@ async def renew_leased_test_batch(
     result = await conn.execute(
         """
         UPDATE target_endpoints
-        SET lease_expires_at = NOW() + ($3 || ' seconds')::interval,
+        SET lease_expires_at = GREATEST(lease_expires_at, NOW() + ($3 || ' seconds')::interval),
             updated_at = NOW()
         WHERE id = ANY($1::uuid[])
           AND test_status = 'in_progress'
           AND lease_owner = $2
+          AND lease_expires_at > clock_timestamp()
+          AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM scans WHERE id = $4 AND status = 'running'))
         """,
         normalized_ids,
         str(lease_owner),
         str(max(60, int(lease_seconds))),
+        _uuid.UUID(str(running_scan_id)) if running_scan_id is not None else None,
     )
     try:
         return int(str(result).split()[-1])
     except (ValueError, IndexError):
         return 0
+
+
+async def keep_test_batch_leased(pool, endpoint_ids: list, *, lease_owner: str, scan_id: str) -> None:
+    """Refresh at execution start (queue time counts) and while this worker is active.
+
+    One transient failure doesn't lose the batch. Final settlement still checks
+    each row under lock, including any subset retained after a reassignment.
+    """
+    while True:
+        try:
+            async with asyncio.timeout(30), pool.acquire() as conn:
+                renewed = await renew_leased_test_batch(
+                    conn, endpoint_ids, lease_owner=lease_owner, running_scan_id=scan_id,
+                )
+            if not renewed:
+                return
+        except Exception:
+            logging.getLogger(__name__).warning("ASM lease refresh failed for scan %s", scan_id, exc_info=True)
+            await asyncio.sleep(30)
+        else:
+            await asyncio.sleep(DEFAULT_LEASE_TTL_SECONDS / 3)
 
 
 async def release_leased_test_batch(
@@ -2186,6 +2211,32 @@ async def release_leased_test_batch(
         return int(str(result).split()[-1])
     except (ValueError, IndexError):
         return 0
+
+
+async def record_incomplete_batch(
+    conn, owned: list, *, lease_owner: str, partial: bool, timed_out: bool,
+    claimed_count: int, findings_count: int, **attempt,
+) -> None:
+    """Settle a batch without per-endpoint telemetry using only locked claims."""
+    if findings_count:
+        verdict = "partial_findings"
+    elif partial:
+        verdict = "partial_timeout" if timed_out else "partial"
+    else:
+        verdict = "missing_endpoint_telemetry"
+    await mark_partial(conn, owned, verdict=verdict, lease_owner=lease_owner)
+    await record_endpoint_attempts(
+        conn, owned, **attempt, status="timeout" if timed_out else "partial",
+        attempted_params_count=0, completed_params_count=0,
+        error_summary=verdict if partial else "completed_without_endpoint_telemetry",
+        scanner_telemetry_json={
+            "claimed_endpoints": claimed_count,
+            "findings_count": findings_count,
+            "per_endpoint_telemetry": False,
+            **({"partial": True, "timed_out": timed_out} if partial else
+               {"completed_without_endpoint_telemetry": True}),
+        },
+    )
 
 
 def _param_count(param_shape: Any) -> int:
