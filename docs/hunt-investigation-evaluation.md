@@ -55,16 +55,20 @@ snapshot immediately after each run, before a later run or retest can update the
 The scorer checks IDs and counts. The operator must check the experimental conditions.
 
 Add `paired_scan_id` to the operator's oracle. Keep `baseline_fingerprints` for issues
-known before the experiment. Save the Scan ID, target ID, completion status and exact
-total from the unfiltered Scan findings list, with all pages of canonical finding details.
-The comparison needs only the following fields from the Scan snapshot.
+known before the experiment. Save the unfiltered response from
+`GET /scans/{id}?include_result=false&findings_limit=1000` as `scan.json`.
+Check that `findings_truncated` is false and all rows have a boolean `verified_by_scan`.
+The scorer rejects truncated snapshots, ambiguous proof and old exports missing this field.
+Only a matching proof in this Scan's own report earns Scan credit. A canonical finding
+can stay verified from a previous Hunt or retest even when this Scan saw only a lead.
 
 ```json
 {
-  "scan_id": "s1", "target_id": "t1", "status": "completed", "total": 1,
+  "id": "s1", "target_id": "t1", "status": "completed", "findings_total": 1,
+  "findings_truncated": false,
   "findings": [
-    {"id": "f1", "scan_id": "s1", "target_id": "t1", "fingerprint": "example",
-     "proof_state": "verified", "is_verified": true}
+    {"id": "f1", "fingerprint": "example", "proof_state": "verified",
+     "is_verified": true, "verified_by_scan": true}
   ]
 }
 ```

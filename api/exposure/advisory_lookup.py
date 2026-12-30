@@ -554,11 +554,9 @@ def related_advisory_ids(snapshot: Mapping[str, Any], service: Mapping[str, Any]
     for component in _component_queries(service):
         product = str(component.get("advisory_product") or component.get("product") or "").strip().lower()
         found.update(index["products"].get(product, ()))
-        version = component.get("version")
         for cpe in advisory_cpes(component):
-            identity = device_advisories._cpe_identity(cpe)
-            if identity:
-                found.update(index["identities"].get(tuple(part.value for part in identity[:3]), ()))
+            for key in device_advisories.cpe_lookup_keys(cpe):
+                found.update(index["identities"].get(key, ()))
     return sorted(aid for aid in found if CVE_ID.fullmatch(aid))
 
 

@@ -67,9 +67,31 @@ def pair():
     record["decision_trace_count"] = 1
     record["decision_trace"][0].update(decision={"origin": "external"}, verified_finding_ids=["f1"])
     scan = {"scan_id": "s1", "target_id": "t1", "status": "completed", "total": 2,
-            "findings": [dict(findings[0], id="s-a", scan_id="s1", fingerprint="shared"),
-                         dict(findings[0], id="s-b", scan_id="s1", fingerprint="scan-only")]}
+            "findings": [dict(findings[0], id="s-a", scan_id="s1", fingerprint="shared", verified_by_scan=True),
+                         dict(findings[0], id="s-b", scan_id="s1", fingerprint="scan-only", verified_by_scan=True)]}
     return record, findings, oracle, scan
+
+
+def test_scan_observing_an_earlier_hunt_proof_gets_no_credit():
+    record, findings, oracle, _ = pair()
+    row = dict(findings[0], verified_by_scan=False)
+    del row["target_id"]
+    scan = {"id": "s1", "target_id": "t1", "status": "completed", "findings_total": 1,
+            "findings_truncated": False, "findings": [row]}
+    result = score_run(record, findings, oracle, scan=scan)["scan_comparison"]
+    assert (result["hunt_only"], result["shared"], result["scan"]) == (1, 0, 0)
+    row["verified_by_scan"] = True
+    assert score_run(record, findings, oracle, scan=scan)["scan_comparison"]["shared"] == 1
+    scan["findings_truncated"] = True
+    with pytest.raises(ValueError, match="Incomplete"):
+        score_run(record, findings, oracle, scan=scan)
+
+
+def test_comparison_refuses_legacy_snapshot_with_only_a_durable_verdict():
+    record, findings, oracle, scan = pair()
+    del scan["findings"][0]["verified_by_scan"]
+    with pytest.raises(ValueError, match="run-specific proof"):
+        score_run(record, findings, oracle, scan=scan)
 
 
 def test_compare_uses_verified_fingerprints_and_proof_links_instead_of_result_references():

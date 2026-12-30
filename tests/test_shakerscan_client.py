@@ -733,12 +733,84 @@ def test_agent_auto_detect_prefers_the_same_order_as_the_runtime_launcher(monkey
     monkeypatch.setattr(
         cli.subprocess,
         "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, stdout="", stderr=""),
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, stdout="[]", stderr=""),
     )
     workspace = tmp_path / "ws"
     assert cli.main(["agent", "--workspace", str(workspace), "--no-launch"]) == 0
     out = capsys.readouterr().out
     assert f"launch:    cd {workspace} && codex\n" in out
+
+
+def test_agent_refreshes_registered_bridges_on_discovery_failure_and_removes_them_on_oss(
+    monkeypatch, tmp_path, clean_environ,
+):
+    from shakerscan import _mcp_install as mi
+
+    url, endpoint = "https://ent.example", "https://ent.example/mcp"
+    cli.save_profile(url, SECRET)
+    workspace = tmp_path / "agent"
+    workspace.mkdir()
+    other = {"command": "unrelated", "args": ["mcp", "--remote", endpoint], "env": {"KEEP": "yes"}}
+    other_oc = {"command": ["unrelated", "mcp", "--remote", endpoint], "environment": {"KEEP": "yes"}}
+    claude_file, oc_file = workspace / ".mcp.json", workspace / "opencode.json"
+    claude_file.write_text(json.dumps({"mcpServers": {"other": other}}))
+    oc_file.write_text(json.dumps({"mcp": {"other": other_oc}}))
+    registry = {"other": dict(other)}
+
+    def codex(argv, **kwargs):
+        assert argv[:2] == ["codex", "mcp"]
+        action, name = argv[2:4]
+        if action == "add":
+            sep = argv.index("--")
+            env = dict(item.split("=", 1) for item in argv[5:sep:2])
+            registry[name] = {"type": "stdio", "command": argv[sep + 1], "args": argv[sep + 2:], "env": env}
+        elif action == "remove":
+            del registry[name]
+        else:
+            assert (action, name) == ("list", "--json")
+        entries = [{"name": key, "transport": value} for key, value in registry.items()]
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(entries))
+
+    def offline(*args, **kwargs):
+        raise mi.InstallError("discovery unavailable")
+
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(cli.subprocess, "run", codex)
+    monkeypatch.setattr(mi, "discover", lambda *a, **k: {"servers": [{"name": mi.REMOTE_SERVER, "url": endpoint}]})
+    args = ["agent", "codex", "--workspace", str(workspace), "--no-launch"]
+    assert cli.main([*args, "--tenant", "alpha"]) == 0
+    assert registry[mi.REMOTE_SERVER]["env"] == {cli.ENV_WORKSPACE: "alpha"}
+    monkeypatch.setattr(mi, "discover", offline)
+    assert cli.main([*args, "--tenant", "beta"]) == 0
+    assert registry[mi.SERVER]["env"] == registry[mi.REMOTE_SERVER]["env"] == {cli.ENV_WORKSPACE: "beta"}
+    assert registry[mi.REMOTE_SERVER]["args"] == ["mcp", "--remote", endpoint]
+    assert json.loads(claude_file.read_text())["mcpServers"]["other"] == other
+    assert json.loads(oc_file.read_text())["mcp"]["other"] == other_oc
+    os.environ.pop(cli.ENV_WORKSPACE, None)
+    os.environ.pop(cli.ENV_TENANT, None)
+    assert cli.main(args) == 0
+    assert registry[mi.REMOTE_SERVER]["env"] == {}
+    assert cli.main([*args, "--url", "http://127.0.0.1:8080"]) == 0
+    assert registry[mi.SERVER]["args"] == ["mcp", "--url", "http://127.0.0.1:8080"]
+    for servers in (registry, json.loads(claude_file.read_text())["mcpServers"], json.loads(oc_file.read_text())["mcp"]):
+        assert set(servers) == {"other", mi.SERVER}
+    assert registry["other"] == other
+
+
+@pytest.mark.parametrize("fail_at", ["list", "remove", "add", "malformed"])
+def test_codex_sync_failure_prevents_launch(monkeypatch, tmp_path, clean_environ, fail_at):
+    def codex(argv, **kwargs):
+        entries = [{"name": "shakerscan-enterprise", "transport": {
+            "command": "shakerscan", "args": ["mcp", "--remote", "https://old.example/mcp"],
+        }}]
+        return subprocess.CompletedProcess(argv, int(argv[2] == fail_at),
+                                           stdout="" if fail_at == "malformed" else json.dumps(entries))
+
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(cli.subprocess, "run", codex)
+    monkeypatch.setattr(cli.os, "chdir", lambda *a: pytest.fail("agent would have started"))
+    monkeypatch.setattr(cli, "launch_agent_windows", lambda *a: pytest.fail("agent would have started"))
+    assert cli.main(["agent", "codex", "--workspace", str(tmp_path / "ws"), "--url", "http://127.0.0.1:8080"]) == 2
 
 
 def test_agent_pi_is_handed_the_kit_skills_and_commands(monkeypatch, tmp_path, capsys, clean_environ):

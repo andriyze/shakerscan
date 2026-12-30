@@ -12,23 +12,32 @@ def distinct_ids(values, name):
     return set(values)
 
 
-def _verified(rows, target, *, scan_id=None):
+def _verified(rows, target, *, scan_id=None, scan_detail=False):
     """Return finding ID -> canonical fingerprint, rejecting partial or ambiguous input."""
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError("Expected a finding array")
     distinct_ids([row.get("id") for row in rows], "finding IDs")
     verified = {}
     for row in rows:
-        if row.get("target_id") != target or (scan_id and row.get("scan_id") != scan_id):
+        # Nested GET /scans/{id} rows inherit scope from the observation query.
+        if (row.get("target_id", target if scan_detail else None) != target
+                or (scan_id and row.get("scan_id", scan_id if scan_detail else None) != scan_id)):
             raise ValueError("Finding outside the paired target or Scan")
         state = row.get("proof_state")
         if state not in ("verified", "suspected", "unverified") or row.get("is_verified") is not (state == "verified"):
             raise ValueError("Missing or inconsistent canonical proof fields")
+        if scan_id:
+            run_proof = row.get("verified_by_scan")
+            if type(run_proof) is not bool:
+                raise ValueError("Missing run-specific proof. Re-export the complete Scan detail")
+            if run_proof and state != "verified":
+                raise ValueError("Scan proof conflicts with canonical verdict")
         if state == "verified":
             key = row.get("fingerprint")
             if not isinstance(key, str) or not key.strip() or row.get("is_candidate"):
                 raise ValueError("Invalid verified finding")
-            verified[row["id"]] = key
+            if not scan_id or row["verified_by_scan"]:
+                verified[row["id"]] = key
     return verified
 
 
@@ -39,15 +48,17 @@ def compare_scan(record, findings, oracle, scan, *, controls, unlisted):
     scan_id = oracle.get("paired_scan_id")
     if not isinstance(scan_id, str) or not scan_id.strip() or not target or not isinstance(scan, dict):
         raise ValueError("A paired Scan ID, target and snapshot are required")
-    if scan.get("scan_id") != scan_id or scan.get("target_id") != target:
+    detail = "scan_id" not in scan and "findings_total" in scan
+    if scan.get("id" if detail else "scan_id") != scan_id or scan.get("target_id") != target:
         raise ValueError("Paired Scan scope differs")
     if hunt["status"] != "completed" or scan.get("status") != "completed":
         raise ValueError("Compare only completed runs")
     rows = scan.get("findings")
-    if (not isinstance(rows, list) or type(scan.get("total")) is not int
-            or scan["total"] != len(rows) or scan.get("has_more") or scan.get("next_cursor")):
+    total = scan.get("findings_total" if detail else "total")
+    if (not isinstance(rows, list) or type(total) is not int or total != len(rows)
+            or scan.get("findings_truncated") or scan.get("has_more") or scan.get("next_cursor")):
         raise ValueError("Incomplete paired Scan snapshot")
-    scanned = set(_verified(rows, target, scan_id=scan_id).values())
+    scanned = set(_verified(rows, target, scan_id=scan_id, scan_detail=detail).values())
     verified = _verified(findings, target)
     actions = record["decision_trace"]
     if "decision_trace_count" not in record:

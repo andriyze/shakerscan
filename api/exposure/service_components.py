@@ -19,9 +19,9 @@ from typing import Any, Iterable, Mapping
 import uuid
 
 try:
-    from scanner_tools import web_identity
+    from scanner_tools import device_advisories, web_identity
 except ModuleNotFoundError:  # package import
-    from scanner.scanner_tools import web_identity
+    from scanner.scanner_tools import device_advisories, web_identity
 
 BASES = web_identity.CLAIM_BASES
 DISTRIBUTIONS = web_identity.DISTRIBUTIONS
@@ -36,6 +36,29 @@ MAX_COMPONENT_EVIDENCE = 6
 COMPONENT_NAMESPACE = uuid.UUID("7c0f8f5e-0b1e-4c43-9d55-2f5b1c3f0a61")
 
 
+def platform_components(cpes: Iterable[str]) -> list[dict[str, Any]]:
+    """A platform named alongside a listener has its own identity and version."""
+    claims = []
+    for cpe in cpes:
+        if not isinstance(cpe, str) or not cpe.startswith(("cpe:/o:", "cpe:/h:", "cpe:2.3:o:", "cpe:2.3:h:")):
+            continue
+        identity = device_advisories._cpe_identity(cpe)
+        if not identity or not all(part.value for part in identity):
+            continue
+        _, vendor, product, version = (part.value for part in identity)
+        if not _VERSION.fullmatch(version) or web_identity.is_version_span(version):
+            continue
+        claim = sanitized({
+            "role": "service", "base_path": "/", "product": f"{vendor} {product}",
+            "product_status": "identified", "version": version, "version_status": "reported",
+            "basis": "network_fingerprint", "product_source_field": "service.cpe",
+            "version_source_field": "service.cpe", "cpes": [cpe],
+        }, network_label=True)
+        if claim:
+            claims.append(claim)
+    return claims
+
+
 def network_component(row: Mapping[str, Any]) -> dict[str, Any] | None:
     """The software a network fingerprint names, as the listener's ``service`` component."""
     product = _clean(row.get("product"), 120)
@@ -43,15 +66,7 @@ def network_component(row: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     raw_version = _clean(row.get("version"), 120)
     cpes = row.get("cpe") if isinstance(row.get("cpe"), list) else [row.get("cpe")] if row.get("cpe") else []
-    app_cpes = [cpe for cpe in cpes if str(cpe).startswith(("cpe:/a:", "cpe:2.3:a:"))]
-    if app_cpes:
-        cpes = app_cpes
-    else:
-        cpes = [
-            cpe for cpe in cpes
-            if (str(cpe).startswith("cpe:/") and len(str(cpe).split(":")) >= 5 and str(cpe).split(":")[4] not in ("", "*", "-"))
-            or (str(cpe).startswith("cpe:2.3:") and len(str(cpe).split(":")) >= 6 and str(cpe).split(":")[5] not in ("", "*", "-"))
-        ]
+    cpes = [cpe for cpe in cpes if str(cpe).startswith(("cpe:/a:", "cpe:2.3:a:"))]
     if web_identity.is_version_span(raw_version) or raw_version.isdigit():
         # "3.X - 4.X", "9.6.0 or later" and a bare "4" name a release line, not a release. Its
         # lowest member must not be compared with advisory ranges as if the product stated it.
@@ -112,10 +127,11 @@ def _version_strength(claim: Mapping[str, Any]) -> int:
 
 
 def _provenance(claim: Mapping[str, Any], context: Mapping[str, Any], field: str) -> dict[str, Any]:
+    source = claim["product_source_field" if field == "product" else "version_source_field"]
     return {
-        "provider": (context.get("field_sources") or {}).get(field, "unknown"),
+        "provider": (context.get("field_sources") or {}).get("cpe" if source == "service.cpe" else field, "unknown"),
         "basis": claim["basis"],
-        "source_field": claim["product_source_field" if field == "product" else "version_source_field"],
+        "source_field": source,
         "recipe": claim["recipe"], "recipe_version": claim["recipe_version"],
         "signals": list(claim["signals"]) if field == "product" else [],
         "evidence_ref": context.get("evidence_ref"), "observed_at": context.get("observed_at"),
@@ -257,4 +273,4 @@ def provenance_context(item: Mapping[str, Any], evidence: Mapping[str, Any]) -> 
     }
 
 
-__all__ = ["finalize", "merge", "network_component", "provenance_context", "sanitized"]
+__all__ = ["finalize", "merge", "network_component", "platform_components", "provenance_context", "sanitized"]

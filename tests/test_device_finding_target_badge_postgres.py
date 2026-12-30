@@ -81,6 +81,23 @@ def test_device_probe_findings_move_the_host_targets_badge(template_database, mo
     asyncio.run(run())
 
 
+def test_complete_web_scan_does_not_retire_device_advisories(template_database, monkeypatch):
+    async def run():
+        async with scan_database(template_database) as pool:
+            monkeypatch.setattr(worker, "db_pool", pool)
+            host, scan_id = await _host_and_scan(pool, "device_posture")
+            advisory = {**_posture_finding("advisory"), "tool": "device_candidate_verifier",
+                        "evidence": {"advisory_id": "fixture-1"}}
+            web = {**_posture_finding("web"), "tool": "web"}
+            await worker.save_device_findings(str(scan_id), str(host), [advisory, web])
+            await worker.save_device_findings(str(scan_id), str(host), [], resolve_web_missing=True)
+            async with pool.acquire() as conn:
+                rows = await conn.fetch("SELECT tool, status FROM findings WHERE device_target_id=$1", host)
+                assert dict(rows) == {"device_candidate_verifier": "active", "web": "resolved"}
+            assert await _badges(pool, host) == (1, 1, 1)
+    asyncio.run(run())
+
+
 def test_device_posture_completion_recounts_the_host_target(template_database, monkeypatch):
     """The completion step recounts the host target, not only the device profile."""
     async def run():

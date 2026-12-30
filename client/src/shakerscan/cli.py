@@ -767,6 +767,44 @@ def agent_start_context(target: str | None, saved_action: str | None) -> str:
     return note + "\n"
 
 
+def _agent_bridges(
+    servers: Mapping, discovered: Mapping[str, str], gateway: str | None, executable: str,
+    previous: Sequence[str] = (),
+) -> tuple[dict[str, str], set[str]]:
+    """Reconcile only launcher-owned stdio bridges, even when discovery is unavailable.
+
+    The client used the fixed enterprise name before recording workspace bridge names.
+    Matching a generic `mcp --remote` argument pair could send our tenant to other tools.
+    """
+    from . import _mcp_install
+
+    wanted = dict(discovered) if gateway else {}
+    stale: set[str] = set()
+    for name in {_mcp_install.REMOTE_SERVER, *previous, *wanted} & servers.keys():
+        entry = servers[name]
+        command = entry.get("command") if isinstance(entry, Mapping) else None
+        args = entry.get("args") if isinstance(entry, Mapping) else None
+        if isinstance(command, list) and command:  # OpenCode embeds argv in command.
+            command, *args = command
+        if not (
+            isinstance(command, str)
+            and (command == executable or Path(command).name.lower() in {"shakerscan", "shakerscan.exe"})
+            and isinstance(args, list) and len(args) == 3 and args[:2] == ["mcp", "--remote"]
+        ):
+            if name in wanted:
+                raise ClientError(f"MCP server {name!r} already exists and is not a ShakerScan bridge")
+            continue
+        endpoint = args[2]
+        if name in wanted:
+            continue
+        if gateway and not discovered and not _mcp_install.plain_https_url(endpoint) and same_origin(gateway, endpoint):
+            wanted[name] = endpoint
+        else:
+            # Blank environment values alone still allow a saved profile to reconnect.
+            stale.add(name)
+    return wanted, stale
+
+
 def prepare_workspace(
     workspace: Path, url: str, who: str, executable: str, *, authenticated: bool = True,
     mcp_env: Mapping[str, str] | None = None, notes: list[str] | None = None,
@@ -845,40 +883,26 @@ def prepare_workspace(
         remote = dict(remote_servers or {})
         remote_ws_env = {"SHAKERSCAN_WORKSPACE": env["SHAKERSCAN_WORKSPACE"]} if env.get("SHAKERSCAN_WORKSPACE") else {}
 
-        def _is_shakerscan_remote_entry(entry: object) -> bool:
-            if not isinstance(entry, Mapping):
-                return False
-            parts = entry.get("args") if isinstance(entry.get("args"), list) else entry.get("command")
-            if not isinstance(parts, list):
-                return False
-            for idx in range(len(parts) - 1):
-                if parts[idx] == "mcp" and parts[idx + 1] == "--remote":
-                    return True
-            return False
+        previous = state.get("managed_bridges", [])
+        if not isinstance(previous, list) or not all(isinstance(name, str) for name in previous):
+            previous = []
+
+        def reconcile(config: dict, key: str) -> dict[str, str]:
+            servers = config.get(key) if isinstance(config.get(key), dict) else {}
+            bridges, stale = _agent_bridges(servers, remote, url if authenticated else None, executable, previous)
+            for name in stale:
+                del servers[name]
+            return bridges
 
         existing_mcp = _workspace.read_config(root, ".mcp.json", notes)
-        if isinstance(existing_mcp.get("mcpServers"), Mapping):
-            synced_servers = {}
-            for name, entry in existing_mcp["mcpServers"].items():
-                if name != "shakerscan" and name not in remote and _is_shakerscan_remote_entry(entry):
-                    updated = dict(entry)
-                    entry_env = dict(updated.get("env")) if isinstance(updated.get("env"), Mapping) else {}
-                    entry_env.pop("SHAKERSCAN_WORKSPACE", None)
-                    entry_env.pop("SHAKERSCAN_TENANT", None)
-                    if authenticated and remote_ws_env:
-                        entry_env.update(remote_ws_env)
-                    if entry_env:
-                        updated["env"] = entry_env
-                    else:
-                        updated.pop("env", None)
-                    synced_servers[name] = updated
-                else:
-                    synced_servers[name] = entry
-            existing_mcp = {**existing_mcp, "mcpServers": synced_servers}
+        existing_opencode = _workspace.read_config(root, "opencode.json", notes)
+        claude_bridges = reconcile(existing_mcp, "mcpServers")
+        opencode_bridges = reconcile(existing_opencode, "mcp")
+        kit_state["managed_bridges"] = sorted(claude_bridges.keys() | opencode_bridges.keys())
         config, kept = _workspace.merge_mcp_json(existing_mcp, {
             "command": executable, "args": mcp_args, **({"env": env} if env else {}),
         }, {name: {"command": executable, "args": ["mcp", "--remote", endpoint], **({"env": dict(remote_ws_env)} if remote_ws_env else {})}
-            for name, endpoint in remote.items()})
+            for name, endpoint in claude_bridges.items()})
         _workspace.write_config(root, ".mcp.json", config)
         notes += filter(None, [_workspace.kept_note(".mcp.json", kept, "mcpServers.shakerscan")])
         written.append(".mcp.json")
@@ -899,25 +923,12 @@ def prepare_workspace(
             if authenticated and env.get("SHAKERSCAN_WORKSPACE")
             else ({"SHAKERSCAN_WORKSPACE": "", "SHAKERSCAN_TENANT": ""} if authenticated else dict(OSS_MCP_ENV))
         )
-        existing_opencode = _workspace.read_config(root, "opencode.json", notes)
-        if isinstance(existing_opencode.get("mcp"), Mapping):
-            synced_oc = {}
-            for name, entry in existing_opencode["mcp"].items():
-                if name != "shakerscan" and name not in remote and _is_shakerscan_remote_entry(entry):
-                    updated = dict(entry)
-                    entry_env = dict(updated.get("environment")) if isinstance(updated.get("environment"), Mapping) else {}
-                    entry_env.update(opencode_remote_env)
-                    updated["environment"] = entry_env
-                    synced_oc[name] = updated
-                else:
-                    synced_oc[name] = entry
-            existing_opencode = {**existing_opencode, "mcp": synced_oc}
         config, kept = _workspace.merge_opencode_config(existing_opencode, {
             "type": "local", "command": [executable, *mcp_args], "enabled": True,
             **({"environment": env} if env else {}),
         }, {name: {"type": "local", "command": [executable, "mcp", "--remote", endpoint], "enabled": True,
                    **({"environment": dict(opencode_remote_env)} if opencode_remote_env else {})}
-            for name, endpoint in remote.items()})
+            for name, endpoint in opencode_bridges.items()})
         _workspace.write_config(root, "opencode.json", config)
         notes += filter(None, [_workspace.kept_note(
             "opencode.json", kept,
@@ -1123,6 +1134,40 @@ def launch_agent_windows(resolved: str, argv: list[str], env: Mapping[str, str],
     return int(completed.returncode)
 
 
+def _register_codex(
+    url: str, authenticated: bool, executable: str, env: Mapping[str, str], remote: Mapping[str, str],
+) -> None:
+    """Codex uses a separate global registry. Never launch after a failed sync."""
+    def run(*args: str) -> str:
+        try:
+            result = subprocess.run(["codex", "mcp", *args], capture_output=True, text=True, timeout=120, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ClientError(f"codex mcp {args[0]} failed. No agent was started.") from exc
+        if result.returncode:
+            raise ClientError(f"codex mcp {args[0]} failed (exit {result.returncode}). No agent was started.")
+        return result.stdout
+
+    def add(name: str, settings: Mapping[str, str], *args: str) -> None:
+        flags = [part for key, value in settings.items() for part in ("--env", f"{key}={value}")]
+        run("add", name, *flags, "--", executable, "mcp", *args)
+        print(f"codex:     MCP server '{name}' registered")
+
+    try:
+        entries = json.loads(run("list", "--json"))
+        if not isinstance(entries, list):
+            raise ValueError
+        servers = {entry["name"]: entry["transport"] for entry in entries}
+    except (TypeError, KeyError, ValueError) as exc:
+        raise ClientError("Cannot read codex mcp list --json. No agent was started.") from exc
+    bridges, stale = _agent_bridges(servers, remote, url if authenticated else None, executable)
+    for name in sorted(stale):
+        run("remove", name)
+    add("shakerscan", env, *([] if authenticated else ["--url", url]))
+    bridge_env = {ENV_WORKSPACE: env[ENV_WORKSPACE]} if env.get(ENV_WORKSPACE) else {}
+    for name, endpoint in bridges.items():
+        add(name, bridge_env, "--remote", endpoint)
+
+
 def cmd_agent(args: argparse.Namespace) -> int:
     url, token_file, who = resolve_agent_instance(args)
     authenticated = token_file is not None
@@ -1191,26 +1236,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     if args.agent and not shutil.which(agent):
         print(f"note:      {agent} is not on this PATH yet; install it before launching")
     if agent == "codex" and shutil.which("codex"):
-        # Codex keeps MCP servers in its own configuration, not in the workspace.
-        mcp_args = ["mcp"] if authenticated else ["mcp", "--url", url]
-        result = subprocess.run(
-            ["codex", "mcp", "add", "shakerscan",
-             *[part for key, value in mcp_env.items() for part in ("--env", f"{key}={value}")],
-             "--", executable, *mcp_args],
-            capture_output=True, text=True, timeout=120, check=False,
-        )
-        if result.returncode == 0:
-            print("codex:     MCP server 'shakerscan' registered")
-        else:
-            detail = (result.stderr or result.stdout).strip().splitlines()[-1:] or ["no output"]
-            print(f"codex:     MCP registration skipped ({detail[0]})")
-        for name, endpoint in remote.items():
-            remote_env_flags = ["--env", f"SHAKERSCAN_WORKSPACE={active_tenant}"] if active_tenant else []
-            added = subprocess.run(
-                ["codex", "mcp", "add", name, *remote_env_flags, "--", executable, "mcp", "--remote", endpoint],
-                capture_output=True, text=True, timeout=120, check=False,
-            )
-            print(f"codex:     MCP server '{name}' " + ("registered" if added.returncode == 0 else "registration skipped"))
+        _register_codex(url, authenticated, executable, mcp_env, remote)
     argv = [agent]
     if agent == "pi":
         argv += pi_arguments(workspace)

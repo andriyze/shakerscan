@@ -201,6 +201,7 @@ def test_unverified_scan_lead_preserves_active_verified_hunt_finding():
         "tool": "shakerscan_request_verify",
         "cwe": "CWE-89",
         "last_verification_verdict": "exploited",
+        "latest_retest_mode": "deterministic",
         "evidence": json.dumps({
             "proof_state": "verified",
             "proof_contract": "sqli_error_differential/v1",
@@ -249,7 +250,28 @@ def test_unverified_scan_lead_preserves_active_verified_hunt_finding():
     assert sev_same == "medium" and cvss_same == 5.3
 
 
-def test_save_findings_from_partial_preserves_verified_finding_against_unverified_lead(monkeypatch):
+@pytest.mark.parametrize("mode, evidence, verified", [
+    ("deterministic", {}, True),
+    ("ai_driven", {"proof_state": "verified"}, False),
+    (None, {"proof_state": "verified"}, False),
+    (None, {"proof_of_exploitation": True}, True),
+    ("DETERMINISTIC", {}, True),
+])
+def test_preservation_agrees_with_finding_projection(mode, evidence, verified):
+    from api.finding_routes.router import finding_proof_fields
+    from api.scan.finding_reconciliation import preserve_verified_existing_finding
+    from api.scan_verification_state import scan_time_verification_fields
+
+    row = {"status": "active", "severity": "medium", "last_verification_verdict": "exploited",
+           "latest_retest_mode": mode, "evidence": evidence}
+    assert finding_proof_fields(row)["is_verified"] is verified
+    assert preserve_verified_existing_finding(
+        row, incoming_verified=False, scan_time_verifier=scan_time_verification_fields,
+    ) is verified
+
+
+@pytest.mark.parametrize("retest_only", [False, True])
+def test_save_findings_from_partial_preserves_verified_finding_against_unverified_lead(monkeypatch, retest_only):
     import json
     from pathlib import Path
 
@@ -283,14 +305,27 @@ def test_save_findings_from_partial_preserves_verified_finding_against_unverifie
     executed = []
 
     class _PartialConn:
+        locked = False
+
         @asynccontextmanager
         async def transaction(self):
-            yield
+            try:
+                yield
+            finally:
+                self.locked = False
 
         async def fetchrow(self, query, *args):
+            self.locked = "FOR UPDATE" in query
+            if retest_only:
+                return {**verified_row, "evidence": "{}", "severity": "medium"}
             return verified_row
 
+        async def fetchval(self, query, finding_id):
+            assert self.locked and finding_id == verified_row["id"]
+            return "deterministic"
+
         async def execute(self, query, *args):
+            assert self.locked, "Partial recovery released the finding before the write"
             executed.append((query.strip(), args))
 
     async def _noop_scrub(*_a, **_k):
@@ -305,7 +340,8 @@ def test_save_findings_from_partial_preserves_verified_finding_against_unverifie
     assert "title =" not in sql and "evidence =" not in sql and "severity =" not in sql
 
 
-def test_worker_save_findings_preserves_verified_finding_against_unverified_lead(monkeypatch):
+@pytest.mark.parametrize("retest_only", [False, True])
+def test_worker_save_findings_preserves_verified_finding_against_unverified_lead(monkeypatch, retest_only):
     import json
     from pathlib import Path
 
@@ -345,7 +381,13 @@ def test_worker_save_findings_preserves_verified_finding_against_unverified_lead
             yield
 
         async def fetchrow(self, query, *args):
+            if retest_only:
+                return {**verified_row, "evidence": "{}", "severity": "medium"}
             return verified_row
+
+        async def fetchval(self, query, finding_id):
+            assert finding_id == verified_row["id"]
+            return "deterministic"
 
         async def execute(self, query, *args):
             executed.append((query.strip(), args))

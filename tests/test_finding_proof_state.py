@@ -216,8 +216,19 @@ def test_a_persisted_row_is_proven_by_this_runs_proof_and_keeps_a_retest_proof()
                 "latest_retest_mode": "ai_only", "last_verification_verdict": "exploited"}
     _, rows = _project([raw], [row_for_raw, retested, unproven])
     assert [row["proof_state"] for row in rows] == ["verified", "verified", "suspected"]
+    assert [row["verified_by_scan"] for row in rows] == [True, None, None]
     # The projection inputs are not part of the scan detail.
     assert all("evidence" not in row and "latest_retest_mode" not in row for row in rows)
+
+
+def test_scan_detail_keeps_prior_verification_separate_from_this_runs_lead():
+    lead = {"title": "Example", "tool": "nuclei", "severity": "medium",
+            "url": "https://example.test/lead", "proof_state": "candidate"}
+    stored = _stored_row(canonical_finding_fingerprint(lead), url=lead["url"],
+                         last_verification_verdict="exploited", latest_retest_mode="deterministic")
+    _, rows = _project([lead], [stored])
+    assert rows[0]["is_verified"] is True
+    assert rows[0]["verified_by_scan"] is False
 
 
 # --- A report finding finds its row by the identity persistence stores it under -----------------

@@ -155,7 +155,7 @@ def test_nmap_xml_parser_normalizes_service_observations_and_partial_timeout():
 <nmaprun><host><address addr='192.0.2.10' addrtype='ipv4'/><ports>
 <port protocol='tcp' portid='8443'><state state='open' reason='syn-ack'/>
 <service name='https' product='nginx' version='1.25'><cpe>cpe:/a:nginx:nginx:1.25</cpe></service>
-</port></ports></host></nmaprun>"""
+</port></ports></host><runstats><finished exit="success"/></runstats></nmaprun>"""
     parsed = ServiceFingerprintAdapter().parse(xml)
 
     assert parsed.status == "succeeded"
@@ -172,6 +172,17 @@ def test_nmap_xml_parser_normalizes_service_observations_and_partial_timeout():
     partial = ServiceFingerprintAdapter().parse(xml[:-10], timed_out=True)
     assert partial.partial is True and partial.timed_out is True
     assert partial.errors == ("malformed_nmap_xml:ParseError",)
+
+
+@pytest.mark.parametrize("stats", ["", "<runstats/>", "<runstats><finished/></runstats>"])
+def test_missing_completion_keeps_partial_service_evidence(stats):
+    xml = ("<nmaprun><host><address addr='192.0.2.10'/><ports>"
+           "<port protocol='tcp' portid='443'><state state='open'/><service name='https'/>"
+           f"</port></ports></host>{stats}</nmaprun>")
+    parsed = ServiceFingerprintAdapter().parse(xml)
+    assert parsed.partial and parsed.status == "partial"
+    assert parsed.errors == ("nmap_incomplete_run",)
+    assert parsed.observations[-1]["service"] == "https"
 
 
 def test_subdomain_capability_is_root_bound_and_filters_output(target, active_policy):

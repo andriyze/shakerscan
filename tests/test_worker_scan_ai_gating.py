@@ -2046,9 +2046,12 @@ class _FakeAsmConn:
         self.child_status = child_status
         self.parent_status = parent_status
         self.running_update_result = running_update_result
+        self.started_at = None
 
     async def execute(self, query, *args):
         self.executions.append((query, args))
+        if "UPDATE scans SET status = 'running', started_at = $1" in query:
+            self.child_status, self.started_at = "running", args[0]
         if "UPDATE scans SET status='running'" in query and "asm_exploit" in query:
             return self.running_update_result
         return "UPDATE 1"
@@ -2056,6 +2059,8 @@ class _FakeAsmConn:
     async def fetchrow(self, query, *args):
         if "LEFT JOIN scans parent" in query:
             return {"status": self.child_status, "parent_status": self.parent_status}
+        if "SELECT status, started_at FROM scans" in query:
+            return {"status": self.child_status, "started_at": self.started_at}
         return {"status": self.child_status}
 
 
@@ -5097,15 +5102,17 @@ def test_device_advisory_lifecycle_resolves_only_an_observed_stale_service(monke
             assert "family='device_firmware_advisory'" in query
             return [{
                 "id": prior_candidate_id,
-                "canonical_locus": {"transport": "tcp", "port": 443},
+                "canonical_locus": {"transport": "tcp", "port": 443, "advisory_id": "fixture-1",
+                                    "cpe": "cpe:/a:vendor:fixed-product:1.0", "version": "1.0"},
             }]
 
         async def execute(self, query, *args):
             self.executed.append((query, args))
             return "OK"
 
-        async def fetchval(self, query, *_args):
-            assert "UPDATE findings" in query
+        async def fetchval(self, query, *args):
+            assert "UPDATE findings" in query and args[1] == prior_candidate_id
+            self.executed.append((query, args))
             return 1
 
     class _Pool:
@@ -5125,11 +5132,15 @@ def test_device_advisory_lifecycle_resolves_only_an_observed_stale_service(monke
     monkeypatch.setattr(worker, "db_pool", pool)
     monkeypatch.setattr(worker.device_advisories, "load_verified_snapshot", lambda *_args: {
         "status": "available", "snapshot_sha256": "a" * 64,
-        "generated_at": "2026-08-16T00:00:00Z", "advisories": [],
+        "generated_at": "2026-08-16T00:00:00Z", "advisories": [
+            {"advisory_id": "fixture-1", "cpe": "cpe:/a:vendor:fixed-product",
+             "version_end_excluding": "2.0"},
+        ],
     })
     result = {"device_posture": {"services": [{
         "transport": "tcp", "port": 443, "state": "open",
         "service_name": "https", "product": "fixed-product", "version": "2.0",
+        "identity_evidence_tier": "signed_firmware_manifest",
         "cpe": "cpe:2.3:a:vendor:fixed-product:2.0:*:*:*:*:*:*:*",
     }]}, "findings": []}
 
@@ -5200,6 +5211,50 @@ def _openssl_ssh_service(version_line):
             "bundles": [{"bundle": "software_packages", "stdout": version_line}],
         }},
     }
+
+
+@pytest.mark.parametrize("inventory,offset,expected", [
+    ("libssl3 1.0.1g", 0, 0),  # Same CPE, different package on the same device.
+    ("openssl 1.0.1f", 50, 0),  # Still affected, beyond the first page of matches.
+    ("openssl 1.0.1g", 0, 1),  # Authoritative observation of the fixed package.
+    ("openssl 1.0.1g", None, 0),  # An absent CVE cannot prove a fix.
+])
+def test_advisory_retirement_requires_the_same_package_outside_all_ranges(
+    monkeypatch, inventory, offset, expected,
+):
+    pool = _advisory_conn_recording()
+    prior = uuid.uuid4()
+    resolutions = []
+
+    async def prior_candidates(*args):
+        return [{"id": prior, "canonical_locus": {
+            "transport": "authenticated_package", "service_name": "openssl",
+            "version": "1.0.1f", "cpe": "cpe:/a:openssl:openssl:1.0.1f",
+            "advisory_id": "CVE-2014-0160",
+        }}]
+
+    async def resolve(query, *args):
+        assert "UPDATE findings" in query
+        resolutions.append(args[1])
+        return 1
+
+    pool.conn.fetch = prior_candidates
+    pool.conn.fetchval = resolve
+    record = _HEARTBLEED_SNAPSHOT["advisories"][0]
+    records = [] if offset is None else [dict(record, cve=f"other-{i}") for i in range(offset)] + [record]
+    monkeypatch.setattr(worker, "db_pool", pool)
+    monkeypatch.setattr(worker, "_worker_build_fingerprint", lambda: "fingerprint")
+    monkeypatch.setattr(worker.device_advisories, "load_verified_snapshot",
+                        lambda *_a: dict(_HEARTBLEED_SNAPSHOT, advisories=records))
+    result = {"device_posture": {"services": [_openssl_ssh_service(inventory)]}, "findings": []}
+    summary = asyncio.run(worker.correlate_device_advisory_lifecycle(
+        result=result, device_target_id=str(uuid.uuid4()),
+    ))
+    if offset:
+        assert summary["candidates"] == 50
+    assert resolutions == [prior] * expected
+    assert summary["resolved_stale_matches"] == expected
+    assert all("status='refuted'" not in query for query, _ in pool.conn.executed)
 
 
 def test_authenticated_package_inventory_promotes_advisory(monkeypatch):

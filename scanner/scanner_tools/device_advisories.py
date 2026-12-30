@@ -88,7 +88,12 @@ def upstream_package_version(value: Any) -> str:
     if ":" in text:
         text = text.split(":", 1)[1]
     # "2020.81+really2019.78-1" ships 2019.78; "1.2.11.dfsg" is 1.2.11 with files removed.
-    text = text.split("+really", 1)[-1].split("-", 1)[0]
+    text = text.split("+really", 1)[-1]
+    # The first hyphen can belong to the release ("2.0.0-rc1-2ubuntu1").
+    upstream = web_identity.split_package_version(text)[0]
+    if upstream and "-" in upstream:
+        return upstream
+    text = text.split("-", 1)[0]
     return re.split(r"[.+~](?:dfsg|ds|repack)", text, maxsplit=1)[0].strip()
 
 
@@ -322,8 +327,8 @@ _PRE_RELEASE_RANK: dict[str, int] = {
 }
 _PRE_RELEASE = frozenset(_PRE_RELEASE_RANK)
 
-# Names Nmap's probe file still emits that no NVD record carries -> current NVD identities.
-# Kept aligned with api/exposure/service_intel.py (PRODUCT_CPE_ALIASES / RETIRED_CPES).
+# Alternate and retired identities. The Exposure indexes must expand the same query
+# keys as the matcher before trimming the snapshot to candidate records.
 _RETIRED_CPE_ALIASES: dict[tuple[str, str, str], tuple[tuple[str, str, str], ...]] = {
     ("a", "igor_sysoev", "nginx"): (("a", "f5", "nginx"), ("a", "nginx", "nginx"), ("a", "f5", "nginx_open_source")),
     ("a", "f5", "nginx"): (("a", "nginx", "nginx"), ("a", "f5", "nginx_open_source")),
@@ -438,6 +443,15 @@ def _cpe_identity(value: Any) -> tuple[_CPEComponent, _CPEComponent, _CPECompone
             padded = (components + [""])[:4]
             return tuple(_cpe_component(item, uri_binding=True) for item in padded)  # type: ignore[return-value]
     return None
+
+
+def cpe_lookup_keys(cpe: Any) -> tuple[tuple[str, str, str], ...]:
+    """Concrete CPE keys eligible for an exact match, including historical aliases."""
+    identity = _cpe_identity(cpe)
+    if not identity or not all(part.value for part in identity[:3]):
+        return ()
+    key = identity[0].value, identity[1].value, identity[2].value
+    return (key, *_RETIRED_CPE_ALIASES.get(key, ()))
 
 
 def _concrete_identity_matches(
@@ -611,3 +625,43 @@ def match_advisories(
         if len(matches) >= max(1, min(int(limit), 200)):
             break
     return matches
+
+
+def observed_advisory_fix(
+    prior: dict[str, Any], observations: list[dict[str, Any]], advisory_records: list[dict[str, Any]],
+) -> bool:
+    """Require affirmative evidence for retiring a verified advisory at one service locus.
+
+    Callers supply *all* records for the prior advisory, independent of the display
+    limit. A disappeared record or package, a new banner or a different product
+    at the same port cannot establish remediation.
+    """
+    old = _cpe_identity(prior.get("cpe"))
+    previous = str(prior.get("version") or "").strip()
+    if not old or not previous or not advisory_records:
+        return False
+    package = prior.get("transport") == "authenticated_package"
+    if package and not prior.get("service_name"):
+        return False
+    # Confirm the snapshot still describes the original affected component.
+    before = match_advisories(advisory_records, cpe=prior["cpe"], product=None, version=previous)
+    if not any(match["advisory_match_complete"] for match in before):
+        return False
+    observed = False
+    for service in observations:
+        if package and service.get("service_name") != prior["service_name"]:
+            continue
+        identity = _cpe_identity(service.get("cpe"))
+        if not identity or not _concrete_identity_matches(old, identity):
+            continue
+        version = str(service.get("version") or "").strip()
+        if (not identity_evidence_tier(service)["authoritative"] or service.get("distribution")
+                or not re.fullmatch(r"[0-9]+(?:[._-][0-9A-Za-z]+)+", version)
+                or web_identity.is_version_span(version)
+                or (identity[3].value and identity[3].value != version.lower())):
+            return False
+        # Any matching range (including another range of this CVE) keeps the issue open.
+        if match_advisories(advisory_records, cpe=prior["cpe"], product=None, version=version, limit=1):
+            return False
+        observed = True
+    return observed

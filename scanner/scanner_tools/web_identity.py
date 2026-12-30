@@ -60,6 +60,11 @@ BODY_LIMIT = 256 * 1024
 CONTROL_PREFIX = ".shakerscan-absent-"
 
 _PLAIN_VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9}){0,5}")
+# Keep upstream prerelease markers distinct from a distribution's package revision.
+_UPSTREAM_VERSION = re.compile(
+    _PLAIN_VERSION.pattern + r"(?:(?i:[._~-]?(?:dev|alpha|beta|preview|pre|rc)(?:[._-]?[0-9]{1,9})?)(?![A-Za-z0-9])"
+    r"|[a-z][0-9]{0,4})?"
+)
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _BASE_SEGMENT = re.compile(r"[A-Za-z0-9._~+-]{1,64}")
 _SERVER_TOKEN = re.compile(
@@ -212,7 +217,7 @@ def split_package_version(raw: Any, comment: Any = None) -> tuple[str | None, st
     note = str(comment or "").strip()[:80]
     if not text:
         return None, None, distribution_of(note)
-    head = re.match(r"[0-9]{1,6}(?:\.[0-9]{1,9}){0,5}(?:[a-z][0-9]{0,4})?", text)
+    head = _UPSTREAM_VERSION.match(text)
     # "8.2p1" keeps its letter-suffixed upstream release, which the matcher compares as such.
     upstream = head.group(0) if head else None
     distribution = distribution_of(f"{text} {note}")
@@ -258,9 +263,8 @@ def network_identity(product: Any, version: Any) -> tuple[str, str]:
 def component_cpes(key: Any, version: Any) -> list[str]:
     """CPE names for a catalogue product and an upstream version, else empty."""
     item = product(key)
-    text = plain_version(version) or (str(version or "") if re.fullmatch(
-        r"[0-9]{1,6}(?:\.[0-9]{1,9}){0,5}[a-z][0-9]{0,4}", str(version or "")) else None)
-    if item is None or not text:
+    text = str(version or "").strip()
+    if item is None or not _UPSTREAM_VERSION.fullmatch(text):
         return []
     return [f"cpe:2.3:{name}:{text}:*:*:*:*:*:*:*" for name in item.cpe_products]
 

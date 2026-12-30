@@ -34,7 +34,7 @@ try:
     import asm_inventory
     import family_proof
     from targets.insert_race import fetch_target_upsert
-    from scan_verification_state import scan_time_verification_fields as _scan_time_verification_fields
+    from scan_verification_state import has_verified_proof, scan_time_verification_fields as _scan_time_verification_fields
     from evidence_storage import hydrate_evidence_content, public_evidence_object
     from evidence_triage import redact_finding_evidence as _redact_finding_evidence
     from retest_contract import (
@@ -65,7 +65,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     )
     from .. import asm_inventory, family_proof
     from ..targets.insert_race import fetch_target_upsert
-    from ..scan_verification_state import scan_time_verification_fields as _scan_time_verification_fields
+    from ..scan_verification_state import has_verified_proof, scan_time_verification_fields as _scan_time_verification_fields
     from ..evidence_storage import hydrate_evidence_content, public_evidence_object
     from ..evidence_triage import redact_finding_evidence as _redact_finding_evidence
     from ..retest_contract import (
@@ -2045,19 +2045,7 @@ def finding_proof_fields(finding: dict[str, Any]) -> dict[str, Any]:
     in the findings LIST, not only the detail page. Neither case counts as
     deterministic proof in the headline grade.
     """
-    fields = _scan_time_verification_fields(finding) or {}
-    scan_time_verdict = str(fields.get("last_verification_verdict") or "").lower()
-    persisted_verdict = str(finding.get("last_verification_verdict") or "").lower()
-    latest_retest_mode = str(finding.get("latest_retest_mode") or "").lower()
-    # DB rows use the persisted verdict; report-sourced rows must carry typed
-    # deterministic proof. A generic legacy `verified: true` flag is not enough.
-    is_verified = (
-        scan_time_verdict == "exploited"
-        or (
-            persisted_verdict == "exploited"
-            and latest_retest_mode == "deterministic"
-        )
-    )
+    is_verified = has_verified_proof(finding, _scan_time_verification_fields(finding))
     severity = str(finding.get("severity") or "").lower()
     is_high_crit = severity in ("high", "critical")
     evidence = _json_object(finding.get("evidence"))
