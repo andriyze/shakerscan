@@ -40,6 +40,46 @@ async def _scan(conn, target_id, role, *, started, status="running"):
         target_id, status, role, started))
 
 
+def test_late_asm_attempts_only_settle_an_unexpired_owned_lease(template_database):
+    import asm_inventory
+    from scan.asm_batch_helpers import record_canonical_v2_asm_evidence
+
+    async def run():
+        async with scan_database(template_database) as pool:
+            async with pool.acquire() as conn:
+                target = await _target(conn)
+                scan = await _scan(conn, target, "asm_batch", started=T0)
+                rows = await conn.fetch("""
+                    INSERT INTO target_endpoints
+                        (target_id, path, fingerprint, test_status, lease_owner, lease_expires_at)
+                    SELECT $1::uuid, path, path, 'in_progress', owner_id, NOW() + lifetime
+                    FROM (VALUES ('/owned', 'job', interval '1 hour'),
+                                 ('/expired', 'job', interval '-1 hour'),
+                                 ('/reclaimed', 'new-job', interval '1 hour')) AS t(path, owner_id, lifetime)
+                    RETURNING id, method, path, param_shape, param_location
+                """, target)
+                ids = {row["path"]: row["id"] for row in rows}
+                async with conn.transaction():
+                    assert await asm_inventory.lock_owned_endpoint_ids(conn, list(ids.values()), "job") == [ids["/owned"]]
+                # No execution manifests means the valid lease is partial. The others stay untouched.
+                counts = await record_canonical_v2_asm_evidence(
+                    conn, asm_inventory, claimed=[dict(row) for row in rows], findings=[], result={},
+                    scan_id=scan, parent_id=None, campaign_id=None, worker_id="worker",
+                    auth_state="anonymous", check_family="xss", started_at=T0, completed_at=T0,
+                    lease_owner="job",
+                )
+                assert counts == (0, 3)
+                ledger = await conn.fetch("SELECT endpoint_id, status FROM asm_endpoint_attempts WHERE scan_id=$1", scan)
+                assert [(r["endpoint_id"], r["status"]) for r in ledger] == [(ids["/owned"], "partial")]
+                state = await conn.fetch("SELECT path, test_status, lease_owner FROM target_endpoints WHERE target_id=$1", target)
+                assert {r["path"]: (r["test_status"], r["lease_owner"]) for r in state} == {
+                    "/owned": ("stale", None), "/expired": ("in_progress", "job"),
+                    "/reclaimed": ("in_progress", "new-job"),
+                }
+
+    asyncio.run(run())
+
+
 def test_a_parallel_scan_parent_is_listed_before_its_later_shards(template_database):
     from targets import router as targets_router
 

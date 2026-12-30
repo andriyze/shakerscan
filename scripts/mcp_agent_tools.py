@@ -1380,6 +1380,8 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
             "discovery_get": (f"/discovery/{_seg(arguments.get('discovery_id') or '')}", {}),
         }
         path, query = paths[view]
+        if view == "exposure_changes" and arguments.get("days", 7) > 90:
+            raise _mcp(client).MCPError(-32602, "exposure_changes accepts 1 to 90 days")
         if view == "exposure_services":
             filters = {k: v for k, v in query.items() if k not in ("offset", "limit") and v is not None}
             if arguments.get("cursor"):
@@ -1589,7 +1591,7 @@ ASM = Tool(
      "stale_days": {"type": "integer", "minimum": 0, "maximum": 3650, "description": "stale window days"},
      "exploit_depth": {"type": "boolean", "description": "deep test"},
      "status": {"type": "string", "enum": ["untested", "in_progress", "tested", "stale", "gone"], "description": "endpoint status"},
-     "days": {"type": "integer", "minimum": 1, "maximum": 90, "description": "lookback days"},
+     "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "1–90 for exposure_changes, 1–365 for diff"},
      "since": {"type": "string", "maxLength": 64, "description": "ISO timestamp"},
      "cohort": {"type": "string", "maxLength": 64, "description": "target cohort"},
      "kind": {"type": "string", "maxLength": 64, "description": "asset kind"},

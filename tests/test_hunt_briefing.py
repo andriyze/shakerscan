@@ -348,6 +348,10 @@ def test_compact_bind_preserves_explicit_methodology_without_disabling_other_lim
     assert compact["methodology"]["body"] == body
     assert "methodology" not in compact["mcp_view"]["omitted"]
     assert "other" in compact["mcp_view"]["omitted"]
+    large = {**compact, **{f"context{i}": "x" * 3500 for i in range(12)}}
+    bounded = shakerscan_mcp._bounded_answer(large, tool="shakerscan_hunt_skill_bind")
+    assert shakerscan_mcp._size(bounded) <= shakerscan_mcp.MCP_ANSWER_BYTES
+    assert bounded["methodology"]["body"] == body and bounded["hunt_id"] == "h"
 
 
 def test_the_mcp_server_instructions_carry_the_hunt_playbook():

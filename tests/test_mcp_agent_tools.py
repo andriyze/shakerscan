@@ -352,6 +352,18 @@ def test_a_scans_coverage_summary_and_artifacts_stay_under_untrusted_data():
 # --- Exports, ASM, credentials, access control, devices --------------------------------------------
 
 
+def test_asm_lookback_is_scoped_to_the_requested_view():
+    engine = Engine()
+    call(engine, "shakerscan_asm", action="diff", target_id=TARGET, days=365)
+    assert engine.calls[-1][2]["days"] == "365"
+    call(engine, "shakerscan_asm", action="exposure_changes", target_id=TARGET, days=90)
+    assert engine.calls[-1][2]["days"] == "90"
+    calls = len(engine.calls)
+    with pytest.raises(mcp.MCPError, match="1 to 90 days"):
+        call(engine, "shakerscan_asm", action="exposure_changes", target_id=TARGET, days=91)
+    assert len(engine.calls) == calls
+
+
 def test_exports_asm_credentials_access_control_and_devices_read_the_existing_routes():
     engine = Engine()
     call(engine, "shakerscan_exports", action="evidence", finding_id=FINDING)

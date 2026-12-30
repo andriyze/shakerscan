@@ -1777,7 +1777,10 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
             trimmed = True
         return out, trimmed
 
-    for key in sorted((k for k in result if k != "mcp_view"), key=lambda name: _size(result[name])):
+    # On an explicit auto-read, the methodology is the requested payload. Give it
+    # space before optional context, even when the entire run exceeds one answer.
+    priority = {"hunt_id", "methodology"} if tool == "shakerscan_hunt_skill_bind" else set()
+    for key in sorted((k for k in result if k != "mcp_view"), key=lambda name: (name not in priority, _size(result[name]))):
         value = result[key]
         cost = _size({key: value})
         if used + cost <= budget:
@@ -1852,7 +1855,7 @@ def _bounded_answer(result: Any, *, tool: str) -> Any:
     # The view itself takes room: give up the largest kept fields until the whole answer fits.
     evicted = False
     while _size(kept) > MCP_ANSWER_BYTES and len(kept) > 1:
-        name = max((key for key in kept if key != "mcp_view"), key=lambda key: _size(kept[key]))
+        name = max((key for key in kept if key != "mcp_view"), key=lambda key: (key not in priority, _size(kept[key])))
         view.setdefault("dropped_to_fit", []).append(str(name))
         if isinstance(view.get("sliced"), dict):
             view["sliced"].pop(str(name), None)
