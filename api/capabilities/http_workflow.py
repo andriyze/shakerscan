@@ -157,6 +157,8 @@ async def prepare_http_operation(
                 allow_write=inputs['method'] in {'POST', 'PUT', 'PATCH', 'DELETE'},
                 transaction_recorder=record, trusted_headers=headers,
                 allow_identity_headers=bool(policy.get('allow_identity_headers')),
+                allow_proxy_override_headers=bool(policy.get('allow_proxy_override_headers')),
+                allow_crafted_auth_headers=bool(policy.get('allow_crafted_auth_headers')),
                 direct_origin_addresses=tuple(policy.get('direct_origin_addresses') or ()),
                 principal_slot="workflow_binding" if inputs.get("request_bindings") else principal_slot,
                 timeout_seconds=timeout_seconds,

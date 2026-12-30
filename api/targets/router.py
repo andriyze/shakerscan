@@ -2836,6 +2836,18 @@ async def asm_test(target_id: str, request: AsmTestRequest = None):
         coverage = await asm_inventory.coverage_summary(conn, target_id)
         if coverage["total"] == 0:
             raise HTTPException(status_code=400, detail="No endpoints in inventory yet; run a scan or coverage recon first")
+        claimable_now = await asm_inventory.claimable_count(
+            conn,
+            target_id,
+            stale_days=request.stale_days,
+            endpoint_filter=request.endpoint_filter,
+            check_family=request.check_family,
+        )
+        if claimable_now == 0:
+            raise HTTPException(
+                status_code=409,
+                detail="No claimable endpoints match this filter or stale window; all matching endpoints are already tested or leased.",
+            )
         base_opts = _clear_asm_approval_context(
             _decode_target_scan_options(target["scan_options"])
         )
@@ -2867,6 +2879,7 @@ async def asm_test(target_id: str, request: AsmTestRequest = None):
             endpoint_filter=request.endpoint_filter,
             triggered_by="api",
         )
+        await conn.execute("UPDATE targets SET asm_last_test_at = NOW() WHERE id = $1", target_uuid)
         command_result = await _record_command_result(
             conn,
             command="asm.test",
@@ -2971,7 +2984,8 @@ async def asm_prune(target_id: str, request: AsmPruneRequest = None):
     inventory; bounded by ``max_probe`` to stay responsive."""
     target_uuid = _uuid_or_400(target_id, "target id")
     request = request or AsmPruneRequest()
-    async with _pool().acquire() as conn:
+    pool = _pool()
+    async with pool.acquire() as conn:
         target = await conn.fetchrow("SELECT url, scan_options, is_active FROM targets WHERE id = $1", target_uuid)
         if not target:
             raise HTTPException(status_code=404, detail="Target not found")
@@ -2982,10 +2996,12 @@ async def asm_prune(target_id: str, request: AsmPruneRequest = None):
             )
         before = await asm_inventory.coverage_summary(conn, target_id)
         base_opts = _decode_target_scan_options(target["scan_options"])
-        result = await asm_inventory.sweep_endpoint_reachability(
-            conn, target["url"], target_id, base_opts,
-            max_probe=request.max_probe, retire_threshold=request.retire_threshold,
-        )
+    result = await asm_inventory.sweep_endpoint_reachability(
+        None, target["url"], target_id, base_opts,
+        max_probe=request.max_probe, retire_threshold=request.retire_threshold,
+        db_pool=pool,
+    )
+    async with pool.acquire() as conn:
         after = await asm_inventory.coverage_summary(conn, target_id)
     return {
         "action": "prune",
@@ -3473,17 +3489,17 @@ async def asm_gaps(target_id: str):
         last_attempt_counts=attempt_counts,
         active_scan_roles=active_scan_roles,
     )
-    recommended_campaigns = _asm_recommended_campaigns(
-        coverage=coverage,
-        family_coverage=family_coverage,
-        by_auth=None,
-        last_attempt_counts=attempt_counts,
-        active_scans=active,
-    )
     by_auth: dict[str, dict[str, int]] = {}
     for row in by_auth_rows:
         state = str(row["auth_state"] or "anonymous")
         by_auth.setdefault(state, {})[str(row["test_status"])] = int(row["count"] or 0)
+    recommended_campaigns = _asm_recommended_campaigns(
+        coverage=coverage,
+        family_coverage=family_coverage,
+        by_auth=by_auth,
+        last_attempt_counts=attempt_counts,
+        active_scans=active,
+    )
 
     confidence_distribution = {
         str(r["tier"]): {"total": int(r["n"] or 0), "high_critical": int(r["high_critical"] or 0)}
@@ -3590,6 +3606,11 @@ async def asm_activity(
     activity = []
     for row in rows:
         item = row_to_dict(row)
+        raw_families = item.get("campaign_check_families")
+        if isinstance(raw_families, str):
+            decoded_families = _decode_json_value(raw_families)
+            if isinstance(decoded_families, list):
+                item["campaign_check_families"] = decoded_families
         cid = str(row["campaign_id"]) if row["campaign_id"] else None
         item["attempt_status_counts"] = attempt_counts.get(cid, {}) if cid else {}
         activity.append(item)
@@ -4620,6 +4641,8 @@ def _application_graph_hypothesis_requests(
 
 
 class AsmTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     batch_size: int = Field(default=100, ge=1, le=1000)
     stale_days: int = Field(default=30, ge=0)
     exploit_depth: bool = False
@@ -4639,11 +4662,15 @@ class AsmTestRequest(BaseModel):
 
 
 class AsmReconRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     budget_profile: Optional[str] = None
     approval_receipt_id: Optional[str] = None
 
 
 class AsmImproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     batch_size: Optional[int] = Field(default=None, ge=1, le=1000)
     stale_days: Optional[int] = Field(default=None, ge=0)
     exploit_depth: Optional[bool] = None
@@ -4837,6 +4864,38 @@ async def _asm_scheduler_state(
         config=cfg,
     )
     public_decision = _public_asm_decision(decision) or {}
+    if public_decision.get("blocked_by") == "domain_rate_cap" and not public_decision.get("next_eligible_at") and root_domain:
+        try:
+            import domain_rate as _dr
+            resume_at = await _dr.resume_estimate(
+                conn, r,
+                {"root_domain": root_domain, "cap": domain_rate_cap, "used": domain_rate_used, "requested": 1},
+            )
+            if resume_at:
+                public_decision["next_eligible_at"] = resume_at
+        except Exception:
+            pass
+    if public_decision.get("action") == "test":
+        try:
+            effective_receipt_id = await _resolve_asm_approval_receipt_id(
+                conn, uuid.UUID(target_id), cfg.get("approval_receipt_id"),
+            )
+            await _validate_approval_receipt_for_action(
+                conn,
+                effective_receipt_id,
+                target_url=target["url"],
+                target_id=target_id,
+                action_name="asm.continuous",
+                risk_tier="active",
+                record_blocked=False,
+                always_require_receipt=True,
+                require_target_binding=True,
+                require_expiry=True,
+            )
+        except HTTPException as exc:
+            public_decision["action"] = "none"
+            public_decision["blocked_by"] = "approval_required_or_invalid"
+            public_decision["reason"] = str(exc.detail)
     if active_scan_ids:
         public_decision["active_scan_id"] = active_scan_ids[0]
         public_decision["active_scan_ids"] = active_scan_ids
@@ -5800,7 +5859,9 @@ def _endpoint_inventory_hypothesis_requests(
 
 class AsmPruneRequest(BaseModel):
     """On-demand reachability sweep / GC of the persistent endpoint inventory."""
-    max_probe: int = Field(default=2000, ge=1, le=20000)
+    model_config = ConfigDict(extra="forbid")
+
+    max_probe: int = Field(default=200, ge=1, le=500)
     retire_threshold: Optional[int] = Field(default=None, ge=1, le=10)
 
 

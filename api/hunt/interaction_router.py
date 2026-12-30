@@ -2114,6 +2114,49 @@ async def _execute_hunt_capability_lifecycle(
                             if coded is not None:
                                 raise coded from exc
                             raise HTTPException(status_code=403, detail=str(exc)) from exc
+                    if name == "http.concurrent_batch":
+                        try:
+                            from capabilities.http_batch import batch_origins, batch_uses_write_method
+                        except ModuleNotFoundError:
+                            from api.capabilities.http_batch import batch_origins, batch_uses_write_method
+                        try:
+                            writes_http = batch_uses_write_method(request.input)
+                            batch_declared_origins = batch_origins(request.input)
+                        except ValueError as exc:
+                            raise HTTPException(status_code=422, detail=str(exc)) from exc
+                        if writes_http and policy.get("allow_state_changing_http") is not True:
+                            raise HTTPException(
+                                status_code=403,
+                                detail="http.concurrent_batch with write methods requires allow_state_changing_http",
+                            )
+                        has_batch_identity = bool(
+                            request.input.get("session_ref")
+                            or agent_tools.normalize_principal_slot(request.input.get("as_principal")) != "anonymous"
+                        )
+                        if has_batch_identity and len(batch_declared_origins) > 1:
+                            raise HTTPException(
+                                status_code=422,
+                                detail="authenticated http.concurrent_batch cannot mix multiple origins",
+                            )
+                        if has_batch_identity and batch_declared_origins:
+                            top_origin = str(request.input.get("origin") or "").strip()
+                            if top_origin and any(
+                                o.rstrip("/").lower() != top_origin.rstrip("/").lower()
+                                for o in batch_declared_origins
+                            ):
+                                raise HTTPException(
+                                    status_code=422,
+                                    detail="authenticated http.concurrent_batch item origins must match the batch origin",
+                                )
+                    else:
+                        batch_declared_origins = []
+                    if name == "authz.verify" and request.input.get("allow_state_changing") is True:
+                        if policy.get("allow_state_changing_http") is not True:
+                            raise HTTPException(
+                                status_code=403,
+                                detail="authz.verify with allow_state_changing=true requires allow_state_changing_http",
+                            )
+                        writes_http = True
                     if name == "collections.replay_active":
                         from capabilities.replay import require_hunt_replay_authority
                         try:
@@ -2125,7 +2168,8 @@ async def _execute_hunt_capability_lifecycle(
                     principal_slot = (
                         agent_tools.normalize_principal_slot(request.input.get("as_principal"))
                         if name in {
-                            "http.request", "collections.replay_safe", "collections.replay_active", "auth.session.establish",
+                            "http.request", "http.concurrent_batch", "collections.replay_safe",
+                            "collections.replay_active", "auth.session.establish",
                         }
                         else "anonymous"
                     )
@@ -2195,7 +2239,7 @@ async def _execute_hunt_capability_lifecycle(
                         validated_device_input = dict(request.input)
                     uses_session = bool(
                         (
-                            (name in {"http.request", "browser.navigate", "browser.interact", "browser.workflow"}
+                            (name in {"http.request", "http.concurrent_batch", "browser.navigate", "browser.interact", "browser.workflow"}
                              or is_scanner)
                             and request.input.get("session_ref")
                         )
@@ -2220,17 +2264,35 @@ async def _execute_hunt_capability_lifecycle(
                             request.input, policy)
                     if name == "request.verify":
                         request_verify_writes = request_verify_admission(request.input, policy)
-                    # Forging a client address is a distinct authority the operator granted, so a
-                    # call that uses it is metered and re-approved like any other active action.
-                    # Classifying it by the capability's static risk tier alone let anonymous
-                    # forged-header requests run to the HTTP ceiling without ever touching
-                    # max_active_actions, which breaks the multidimensional budget invariant.
+                    # Forging a client address, proxy-override routing header, or crafted auth
+                    # header is a distinct active authority, so any call sending them is metered
+                    # and re-approved as an active action rather than escaping as passive HTTP.
+                    request_header_names: set[str] = set()
+                    if isinstance(request.input.get("headers"), Mapping):
+                        request_header_names.update(
+                            str(header).strip().lower() for header in request.input["headers"]
+                        )
+                    if name == "http.concurrent_batch":
+                        batch_items_for_headers = (
+                            [request.input["request"]]
+                            if isinstance(request.input.get("request"), Mapping)
+                            else [item for item in (request.input.get("requests") or ()) if isinstance(item, Mapping)]
+                        )
+                        for item in batch_items_for_headers:
+                            if isinstance(item.get("headers"), Mapping):
+                                request_header_names.update(
+                                    str(header).strip().lower() for header in item["headers"]
+                                )
+                    is_priv_fn = getattr(agent_tools, "is_privileged_header", None)
+                    if is_priv_fn is None:
+                        try:
+                            from agent_tools import is_privileged_header as is_priv_fn
+                        except ModuleNotFoundError:
+                            from api.agent_tools import is_privileged_header as is_priv_fn
                     forges_identity = bool(
-                        agent_tools.IDENTITY_HEADERS & {
-                            str(header).strip().lower()
-                            for header in (request.input.get("headers") or {})
-                        }
-                    ) if isinstance(request.input.get("headers"), Mapping) else False
+                        (getattr(agent_tools, "IDENTITY_HEADERS", frozenset()) & request_header_names)
+                        or any(is_priv_fn(h) for h in request_header_names)
+                    )
                     # Sending a request to an operator-confirmed origin instead of the target's
                     # resolved address is at least as significant as forging a header: it is the
                     # act that demonstrates an edge bypass. Left on the capability's passive tier
@@ -2249,37 +2311,45 @@ async def _execute_hunt_capability_lifecycle(
                         original, read_base = web_hunt_target(run, context, policy)
                         if service_origin_changed(original, read_base):
                             raise HuntRefusal("artifact_origin_required", artifact_origin_required(name))
+                    origins_to_validate: list[str] = []
                     if request.input.get("origin") is not None and (
-                        name in {"http.request", "tls.inspect", "auth.session.establish", "authz.verify", "request.verify"}
+                        name in {"http.request", "http.concurrent_batch", "tls.inspect", "auth.session.establish", "authz.verify", "request.verify"}
                         or name in ARTIFACT_READ_CAPABILITIES or is_scanner or is_browser
                     ):
+                        origins_to_validate.append(str(request.input["origin"]))
+                    if name == "http.concurrent_batch":
+                        for item_origin in batch_declared_origins:
+                            if item_origin not in origins_to_validate:
+                                origins_to_validate.append(item_origin)
+                    if origins_to_validate:
                         original, _ = web_hunt_target(run, context, policy)
-                        if is_scanner and (refused := scanner_destination_refusal(original, request.input["origin"])):
-                            raise refused
-                        try:
-                            selected = resolve_hunt_http_origin(original, request.input["origin"], policy)
-                        except ValueError as exc:
-                            raise destination_refusal(
-                                original, request.input["origin"], policy, principal_slot=principal_slot,
-                            ) from exc
-                        granted_origin = granted_destination(policy, request.input["origin"])
-                        if granted_origin is not None and not granted_origin.get("same_host"):
-                            if granted_destination_refusal is None:
-                                # DNS never runs under the Hunt lock: resolve, then admit again.
-                                raise GrantedDestinationRecheck(request.input["origin"])
-                            if granted_destination_refusal:
-                                raise HuntRefusal("scope_destination_blocked", granted_destination_refusal)
-                        if (granted_origin is not None and not granted_origin.get("same_host")
-                                and principal_slot != "anonymous"):
-                            raise destination_refusal(
-                                original, request.input["origin"], {}, principal_slot=principal_slot,
+                        for origin_value in origins_to_validate:
+                            if is_scanner and (refused := scanner_destination_refusal(original, origin_value)):
+                                raise refused
+                            try:
+                                selected = resolve_hunt_http_origin(original, origin_value, policy)
+                            except ValueError as exc:
+                                raise destination_refusal(
+                                    original, origin_value, policy, principal_slot=principal_slot,
+                                ) from exc
+                            granted_origin = granted_destination(policy, origin_value)
+                            if granted_origin is not None and not granted_origin.get("same_host"):
+                                if granted_destination_refusal is None:
+                                    # DNS never runs under the Hunt lock: resolve, then admit again.
+                                    raise GrantedDestinationRecheck(origin_value)
+                                if granted_destination_refusal:
+                                    raise HuntRefusal("scope_destination_blocked", granted_destination_refusal)
+                            if (granted_origin is not None and not granted_origin.get("same_host")
+                                    and principal_slot != "anonymous"):
+                                raise destination_refusal(
+                                    original, origin_value, {}, principal_slot=principal_slot,
+                                )
+                            # A destination a person authorized for this Hunt is part of its
+                            # authorized set, not another service picked by the planner.
+                            uses_service_origin = uses_service_origin or (
+                                granted_origin is None
+                                and selected.allowed_origins != original.allowed_origins
                             )
-                        # A destination a person authorized for this Hunt is part of its
-                        # authorized set, not another service picked by the planner.
-                        uses_service_origin = (
-                            granted_origin is None
-                            and selected.allowed_origins != original.allowed_origins
-                        )
                     elif name in {"collections.replay_safe", "collections.replay_active"}:
                         # Replay takes no planner origin; it follows the operator's collection
                         # binding, which may name another port on the same host. Anonymous replay
@@ -2437,6 +2507,18 @@ async def _execute_hunt_capability_lifecycle(
                                 charges.update(authz_call_budget(request.input))
                             except ValueError as exc:
                                 raise HTTPException(422,str(exc)) from exc
+                        if name == "http.concurrent_batch":
+                            try:
+                                from capabilities.http_batch import batch_budget_requirements
+                            except ModuleNotFoundError:
+                                from api.capabilities.http_batch import batch_budget_requirements
+                            try:
+                                batch_charges = batch_budget_requirements(
+                                    request.input, max_redirect_hops=MAX_REDIRECT_HOPS,
+                                )
+                            except ValueError as exc:
+                                raise HTTPException(422, str(exc)) from exc
+                            charges.update({k: v for k, v in batch_charges.items() if k in limits})
                         if name == "candidate.verify":
                             assert candidate_record is not None
                             if str(run["target_kind"]) == "device":
@@ -2533,7 +2615,7 @@ async def _execute_hunt_capability_lifecycle(
                                     None,
                                 )
                                 charges[transport_dimension] = 1
-                    if writes_http:
+                    if writes_http and "state_changing_requests" not in charges:
                         charges["state_changing_requests"] = 1
                     if name == "request.verify" and request_verify_writes:
                         # Its requests are verifier writes, beside the planner's own write ceiling.
@@ -4790,6 +4872,31 @@ def _hunt_redacted_capability_input(
             values[key + '_sha256'] = hashlib.sha256(body.encode()).hexdigest()
     if capability_name in {"http.request", "request.verify"}:
         values = redact_http_request_body(values)
+    if capability_name == "http.concurrent_batch":
+        if isinstance(values.get("request"), Mapping):
+            item = redact_http_request_body(values["request"])
+            if item.get("path"):
+                item["path"] = _devices._redact_hunt_path_query(item["path"])
+            values["request"] = item
+        if isinstance(values.get("requests"), list):
+            redacted_items = []
+            for raw_item in values["requests"]:
+                if isinstance(raw_item, Mapping):
+                    item = redact_http_request_body(raw_item)
+                    if item.get("path"):
+                        item["path"] = _devices._redact_hunt_path_query(item["path"])
+                    redacted_items.append(item)
+                else:
+                    redacted_items.append(raw_item)
+            values["requests"] = redacted_items
+    if capability_name == "authz.verify":
+        if "json_body" in values:
+            values = redact_http_request_body(values)
+        if isinstance(values.get("routes"), list):
+            values["routes"] = [
+                _devices._redact_hunt_path_query(item) if isinstance(item, str) else item
+                for item in values["routes"]
+            ]
     if capability_name == "request.verify" and "xml_body" in values:
         values.pop("xml_body")
         values.update(body_kind="xml", body_values_visible=False)

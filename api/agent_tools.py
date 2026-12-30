@@ -81,27 +81,31 @@ READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 WRITE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 ALL_METHODS: frozenset[str] = READ_METHODS | WRITE_METHODS
 
-# Headers the planner may never set, whatever the operator authorizes, because real auth
-# comes only from a server-resolved principal (as_principal). Letting a planner supply one
-# would put a credential outside the credential store and outside the evidence chain.
+# Headers the planner may not set by default, because real auth comes from a server-resolved
+# principal (as_principal). When a Hunt explicitly enables ``allow_crafted_auth_headers`` on an
+# authorized active target, synthetic test values for Authorization/Cookie/auth headers are
+# permitted (still never Proxy-Authorization, and trusted principal headers always take precedence).
 _CREDENTIAL_HEADERS: frozenset[str] = frozenset(
     {"authorization", "cookie", "proxy-authorization"}
 )
-# Message framing and routing owned by the executor. A planner-set value here does not test
-# anything; it produces a malformed or misrouted request. Deliberate framing manipulation is
-# request smuggling, which belongs to its own raw single-connection capability with its own
-# approval, not to a header field on a normal request.
-_TRANSPORT_HEADERS: frozenset[str] = frozenset(
+CRAFTED_AUTH_HEADERS: frozenset[str] = frozenset({"authorization", "cookie"})
+_PROXY_AUTH_HEADERS: frozenset[str] = frozenset({"proxy-authorization"})
+# Message framing owned strictly by the executor.
+_FRAMING_HEADERS: frozenset[str] = frozenset(
     {
         "host", "content-length", "connection", "transfer-encoding",
         "keep-alive", "te", "trailer", "upgrade",
-        # These alter the effective route or method while the canonical receipt continues
-        # to describe the bound path/method. They require a dedicated capability and proof
-        # contract rather than a normal request header, even with identity-forgery approval.
+    }
+)
+# Reverse-proxy route / verb override headers. Blocked by default, unlockable on authorized
+# active Hunts via ``allow_proxy_override_headers`` to test proxy ACL and verb-override bypasses.
+PROXY_OVERRIDE_HEADERS: frozenset[str] = frozenset(
+    {
         "x-original-url", "x-rewrite-url", "x-http-method-override",
         "x-http-method", "x-method-override",
     }
 )
+_TRANSPORT_HEADERS: frozenset[str] = _FRAMING_HEADERS | PROXY_OVERRIDE_HEADERS
 # Headers that assert who the client is. Forging one is a legitimate and important test --
 # an origin that trusts them while reachable outside its edge is exploitable -- but it is
 # also identity forgery, so it requires explicit operator authority rather than being
@@ -126,6 +130,19 @@ _SENSITIVE_HEADER_SUBSTR: tuple[str, ...] = (
     "api_key", "access-key", "access_key", "private-key", "private_key",
     "signing-key", "signing_key", "client-key", "client_key", "credential", "bearer",
 )
+
+
+def is_privileged_header(name: str) -> bool:
+    """True for headers that require explicit active authority (identity, proxy-override, or crafted auth)."""
+    lname = str(name or "").strip().lower()
+    if not lname:
+        return False
+    return (
+        lname in IDENTITY_HEADERS
+        or lname in PROXY_OVERRIDE_HEADERS
+        or lname in CRAFTED_AUTH_HEADERS
+        or any(sub in lname for sub in _SENSITIVE_HEADER_SUBSTR)
+    )
 
 # query_kb read-only surfaces (each maps to a bounded SELECT in api.py).
 QUERY_KB_KINDS: frozenset[str] = frozenset(
@@ -2837,39 +2854,51 @@ def validate_same_origin_path(path: Any) -> str:
 
 
 def classify_request_headers(
-    headers: Any, *, allow_identity_headers: bool = False,
+    headers: Any,
+    *,
+    allow_identity_headers: bool = False,
+    allow_proxy_override_headers: bool = False,
+    allow_crafted_auth_headers: bool = False,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Return accepted headers plus value-free rejection reasons.
 
-    ``allow_identity_headers`` is the operator's explicit decision that forging a client
-    address against this target is in scope. It never unlocks credential or transport
-    headers: those are refused because of how ShakerScan handles secrets and frames
-    requests, which is not the operator's to waive.
+    ``allow_identity_headers`` unlocks client-IP/forwarding headers (e.g. X-Forwarded-For).
+    ``allow_proxy_override_headers`` unlocks reverse-proxy route/method override headers
+    (X-Original-URL, X-Rewrite-URL, X-HTTP-Method-Override, etc.).
+    ``allow_crafted_auth_headers`` unlocks synthetic planner-crafted auth/cookie/token test
+    headers (e.g. tampered JWTs, cookie probes, API-key bypass headers) while still blocking
+    Proxy-Authorization and executor-owned framing headers.
     """
     out: dict[str, str] = {}
     rejected: dict[str, str] = {}
     if not isinstance(headers, dict):
         return out, rejected
-    refused = (
-        _CREDENTIAL_HEADERS | _TRANSPORT_HEADERS
-        if allow_identity_headers else _FORBIDDEN_HEADERS
-    )
     for name, value in headers.items():
         lname = str(name).strip().lower()
         if not lname:
             continue
-        if lname in _CREDENTIAL_HEADERS:
+        if lname in _PROXY_AUTH_HEADERS:
             rejected[lname] = "managed_principal_required"
             continue
-        if lname in _TRANSPORT_HEADERS:
+        if lname in _FRAMING_HEADERS:
             rejected[lname] = "executor_owned_header"
             continue
-        if lname in IDENTITY_HEADERS and lname in refused:
-            rejected[lname] = "identity_header_approval_required"
-            continue
-        if any(sub in lname for sub in _SENSITIVE_HEADER_SUBSTR):
-            rejected[lname] = "sensitive_header_name_forbidden"
-            continue
+        if lname in PROXY_OVERRIDE_HEADERS:
+            if not allow_proxy_override_headers:
+                rejected[lname] = "executor_owned_header"
+                continue
+        elif lname in _CREDENTIAL_HEADERS:
+            if not allow_crafted_auth_headers:
+                rejected[lname] = "managed_principal_required"
+                continue
+        elif lname in IDENTITY_HEADERS:
+            if not allow_identity_headers:
+                rejected[lname] = "identity_header_approval_required"
+                continue
+        elif any(sub in lname for sub in _SENSITIVE_HEADER_SUBSTR):
+            if not allow_crafted_auth_headers:
+                rejected[lname] = "sensitive_header_name_forbidden"
+                continue
         sval = str(value)
         if not lname.isascii() or not sval.isascii():
             rejected[lname] = "non_ascii_header_forbidden"

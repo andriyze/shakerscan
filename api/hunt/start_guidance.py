@@ -37,7 +37,7 @@ MAPPING_CAPABILITIES = ("web.crawl", "web.content_discover")
 # recording the results: every profile's defaults fund all of it without a raise.
 STANDARD_WEB_WORKFLOW = (
     "browser.login_check", "auth.session.establish", "auth.session.refresh", "web.probe", "web.crawl",
-    "web.browser_crawl", "web.content_discover", "javascript.analyze", "artifact.inspect", "http.request",
+    "web.browser_crawl", "web.content_discover", "javascript.analyze", "artifact.inspect", "http.request", "http.concurrent_batch",
     "browser.navigate", "browser.interact", "tls.inspect", "templates.scan", "collections.replay_safe",
     "sqli.verify", "xss.verify", "authz.verify", "candidate.verify", "request.verify", "findings.create",
     "findings.update",

@@ -610,6 +610,7 @@ async def gungnir_status():
         "last_discovery": status.get("last_discovery") if status else None,
         "started_at": status.get("started_at") if status else None,
         "uptime_seconds": int(status.get("uptime_seconds", 0)) if status else 0,
+        "suppressed_over_daily_cap": int(status.get("suppressed_over_daily_cap", 0)) if status else 0,
     }
 
 

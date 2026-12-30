@@ -226,25 +226,29 @@ async def store_subdomain(subdomain: str, root_domain: str) -> bool:
                 INSERT INTO targets (url, root_domain, is_root, discovery_source)
                 VALUES ($1, $2, false, 'gungnir-monitor')
                 ON CONFLICT (tenant_id, canonical_key) DO NOTHING
-                RETURNING id
+                RETURNING id, tenant_id
             """, f"https://{subdomain}", root_domain)
             if not row:
                 return False  # already existed
 
-            # Inherit ASM policy from the root domain (copied entirely in SQL so
-            # there's no JSONB round-trip); only updates if some target under
-            # this root has ASM enabled.
+            # Inherit ASM policy from an active root target in the same tenant only, stripping
+            # any target-bound approval_receipt_id so the new subdomain does not carry an invalid receipt.
             tag = await conn.execute("""
                 UPDATE targets t
-                SET asm_enabled = true, asm_config = src.asm_config, updated_at = NOW()
+                SET asm_enabled = true,
+                    asm_config = COALESCE(src.asm_config, '{}'::jsonb) - 'approval_receipt_id',
+                    updated_at = NOW()
                 FROM (
                     SELECT asm_config FROM targets
-                    WHERE root_domain = $2 AND asm_enabled = true
+                    WHERE root_domain = $2
+                      AND tenant_id = $3
+                      AND asm_enabled = true
+                      AND is_active = true
                     ORDER BY is_root DESC, created_at ASC
                     LIMIT 1
                 ) src
-                WHERE t.id = $1
-            """, row['id'], root_domain)
+                WHERE t.id = $1 AND t.tenant_id = $3
+            """, row['id'], root_domain, row['tenant_id'])
             if tag.endswith('1'):
                 print(f"[gungnir] ASM auto-enabled on new surface {subdomain} "
                       f"(inherited policy from {root_domain})", flush=True)
@@ -371,7 +375,7 @@ async def run_gungnir(domains: list[str], cap: "ApexDailyCap | None" = None):
                 if not line:
                     break
                 # Log errors but don't crash
-                err = line.decode().strip()
+                err = line.decode(errors="replace").strip()
                 if err and 'error' in err.lower():
                     print(f"[gungnir] stderr: {err}", flush=True)
 
@@ -459,7 +463,12 @@ async def monitor_loop():
 
     while not shutdown_event.is_set():
         # Load current domains
-        domains = monitored_roots(await get_monitored_domains())
+        try:
+            domains = monitored_roots(await get_monitored_domains())
+        except Exception as e:
+            print(f"[gungnir] Error loading monitored domains: {e}", flush=True)
+            await idle(10)
+            continue
         stats['domains_count'] = len(domains)
 
         if not domains:

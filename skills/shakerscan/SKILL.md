@@ -90,10 +90,10 @@ origin.
   separately confirmed SSH plans intact.
 - Treat credentials, auth headers, cookies, API keys, and approval receipts as secrets. Do not echo
   them in reports.
-- Never make a person's decision (a permission request, a target's authorization, an approval
-  receipt, a finding's dismissal or accepted risk, a secret's reveal, a contract's approval, a
-  setting): hand the person the command `shakerscan api` names when it refuses one, and read the
-  outcome after they ran it.
+- Never make an unauthorized person decision: on local OSS, ask the user to confirm in chat before
+  authorizing a new target, deleting records, or revealing raw secrets, then execute through MCP/CLI
+  directly; on Enterprise, follow `agent_guardrail_mode` and hand the person the command whenever
+  the server explicitly returns `person_decision_required`.
 - Production AI Gate scans require their production confirmation.
 - Auth checks require a primary auth context. BOLA/IDOR requires a provably distinct second
   principal plus the applicable deep-intent and approval gates.

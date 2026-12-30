@@ -758,6 +758,69 @@ def read_skill_body(spec: HuntSkillSpec) -> str:
     return body
 
 
+_CORE_GUIDE_ID = re.compile(r"^[0-9a-zA-Z][0-9a-zA-Z._-]{0,120}$")
+
+
+def list_core_guides(root: pathlib.Path | None = None) -> list[dict[str, Any]]:
+    """List prose methodology guides under ``skills/web/core/*.md``."""
+    location = root or skill_library_root()
+    if location is None:
+        return []
+    core_dir = location / "core"
+    if not core_dir.is_dir():
+        return []
+    guides: list[dict[str, Any]] = []
+    for path in sorted(core_dir.glob("*.md")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        title = path.stem
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("# "):
+                title = stripped[2:].strip()
+                break
+        guides.append({
+            "id": path.stem,
+            "filename": path.name,
+            "title": title,
+            "url": f"/hunt/skills/core/{path.stem}",
+            "body_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        })
+    return guides
+
+
+def read_core_guide(guide_id: str, root: pathlib.Path | None = None) -> dict[str, Any]:
+    """Return one prose core guide from ``skills/web/core/`` by stem or filename."""
+    cleaned = str(guide_id or "").strip()
+    if cleaned.endswith(".md"):
+        cleaned = cleaned[:-3]
+    if not _CORE_GUIDE_ID.fullmatch(cleaned) or ".." in cleaned:
+        raise KeyError(guide_id)
+    location = root or skill_library_root()
+    if location is None:
+        raise KeyError(guide_id)
+    core_dir = (location / "core").resolve()
+    target = (core_dir / f"{cleaned}.md").resolve()
+    if target.parent != core_dir or not target.is_file():
+        raise KeyError(guide_id)
+    text = target.read_text(encoding="utf-8")
+    title = target.stem
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            title = stripped[2:].strip()
+            break
+    return {
+        "id": target.stem,
+        "filename": target.name,
+        "title": title,
+        "body_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "content": text,
+    }
+
+
 @dataclass(frozen=True)
 class BoundSkills:
     """What binding a skill selection did to an otherwise already-decided run."""

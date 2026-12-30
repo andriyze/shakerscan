@@ -557,6 +557,8 @@ async def execute_bound_http_request(
     allow_write: bool = False,
     trusted_headers: Mapping[str, Any] | None = None,
     allow_identity_headers: bool = False,
+    allow_proxy_override_headers: bool = False,
+    allow_crafted_auth_headers: bool = False,
     direct_origin_addresses: Sequence[str] = (),
     # Receives the complete request and response for the archive. Kept separate from
     # private_response_sink, which deliberately hands back only three header names: the
@@ -658,16 +660,30 @@ async def execute_bound_http_request(
         return {"ok": False, "error": f"scope: {exc}"}
 
     headers, rejected_headers = agent_tools.classify_request_headers(
-        args.get("headers"), allow_identity_headers=allow_identity_headers,
+        args.get("headers"),
+        allow_identity_headers=allow_identity_headers,
+        allow_proxy_override_headers=allow_proxy_override_headers,
+        allow_crafted_auth_headers=allow_crafted_auth_headers,
     )
+    resolved_trusted = _trusted_headers(trusted_headers)
+    if resolved_trusted:
+        trusted_lower = {str(name).strip().lower() for name in resolved_trusted}
+        protected_lower = trusted_lower | agent_tools.CRAFTED_AUTH_HEADERS
+        colliding = [
+            name for name in list(headers)
+            if str(name).strip().lower() in protected_lower
+        ]
+        for name in colliding:
+            headers.pop(name, None)
+            rejected_headers[str(name).strip().lower()] = "conflicts_with_managed_principal"
     accepted_header_names = sorted(str(name).strip().lower() for name in headers)
-    headers.update(_trusted_headers(trusted_headers))
+    headers.update(resolved_trusted)
     # Declared identification (traffic_attribution): the run header, and the ShakerScan token on
     # the client's own User-Agent. A User-Agent the request sets itself is left as it is.
     # The caller's own headers decide whether a redirect may carry identity elsewhere; the
     # declared identification below is neutral (it names the run, not a principal).
     identity_headers = dict(headers)
-    sender_key = _sender_key(principal_slot, headers, cookies, _trusted_headers(trusted_headers))
+    sender_key = _sender_key(principal_slot, headers, cookies, resolved_trusted)
     present = {str(name).strip().lower() for name in headers}
     for name, value in agent_tools.traffic_attribution.headers().items():
         if name.lower() not in present:
@@ -678,11 +694,9 @@ async def execute_bound_http_request(
         headers["User-Agent"] = agent_tools.traffic_attribution.with_user_agent(
             f"python-httpx/{httpx.__version__}")
     query = args.get("query") if isinstance(args.get("query"), dict) else None
-    if isinstance(args.get("json_body"), list):
-        return {"ok": False, "error": "invalid_input: this HTTP sender does not support JSON arrays"}
     json_body = (
         args.get("json_body")
-        if isinstance(args.get("json_body"), dict) else None
+        if isinstance(args.get("json_body"), (dict, list)) else None
     )
     form_body = (
         args.get("form_body")
@@ -1179,6 +1193,13 @@ async def execute_bound_http_request(
         "connection_attempts": connection_attempts,
         "connected_addresses": list(connected_addresses),
     }
+    if rejected_headers:
+        result["headers_rejected"] = dict(sorted(rejected_headers.items()))
+        result["header_rejection_warning"] = (
+            "One or more requested headers were not sent; see headers_rejected. "
+            "Enable allow_identity_headers, allow_proxy_override_headers, or "
+            "allow_crafted_auth_headers in Hunt policy to unlock them."
+        )
     if follow_redirects:
         result["redirect_chain"] = redirect_chain
         result["hops_followed"] = hops_followed

@@ -212,6 +212,8 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/gungnir/stop", "Gungnir Stop"),
     ("GET", "/health", "Health"),
     ("GET", "/hunt/skills", "List Hunt Skills"),
+    ("GET", "/hunt/skills/core", "List Hunt Skill Core Guides"),
+    ("GET", "/hunt/skills/core/{guide_id}", "Get Hunt Skill Core Guide"),
     ("GET", "/hunt/skills/{skill_id}", "Get Hunt Skill"),
     ("GET", "/hunts", "List Hunts"),
     ("POST", "/hunts", "Start Hunt"),

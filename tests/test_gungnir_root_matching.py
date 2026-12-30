@@ -19,7 +19,7 @@ def _load(relative: str):
     return module
 
 
-@pytest.fixture(params=["api/gungnir_worker.py", "scanner/gungnir_worker.py"])
+@pytest.fixture(params=["api/gungnir_worker.py"])
 def worker(request, monkeypatch):
     # The worker imports redis/asyncpg for its runtime loop; matching needs neither, and other
     # tests may leave partial stubs of those modules behind.

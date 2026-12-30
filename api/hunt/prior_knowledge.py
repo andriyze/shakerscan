@@ -105,12 +105,12 @@ async def web_prior_knowledge(conn: Any, target_id: Any, *, target_kind: str = "
     """Census the durable knowledge held for one web/API/network target."""
     endpoints_by_state = await conn.fetch(
         "SELECT auth_state, count(*) AS count FROM target_endpoints "
-        "WHERE target_id=$1 GROUP BY auth_state",
+        "WHERE target_id=$1 AND COALESCE(test_status, '') <> 'gone' GROUP BY auth_state",
         target_id,
     )
     endpoints_by_status = await conn.fetch(
         "SELECT test_status, count(*) AS count FROM target_endpoints "
-        "WHERE target_id=$1 GROUP BY test_status",
+        "WHERE target_id=$1 AND COALESCE(test_status, '') <> 'gone' GROUP BY test_status",
         target_id,
     )
     findings_by_severity = await conn.fetch(
@@ -139,7 +139,7 @@ async def web_prior_knowledge(conn: Any, target_id: Any, *, target_kind: str = "
         endpoint_total=sum(_counts(endpoints_by_state, "auth_state").values()),
         endpoints_by_auth_state=_counts(endpoints_by_state, "auth_state"),
         endpoints_by_test_status=by_status,
-        untested=by_status.get("untested", 0),
+        untested=by_status.get("untested", 0) + by_status.get("stale", 0),
         findings_by_severity=by_severity,
         findings_active=sum(by_severity.values()),
         already_verified=int(verified or 0),

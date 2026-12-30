@@ -220,7 +220,7 @@ export function TargetPostureCard({
             )}
           </p>
         </div>
-        <Link href={`/targets/${targetId}/graph`} className="text-xs text-blue-300 hover:text-blue-200">
+        <Link href={`/targets/${targetId}/asset`} className="text-xs text-blue-300 hover:text-blue-200">
           Open target
         </Link>
       </div>

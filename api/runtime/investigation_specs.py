@@ -3,7 +3,7 @@ def investigation_specs(spec,schema,kinds):
     browser = spec('browser.workflow',
         'Run an authorized sequence of non-secret fills and clicks, including forms and test-object cleanup, on one pinned HTTP service.',
         'browser','active',kinds,'playwright','1','state_changing_http',
-        {'browser_actions':9,'http_requests':50,'state_changing_requests':4,'tool_wall_seconds':30},
+        {'browser_actions':9,'http_requests':50,'state_changing_requests':12,'tool_wall_seconds':30},
         {'network_reachability':True,'browser_runtime':'playwright','agent_tool_worker':True,
          'runtime_target_binding':True,'state_changing_http':True},
         schema({'origin':{'type':'string','maxLength':2048},'path':{'type':'string','maxLength':2000},

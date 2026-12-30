@@ -104,9 +104,10 @@ def admission_refusal(values: Mapping[str, Any], policy: Mapping[str, Any]) -> s
         return "a request body needs POST, PUT, PATCH or DELETE"
     if check == "xxe" and "xml_body" not in values:
         return "xxe needs the XML document the endpoint accepts in xml_body (with one text element)"
-    if check == "path_traversal" and method not in READ_METHODS:
+    allow_auth_probes = policy.get("allow_auth_path_probes") is True
+    if check == "path_traversal" and method not in READ_METHODS and not allow_auth_probes:
         return "path_traversal is tried only through a request that reads (GET)"
-    if check == "ssrf" and method != "GET":
+    if check == "ssrf" and method != "GET" and not allow_auth_probes:
         return "ssrf is proved in-band through a GET parameter only"
     if check == "csrf" and method not in WRITE_METHODS:
         return "csrf needs the state-changing request (POST, PUT, PATCH or DELETE) it is about"
@@ -143,14 +144,17 @@ def admission_refusal(values: Mapping[str, Any], policy: Mapping[str, Any]) -> s
         return f"{check} tests an anonymous GET: send no as_principal, session_ref or request_bindings"
     if check in {"rate_limit", "ldap_injection"} and method not in WRITE_METHODS:
         return f"{check} tests a sign-in request (POST)"
-    if is_authentication_path(values.get("path")) and check not in SIGN_IN_CHECKS:
+    if is_authentication_path(values.get("path")) and check not in SIGN_IN_CHECKS and not allow_auth_probes:
         return f"{check} probes are not sent to a sign-in endpoint"
     try:
         from agent_tools import classify_request_headers
     except ModuleNotFoundError:  # package import layout
         from ..agent_tools import classify_request_headers
     _accepted, rejected = classify_request_headers(
-        dict(values.get("headers") or {}), allow_identity_headers=policy.get("allow_identity_headers") is True,
+        dict(values.get("headers") or {}),
+        allow_identity_headers=policy.get("allow_identity_headers") is True,
+        allow_proxy_override_headers=policy.get("allow_proxy_override_headers") is True,
+        allow_crafted_auth_headers=policy.get("allow_crafted_auth_headers") is True,
     )
     if rejected:
         return "headers refused: " + ", ".join(f"{name} ({reason})" for name, reason in sorted(rejected.items()))
@@ -174,6 +178,8 @@ def _encode_body(values: Mapping[str, Any]) -> tuple[bytes, str | None]:
 def build_request(
     values: Mapping[str, Any], *, base_url: str, headers: Mapping[str, str], action_id: Any,
     allow_identity_headers: bool = False,
+    allow_proxy_override_headers: bool = False,
+    allow_crafted_auth_headers: bool = False,
 ) -> ReplayRequest:
     """The exact request to verify, with the worker-resolved identity headers."""
     try:
@@ -181,7 +187,10 @@ def build_request(
     except ModuleNotFoundError:  # package import layout
         from ..agent_tools import classify_request_headers
     accepted, rejected = classify_request_headers(
-        dict(values.get("headers") or {}), allow_identity_headers=allow_identity_headers,
+        dict(values.get("headers") or {}),
+        allow_identity_headers=allow_identity_headers,
+        allow_proxy_override_headers=allow_proxy_override_headers,
+        allow_crafted_auth_headers=allow_crafted_auth_headers,
     )
     if rejected:
         raise RequestVerificationRefused(
@@ -378,9 +387,15 @@ async def run_check(
     if refused:
         raise RequestVerificationRefused(refused)
     allow_identity = policy.get("allow_identity_headers") is True
-    request = build_request(values, base_url=f"{parsed.scheme}://{parsed.netloc}/",
-                            headers=dict(identity_headers or {}), action_id=seed,
-                            allow_identity_headers=allow_identity)
+    allow_proxy_override = policy.get("allow_proxy_override_headers") is True
+    allow_crafted_auth = policy.get("allow_crafted_auth_headers") is True
+    request = build_request(
+        values, base_url=f"{parsed.scheme}://{parsed.netloc}/",
+        headers=dict(identity_headers or {}), action_id=seed,
+        allow_identity_headers=allow_identity,
+        allow_proxy_override_headers=allow_proxy_override,
+        allow_crafted_auth_headers=allow_crafted_auth,
+    )
     adapter = verifier_adapter(
         values, target=target, request=request, recorder=None, principal_slot="anonymous",
         requested_budget=dict(requested_budget or REQUEST_VERIFY_HOLD), seed=seed,
@@ -410,8 +425,14 @@ async def prepare_operation(
         session_store=session_store, capability=CAPABILITY,
     )
     allow_identity = hunt_policy.get("allow_identity_headers") is True
-    request = build_request(values, base_url=target_url, headers=headers, action_id=action_id,
-                            allow_identity_headers=allow_identity)
+    allow_proxy_override = hunt_policy.get("allow_proxy_override_headers") is True
+    allow_crafted_auth = hunt_policy.get("allow_crafted_auth_headers") is True
+    request = build_request(
+        values, base_url=target_url, headers=headers, action_id=action_id,
+        allow_identity_headers=allow_identity,
+        allow_proxy_override_headers=allow_proxy_override,
+        allow_crafted_auth_headers=allow_crafted_auth,
+    )
     seed = hashlib.sha256(f"{action_id}:{values.get('check')}".encode()).hexdigest()[:32]
 
     async def operation() -> Any:

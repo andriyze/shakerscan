@@ -1486,7 +1486,7 @@ async def _read_changes(pool, anchor, root_domain, target_ids, examples, since, 
             "key": "went_stale",
             "label": "Went stale",
             "count": went_stale_web_count + went_stale_ai_count,
-            "href": href("/targets", activity="scanned"),
+            "href": href("/exposure", asset_action="stale_scan"),
             "examples": [
                 {
                     "label": r["label"],

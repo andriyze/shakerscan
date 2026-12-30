@@ -423,17 +423,19 @@ refusal carries a `reason_code`; act on it rather than on the wording.
 
 A person raises a Hunt's budget; an agent never does. Never call `POST /hunts/{hunt_id}/budget-amendments`
 and never send `operator_confirmed`: that route is the person's own control. When an action needs
-more of a limit, its refusal raises a `budget.raise` permission request: give the person the
-`shakerscan approve <permission_request_id>` line (see Permission requests) and keep working on
-actions that need none of that limit. When the person asks in chat for more budget, or your launch
-instructions say to use more, that is not an approval: name the pending `budget.raise` request and
-its approve command, or, when none is pending, say which limit stops which planned action, so the
-person can approve the request when it comes or raise the limit themselves: on the Hunt page, or
-with the Python client in their own terminal, `shakerscan hunt budget raise <hunt_id> --limit
-<name>=<total>` (or `=+<more>`); then carry on with other work. If a call answers
-`person_decision_required`, name the command it gives and do not retry the request or look for
-another way to make the same decision. The one exception is a refused start (the answer names a
-`submission`: a Hunt start, scan, retest or network scan of a target nobody authorized yet):
+more of a limit, its refusal raises a `budget.raise` permission request: on local OSS or in
+Enterprise `balanced`/`unrestricted` mode, explain the request in chat and (once the person
+confirms) call `shakerscan_hunt_permission_decide(..., user_confirmed_in_chat=true)`; only hand the
+person `shakerscan approve <permission_request_id>` when Enterprise step-up explicitly returns
+`person_decision_required` (see Permission requests). Keep working on actions that need none of
+that limit. When the person asks in chat for more budget, or your launch instructions say to use
+more, never call `POST /hunts/{id}/budget-amendments` directly: resolve the pending `budget.raise`
+permission request (or, when none is pending, tell the person which limit stops which planned
+action so they can raise it on the Hunt page or via `shakerscan hunt budget raise <hunt_id> --limit
+<name>=<total>`). If a call answers `person_decision_required`, name the command it gives and do
+not retry the request or look for another way to make the same decision. The one exception is a
+refused start (the answer names a `submission`: a Hunt start, scan, retest or network scan of a
+target nobody authorized yet):
 nothing was started, and the command it names authorizes the target only. Do not send the start
 again until the person tells you they authorized the target; then send it once (with the same
 idempotency key, if it had one). A Hunt start the answer names `hunt.start` would go past the one

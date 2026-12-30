@@ -862,7 +862,7 @@ mkdir -p "$INSTALL_STAGE/scanner/scanner_tools"
 mkdir -p "$INSTALL_STAGE/skills/ai-security-session/agents" "$INSTALL_STAGE/skills/ai-security-session/references"
 mkdir -p "$INSTALL_STAGE/skills/content-discovery/agents" "$INSTALL_STAGE/skills/content-discovery/references"
 mkdir -p "$INSTALL_STAGE/skills/device-hunt/agents" "$INSTALL_STAGE/skills/device-hunt/references"
-mkdir -p "$INSTALL_STAGE/skills/device-triage/agents" "$INSTALL_STAGE/skills/hunt"
+mkdir -p "$INSTALL_STAGE/skills/device-triage/agents" "$INSTALL_STAGE/skills/hunt/agents"
 mkdir -p "$INSTALL_STAGE/skills/js-analyze/agents" "$INSTALL_STAGE/skills/js-analyze/references"
 mkdir -p "$INSTALL_STAGE/skills/review-skills/agents" "$INSTALL_STAGE/skills/research-agent/agents"
 mkdir -p "$INSTALL_STAGE/skills/shakerscan/agents" "$INSTALL_STAGE/skills/shakerscan/references"
@@ -1120,6 +1120,10 @@ for skill_file in \
     36-router-network-and-management-assessment.md \
     37-managed-ssh-authentication-and-host-review.md \
     38-advisory-and-cve-seeded-investigation.md \
+    39-modern-auth-mfa-passkey-and-federated-identity.md \
+    40-data-isolation-derived-views-and-lifecycle.md \
+    41-ai-llm-and-mcp-agent-target-testing.md \
+    42-framework-security-defaults-and-parser-disagreements.md \
     README.md; do
     download "$REPO_RAW_BASE/skills/web/$skill_file" "$INSTALL_DIR/skills/web/$skill_file"
 done
@@ -1148,6 +1152,7 @@ download "$REPO_RAW_BASE/skills/device-hunt/references/smart-tv-artifacts-sensor
 download "$REPO_RAW_BASE/skills/device-triage/SKILL.md" "$INSTALL_DIR/skills/device-triage/SKILL.md"
 download "$REPO_RAW_BASE/skills/device-triage/agents/openai.yaml" "$INSTALL_DIR/skills/device-triage/agents/openai.yaml"
 download "$REPO_RAW_BASE/skills/hunt/SKILL.md" "$INSTALL_DIR/skills/hunt/SKILL.md"
+download "$REPO_RAW_BASE/skills/hunt/agents/openai.yaml" "$INSTALL_DIR/skills/hunt/agents/openai.yaml"
 download "$REPO_RAW_BASE/skills/js-analyze/SKILL.md" "$INSTALL_DIR/skills/js-analyze/SKILL.md"
 download "$REPO_RAW_BASE/skills/js-analyze/agents/openai.yaml" "$INSTALL_DIR/skills/js-analyze/agents/openai.yaml"
 download "$REPO_RAW_BASE/skills/js-analyze/references/shakerscan.md" "$INSTALL_DIR/skills/js-analyze/references/shakerscan.md"

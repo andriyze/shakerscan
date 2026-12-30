@@ -1515,6 +1515,7 @@ class HuntRunService:
         self, hunt_id: str, skill_id: str, *, reason: str = "",
         evidence_refs: list[str] | None = None,
         include_actions: bool = True,
+        auto_read: bool = False,
     ) -> dict[str, Any]:
         hunt_uuid = _uuid_or_400(hunt_id, "hunt id")
         async with self._pool().acquire() as connection:
@@ -1566,13 +1567,29 @@ class HuntRunService:
                         hunt_uuid, explicit.skill_id, explicit.body_sha256,
                     )
                     if not was_read:
-                        raise HTTPException(
-                            status_code=409,
-                            detail=(
-                                "Read this methodology through the Hunt-specific read endpoint "
-                                "before binding it"
-                            ),
-                        )
+                        if auto_read:
+                            await connection.execute(
+                                """WITH archived AS (
+                                       INSERT INTO hunt_skill_archive(hunt_run_id, skill_id, skill_version, body_sha256, body)
+                                       VALUES ($1,$2,$3,$4,$6) ON CONFLICT DO NOTHING
+                                   )
+                                   INSERT INTO hunt_skill_events (
+                                       hunt_run_id, skill_id, event_type, skill_version,
+                                       body_sha256, reason, evidence_refs
+                                   ) VALUES ($1,$2,'read',$3,$4,$5,'[]'::jsonb)""",
+                                hunt_uuid, explicit.skill_id, explicit.version,
+                                explicit.body_sha256,
+                                "Methodology auto-read on bind",
+                                read_skill_body(explicit),
+                            )
+                        else:
+                            raise HTTPException(
+                                status_code=409,
+                                detail=(
+                                    "Read this methodology through the Hunt-specific read endpoint "
+                                    "before binding it (or pass auto_read=true)"
+                                ),
+                            )
                     for spec in specs:
                         if previous_revisions.get(spec.skill_id) == spec.body_sha256:
                             continue
@@ -1601,12 +1618,24 @@ class HuntRunService:
                         )
                 # Rebinding the same revision also refreshes older context packs that lack
                 # capability-gap metadata, without inventing a second binding event.
+                delivered_methodology: dict[str, Any] | None = None
+                if auto_read:
+                    delivered_methodology = {
+                        "skill_id": explicit.skill_id,
+                        "title": explicit.title,
+                        "version": explicit.version,
+                        "body_sha256": explicit.body_sha256,
+                        "body": read_skill_body(explicit),
+                    }
                 if changed or context != _decode_json(row["context_pack"], {}):
                     await connection.execute(
                         "UPDATE hunt_runs SET context_pack=$2, updated_at=NOW() WHERE id=$1",
                         hunt_uuid, json.dumps(context),
                     )
-        return await self.get(hunt_id, include_actions=include_actions)
+        result = await self.get(hunt_id, include_actions=include_actions)
+        if delivered_methodology is not None:
+            result = {**result, "methodology": delivered_methodology}
+        return result
 
     async def unbind_skill(
         self, hunt_id: str, skill_id: str, *, reason: str = "",

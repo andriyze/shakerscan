@@ -242,7 +242,7 @@ function GraphContent() {
             {' '}<span className="text-green-300">{leadResult.created}</span> created,
             {' '}<span className="text-blue-300">{leadResult.endorsed}</span> endorsed,
             {' '}<span className="text-gray-300">{leadResult.findings_created}</span> findings created.
-            <Link href="/settings/arsenal" className="ml-2 text-blue-300 hover:text-blue-200">
+            <Link href={`/findings/candidates?target_id=${encodeURIComponent(targetId)}`} className="ml-2 text-blue-300 hover:text-blue-200">
               Open board
             </Link>
           </div>

@@ -5,13 +5,13 @@
 
 ## Purpose and operator workflow
 
-Open **Exposure → Services** (`/exposure?lens=services`). Browse matching web targets
+Open **Exposure** (`/exposure`). Browse matching web targets
 and devices, then click any listener row to open the slide-over Service Inspector drawer. The view
 shows the relationship from domain/target to address, transport/port, service/product/version,
 candidate advisories, CISA KEV / EPSS signals, curated Zero Wire briefings, public exploit
 references, investigation activities, and retained evidence.
 
-The four detail tabs in the slide-over drawer are Overview, Weaknesses, Components, and
+The five detail tabs in the slide-over drawer are Overview, Weaknesses, Components, Activities, and
 Evidence/history. Filters, target-page position and selected service are URL-backed. Search matches
 **target name or locator**, not a truncated global service list. Web/AI posture scores are
 deliberately not reused as service-inventory metrics. A service relationship is not a proven attack

@@ -183,7 +183,9 @@ def test_authz_verification_is_read_only_proof_gated_and_worker_bound():
         "primary_bindings", "secondary_bindings", "routes", "origin", "mode",
         # planted_object: an action id of this Hunt and a field name; the value comes from the
         # archived create request, never from the planner.
-        "create_action_id", "planted_field"}
+        "create_action_id", "planted_field",
+        # opt-in write-mode function authorization differential (gated on allow_state_changing_http).
+        "allow_state_changing", "json_body"}
 
 
 def test_ssh_proposal_registry_budget_is_control_plane_only():

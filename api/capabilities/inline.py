@@ -128,12 +128,17 @@ class HttpRequestExecutionAdapter(_InlineAdapter):
         status = "success" if result.get("ok") else "blocked" if blocked else "failed"
         observations = ()
         if execution_started:
-            observations = ({
+            obs = {
                 "kind": "http_observation",
                 "request": dict(result.get("request") or {}),
                 "response": dict(result.get("response") or {}),
                 "redirect_chain": list(result.get("redirect_chain") or ()),
-            },)
+            }
+            if result.get("headers_rejected"):
+                obs["headers_rejected"] = dict(result["headers_rejected"])
+            if result.get("header_rejection_warning"):
+                obs["header_rejection_warning"] = str(result["header_rejection_warning"])
+            observations = (obs,)
         return CapabilityAdapterResult(
             status=status,
             observations=observations,
@@ -288,7 +293,32 @@ class AuthSessionExecutionAdapter(_MeasuredObservationExecutionAdapter):
 
 
 class AuthzVerificationExecutionAdapter(_MeasuredObservationExecutionAdapter):
-    """Normalize one read-only cross-principal authorization differential."""
+    """Normalize one cross-principal authorization differential."""
+
+
+class HttpConcurrentBatchExecutionAdapter(_MeasuredObservationExecutionAdapter):
+    """Normalize one synchronized concurrent HTTP batch observation with cooperative cancellation."""
+
+    manages_cancellation = True
+
+    async def execute(
+        self, *, heartbeat: Heartbeat, cancelled: Cancelled,
+    ) -> CapabilityAdapterResult:
+        operation = self._operation
+        self._operation = lambda: operation(cancelled)  # type: ignore[misc, call-arg]
+        try:
+            result = await super().execute(heartbeat=heartbeat, cancelled=cancelled)
+        finally:
+            self._operation = operation
+        status = str(self.result.get("status") or "")
+        if status == "cancelled":
+            return replace(
+                result,
+                status="cancelled",
+                partial=bool(result.execution_started),
+                errors=result.errors or ("cancelled",),
+            )
+        return result
 
 
 class ControlPlaneExecutionAdapter(_InlineAdapter):

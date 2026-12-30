@@ -20,6 +20,12 @@ export function parseTargetInput(raw) {
     if (scheme !== 'http' && scheme !== 'https') return { ok: false, error: `Only http:// and https:// are supported, not ${scheme}://` }
     rest = text.slice(schemeMatch[0].length)
   }
+  if (!schemeMatch && /^([0-9.]+|[0-9a-f:]+)\/\d{1,3}$/i.test(rest)) {
+    return {
+      ok: false,
+      error: 'CIDR ranges are not supported here; enter individual hosts, domains, or IP addresses',
+    }
+  }
   const authority = rest.split(/[/?#]/, 1)[0]
   const path = rest.slice(authority.length)
   if (!authority) return { ok: false, error: 'Missing host' }

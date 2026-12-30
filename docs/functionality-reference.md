@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 443 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 370 | `api/**/*.py` |
+| Public REST operations | 445 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 372 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2312,6 +2312,8 @@ for the profile contract, invocation, limits and acceptance gates.
 | `POST` | `/gungnir/stop` | `gungnir_stop` |
 | `GET` | `/health` | `health` |
 | `GET` | `/hunt/skills` | `list_hunt_skills` |
+| `GET` | `/hunt/skills/core` | `list_hunt_skill_core_guides` |
+| `GET` | `/hunt/skills/core/{guide_id}` | `get_hunt_skill_core_guide` |
 | `GET` | `/hunt/skills/{skill_id}` | `get_hunt_skill` |
 | `GET` | `/hunts` | `list_hunts` |
 | `POST` | `/hunts` | `start_hunt` |
@@ -2776,7 +2778,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `COMPOSE_PROJECT_NAME` | `api/api.py`, `scripts/fleet_cli.py` |
 | `COVERAGE_ALLOCATION_DEFAULT` | `api/parallel_scan.py` |
 | `DASHBOARD_CACHE_SECONDS` | `api/operations/dashboard_data.py` |
-| `DATABASE_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/operations/router.py`, `api/worker.py`, `scanner/gungnir_worker.py`, `scanner/scanner_tools/intel_bundle.py`, `scripts/upgrade_schema_smoke.py` |
+| `DATABASE_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/operations/router.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py`, `scripts/upgrade_schema_smoke.py` |
 | `DB_STATEMENT_TIMEOUT_MS` | `api/request_guards.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `DEFAULT_ASM_ENABLED` | `api/api.py` |
 | `DEVICE_INTEL_DB_PATH` | `api/device_agent.py`, `api/devices/router.py`, `api/exposure/service_intel.py`, `api/exposure/services_router.py`, `api/finding_detail/other.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
@@ -2874,7 +2876,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `REDIS_IMAGE` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `REDIS_PASSWORD` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `REDIS_PORT` | `docker-compose.release.yml`, `docker-compose.yml` |
-| `REDIS_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/operations/router.py`, `api/runtime/target_backoff.py`, `api/worker.py`, `scanner/gungnir_worker.py` |
+| `REDIS_URL` | `api/api.py`, `api/gungnir_worker.py`, `api/operations/router.py`, `api/runtime/target_backoff.py`, `api/worker.py` |
 | `RESULTS_DIR` | `api/api.py`, `api/data_lifecycle/erasure.py`, `api/hunt/default_credential_proof.py`, `api/hunt/injection_proof.py`, `api/hunt/traffic_search.py`, `api/runtime/archive_blob_secrets.py`, `api/runtime/http_archive_reader.py`, `api/runtime/http_archive_router.py`, `api/secret_store.py`, `api/worker.py`, `scanner/scanner_tools/intel_bundle.py` |
 | `RETEST_AI_BUDGET_SECONDS` | `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `RETEST_AI_CIRCUIT_COOLDOWN_SECONDS` | `api/worker.py`, `docker-compose.release.yml`, `docker-compose.yml` |

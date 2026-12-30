@@ -1,0 +1,4 @@
+interface:
+  display_name: "ShakerScan Hunt"
+  short_description: "Drive authorized AI-led security Hunts on web, API, network, and device targets"
+  default_prompt: "Use $hunt to run an authorized, invariant-driven ShakerScan Hunt and verify findings deterministically."

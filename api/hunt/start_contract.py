@@ -93,6 +93,9 @@ _ALLOWED_POLICY_KEYS = frozenset({
     "allow_oob_interactions",
     "allow_account_creation",
     "allow_identity_headers",
+    "allow_proxy_override_headers",
+    "allow_crafted_auth_headers",
+    "allow_auth_path_probes",
     "allow_direct_origin",
     "traffic_attribution",
     "authorization_confirmed",
@@ -578,6 +581,15 @@ class HuntStartPolicy:
     # target is in scope. Needed to test whether an origin trusts a client-suppliable
     # address, which is exploitable wherever that origin is reachable outside its edge.
     allow_identity_headers: bool = False
+    # Unlock reverse-proxy route/method override headers (X-Original-URL, X-HTTP-Method-Override)
+    # on active Hunts. Default-enabled whenever active_testing is requested unless set False.
+    allow_proxy_override_headers: bool = False
+    # Unlock synthetic planner-crafted auth/cookie/API-key test headers (forged JWTs, cookie
+    # probes, auth-bypass headers) on active Hunts. Never overrides server-resolved principals.
+    allow_crafted_auth_headers: bool = False
+    # Unlock injection/SSRF/traversal verification on sign-in paths and write methods (POST/PUT)
+    # on authorized active Hunts. Default-enabled whenever active_testing is requested.
+    allow_auth_path_probes: bool = False
     # The operator's explicit decision that this hunt may connect to specific addresses it
     # names, rather than only the target's resolved address. This is the difference between
     # suspecting an origin is exposed behind a CDN and demonstrating it.
@@ -607,6 +619,9 @@ class HuntStartPolicy:
             or self.allow_oob_interactions
             or self.allow_account_creation
             or self.allow_identity_headers
+            or self.allow_proxy_override_headers
+            or self.allow_crafted_auth_headers
+            or self.allow_auth_path_probes
             or self.allow_direct_origin
         )
 
@@ -625,6 +640,9 @@ class HuntStartPolicy:
                 ("allow_oob_interactions", self.allow_oob_interactions),
                 ("allow_account_creation", self.allow_account_creation),
                 ("allow_identity_headers", self.allow_identity_headers),
+                ("allow_proxy_override_headers", self.allow_proxy_override_headers),
+                ("allow_crafted_auth_headers", self.allow_crafted_auth_headers),
+                ("allow_auth_path_probes", self.allow_auth_path_probes),
                 ("allow_direct_origin", self.allow_direct_origin),
             ) if requested
         ]
@@ -694,6 +712,9 @@ class HuntStartPolicy:
             "allow_oob_interactions": self.allow_oob_interactions,
             "allow_account_creation": self.allow_account_creation,
             "allow_identity_headers": self.allow_identity_headers,
+            "allow_proxy_override_headers": self.allow_proxy_override_headers,
+            "allow_crafted_auth_headers": self.allow_crafted_auth_headers,
+            "allow_auth_path_probes": self.allow_auth_path_probes,
             "allow_direct_origin": self.allow_direct_origin,
             "traffic_attribution": self.traffic_attribution,
             "authorization_confirmed": self.authorization_confirmed,
@@ -829,6 +850,9 @@ class HuntStartContract:
             "allow_oob_interactions": bool(self.policy.allow_oob_interactions and earned),
             "allow_account_creation": bool(self.policy.allow_account_creation and earned),
             "allow_identity_headers": bool(self.policy.allow_identity_headers and earned),
+            "allow_proxy_override_headers": bool(self.policy.allow_proxy_override_headers and earned),
+            "allow_crafted_auth_headers": bool(self.policy.allow_crafted_auth_headers and earned),
+            "allow_auth_path_probes": bool(self.policy.allow_auth_path_probes and earned),
             "allow_direct_origin": bool(self.policy.allow_direct_origin and earned),
             "traffic_attribution": bool(self.policy.traffic_attribution),
             "direct_origin_addresses": (
@@ -1006,6 +1030,9 @@ def normalize_hunt_start_payload(value: Mapping[str, Any]) -> HuntStartContract:
         allow_identity_headers=_boolean(
             policy_raw.get("allow_identity_headers"), "allow_identity_headers"
         ),
+        allow_proxy_override_headers=_active_default_bool("allow_proxy_override_headers"),
+        allow_crafted_auth_headers=_active_default_bool("allow_crafted_auth_headers"),
+        allow_auth_path_probes=_active_default_bool("allow_auth_path_probes"),
         allow_direct_origin=_boolean(
             policy_raw.get("allow_direct_origin"), "allow_direct_origin"
         ),

@@ -4951,8 +4951,8 @@ export async function testAsmTarget(
     body: JSON.stringify(opts || {}),
   })
   if (!res.ok) {
-    const detail = await res.json().catch(() => null)
-    throw new Error(detail?.detail || 'Failed to queue ASM test batch')
+    const msg = await getApiErrorMessage(res, 'Failed to queue ASM test batch')
+    throw new Error(msg)
   }
   return res.json()
 }
@@ -5028,8 +5028,8 @@ export async function updateAsmPolicy(
     body: JSON.stringify(body),
   })
   if (!res.ok) {
-    const detail = await res.json().catch(() => null)
-    throw new Error(detail?.detail || 'Failed to update ASM policy')
+    const msg = await getApiErrorMessage(res, 'Failed to update ASM policy')
+    throw new Error(msg)
   }
   return res.json()
 }

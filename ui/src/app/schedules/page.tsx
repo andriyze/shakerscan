@@ -190,10 +190,6 @@ function SchedulesContent() {
       setError('Choose a scan or ASM schedule to migrate this retired retention schedule.')
       return
     }
-    if (formKind === 'asm_improve' && !formAsmApprovalReceiptId.trim()) {
-      setError('A current target-bound asm.improve approval receipt is required.')
-      return
-    }
 
     setCreating(true)
     setError('')

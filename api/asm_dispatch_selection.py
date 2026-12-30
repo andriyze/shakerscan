@@ -60,6 +60,7 @@ CLAIMABLE_SQL = """
     FROM target_endpoints te
     JOIN unnest($1::uuid[], $2::text[]) AS p(target_id, stale_days) ON te.target_id = p.target_id
     WHERE te.test_status IN ('untested', 'stale')
+       OR (te.test_status = 'in_progress' AND te.lease_expires_at IS NOT NULL AND te.lease_expires_at < NOW())
        OR (te.test_status = 'tested' AND te.last_tested_at < NOW() - (p.stale_days || ' days')::interval)
     GROUP BY te.target_id
 """

@@ -215,10 +215,19 @@ async def discover_subdomains(
         for name, entry in result["by_source"].items()
         if isinstance(entry, dict) and entry.get("error") and not entry.get("unavailable")
     }
-    result["sources_answered"] = sorted(
+    answered = [
         name for name, entry in result["by_source"].items()
         if isinstance(entry, dict) and not entry.get("error")
-    )
+    ]
+    # Gungnir is a streaming CT tailer killed at its timeout window; zero hits from its
+    # timeout must not mask total failure when all query-based sources (subfinder, crtsh) erred.
+    if (
+        answered == ["gungnir"]
+        and result["source_errors"]
+        and int((result["by_source"].get("gungnir") or {}).get("count") or 0) == 0
+    ):
+        answered = []
+    result["sources_answered"] = sorted(answered)
 
     # Calculate unique counts (subdomains found only by that source)
     for source in source_subdomains:
