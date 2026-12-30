@@ -2258,6 +2258,13 @@
     "name": "get_scan_result"
   },
   {
+    "path": "/scans/{scan_id}/sarif",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_scan_sarif"
+  },
+  {
     "path": "/schedules",
     "methods": [
       "GET"

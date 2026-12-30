@@ -96,7 +96,7 @@ CLI_COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("agent", "person", "start Claude Code, Codex, OpenCode or Pi in the ShakerScan agent workspace"),
     ("catalog", "agent", "this catalog: tools, commands, REST routes, Hunt capabilities, person decisions"),
     ("api", "agent", "call any REST route: shakerscan api METHOD PATH [JSON]"),
-    ("scan", "agent", "submit and follow Scans: scan TARGET [options]; scan status|coverage|result|cancel SCAN_ID; "
+    ("scan", "agent", "submit and follow Scans: scan TARGET [options]; scan status|coverage|result|sarif|gate|cancel SCAN_ID; "
                       "scan list"),
     ("evidence", "agent", "evidence export [--scan-id|--finding-id] [--format manifest|json|zip] [--output FILE]"),
     ("check", "agent", "bounded public DNS/email/HTTP/TLS posture check of a public host"),

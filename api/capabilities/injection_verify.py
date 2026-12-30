@@ -1,6 +1,6 @@
 """Deterministic server-side injection verification over exact requests.
 
-One differential core, four classes. Each class is a set of probes and one rule for what a
+One differential core, five classes. Each class is a set of probes and one rule for what a
 response must show:
 
 * template injection: the product of two random numbers, written in a template expression, appears

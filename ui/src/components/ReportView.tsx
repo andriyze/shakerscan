@@ -486,6 +486,16 @@ async function downloadAIRedTeamReport(scanId: string, format: 'json' | 'markdow
     `shakerscan-ai-redteam-${scanId}.${format === 'json' ? 'json' : 'md'}`)
 }
 
+async function downloadScanSarif(scanId: string) {
+  const res = await fetch(`${API_URL}/scans/${pathSegment(scanId)}/sarif`)
+  if (!res.ok) {
+    console.error('Failed to download SARIF report')
+    return
+  }
+  const text = await res.text()
+  saveBlob(new Blob([text], { type: 'application/sarif+json' }), `shakerscan-${scanId}.sarif`)
+}
+
 // The report's export actions, for a page that shows the report in sections (the scan page
 // header). Export PDF prints every section.
 export function ReportDownloads({ scan, isAuthenticated }: { scan: any; isAuthenticated?: boolean }) {
@@ -503,6 +513,11 @@ export function ReportDownloads({ scan, isAuthenticated }: { scan: any; isAuthen
             AI Report JSON
           </button>
         </>
+      )}
+      {isAuthenticated && scan?.id && (
+        <button type="button" onClick={() => downloadScanSarif(String(scan.id))} className={`${buttonClass} border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/10`}>
+          Download SARIF
+        </button>
       )}
       {isAuthenticated && (
         <button type="button" onClick={() => downloadScanJson(scan)} className={`${buttonClass} border-blue-500/60 text-blue-300 hover:bg-blue-500/10`}>
@@ -1018,6 +1033,11 @@ export default function ReportView({ scan, shareControls, isAuthenticated, remed
                     AI Report JSON
                   </button>
                 </>
+              )}
+              {isAuthenticated && scan?.id && (
+                <button type="button" onClick={() => downloadScanSarif(String(scan.id))} className="px-3 py-2 rounded-sm border border-emerald-500/60 text-emerald-300 text-sm hover:bg-emerald-500/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500">
+                  Download SARIF
+                </button>
               )}
               {isAuthenticated && (
                 <button type="button" onClick={handleDownloadJson} className="px-3 py-2 rounded-sm border border-blue-500/60 text-blue-300 text-sm hover:bg-blue-500/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500">
@@ -1815,6 +1835,11 @@ export default function ReportView({ scan, shareControls, isAuthenticated, remed
               )}
               <div className="no-print flex flex-wrap items-center gap-2">
                 <ExportPDFButton />
+                {isAuthenticated && scan?.id && (
+                  <button type="button" onClick={() => downloadScanSarif(String(scan.id))} className="px-3 py-2 rounded-sm border border-emerald-500/60 text-emerald-300 text-sm hover:bg-emerald-500/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500">
+                    Download SARIF
+                  </button>
+                )}
                 {isAuthenticated && (
                   <button type="button" onClick={handleDownloadJson} className="px-3 py-2 rounded-sm border border-blue-500/60 text-blue-300 text-sm hover:bg-blue-500/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500">
                     Download JSON

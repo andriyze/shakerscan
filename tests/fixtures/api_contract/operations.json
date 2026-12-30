@@ -1585,6 +1585,11 @@
     "operation_id": "get_scan_result_scans__scan_id__result_get"
   },
   {
+    "path": "/scans/{scan_id}/sarif",
+    "method": "get",
+    "operation_id": "get_scan_sarif_scans__scan_id__sarif_get"
+  },
+  {
     "path": "/schedules",
     "method": "get",
     "operation_id": "list_schedules_schedules_get"

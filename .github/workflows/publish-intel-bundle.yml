@@ -256,7 +256,7 @@ jobs:
           TAG="intel-${BUNDLE_VERSION}"
           ARCHIVE="/tmp/intel-out/shakerscan-intel-${BUNDLE_VERSION}.tar.gz"
           SHA_FILE="${ARCHIVE}.sha256"
-          NOTES="Signed ShakerScan vulnerability intelligence bundle v${BUNDLE_VERSION} (CISA KEV, FIRST EPSS, and Cloudflare Zero Wire briefings). Install via \`shakerscan intel install <url>\` or \`POST /exposure/intel/install\`. The archive carries its own Ed25519-signed manifest that pins the snapshot digest; installs verify it against a pinned key and refuse a lower version."
+          NOTES="Signed ShakerScan vulnerability intelligence bundle v${BUNDLE_VERSION} (CISA KEV, FIRST EPSS, and Cloudflare Zero Wire briefings). Install via \`./scanner.sh intel install <url>\` or \`POST /exposure/intel/install\`. The archive carries its own Ed25519-signed manifest that pins the snapshot digest; installs verify it against a pinned key and refuse a lower version."
           # A versioned release is immutable: create fails if the tag appeared since resolution.
           gh release create "$TAG" "$ARCHIVE" "$SHA_FILE" \
             --title "ShakerScan Intelligence Bundle ${BUNDLE_VERSION}" \
