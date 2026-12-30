@@ -1045,6 +1045,16 @@
     "operation_id": "list_hunt_skills_hunt_skills_get"
   },
   {
+    "path": "/hunt/skills/core",
+    "method": "get",
+    "operation_id": "list_hunt_skill_core_guides_hunt_skills_core_get"
+  },
+  {
+    "path": "/hunt/skills/core/{guide_id}",
+    "method": "get",
+    "operation_id": "get_hunt_skill_core_guide_hunt_skills_core__guide_id__get"
+  },
+  {
     "path": "/hunt/skills/{skill_id}",
     "method": "get",
     "operation_id": "get_hunt_skill_hunt_skills__skill_id__get"

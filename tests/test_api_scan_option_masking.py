@@ -1527,6 +1527,12 @@ def test_active_asm_request_requires_receipt_even_in_compatibility_mode(monkeypa
     monkeypatch.setattr(api_module, "get_redis", lambda: _RecordingAsmRedis())
     monkeypatch.setattr(api_module.asm_inventory, "coverage_summary", fake_coverage)
 
+    # A zero claimable count returns a conflict before the receipt check.
+    async def claimable(_conn, _target_id, *, stale_days, endpoint_filter=None, check_family=None):
+        assert str(_target_id) == target_id
+        return 1
+
+    monkeypatch.setattr(api_module.asm_inventory, "claimable_count", claimable)
     with pytest.raises(api_module.HTTPException, match="Approval receipt is required") as excinfo:
         asyncio.run(api_module.asm_test(target_id, api_module.AsmTestRequest()))
 

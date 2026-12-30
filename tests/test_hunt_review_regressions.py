@@ -7,10 +7,10 @@ Transports and refusals here are synthetic unit fixtures; nothing reaches a real
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import logging
 import types
+from unittest.mock import AsyncMock
 import uuid
 
 import httpx
@@ -241,12 +241,30 @@ def test_graph_projection_says_when_it_carries_structure():
     assert "structural_attributes" not in reference
 
 
-# --- 5. dead or unwired code -----------------------------------------------------------------
+# --- 5. worker capability admission -----------------------------------------------------------
 
 
-def test_the_unwired_batch_helper_is_gone():
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("capabilities.http_batch")
+def test_http_batch_requires_active_worker_authority_and_reserves_writes(monkeypatch):
+    from capabilities import http_batch
+
+    spec = CAPABILITY_REGISTRY.require("http.concurrent_batch")
+    assert spec.planner_visible and spec.hunt_executor == "worker_http"
+    assert spec.requires_active_approval and spec.credential_transport == "exact_origin"
+    values = CAPABILITY_REGISTRY.validate_hunt_input(spec.name, {"requests": [
+        {"method": "GET", "path": "/items"}, {"method": "POST", "path": "/orders"},
+    ]})
+    hold = http_batch.batch_budget_requirements(values)
+    assert hold["http_requests"] == 2 and hold["state_changing_requests"] == hold["active_actions"] == 1
+    sender = AsyncMock()
+    monkeypatch.setattr(http_batch, "execute_bound_http_request", sender)
+    target = TargetBinding(target_id="test", target_kind="web", canonical_host="app.test",
+                           allowed_addresses=("192.0.2.1",), allowed_origins=("https://app.test",))
+    for policy in ({"active_testing": True}, {"allow_state_changing_http": True}):
+        result = asyncio.run(http_batch.execute_concurrent_http_batch(
+            "https://app.test", values, target=target, policy=policy))
+        assert result["status"] == "blocked" and not result["execution_started"]
+        assert result["budget_consumed"]["http_requests"] == result["budget_consumed"]["state_changing_requests"] == 0
+    sender.assert_not_awaited()
 
 
 def test_write_authz_routes_keep_their_method():

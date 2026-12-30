@@ -1486,6 +1486,20 @@
     "name": "list_hunt_skills"
   },
   {
+    "path": "/hunt/skills/core",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_hunt_skill_core_guides"
+  },
+  {
+    "path": "/hunt/skills/core/{guide_id}",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_hunt_skill_core_guide"
+  },
+  {
     "path": "/hunt/skills/{skill_id}",
     "methods": [
       "GET"

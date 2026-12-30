@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 
+import httpx
 import pytest
 
 
@@ -69,9 +71,28 @@ def test_target_traffic_body_masks_sensitive_headers_and_redacts_excerpt() -> No
                                         current_hunt_id=hunt_id))
 
 
-def test_unwired_http_batch_helper_is_gone() -> None:
-    # It sent requests past admission, budget reservation and receipts, and returned redirect
-    # Locations unredacted; nothing called it.
-    import importlib.util
+def test_http_batch_archives_bound_transactions_without_publishing_redirect_values(monkeypatch) -> None:
+    from api.capabilities import http, http_batch
+    from api.runtime.models import TargetBinding
 
-    assert importlib.util.find_spec("api.capabilities.http_batch") is None
+    origin = "https://app.example.test"
+    target = TargetBinding(target_id="test", target_kind="web", canonical_host="app.example.test",
+                           allowed_addresses=("192.0.2.1",), allowed_origins=(origin,))
+    archived = []
+
+    async def redirect(self, request, **kwargs):
+        return httpx.Response(302, request=request, headers={"Location": "/next?token=private-location"})
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", redirect)
+    monkeypatch.setattr(http.agent_tools.traffic_attribution, "is_stealth", lambda environ=None: False)
+    monkeypatch.setattr(http.origin_pace, "origin_of", lambda url: None)
+    result = asyncio.run(http_batch.execute_concurrent_http_batch(
+        origin, {"request": {"method": "GET", "path": "/start?q=private-query"}, "count": 2},
+        target=target, policy={"active_testing": True}, transaction_recorder=archived.append))
+    assert result["status"] == "success"
+    assert result["budget_consumed"]["http_requests"] == len(archived) == 2
+    assert all(row["remote_ip"] == "192.0.2.1" and row["url"] == origin + "/start?q=private-query"
+               and row["response_headers"]["location"] == "/next?token=private-location" for row in archived)
+    assert result["observation"]["status_counts"] == {"302": 2}
+    assert "private-location" not in json.dumps(result)
+    assert "private-query" not in json.dumps(result)

@@ -429,7 +429,7 @@ confirms) call `shakerscan_hunt_permission_decide(..., user_confirmed_in_chat=tr
 person `shakerscan approve <permission_request_id>` when Enterprise step-up explicitly returns
 `person_decision_required` (see Permission requests). Keep working on actions that need none of
 that limit. When the person asks in chat for more budget, or your launch instructions say to use
-more, never call `POST /hunts/{id}/budget-amendments` directly: resolve the pending `budget.raise`
+more, never call `POST /hunts/{hunt_id}/budget-amendments` directly: resolve the pending `budget.raise`
 permission request (or, when none is pending, tell the person which limit stops which planned
 action so they can raise it on the Hunt page or via `shakerscan hunt budget raise <hunt_id> --limit
 <name>=<total>`). If a call answers `person_decision_required`, name the command it gives and do

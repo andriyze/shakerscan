@@ -375,7 +375,7 @@ async def validate_schedule_asm_approval(
         try:
             import target_authorization
         except ModuleNotFoundError:
-            from api import target_authorization
+            from .. import target_authorization
         standing = await target_authorization.current_target_authorization(conn, target_id)
         if standing and standing.get("approval_receipt_id"):
             receipt_id = str(standing["approval_receipt_id"])

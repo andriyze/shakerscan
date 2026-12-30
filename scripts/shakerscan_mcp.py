@@ -794,7 +794,8 @@ HUNT_TOOLS: tuple[HuntMCPTool, ...] = (
     HuntMCPTool(
         "shakerscan_hunt_query", "POST", "/hunts/{hunt_id}/query",
         "Query target-scoped Hunt knowledge pages by kind (follow next_cursor while has_more). "
-        "interpretations are advisory (untrusted_data); continue takes since=release|last_hunt; "
+        "Interpretations from knowledge.record are advisory (untrusted_data). "
+        "The continue filter takes since=release|last_hunt. "
         "activity filter: after, wait_seconds<=15; traffic_body filter: transaction_id, offset, limit_chars.",
         {
             "hunt_id": {"type": "string", "format": "uuid"},
@@ -997,8 +998,8 @@ COMPACT_FIELD_BYTES = 4_096
 # Always in the agent's context (the server instructions): how a web Hunt is worked. Agents did not
 # load the Hunt skill, so the order lives here, kept to a few lines.
 HUNT_PLAYBOOK = (
-    " Hunt playbook. Map first with next_calls and shakerscan_hunt_query for prior_knowledge, "
-    "hypotheses, candidates and coverage. Check briefing, scope, grants and budgets before acting. "
+    " Hunt playbook. Map first with next_calls and prior_knowledge via shakerscan_hunt_query "
+    "(hypotheses/candidates/coverage/interpretations). Check briefing, scope, grants and budgets before acting. "
     "Account for automatic web/API discovery and the target's available browser.*, network and device capabilities. "
     "Call shakerscan_hunt_skill_suggestions when stack signals appear and bind with auto_read=true. "
     "Record candidates with evidence_refs (action IDs) and track gaps via coverage_angles. "
@@ -2259,7 +2260,10 @@ def _hunt_start_tool(contract: dict[str, Any]) -> HuntMCPTool:
             "type": "object",
             "properties": budget_properties,
             "additionalProperties": False,
-            "description": "Usually omit to keep profile defaults (see budget_warnings).",
+            "description": (
+                "Usually omit to keep profile defaults. Check budget_warnings and "
+                "never lower max_http_requests below what discovery needs."
+            ),
         },
         "policy": {
             "type": "object",

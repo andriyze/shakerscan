@@ -125,19 +125,23 @@ def test_target_traffic_body_offset_paging_and_redacted_request():
     assert page2["truncated"] is False
 
 
-def test_http_request_refuses_unrepresentable_json_array_body():
+def test_http_request_accepts_json_arrays_only_on_writes_and_rejects_malformed_bodies():
     payload = {
         "method": "POST",
         "path": "/graphql",
         "json_body": [{"query": "{ __typename }"}],
     }
-    with pytest.raises(ValueError, match="json_body must be a JSON object"):
-        validate_http_request_input(payload)
-    with pytest.raises(ValueError):
-        CAPABILITY_REGISTRY.validate_input("http.request", payload)
+    validate_http_request_input(payload)
+    assert CAPABILITY_REGISTRY.validate_input("http.request", payload) == payload
+    assert CAPABILITY_REGISTRY.validate_hunt_input("http.request", payload) == payload
 
-    with pytest.raises(ValueError, match="json_body must be a JSON object"):
-        validate_http_request_input({"method": "POST", "path": "/graphql", "json_body": "nope"})
-
-    with pytest.raises(ValueError, match="form_body must be an object"):
-        validate_http_request_input({"method": "POST", "path": "/submit", "form_body": ["a"]})
+    for invalid, message in (
+        ({**payload, "method": "GET"}, "write method"),
+        ({**payload, "json_body": "nope"}, "json_body must be a JSON object or array"),
+        ({**payload, "json_body": [float("nan")]}, "finite JSON"),
+        ({"method": "POST", "path": "/submit", "form_body": ["a"]}, "form_body must be an object"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            validate_http_request_input(invalid)
+        with pytest.raises(ValueError):
+            CAPABILITY_REGISTRY.validate_hunt_input("http.request", invalid)

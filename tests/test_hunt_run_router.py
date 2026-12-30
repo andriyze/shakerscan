@@ -1102,15 +1102,21 @@ def test_hunt_run_router_owns_the_complete_public_hunt_lifecycle():
             else:
                 yield route
 
+    routes = list(effective_routes(run_router.router.routes))
+    # The literal core catalog must win over the generic skill lookup.
+    order = [route.path for route in routes]
+    assert order.index("/hunt/skills/core") < order.index("/hunt/skills/{skill_id}")
     paths = {
         (frozenset(route.methods or ()), route.path, route.name)
-        for route in effective_routes(run_router.router.routes)
+        for route in routes
     }
     assert paths == {
         (frozenset({"POST"}), "/hunts", "start_hunt"),
         (frozenset({"GET"}), "/hunts/contract", "get_hunt_contract"),
         (frozenset({"GET"}), "/hunts/permission-requests", "list_permission_requests"),
         (frozenset({"GET"}), "/hunt/skills", "list_hunt_skills"),
+        (frozenset({"GET"}), "/hunt/skills/core", "list_hunt_skill_core_guides"),
+        (frozenset({"GET"}), "/hunt/skills/core/{guide_id}", "get_hunt_skill_core_guide"),
         (frozenset({"GET"}), "/hunt/skills/{skill_id}", "get_hunt_skill"),
         (
             frozenset({"GET"}),
