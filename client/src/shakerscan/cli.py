@@ -844,7 +844,38 @@ def prepare_workspace(
         env = dict(mcp_env or {})
         remote = dict(remote_servers or {})
         remote_ws_env = {"SHAKERSCAN_WORKSPACE": env["SHAKERSCAN_WORKSPACE"]} if env.get("SHAKERSCAN_WORKSPACE") else {}
-        config, kept = _workspace.merge_mcp_json(_workspace.read_config(root, ".mcp.json", notes), {
+
+        def _is_shakerscan_remote_entry(entry: object) -> bool:
+            if not isinstance(entry, Mapping):
+                return False
+            parts = entry.get("args") if isinstance(entry.get("args"), list) else entry.get("command")
+            if not isinstance(parts, list):
+                return False
+            for idx in range(len(parts) - 1):
+                if parts[idx] == "mcp" and parts[idx + 1] == "--remote":
+                    return True
+            return False
+
+        existing_mcp = _workspace.read_config(root, ".mcp.json", notes)
+        if isinstance(existing_mcp.get("mcpServers"), Mapping):
+            synced_servers = {}
+            for name, entry in existing_mcp["mcpServers"].items():
+                if name != "shakerscan" and name not in remote and _is_shakerscan_remote_entry(entry):
+                    updated = dict(entry)
+                    entry_env = dict(updated.get("env")) if isinstance(updated.get("env"), Mapping) else {}
+                    entry_env.pop("SHAKERSCAN_WORKSPACE", None)
+                    entry_env.pop("SHAKERSCAN_TENANT", None)
+                    if authenticated and remote_ws_env:
+                        entry_env.update(remote_ws_env)
+                    if entry_env:
+                        updated["env"] = entry_env
+                    else:
+                        updated.pop("env", None)
+                    synced_servers[name] = updated
+                else:
+                    synced_servers[name] = entry
+            existing_mcp = {**existing_mcp, "mcpServers": synced_servers}
+        config, kept = _workspace.merge_mcp_json(existing_mcp, {
             "command": executable, "args": mcp_args, **({"env": env} if env else {}),
         }, {name: {"command": executable, "args": ["mcp", "--remote", endpoint], **({"env": dict(remote_ws_env)} if remote_ws_env else {})}
             for name, endpoint in remote.items()})
@@ -864,11 +895,24 @@ def prepare_workspace(
             env.setdefault(key, blank)
         env["SHAKERSCAN_MCP_EXPLICIT_START"] = "1"
         opencode_remote_env = (
-            {"SHAKERSCAN_WORKSPACE": env["SHAKERSCAN_WORKSPACE"]}
-            if env.get("SHAKERSCAN_WORKSPACE")
-            else ({"SHAKERSCAN_WORKSPACE": "", "SHAKERSCAN_TENANT": ""} if authenticated else {})
+            {"SHAKERSCAN_WORKSPACE": env["SHAKERSCAN_WORKSPACE"], "SHAKERSCAN_TENANT": ""}
+            if authenticated and env.get("SHAKERSCAN_WORKSPACE")
+            else ({"SHAKERSCAN_WORKSPACE": "", "SHAKERSCAN_TENANT": ""} if authenticated else dict(OSS_MCP_ENV))
         )
-        config, kept = _workspace.merge_opencode_config(_workspace.read_config(root, "opencode.json", notes), {
+        existing_opencode = _workspace.read_config(root, "opencode.json", notes)
+        if isinstance(existing_opencode.get("mcp"), Mapping):
+            synced_oc = {}
+            for name, entry in existing_opencode["mcp"].items():
+                if name != "shakerscan" and name not in remote and _is_shakerscan_remote_entry(entry):
+                    updated = dict(entry)
+                    entry_env = dict(updated.get("environment")) if isinstance(updated.get("environment"), Mapping) else {}
+                    entry_env.update(opencode_remote_env)
+                    updated["environment"] = entry_env
+                    synced_oc[name] = updated
+                else:
+                    synced_oc[name] = entry
+            existing_opencode = {**existing_opencode, "mcp": synced_oc}
+        config, kept = _workspace.merge_opencode_config(existing_opencode, {
             "type": "local", "command": [executable, *mcp_args], "enabled": True,
             **({"environment": env} if env else {}),
         }, {name: {"type": "local", "command": [executable, "mcp", "--remote", endpoint], "enabled": True,

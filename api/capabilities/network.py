@@ -483,9 +483,14 @@ class ServiceFingerprintAdapter:
         text = str(output or "")
         try:
             root = ET.fromstring(text)
+            runstats_node = root.find("runstats")
             finished_node = root.find("./runstats/finished")
-            if root.find("host") is None:
-                if finished_node is None or str(finished_node.attrib.get("exit") or "success").lower() != "success":
+            if finished_node is not None and str(finished_node.attrib.get("exit") or "success").lower() != "success":
+                errors.append("nmap_incomplete_run")
+            elif runstats_node is not None and finished_node is None:
+                errors.append("nmap_incomplete_run")
+            elif root.find("host") is None:
+                if finished_node is None:
                     errors.append("nmap_incomplete_run")
                 else:
                     errors.append("nmap_no_host_scanned")

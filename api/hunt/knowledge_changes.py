@@ -584,29 +584,20 @@ def _brief_knowledge(knowledge: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _refresh_cached_responses(
-    conn: Any, target_id: Any, cached: Mapping[str, Any], *, device: bool,
-) -> tuple[dict[str, Any] | None, bool | None]:
+async def _review_revision(conn: Any, target_id: Any, *, device: bool) -> str | None:
+    """Single-query digest of reviewable interpretation states so hot caches stay O(1) while
+    invalidating immediately when an operator retracts or reopens an interpretation."""
     if conn is None:
-        return None, None
-    sections = cached.get("sections")
-    since = cached.get("since") or {}
-    at = _time(since.get("at")) if since.get("resolved") else None
-    if not isinstance(sections, Mapping) or "responses" not in sections or at is None:
-        return None, None
-    target = uuid.UUID(str(target_id))
-    observer = Observer(conn, target)
-    responses = await _responses(conn, observer, target, at, device=device)
-    updated_sections = {**sections, "responses": responses}
-    significant = bool(
-        (updated_sections.get("endpoints") or {}).get("removed", {}).get("count")
-        or (updated_sections.get("endpoints") or {}).get("auth_surface", {}).get("significant")
-        or (updated_sections.get("deployment") or {}).get("significant")
-        or any(c["significance"] == SIGNIFICANT for r in responses["changed"] for c in r["changes"])
-        or (updated_sections.get("services") or {}).get("added")
-        or (updated_sections.get("services") or {}).get("no_longer_observed")
-    )
-    return updated_sections, significant
+        return ""
+    scope = _interpretation_scope(device) + " AND " + REVIEWABLE
+    return await conn.fetchval(f"""
+        SELECT CASE WHEN count(*) <= 5000 THEN
+            encode(sha256(convert_to(coalesce(string_agg(
+                json_build_array(id, status, status_changed_at)::text, ',' ORDER BY id), ''), 'UTF8')), 'hex')
+            END
+        FROM (SELECT id, status, status_changed_at
+              FROM target_interpretations WHERE {scope} LIMIT 5001) reviewed
+    """, uuid.UUID(str(target_id)))
 
 
 async def target_changes(conn: Any, target_id: Any, *, device: bool, since: Any = "last_hunt",
@@ -614,19 +605,19 @@ async def target_changes(conn: Any, target_id: Any, *, device: bool, since: Any 
     """What changed on this asset since a point, from existing records, and the knowledge it affects.
 
     A report for ``last_hunt``, ``release``, a Scan or a Hunt is built at most once per
-    ``REPORT_CACHE_SECONDS`` in this process for the same target, scope, caller Hunt and limit;
-    the knowledge section is always read fresh (``built_at`` says when)."""
+    ``REPORT_CACHE_SECONDS`` in this process for the same target, scope, caller Hunt, limit,
+    and review revision; the knowledge section is always read fresh (``built_at`` says when)."""
     since_key = _cache_key(since)
-    key = json.dumps([str(target_id), device, since_key, str(current_hunt_id), int(limit)]) if since_key else None
+    revision = await _review_revision(conn, target_id, device=device) if since_key else None
+    key = (
+        json.dumps([str(target_id), device, since_key, str(current_hunt_id), int(limit), revision])
+        if since_key and revision is not None
+        else None
+    )
     cached = _report_cache.get_with_age(key) if key else None
     if cached is not None:
         knowledge = await _current_knowledge(conn, target_id, cached[0], device=device)
-        updated_sections, significant = await _refresh_cached_responses(conn, target_id, cached[0], device=device)
-        merged = dict(cached[0])
-        if updated_sections is not None:
-            merged["sections"] = updated_sections
-            merged["significant"] = significant
-        return {**merged, "knowledge": knowledge, "cache": _cache_view(cached[1])}
+        return {**cached[0], "knowledge": knowledge, "cache": _cache_view(cached[1])}
     report = await _target_changes(conn, target_id, device=device, since=since, current_hunt_id=current_hunt_id,
                                    limit=limit)
     if key:
@@ -696,26 +687,18 @@ async def briefing_changes(conn: Any, target_id: Any, *, device: bool, hunt_id: 
     """The bounded "changed since the last Hunt" briefing section: counts and a few headlines.
 
     ``GET /hunts/{id}`` can be polled; one Hunt's section is computed at most once per
-    ``BRIEFING_CACHE_SECONDS`` in this process except for the live knowledge section."""
-    key = f"{target_id}:{hunt_id}:{int(device)}"
-    cached = _briefing_cache.get(key)
+    ``BRIEFING_CACHE_SECONDS`` in this process for the same review revision except for the live
+    knowledge section."""
+    revision = await _review_revision(conn, target_id, device=device)
+    key = f"{target_id}:{hunt_id}:{int(device)}:{revision}" if revision is not None else None
+    cached = _briefing_cache.get(key) if key else None
     if cached is not None:
         knowledge = await _current_knowledge(conn, target_id, cached, device=device)
-        merged = dict(cached)
-        since = cached.get("since") or {}
-        at = _time(since.get("at")) if conn is not None and since.get("resolved") else None
-        if at is not None:
-            target = uuid.UUID(str(target_id))
-            responses = await _responses(conn, Observer(conn, target), target, at, device=device)
-            merged["responses_changed"] = len(responses["changed"])
-            base_sig = bool(cached.get("_base_significant", cached.get("significant", False)))
-            resp_sig = any(c["significance"] == SIGNIFICANT for r in responses["changed"] for c in r["changes"])
-            merged["significant"] = base_sig or resp_sig
-        merged.pop("_base_significant", None)
-        return {**merged, "knowledge": _brief_knowledge(knowledge)}
+        return {**cached, "knowledge": _brief_knowledge(knowledge)}
     section = await _briefing_changes(conn, target_id, device=device, hunt_id=hunt_id)
-    _briefing_cache.put(key, {k: v for k, v in section.items() if k != "knowledge"})
-    return {k: v for k, v in section.items() if k != "_base_significant"}
+    if key:
+        _briefing_cache.put(key, {k: v for k, v in section.items() if k != "knowledge"})
+    return section
 
 
 async def _briefing_changes(conn: Any, target_id: Any, *, device: bool, hunt_id: Any) -> dict[str, Any]:
@@ -725,17 +708,9 @@ async def _briefing_changes(conn: Any, target_id: Any, *, device: bool, hunt_id:
     endpoints = sections.get("endpoints") or {}
     deployment = sections.get("deployment") or {}
     knowledge = report.get("knowledge") or {}
-    base_significant = bool(
-        (endpoints.get("removed") or {}).get("count")
-        or (endpoints.get("auth_surface") or {}).get("significant")
-        or deployment.get("significant")
-        or (sections.get("services") or {}).get("added")
-        or (sections.get("services") or {}).get("no_longer_observed")
-    )
     return {
         "since": report["since"],
         "significant": report.get("significant", False),
-        "_base_significant": base_significant,
         "endpoints_added": (endpoints.get("added") or {}).get("count", 0),
         "endpoints_removed": (endpoints.get("removed") or {}).get("count", 0),
         "auth_surface_changed": bool((endpoints.get("auth_surface") or {}).get("significant")),

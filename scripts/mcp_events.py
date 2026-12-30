@@ -764,12 +764,9 @@ class EventManager:
         # settlements once, in bounded pages, without chasing new arrivals.
         total = _safe_int(record.get("actions_total")) or 0
         offset = 0
-        pages = 0
-        max_pages = 50
-        while offset < total and pages < max_pages:
+        while offset < total:
             if cancel_flag is not None and cancel_flag.is_set():
                 return None
-            pages += 1
             page = self.client.fetch_hunt_action_page(path, offset)
             rows = page.get("actions") or []
             match = find(rows)

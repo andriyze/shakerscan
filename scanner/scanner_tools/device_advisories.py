@@ -323,8 +323,12 @@ _PRE_RELEASE_RANK: dict[str, int] = {
 _PRE_RELEASE = frozenset(_PRE_RELEASE_RANK)
 
 # Names Nmap's probe file still emits that no NVD record carries -> current NVD identities.
+# Kept aligned with api/exposure/service_intel.py (PRODUCT_CPE_ALIASES / RETIRED_CPES).
 _RETIRED_CPE_ALIASES: dict[tuple[str, str, str], tuple[tuple[str, str, str], ...]] = {
-    ("a", "igor_sysoev", "nginx"): (("a", "f5", "nginx"), ("a", "nginx", "nginx")),
+    ("a", "igor_sysoev", "nginx"): (("a", "f5", "nginx"), ("a", "nginx", "nginx"), ("a", "f5", "nginx_open_source")),
+    ("a", "f5", "nginx"): (("a", "nginx", "nginx"), ("a", "f5", "nginx_open_source")),
+    ("a", "nginx", "nginx"): (("a", "f5", "nginx"), ("a", "f5", "nginx_open_source")),
+    ("a", "f5", "nginx_open_source"): (("a", "f5", "nginx"), ("a", "nginx", "nginx")),
     ("a", "matt_johnston", "dropbear_ssh_server"): (("a", "dropbear_ssh_project", "dropbear_ssh"),),
     ("a", "mysql", "mysql"): (("a", "oracle", "mysql"),),
     ("a", "mortbay", "jetty"): (("a", "eclipse", "jetty"),),
@@ -490,7 +494,14 @@ def match_advisories(
     analysed it (``range_source: cna``). Off by default, so device posture and every caller that
     did not ask reads NVD-analysed records only."""
     query_cpe = str(cpe or "").strip()
+    query_product = str(product or "").strip().lower()
+    raw_version = str(version or "").strip()
+    is_mariadb = "mariadb" in f"{query_product} {raw_version} {query_cpe}".lower()
     query_identity = _cpe_identity(query_cpe)
+    if is_mariadb and query_identity and query_identity[1].value in ("mysql", "oracle") and query_identity[2].value == "mysql":
+        # Nmap often attaches cpe:/a:mysql:mysql:... to MariaDB greetings; never match Oracle MySQL CVEs.
+        ver_part = "*" if query_identity[3].wildcard else "-" if query_identity[3].not_applicable else query_identity[3].value
+        query_identity = _cpe_identity(f"cpe:2.3:a:mariadb:mariadb:{ver_part}:*:*:*:*:*:*:*")
     query_identities = [query_identity] if query_identity else []
     if query_identity:
         key = (query_identity[0].value, query_identity[1].value, query_identity[2].value)
@@ -499,18 +510,21 @@ def match_advisories(
             alias_id = _cpe_identity(f"cpe:2.3:{part}:{vendor}:{prod}:{ver_part}:*:*:*:*:*:*:*")
             if alias_id:
                 query_identities.append(alias_id)
-    query_product = str(product or "").strip().lower()
-    raw_version = str(version or "").strip()
     version_is_span = web_identity.is_version_span(raw_version)
     query_version = "" if version_is_span else raw_version
-    if query_version and "mariadb" in query_version.lower():
-        query_version = re.sub(r"-mariadb(?:\b.*)?$", "", query_version, flags=re.IGNORECASE).strip()
+
+    def _clean_mariadb_version(val: str) -> str:
+        val = re.sub(r"^5\.5\.5-(?=[0-9]+\.[0-9]+\.[0-9]+)", "", val)
+        return re.sub(r"-mariadb(?:\b.*)?$", "", val, flags=re.IGNORECASE).strip()
+
+    if query_version and is_mariadb:
+        query_version = _clean_mariadb_version(query_version)
     if not query_version and not version_is_span and query_identity:
         identity_version = query_identity[3]
         if not identity_version.wildcard and not identity_version.not_applicable:
             query_version = identity_version.value
-            if "mariadb" in query_version.lower():
-                query_version = re.sub(r"-mariadb(?:\b.*)?$", "", query_version, flags=re.IGNORECASE).strip()
+            if is_mariadb:
+                query_version = _clean_mariadb_version(query_version)
     matches: list[dict[str, Any]] = []
     for raw in list(records or [])[:100_000]:
         if not isinstance(raw, dict):

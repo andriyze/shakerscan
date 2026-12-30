@@ -292,8 +292,9 @@ async def preview_scan_contract(request: ScanFamilyPreviewRequest):
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     resolved = list(contract.execution_plan.resolved_families)
+    single_page = bool(contract.policy.page_path)
     prerequisites = ["http.request"]
-    if "recon" in resolved:
+    if "recon" in resolved and not single_page:
         prerequisites.extend(["web.probe", "web.crawl"])
     return {
         "preset": contract.execution_plan.family_preset,
@@ -312,7 +313,7 @@ async def preview_scan_contract(request: ScanFamilyPreviewRequest):
             for family in resolved
             if family in SCAN_MINIMUM_FAMILY_QUOTAS[contract.budget_profile]
         },
-        "execution_topology": request.execution_topology,
+        "execution_topology": "single_worker" if single_page else request.execution_topology,
         "ai_used": False,
     }
 

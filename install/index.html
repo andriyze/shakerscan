@@ -585,26 +585,41 @@ dotenv_port() {
 dotenv_host() {
     [ -f "$1" ] && [ -r "$1" ] || return 0
     LC_ALL=C awk -v key="$2" '
+        function closing(s, q,    i) {
+            for (i = 1; i <= length(s); i++) {
+                if (q == "\"" && substr(s, i, 1) == "\\") i++
+                else if (substr(s, i, 1) == q) return i
+            }
+            return 0
+        }
         NR == 1 { sub(/^\357\273\277/, "") }
+        { sub(/\r$/, "") }
+        multiline != "" {
+            if (closing($0, multiline)) multiline = ""
+            next
+        }
         {
-            sub(/\r$/, "")
             sub(/^[[:space:]]*/, "")
             sub(/^export[[:space:]]+/, "")
             if (!match($0, /^[^[:space:]#:=]+[[:space:]]*[:=][[:space:]]*/)) next
             name = substr($0, 1, RLENGTH)
             sub(/[[:space:]:=].*$/, "", name)
-            if (name != key) next
             value = substr($0, RLENGTH + 1)
             q = substr(value, 1, 1)
             if (q == "\"" || q == "\047") {
-                value = substr(value, 2)
-                sub(q ".*$", "", value)
+                rest = substr(value, 2)
+                endpos = closing(rest, q)
+                if (!endpos) {
+                    multiline = q
+                    next
+                }
+                value = substr(rest, 1, endpos - 1)
             } else {
                 if (value ~ /^#/) value = ""
                 else sub(/[[:space:]]+#.*$/, "", value)
                 sub(/[[:space:]]+$/, "", value)
             }
-            found = value
+            if (name == key) found = value
         }
         END { if (found != "") print found }
     ' "$1"

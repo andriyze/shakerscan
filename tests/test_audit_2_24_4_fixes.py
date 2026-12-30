@@ -390,6 +390,113 @@ def test_dotenv_port_and_read_dotenv_value_edge_cases(tmp_path):
 def test_scan_contract_preview_accepts_page_path():
     from api.scan.read_router import ScanFamilyPreviewRequest, preview_scan_contract
 
-    req = ScanFamilyPreviewRequest(page_path="/login", include_families=["recon"])
+    req = ScanFamilyPreviewRequest(page_path="/login", include_families=["recon"], execution_topology="parallel")
     res = asyncio.run(preview_scan_contract(req))
     assert res["resolved_families"] == ["recon"]
+    assert res["derived_prerequisites"] == ["http.request"]
+    assert res["execution_topology"] == "single_worker"
+
+
+def test_mariadb_with_mysql_cpe_never_matches_oracle_mysql_cves():
+    from scanner.scanner_tools import device_advisories
+
+    mysql_records = [{
+        "advisory_id": "CVE-2024-21000",
+        "cpe": "cpe:2.3:a:oracle:mysql:*:*:*:*:*:*:*:*",
+        "product": "mysql",
+        "version_end_including": "10.6.24",
+        "severity": "high",
+    }]
+    matches = device_advisories.match_advisories(
+        mysql_records,
+        cpe="cpe:/a:mysql:mysql:5.5.5-10.6.24-mariadb",
+        product="MariaDB",
+        version="5.5.5-10.6.24-MariaDB",
+    )
+    assert matches == []
+
+    # nginx alias parity with Exposure (a:f5:nginx_open_source).
+    nginx_records = [{
+        "advisory_id": "CVE-2024-7347",
+        "cpe": "cpe:2.3:a:f5:nginx_open_source:*:*:*:*:*:*:*:*",
+        "product": "nginx_open_source",
+        "version_end_excluding": "1.27.1",
+        "severity": "medium",
+    }]
+    nginx_matches = device_advisories.match_advisories(
+        nginx_records,
+        cpe="cpe:/a:igor_sysoev:nginx:1.24.0",
+        product="nginx",
+        version="1.24.0",
+    )
+    assert nginx_matches and nginx_matches[0]["match_type"] == "exact_cpe_version_range"
+
+
+def test_incomplete_nmap_runstats_with_host_is_partial():
+    from api.capabilities.network import ServiceFingerprintAdapter
+
+    xml = """<?xml version="1.0"?>
+    <nmaprun>
+      <host><address addr="10.0.0.5" addrtype="ipv4"/>
+        <ports><port protocol="tcp" portid="80"><state state="open"/><service name="http" method="probed"/></port></ports>
+      </host>
+      <runstats><finished exit="error"/></runstats>
+    </nmaprun>"""
+    parsed = ServiceFingerprintAdapter().parse(xml)
+    assert parsed.status == "partial" and "nmap_incomplete_run" in parsed.errors
+
+
+def test_remote_mcp_workspace_synced_when_discovery_fails(tmp_path):
+    from shakerscan import cli
+
+    ws = tmp_path / "agent-ws"
+    state_dir = tmp_path / "state"
+    # First launch writes remote server with workspace "alpha".
+    cli.prepare_workspace(
+        ws, "https://ent.example", "alice", "shakerscan", authenticated=True,
+        mcp_env={"SHAKERSCAN_WORKSPACE": "alpha"},
+        remote_servers={"enterprise-tools": "https://ent.example/mcp"},
+        state_directory=state_dir,
+    )
+    # Second launch switches to "beta" while discovery fails (remote_servers={}).
+    cli.prepare_workspace(
+        ws, "https://ent.example", "alice", "shakerscan", authenticated=True,
+        mcp_env={"SHAKERSCAN_WORKSPACE": "beta"},
+        remote_servers={},
+        state_directory=state_dir,
+    )
+    mcp_json = json.loads((ws / ".mcp.json").read_text(encoding="utf-8"))
+    opencode_json = json.loads((ws / "opencode.json").read_text(encoding="utf-8"))
+    assert mcp_json["mcpServers"]["enterprise-tools"]["env"]["SHAKERSCAN_WORKSPACE"] == "beta"
+    assert opencode_json["mcp"]["enterprise-tools"]["environment"]["SHAKERSCAN_WORKSPACE"] == "beta"
+
+    # Third launch clears workspace while discovery still fails.
+    cli.prepare_workspace(
+        ws, "https://ent.example", "alice", "shakerscan", authenticated=True,
+        mcp_env={},
+        remote_servers={},
+        state_directory=state_dir,
+    )
+    mcp_json2 = json.loads((ws / ".mcp.json").read_text(encoding="utf-8"))
+    opencode_json2 = json.loads((ws / "opencode.json").read_text(encoding="utf-8"))
+    assert "SHAKERSCAN_WORKSPACE" not in (mcp_json2["mcpServers"]["enterprise-tools"].get("env") or {})
+    assert opencode_json2["mcp"]["enterprise-tools"]["environment"]["SHAKERSCAN_WORKSPACE"] == ""
+
+
+def test_dotenv_host_skips_multiline_values(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        'SHAKERSCAN_PUBLIC_HOST=10.10.0.5\n'
+        'NOTES="line1\n'
+        'SHAKERSCAN_PUBLIC_HOST=evil.invalid\n'
+        'line3"\n',
+        encoding="utf-8",
+    )
+    script = f"""
+    set -eu
+    eval "$(sed -n '/^dotenv_host()/,/^print_next_steps()/p' {json.dumps(str(REPO_ROOT / 'install' / 'index.sh'))} | sed '$d')"
+    dotenv_host {json.dumps(str(env_file))} SHAKERSCAN_PUBLIC_HOST
+    """
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+    assert proc.stdout.strip() == "10.10.0.5"
+
