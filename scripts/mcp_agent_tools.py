@@ -1341,11 +1341,19 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
         target = _seg(arguments.get("target_id") or "")
         paths = {
             "coverage": (f"/targets/{target}/asm/coverage", {}),
-            "endpoints": (f"/targets/{target}/asm/endpoints", {"limit": limit, "offset": arguments.get("offset")}),
-            "diff": (f"/targets/{target}/asm/diff", {"limit": limit}),
+            "endpoints": (f"/targets/{target}/asm/endpoints", {"status": arguments.get("status"), "limit": limit, "offset": arguments.get("offset")}),
+            "diff": (f"/targets/{target}/asm/diff", {"days": arguments.get("days"), "limit": limit}),
             "activity": (f"/targets/{target}/asm/activity", {"limit": limit}),
             "policy": (f"/targets/{target}/asm/policy", {}),
-            "exposure_assets": ("/exposure/assets", {"root_domain": arguments.get("root_domain"), "limit": limit}),
+            "check_families": ("/asm/check-families", {}),
+            "exposure_graph": ("/exposure/graph", {"root_domain": arguments.get("root_domain")}),
+            "exposure_assets": ("/exposure/assets", {
+                "root_domain": arguments.get("root_domain"),
+                "cohort": arguments.get("cohort"),
+                "kind": arguments.get("kind"),
+                "action_reason": arguments.get("action_reason"),
+                "limit": limit,
+            }),
             "exposure_services": ("/exposure/services", {"target_id": arguments.get("target_id"),
                                                          "root_domain": arguments.get("root_domain"),
                                                          "advisory_id": arguments.get("advisory_id"),
@@ -1365,7 +1373,9 @@ def _asm_read(view: str) -> Callable[[Any, dict[str, Any]], Any]:
             "exposure_target": (f"/exposure/targets/{target}", {}),
             "advisory": (f"/exposure/advisories/{_seg(arguments.get('advisory_id') or '')}", {}),
             "exposure_changes": ("/exposure/changes", {"target_id": arguments.get("target_id"),
-                                                       "root_domain": arguments.get("root_domain")}),
+                                                       "root_domain": arguments.get("root_domain"),
+                                                       "days": arguments.get("days"),
+                                                       "since": arguments.get("since")}),
             "discovery_list": ("/discovery", {"limit": limit}),
             "discovery_get": (f"/discovery/{_seg(arguments.get('discovery_id') or '')}", {}),
         }
@@ -1525,6 +1535,11 @@ def _asm_recon(client: Any, arguments: dict[str, Any]) -> Any:
     return _send(client, "POST", f"/targets/{_seg(arguments['target_id'])}/asm/recon", body)
 
 
+def _asm_prune(client: Any, arguments: dict[str, Any]) -> Any:
+    body = {k: arguments[k] for k in ("max_probe", "retire_threshold") if k in arguments and arguments[k] is not None}
+    return _send(client, "POST", f"/targets/{_seg(arguments['target_id'])}/asm/prune", body)
+
+
 def _asm_improve(client: Any, arguments: dict[str, Any]) -> Any:
     target_id = arguments["target_id"]
     authorized, target = _authorized(client, target_id)
@@ -1533,7 +1548,11 @@ def _asm_improve(client: Any, arguments: dict[str, Any]) -> Any:
             "target_authorization", _authorize_command(target, target_id),
             "ASM improve may run active testing: it needs the target's standing authorization, which only a person "
             "grants. Passive recon (action=recon) needs none.", target_id=target_id)
-    body = {"endpoint_filter": arguments["endpoint_filter"]} if "endpoint_filter" in arguments else {}
+    body = {
+        k: arguments[k]
+        for k in ("endpoint_filter", "check_family", "batch_size", "stale_days", "exploit_depth")
+        if k in arguments and arguments[k] is not None
+    }
     return _send(client, "POST", f"/targets/{_seg(target_id)}/asm/improve", body)
 
 
@@ -1553,8 +1572,8 @@ ASM = Tool(
     "exposure_services (25/page; cursor; CVEs need advisory_id or include_candidates), "
     "exposure_briefings, exposure_intel_status (Engine 2.18+ only: "
     "advisory_status/intel/sort/include_candidates are silently ignored on older engines), "
-    "See action enum. "
-    "Actions: discovery_start, recon, improve (active needs auth).",
+    "exposure_graph, check_families. See action enum. "
+    "Actions: discovery_start, recon, prune, improve (active needs auth).",
     {"target_id": UUID, "root_domain": {"type": "string", "minLength": 1, "maxLength": 253},
      "discovery_id": UUID, "scan_id": UUID,
      "advisory_id": {"type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,19}$"},
@@ -1565,12 +1584,28 @@ ASM = Tool(
      "include_catalog": {"type": "boolean"},
      "target_kind": {"type": "string", "enum": ["all", "web", "device"]},
      "endpoint_filter": {"type": "string", "minLength": 1, "maxLength": 64},
+     "check_family": {"type": "string", "enum": ["all", "sqli", "xss", "auth", "bola"], "description": "ASM check family"},
+     "batch_size": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "batch size"},
+     "stale_days": {"type": "integer", "minimum": 0, "maximum": 3650, "description": "stale window days"},
+     "exploit_depth": {"type": "boolean", "description": "deep test"},
+     "status": {"type": "string", "enum": ["untested", "in_progress", "tested", "stale", "gone"], "description": "endpoint status"},
+     "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "lookback days"},
+     "since": {"type": "string", "maxLength": 64, "description": "ISO timestamp"},
+     "cohort": {"type": "string", "maxLength": 64, "description": "target cohort"},
+     "kind": {"type": "string", "maxLength": 64, "description": "asset kind"},
+     "action_reason": {"type": "string", "maxLength": 64, "description": "action reason"},
+     "max_probe": {"type": "integer", "minimum": 1, "maximum": 500, "description": "max paths"},
+     "retire_threshold": {"type": "integer", "minimum": 1, "maximum": 10, "description": "404 streak"},
      "search": {"type": "string", "maxLength": 200},
      "budget_profile": {"type": "string", "enum": ["fast", "balanced", "thorough"]},
      "limit": LIMIT, "cursor": CURSOR, "offset": {"type": "integer", "minimum": 0, "maximum": 100000}},
-    {**{view: (("target_id", "limit", *(("offset",) if view == "endpoints" else ())), _asm_read(view))
+    {**{view: (("target_id", "limit",
+                *(("offset", "status") if view == "endpoints" else ()),
+                *(("days",) if view == "diff" else ())), _asm_read(view))
         for view in _ASM_TARGET_VIEWS},
-     "exposure_assets": (("root_domain", "limit"), _asm_read("exposure_assets")),
+     "check_families": ((), _asm_read("check_families")),
+     "exposure_graph": (("root_domain",), _asm_read("exposure_graph")),
+     "exposure_assets": (("root_domain", "cohort", "kind", "action_reason", "limit"), _asm_read("exposure_assets")),
      "exposure_services": (("target_id", "root_domain", "advisory_id", "advisory_status", "intel", "sort",
                             "include_candidates", "target_kind", "search", "scan_id", "limit", "offset", "cursor"),
                            _asm_read("exposure_services")),
@@ -1578,18 +1613,19 @@ ASM = Tool(
      "exposure_intel_status": ((), _asm_read("exposure_intel_status")),
      "exposure_target": (("target_id", "limit", "offset"), _asm_read("exposure_target")),
      "advisory": (("advisory_id",), _asm_read("advisory")),
-     "exposure_changes": (("target_id", "root_domain"), _asm_read("exposure_changes")),
+     "exposure_changes": (("target_id", "root_domain", "days", "since"), _asm_read("exposure_changes")),
      "discovery_list": (("limit",), _asm_read("discovery_list")),
      "discovery_get": (("discovery_id",), _asm_read("discovery_get")),
      "gungnir_status": ((), _asm_gungnir_status),
      "domains": (("limit",), _asm_domains),
      "discovery_start": (("root_domain",), _asm_discovery_start),
      "recon": (("target_id", "budget_profile"), _asm_recon),
-     "improve": (("target_id", "endpoint_filter"), _asm_improve)},
+     "prune": (("target_id", "max_probe", "retire_threshold"), _asm_prune),
+     "improve": (("target_id", "endpoint_filter", "check_family", "batch_size", "stale_days", "exploit_depth"), _asm_improve)},
     _annotations(read_only=False, open_world=True), "/targets/{target_id}/asm",
     required={**{view: ("target_id",) for view in _ASM_TARGET_VIEWS}, "discovery_get": ("discovery_id",),
               "exposure_target": ("target_id",), "advisory": ("advisory_id",),
-              "discovery_start": ("root_domain",), "recon": ("target_id",), "improve": ("target_id",)},
+              "discovery_start": ("root_domain",), "recon": ("target_id",), "prune": ("target_id",), "improve": ("target_id",)},
 )
 
 

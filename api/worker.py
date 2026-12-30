@@ -10543,38 +10543,37 @@ async def process_discovery_job(job_data: dict):
             WHERE id = $2
         """, now, uuid.UUID(discovery_id))
 
-    # Run discovery
-    result = await run_discovery(root_domain)
+    # Run discovery with bounded DNS planning and guaranteed terminal state on error
+    result: dict[str, Any] = {}
+    error: str | None = None
+    try:
+        result = await run_discovery(root_domain)
+        error = result.get('error')
+        dns_plan = (
+            None
+            if error
+            else await target_resolution.plan_discovered_targets(
+                result.get('subdomains', []),
+                root_domain=root_domain,
+                evidence=result.get('name_sources'),
+                deadline_seconds=120.0,
+            )
+        )
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {str(exc)[:400]}"
+        dns_plan = None
 
     completed_at = utc_now()
-    error = result.get('error')
-    dns_plan = None if error else await target_resolution.plan_discovered_targets(result.get('subdomains', []), root_domain=root_domain, evidence=result.get('name_sources'))
-
-    # Update database
-    async with db_pool.acquire() as conn:
-        if error:
-            await conn.execute("""
-                UPDATE discovery_runs SET
-                    status = 'failed',
-                    error_message = $1,
-                    completed_at = $2
-                WHERE id = $3
-            """, error, completed_at, uuid.UUID(discovery_id))
-        else:
-            # Only names that publish an address record become scannable targets; the rest are
-            # counted in the run so the operator sees they were found and why they were skipped.
-            resolution = await target_resolution.store_discovered_targets(conn, dns_plan, root_domain, evidence=result.get('name_sources'), discovery_id=str(discovery_id), observed_at=completed_at.isoformat())
-            await conn.execute("""
-                UPDATE discovery_runs SET
-                    status = 'completed',
-                    subdomains_found = $1,
-                    new_subdomains = $2,
-                    result = $3,
-                    sources_used = $4,
-                    completed_at = $5
-                WHERE id = $6
-            """, result.get('total', 0), resolution['added'], json.dumps(result.get('subdomains', [])),
-                 json.dumps({**(result.get('by_source') if isinstance(result.get('by_source'), dict) else {}), 'dns_resolution': resolution, 'source_errors': result.get('source_errors') or {}}), completed_at, uuid.UUID(discovery_id))
+    error = await _persist_discovery_result(
+        db_pool,
+        target_resolution,
+        discovery_id=str(discovery_id),
+        root_domain=root_domain,
+        result=result,
+        dns_plan=dns_plan,
+        error=error,
+        completed_at=completed_at,
+    )
 
     job_key = f"job:{job_id}"
     r.hset(job_key, mapping={
@@ -10584,7 +10583,7 @@ async def process_discovery_job(job_data: dict):
     # Expire completed/failed job keys after 24 hours
     r.expire(job_key, 86400)
 
-    print(f"[{job_id[:8]}] Discovery completed: {root_domain} | Found: {result.get('total', 0)} subdomains", flush=True)
+    print(f"[{job_id[:8]}] Discovery {'failed' if error else 'completed'}: {root_domain} | Found: {result.get('total', 0)} subdomains", flush=True)
 
 
 # ===========================================================================
@@ -10715,6 +10714,28 @@ def _active_endpoint_telemetry_present(report: dict | None) -> bool:
     if endpoint_attempt_schema_from_report(report) is None:
         return False
     return bool(active.get('per_endpoint_telemetry')) or isinstance(active.get('endpoint_attempts'), list)
+
+
+try:
+    from scan.asm_batch_helpers import (
+        canonical_v2_asm_batch_completed as _canonical_v2_asm_batch_completed,
+        handle_rate_deferral_leases as _handle_rate_deferral_leases,
+        harvest_asm_batch_worklist as _harvest_asm_batch_worklist,
+        persist_discovery_result as _persist_discovery_result,
+        record_canonical_v2_asm_completion as _record_canonical_v2_asm_completion,
+        release_canonical_lease_best_effort as _release_canonical_lease_best_effort,
+        resolve_worker_authz_routes as _resolve_worker_authz_routes,
+    )
+except ModuleNotFoundError:
+    from api.scan.asm_batch_helpers import (
+        canonical_v2_asm_batch_completed as _canonical_v2_asm_batch_completed,
+        handle_rate_deferral_leases as _handle_rate_deferral_leases,
+        harvest_asm_batch_worklist as _harvest_asm_batch_worklist,
+        persist_discovery_result as _persist_discovery_result,
+        record_canonical_v2_asm_completion as _record_canonical_v2_asm_completion,
+        release_canonical_lease_best_effort as _release_canonical_lease_best_effort,
+        resolve_worker_authz_routes as _resolve_worker_authz_routes,
+    )
 
 
 def _ledger_status_from_endpoint_attempt(attempt: dict[str, Any]) -> tuple[str, str | None]:
@@ -14029,12 +14050,15 @@ async def process_exploit_batch_job(job_data: dict):
         rate = {"granted": 0, "limited": True, "requested": len(endpoint_ids), "reason": str(exc)}
     rate_entry = str(rate.get("entry_id") or job_data.get('domain_rate_hold_id') or scan_id)
     granted, reduction = max(0, int(rate.get("granted") or 0)), None
-    if granted <= 0 and endpoint_ids:
-        try:
-            async with db_pool.acquire() as conn:
-                await _release_claimed_endpoints_for_domain_rate(conn, endpoint_ids)
-        except Exception as exc:
-            print(f"[asm {job_id[:8]}] domain-rate release error: {exc}", flush=True)
+    defer_canonical_partial = bool(canonical_claim_ids is not None and 0 < granted < len(endpoint_ids))
+    if (granted <= 0 or defer_canonical_partial) and endpoint_ids:
+        if defer_canonical_partial:
+            domain_rate.measure(rate_entry, 0)
+        await _handle_rate_deferral_leases(
+            db_pool, asm_inventory,
+            canonical_claim_ids=canonical_claim_ids, endpoint_ids=endpoint_ids,
+            job_id=job_id, legacy_release_fn=_release_claimed_endpoints_for_domain_rate,
+        )
         if slot_acquired:
             _release_parallel_shard_slot(r, parent_id, slot_id)
             slot_acquired = False
@@ -14044,8 +14068,10 @@ async def process_exploit_batch_job(job_data: dict):
                 status="pending", from_statuses=("running",),
             )
         if released_claim.endswith("0"):
-            # Cancellation or another terminal transition won the race. Do not put
-            # a terminal scan back on the queue merely because its rate slot closed.
+            await _release_canonical_lease_best_effort(
+                db_pool, asm_inventory,
+                canonical_claim_ids=canonical_claim_ids, endpoint_ids=endpoint_ids, job_id=job_id,
+            )
             current_status = str(current_status or "not_claimable")
             print(
                 f"[asm {job_id[:8]}] scan became terminal before domain-rate requeue; skipping",
@@ -14491,6 +14517,15 @@ async def process_exploit_batch_job(job_data: dict):
                         if incomplete_ids:
                             verdict = 'partial_findings' if findings else ('partial_timeout' if meta.get('timed_out') else 'partial')
                             await asm_inventory.mark_partial(conn, incomplete_ids, verdict=verdict)
+                    elif not partial and not batch_cancelled and _canonical_v2_asm_batch_completed(result):
+                        domain_rate.measure(rate_entry, 0)
+                        await _record_canonical_v2_asm_completion(
+                            conn, asm_inventory,
+                            endpoint_ids=endpoint_ids, findings=findings, result=result,
+                            scan_id=scan_id, parent_id=parent_id, campaign_id=campaign_id,
+                            worker_id=worker_id, auth_state=auth_state, check_family=check_family,
+                            started_at=now, completed_at=completed_at,
+                        )
                     elif partial:
                         verdict = 'partial_findings' if findings else ('partial_timeout' if meta.get('timed_out') else 'partial')
                         domain_rate.measure(rate_entry, len(endpoint_ids))
@@ -14546,7 +14581,9 @@ async def process_exploit_batch_job(job_data: dict):
                         )
                     if finish_campaign_on_complete and not batch_cancelled:
                         await asm_inventory.finish_campaign(conn, campaign_id, status='completed')
-                    wl = (result.get('active_checks') or {}).get('active_worklist')
+                    wl = await _harvest_asm_batch_worklist(
+                        db_pool, result, scan_id=scan_id, target_url=target, scan_opts=scan_opts,
+                    )
                     if wl:  # keep inventory fresh with anything new this run surfaced
                         await asm_inventory.upsert_endpoints(
                             conn, target_id, wl, source='asm', auth_state=auth_state,
@@ -14557,6 +14594,9 @@ async def process_exploit_batch_job(job_data: dict):
         else:
             try:
                 async with db_pool.acquire() as conn:
+                    # Release leased endpoints immediately so failed batches do not strand
+                    # inventory rows in_progress for the full 60-minute lease TTL.
+                    await asm_inventory.mark_partial(conn, endpoint_ids, verdict='error')
                     await asm_inventory.record_endpoint_attempts(
                         conn,
                         endpoint_ids,
@@ -18846,18 +18886,8 @@ async def process_canonical_http_capability_job(job_data: dict[str, Any]) -> Non
                 "secret_values_visible": False,
             }
         elif capability_name == "authz.verify":
-            from hunt.service_binding import endpoint_target
-            routes = [str(item) for item in capability_input["routes"]]
-            resolved_routes = []
-            for route in routes:
-                target, resolved_route = endpoint_target(target, route, hunt_policy,
-                                            base_url=capability_input.get("origin") or target_url)
-                resolved_routes.append(resolved_route)
-            routes = resolved_routes
-            authz_base = capability_input.get("origin") or routes[0]
-            selected_route_origins = tuple(
-                urllib.parse.urlunsplit((*urllib.parse.urlsplit(route)[:2], "", "", ""))
-                for route in routes
+            target, routes, authz_base, selected_route_origins = _resolve_worker_authz_routes(
+                target, capability_input, hunt_policy, target_url,
             )
             primary_ref = str(capability_input.get("primary_session_ref") or "")
             secondary_ref = str(capability_input.get("secondary_session_ref") or "")
@@ -19061,7 +19091,7 @@ async def process_canonical_http_capability_job(job_data: dict[str, Any]) -> Non
                         target=target,
                         approval_receipt_id=policy.approval_receipt_id,
                         scope_receipt_id=target.scope_receipt_id,
-                        action_name="hunt.capability:http.request",
+                        action_name=f"hunt.capability:{capability_name}",
                     )
                     worker_session = await session_store.load_for_worker(
                         authority_conn,
@@ -19086,7 +19116,7 @@ async def process_canonical_http_capability_job(job_data: dict[str, Any]) -> Non
                     target=target,
                     approval_receipt_id=policy.approval_receipt_id,
                     scope_receipt_id=target.scope_receipt_id,
-                    action_name="hunt.capability:http.request",
+                    action_name=f"hunt.capability:{capability_name}",
                 )
                 from hunt.http_principal import resolve_http_principal
                 trusted_headers, worker_session = await resolve_http_principal(
@@ -19102,7 +19132,7 @@ async def process_canonical_http_capability_job(job_data: dict[str, Any]) -> Non
             if capability_name == "http.concurrent_batch":
                 from capabilities.http_batch import execute_concurrent_http_batch, expand_concurrent_batch_requests
 
-                async def execute_batch() -> dict[str, Any]:
+                async def execute_batch(cancelled_fn: Any = None) -> dict[str, Any]:
                     return await execute_concurrent_http_batch(
                         target_url,
                         public_input,
@@ -19112,6 +19142,7 @@ async def process_canonical_http_capability_job(job_data: dict[str, Any]) -> Non
                         principal_slot=principal_slot,
                         transaction_recorder=_record_call,
                         timeout_seconds=min(30, max(1, int(spec.default_timeout_ms / 1000))),
+                        cancelled=cancelled_fn,
                     )
 
                 from capabilities.inline import HttpConcurrentBatchExecutionAdapter

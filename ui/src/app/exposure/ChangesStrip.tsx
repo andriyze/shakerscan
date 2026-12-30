@@ -33,8 +33,10 @@ function useLastVisitAnchor(storageKey: string): string | null {
 
 const TILE_TONES: Record<string, string> = {
   new_assets: 'text-teal-300',
+  new_services: 'text-cyan-300',
   new_critical: 'text-red-300',
   new_high: 'text-orange-300',
+  newly_proven: 'text-rose-300',
   resolved: 'text-emerald-300',
   failed_scans: 'text-red-200',
   went_stale: 'text-yellow-300',

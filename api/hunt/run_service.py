@@ -1618,12 +1618,24 @@ class HuntRunService:
                         )
                 # Rebinding the same revision also refreshes older context packs that lack
                 # capability-gap metadata, without inventing a second binding event.
+                delivered_methodology: dict[str, Any] | None = None
+                if auto_read:
+                    delivered_methodology = {
+                        "skill_id": explicit.skill_id,
+                        "title": explicit.title,
+                        "version": explicit.version,
+                        "body_sha256": explicit.body_sha256,
+                        "body": read_skill_body(explicit),
+                    }
                 if changed or context != _decode_json(row["context_pack"], {}):
                     await connection.execute(
                         "UPDATE hunt_runs SET context_pack=$2, updated_at=NOW() WHERE id=$1",
                         hunt_uuid, json.dumps(context),
                     )
-        return await self.get(hunt_id, include_actions=include_actions)
+        result = await self.get(hunt_id, include_actions=include_actions)
+        if delivered_methodology is not None:
+            result = {**result, "methodology": delivered_methodology}
+        return result
 
     async def unbind_skill(
         self, hunt_id: str, skill_id: str, *, reason: str = "",

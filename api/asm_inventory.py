@@ -676,8 +676,9 @@ def _probe_auth_curl_config(options: dict[str, Any] | None) -> str:
     lines: list[str] = []
 
     def _cfg(opt: str, value: str) -> str:
-        # curl config values are double-quoted; escape backslash then quote.
-        escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+        # Reject/strip CR/LF/NUL so a stored header or cookie cannot inject curl -K directives.
+        clean = str(value).replace("\r", "").replace("\n", "").replace("\x00", "")
+        escaped = clean.replace("\\", "\\\\").replace('"', '\\"')
         return f'{opt} = "{escaped}"'
 
     h = o.get("auth_header")
@@ -699,6 +700,48 @@ def _probe_auth_curl_config(options: dict[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
+def _pinned_resolve_arg(url: str) -> str | None:
+    """Resolve and validate the target host against deployment/SSRF address policy, returning a
+    curl ``--resolve host:port:ip`` entry or ``""`` when policy blocks the destination (``None``
+    when the address is a literal IP already validated or DNS is unavailable)."""
+    import ipaddress as _ipaddress
+    import socket as _socket
+    import urllib.parse as _urlparse
+
+    parsed = _urlparse.urlsplit(url)
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return ""
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        import target_address_policy as _tap
+    except ModuleNotFoundError:
+        try:
+            from api import target_address_policy as _tap
+        except ModuleNotFoundError:
+            _tap = None  # type: ignore[assignment]
+    try:
+        ip = _ipaddress.ip_address(host.strip("[]"))
+        if _tap is not None and not _tap.ip_allowed(str(ip)):
+            return ""
+        return None
+    except ValueError:
+        pass
+    try:
+        infos = _socket.getaddrinfo(host, port, type=_socket.SOCK_STREAM)
+    except OSError:
+        return None
+    addresses = list(dict.fromkeys(info[4][0] for info in infos if info and info[4]))
+    if not addresses:
+        return None
+    for addr in addresses:
+        if _tap is not None and not _tap.ip_allowed(addr):
+            return ""
+    chosen = addresses[0]
+    formatted = f"[{chosen}]" if ":" in chosen else chosen
+    return f"{host}:{port}:{formatted}"
+
+
 async def _probe_path_status(base_url: str, path: str, auth_config: str, timeout: int) -> tuple[str, int]:
     """Safe GET probe returning ``(http_code, body_size)``. Uses GET only (never a
     write method) so it cannot mutate the target. Returns ``("ERR", -1)`` on any
@@ -711,11 +754,16 @@ async def _probe_path_status(base_url: str, path: str, auth_config: str, timeout
     if "://" not in base_url:
         base_url = "https://" + base_url.lstrip("/")
     url = base_url.rstrip("/") + (path if path.startswith("/") else "/" + path)
+    resolve_arg = await asyncio.to_thread(_pinned_resolve_arg, url)
+    if resolve_arg == "":
+        return ("ERR", -1)
     cmd = [
-        "curl", "-sS", "-k", "-o", "/dev/null", "-w", "%{http_code} %{size_download}",
+        "curl", "-g", "-sS", "-k", "-o", "/dev/null", "-w", "%{http_code} %{size_download}",
         "--max-time", str(max(2, timeout - 1)),
         "-X", "GET", "-H", "User-Agent: Mozilla/5.0 (ShakerScan ASM reachability)",
     ]
+    if resolve_arg:
+        cmd += ["--resolve", resolve_arg]
     stdin_bytes: bytes | None = None
     if auth_config:
         # Auth secrets go to curl via a `-K -` config on stdin, never on argv, so they
@@ -943,6 +991,7 @@ async def sweep_endpoint_reachability(
     concurrency: int = 24,
     timeout: int = 5,
     retire_threshold: int | None = None,
+    db_pool: Any = None,
 ) -> dict[str, Any]:
     """Re-probe EXISTING (non-``gone``) inventory rows, persist the reachability
     result (``last_http_status``/``unreachable_streak``/``last_reachability_at``),
@@ -967,16 +1016,29 @@ async def sweep_endpoint_reachability(
     import uuid as _uuid
     tid = _uuid.UUID(str(target_id))
     # Distinct paths, least-recently-swept first, so a bounded run rotates coverage.
-    order = await conn.fetch(
-        """
-        SELECT path FROM target_endpoints
-        WHERE target_id = $1 AND test_status <> 'gone'
-        GROUP BY path
-        ORDER BY MIN(COALESCE(last_reachability_at, '-infinity'::timestamptz)) ASC, path
-        LIMIT $2
-        """,
-        tid, int(max_probe),
-    )
+    if db_pool is not None:
+        async with db_pool.acquire() as read_conn:
+            order = await read_conn.fetch(
+                """
+                SELECT path FROM target_endpoints
+                WHERE target_id = $1 AND test_status <> 'gone'
+                GROUP BY path
+                ORDER BY MIN(COALESCE(last_reachability_at, '-infinity'::timestamptz)) ASC, path
+                LIMIT $2
+                """,
+                tid, int(max_probe),
+            )
+    else:
+        order = await conn.fetch(
+            """
+            SELECT path FROM target_endpoints
+            WHERE target_id = $1 AND test_status <> 'gone'
+            GROUP BY path
+            ORDER BY MIN(COALESCE(last_reachability_at, '-infinity'::timestamptz)) ASC, path
+            LIMIT $2
+            """,
+            tid, int(max_probe),
+        )
     paths = [r["path"] for r in order if r["path"]]
     if not paths:
         return empty
@@ -1015,57 +1077,64 @@ async def sweep_endpoint_reachability(
         else:
             soft.append((path, code))
 
-    async def _bump(paths_codes: list[tuple[str, int | None]], get_only: bool) -> None:
-        if not paths_codes:
-            return
-        method_clause = "AND te.method = 'GET'" if get_only else ""
-        await conn.execute(
-            f"""
-            UPDATE target_endpoints te
-            SET unreachable_streak = te.unreachable_streak + 1, last_http_status = v.code,
-                last_reachability_at = NOW(), updated_at = NOW()
-            FROM unnest($2::text[], $3::int[]) AS v(path, code)
-            WHERE te.target_id = $1 AND te.path = v.path AND te.test_status <> 'gone' {method_clause}
-            """,
-            tid, [p for p, _ in paths_codes], [c for _, c in paths_codes],
-        )
-
-    async def _retire(u_paths: list[str], get_only: bool) -> int:
-        if not u_paths:
-            return 0
-        method_clause = "AND method = 'GET'" if get_only else ""
-        return int(await conn.fetchval(
-            f"""
-            WITH retired AS (
-                UPDATE target_endpoints
-                SET test_status = 'gone', last_attempt_status = 'unreachable', updated_at = NOW()
-                WHERE target_id = $1 AND path = ANY($2::text[])
-                  AND test_status NOT IN ('gone', 'in_progress')
-                  AND unreachable_streak >= $3 {method_clause}
-                RETURNING 1
+    async def _apply_updates(write_conn) -> tuple[int, int]:
+        async def _bump(paths_codes: list[tuple[str, int | None]], get_only: bool) -> None:
+            if not paths_codes:
+                return
+            method_clause = "AND te.method = 'GET'" if get_only else ""
+            await write_conn.execute(
+                f"""
+                UPDATE target_endpoints te
+                SET unreachable_streak = te.unreachable_streak + 1, last_http_status = v.code,
+                    last_reachability_at = NOW(), updated_at = NOW()
+                FROM unnest($2::text[], $3::int[]) AS v(path, code)
+                WHERE te.target_id = $1 AND te.path = v.path AND te.test_status <> 'gone' {method_clause}
+                """,
+                tid, [p for p, _ in paths_codes], [c for _, c in paths_codes],
             )
-            SELECT count(*) FROM retired
-            """,
-            tid, u_paths, retire_threshold,
-        ) or 0)
 
-    if reachable:
-        await conn.execute(
-            """
-            UPDATE target_endpoints te
-            SET unreachable_streak = 0, last_http_status = v.code,
-                last_reachability_at = NOW(), updated_at = NOW()
-            FROM unnest($2::text[], $3::int[]) AS v(path, code)
-            WHERE te.target_id = $1 AND te.path = v.path AND te.test_status <> 'gone'
-            """,
-            tid, [p for p, _ in reachable], [c for _, c in reachable],
-        )
-    await _bump(hard, get_only=True)
-    await _bump(soft, get_only=True)
-    retired = await _retire([p for p, _ in hard], get_only=True) + \
-        await _retire([p for p, _ in soft], get_only=True)
+        async def _retire(u_paths: list[str], get_only: bool) -> int:
+            if not u_paths:
+                return 0
+            method_clause = "AND method = 'GET'" if get_only else ""
+            return int(await write_conn.fetchval(
+                f"""
+                WITH retired AS (
+                    UPDATE target_endpoints
+                    SET test_status = 'gone', last_attempt_status = 'unreachable', updated_at = NOW()
+                    WHERE target_id = $1 AND path = ANY($2::text[])
+                      AND test_status NOT IN ('gone', 'in_progress')
+                      AND unreachable_streak >= $3 {method_clause}
+                    RETURNING 1
+                )
+                SELECT count(*) FROM retired
+                """,
+                tid, u_paths, retire_threshold,
+            ) or 0)
 
-    purged = await gc_endpoint_inventory(conn, target_id)
+        if reachable:
+            await write_conn.execute(
+                """
+                UPDATE target_endpoints te
+                SET unreachable_streak = 0, last_http_status = v.code,
+                    last_reachability_at = NOW(), updated_at = NOW()
+                FROM unnest($2::text[], $3::int[]) AS v(path, code)
+                WHERE te.target_id = $1 AND te.path = v.path AND te.test_status <> 'gone'
+                """,
+                tid, [p for p, _ in reachable], [c for _, c in reachable],
+            )
+        await _bump(hard, get_only=True)
+        await _bump(soft, get_only=True)
+        retired_count = await _retire([p for p, _ in hard], get_only=True) + \
+            await _retire([p for p, _ in soft], get_only=True)
+        purged_count = await gc_endpoint_inventory(write_conn, target_id)
+        return retired_count, purged_count
+
+    if db_pool is not None:
+        async with db_pool.acquire() as write_conn:
+            retired, purged = await _apply_updates(write_conn)
+    else:
+        retired, purged = await _apply_updates(conn)
 
     return {
         "probed": len(paths),
@@ -1171,6 +1240,9 @@ async def upsert_endpoints(
                 test_status = CASE
                     WHEN target_endpoints.test_status = 'gone' THEN 'untested'
                     ELSE target_endpoints.test_status END,
+                unreachable_streak = CASE
+                    WHEN target_endpoints.test_status = 'gone' THEN 0
+                    ELSE target_endpoints.unreachable_streak END,
                 updated_at = NOW()
             """,
             tid, parsed.method, parsed.path, parsed.param_shape, fp, source, auth_state,
@@ -1721,13 +1793,30 @@ async def reap_expired_leases(conn, target_id: str | None = None) -> int:
     """Release expired endpoint leases without marking them clean.
 
     Expired leased rows become ``stale`` so they are claimable again, while the
-    last attempt status explains why coverage is still incomplete.
+    last attempt status explains why coverage is still incomplete. Also expires
+    orphaned ``status='leased'`` rows in ``asm_endpoint_attempts`` so campaign
+    retries are never permanently blocked by a crashed worker.
     """
     import uuid as _uuid
 
     if target_id:
+        tid = _uuid.UUID(str(target_id))
         result = await conn.execute(
             """
+            WITH expired_attempts AS (
+                UPDATE asm_endpoint_attempts
+                SET status = 'timeout',
+                    completed_at = NOW(),
+                    error_summary = 'lease_expired'
+                WHERE status = 'leased'
+                  AND endpoint_id IN (
+                      SELECT id FROM target_endpoints
+                      WHERE target_id = $1
+                        AND test_status = 'in_progress'
+                        AND lease_expires_at IS NOT NULL
+                        AND lease_expires_at < NOW()
+                  )
+            )
             UPDATE target_endpoints
             SET test_status = 'stale',
                 last_attempt_status = 'lease_expired',
@@ -1740,11 +1829,24 @@ async def reap_expired_leases(conn, target_id: str | None = None) -> int:
               AND lease_expires_at IS NOT NULL
               AND lease_expires_at < NOW()
             """,
-            _uuid.UUID(str(target_id)),
+            tid,
         )
     else:
         result = await conn.execute(
             """
+            WITH expired_attempts AS (
+                UPDATE asm_endpoint_attempts
+                SET status = 'timeout',
+                    completed_at = NOW(),
+                    error_summary = 'lease_expired'
+                WHERE status = 'leased'
+                  AND endpoint_id IN (
+                      SELECT id FROM target_endpoints
+                      WHERE test_status = 'in_progress'
+                        AND lease_expires_at IS NOT NULL
+                        AND lease_expires_at < NOW()
+                  )
+            )
             UPDATE target_endpoints
             SET test_status = 'stale',
                 last_attempt_status = 'lease_expired',
@@ -1758,7 +1860,7 @@ async def reap_expired_leases(conn, target_id: str | None = None) -> int:
             """
         )
     try:
-        return int(result.split()[-1])
+        return int(str(result).split()[-1])
     except (ValueError, IndexError):
         return 0
 
@@ -1981,6 +2083,38 @@ async def load_leased_test_batch(
     return [by_id[str(item)] for item in normalized_ids if str(item) in by_id]
 
 
+async def renew_leased_test_batch(
+    conn,
+    endpoint_ids: list,
+    *,
+    lease_owner: str,
+    lease_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
+) -> int:
+    """Extend an existing canonical batch lease without clearing ownership (used on rate-limit requeue)."""
+    import uuid as _uuid
+
+    normalized_ids = [_uuid.UUID(str(item)) for item in endpoint_ids]
+    if not normalized_ids:
+        return 0
+    result = await conn.execute(
+        """
+        UPDATE target_endpoints
+        SET lease_expires_at = NOW() + ($3 || ' seconds')::interval,
+            updated_at = NOW()
+        WHERE id = ANY($1::uuid[])
+          AND test_status = 'in_progress'
+          AND lease_owner = $2
+        """,
+        normalized_ids,
+        str(lease_owner),
+        str(max(60, int(lease_seconds))),
+    )
+    try:
+        return int(str(result).split()[-1])
+    except (ValueError, IndexError):
+        return 0
+
+
 async def release_leased_test_batch(
     conn,
     endpoint_ids: list,
@@ -1996,6 +2130,19 @@ async def release_leased_test_batch(
         return 0
     result = await conn.execute(
         """
+        WITH released_attempts AS (
+            UPDATE asm_endpoint_attempts
+            SET status = 'error',
+                completed_at = NOW(),
+                error_summary = $3
+            WHERE status = 'leased'
+              AND endpoint_id IN (
+                  SELECT id FROM target_endpoints
+                  WHERE id = ANY($1::uuid[])
+                    AND test_status = 'in_progress'
+                    AND lease_owner = $2
+              )
+        )
         UPDATE target_endpoints
         SET test_status = 'untested', last_attempt_status = $3,
             lease_owner = NULL, lease_expires_at = NULL, updated_at = NOW()
@@ -2447,18 +2594,24 @@ async def claimable_count(
     *,
     stale_days: int = 30,
     endpoint_filter: str | None = None,
+    check_family: str | None = None,
 ) -> int:
     """How many endpoints the next exploit batch could claim (untested/stale/
-    tested-older-than-stale). Lets the dispatcher skip targets with no work."""
+    expired-lease/tested-older-than-stale). Lets the dispatcher and scheduler
+    skip targets with no work."""
     import uuid as _uuid
     tid = _uuid.UUID(str(target_id))
     endpoint_filter = normalize_endpoint_filter(endpoint_filter)
     endpoint_clause = _endpoint_filter_clause("te", endpoint_filter)
+    # Focused families may still run over any claimable endpoint for this target;
+    # keep check_family accepted for caller parity with claim_test_batch / run_due_schedules.
+    del check_family
     n = await conn.fetchval(
         """
         SELECT count(*) FROM target_endpoints te
         WHERE te.target_id = $1
           AND (te.test_status IN ('untested', 'stale')
+               OR (te.test_status = 'in_progress' AND te.lease_expires_at IS NOT NULL AND te.lease_expires_at < NOW())
                OR (te.test_status = 'tested' AND te.last_tested_at < NOW() - ($2 || ' days')::interval))
           {endpoint_clause}
         """.format(endpoint_clause=endpoint_clause),

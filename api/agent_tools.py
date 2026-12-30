@@ -88,6 +88,7 @@ ALL_METHODS: frozenset[str] = READ_METHODS | WRITE_METHODS
 _CREDENTIAL_HEADERS: frozenset[str] = frozenset(
     {"authorization", "cookie", "proxy-authorization"}
 )
+CRAFTED_AUTH_HEADERS: frozenset[str] = frozenset({"authorization", "cookie"})
 _PROXY_AUTH_HEADERS: frozenset[str] = frozenset({"proxy-authorization"})
 # Message framing owned strictly by the executor.
 _FRAMING_HEADERS: frozenset[str] = frozenset(
@@ -129,6 +130,19 @@ _SENSITIVE_HEADER_SUBSTR: tuple[str, ...] = (
     "api_key", "access-key", "access_key", "private-key", "private_key",
     "signing-key", "signing_key", "client-key", "client_key", "credential", "bearer",
 )
+
+
+def is_privileged_header(name: str) -> bool:
+    """True for headers that require explicit active authority (identity, proxy-override, or crafted auth)."""
+    lname = str(name or "").strip().lower()
+    if not lname:
+        return False
+    return (
+        lname in IDENTITY_HEADERS
+        or lname in PROXY_OVERRIDE_HEADERS
+        or lname in CRAFTED_AUTH_HEADERS
+        or any(sub in lname for sub in _SENSITIVE_HEADER_SUBSTR)
+    )
 
 # query_kb read-only surfaces (each maps to a bounded SELECT in api.py).
 QUERY_KB_KINDS: frozenset[str] = frozenset(

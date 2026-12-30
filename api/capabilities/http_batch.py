@@ -63,6 +63,34 @@ def batch_uses_write_method(values: Mapping[str, Any]) -> bool:
     return any(str(item.get("method") or "GET").upper() in WRITE_METHODS for item in expand_concurrent_batch_requests(values))
 
 
+def batch_origins(values: Mapping[str, Any]) -> list[str]:
+    """Return distinct non-empty origins declared on the batch or any of its request items."""
+    origins: list[str] = []
+    for item in expand_concurrent_batch_requests(values):
+        origin = str(item.get("origin") or "").strip()
+        if origin and origin not in origins:
+            origins.append(origin)
+    return origins
+
+
+def batch_budget_requirements(values: Mapping[str, Any], *, max_redirect_hops: int = 5) -> dict[str, int]:
+    """Exact budget envelope required for one ``http.concurrent_batch`` call."""
+    items = expand_concurrent_batch_requests(values)
+    http_requests = sum(
+        (1 + max_redirect_hops) if item.get("follow_redirects") is True else 1
+        for item in items
+    )
+    writes = sum(1 for item in items if str(item.get("method") or "GET").upper() in WRITE_METHODS)
+    budget = {
+        "http_requests": http_requests,
+        "active_actions": 1,
+        "tool_wall_seconds": 30,
+    }
+    if writes > 0:
+        budget["state_changing_requests"] = writes
+    return budget
+
+
 async def execute_concurrent_http_batch(
     base_url: str,
     values: Mapping[str, Any],
@@ -73,6 +101,7 @@ async def execute_concurrent_http_batch(
     principal_slot: str = "anonymous",
     transaction_recorder: Callable[[dict[str, Any]], None] | None = None,
     timeout_seconds: int = 15,
+    cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Release 2..20 bound HTTP requests concurrently through an asyncio barrier."""
     items = expand_concurrent_batch_requests(values)
@@ -83,29 +112,62 @@ async def execute_concurrent_http_batch(
     direct_origins: Sequence[str] = tuple(policy.get("direct_origin_addresses") or ())
     synchronized = values.get("synchronized", True) is not False
 
+    if trusted_headers:
+        # Never forward one origin's managed credentials or session to a different bound service.
+        expected_origin = str(values.get("origin") or base_url).strip().rstrip("/").lower()
+        for item in items:
+            item_origin = str(item.get("origin") or base_url).strip().rstrip("/").lower()
+            if item_origin != expected_origin:
+                raise ValueError(
+                    "authenticated http.concurrent_batch cannot mix origins or override the session origin"
+                )
+
+    is_cancelled = cancelled or (lambda: False)
+    if is_cancelled():
+        return {
+            "ok": False,
+            "status": "cancelled",
+            "execution_started": False,
+            "error": "cancelled",
+            "budget_consumed": {"tool_wall_seconds": 1},
+        }
+
     ready_count = 0
     release_gate = asyncio.Event()
     total = len(items)
     started = time.perf_counter()
+    dispatched_requests = 0
+    dispatched_writes = 0
 
     async def run_one(index: int, item: Mapping[str, Any]) -> dict[str, Any]:
-        nonlocal ready_count
+        nonlocal ready_count, dispatched_requests, dispatched_writes
         if synchronized:
             ready_count += 1
             if ready_count >= total:
                 release_gate.set()
             else:
-                try:
-                    await asyncio.wait_for(release_gate.wait(), timeout=2.0)
-                except asyncio.TimeoutError:
-                    pass
+                wait_deadline = time.perf_counter() + 2.0
+                while not release_gate.is_set() and time.perf_counter() < wait_deadline:
+                    if is_cancelled():
+                        release_gate.set()
+                        raise asyncio.CancelledError()
+                    try:
+                        await asyncio.wait_for(release_gate.wait(), timeout=0.05)
+                    except asyncio.TimeoutError:
+                        continue
+        if is_cancelled():
+            raise asyncio.CancelledError()
         t0 = time.perf_counter()
         method = str(item.get("method") or "GET").upper()
+        is_write = method in WRITE_METHODS
+        dispatched_requests += 1
+        if is_write:
+            dispatched_writes += 1
         res = await execute_bound_http_request(
             base_url,
             item,
             target=target,
-            allow_write=allow_write and method in WRITE_METHODS,
+            allow_write=allow_write and is_write,
             trusted_headers=trusted_headers,
             allow_identity_headers=allow_identity,
             allow_proxy_override_headers=allow_proxy_override,
@@ -131,7 +193,38 @@ async def execute_concurrent_http_batch(
             **({"headers_rejected": res["headers_rejected"]} if res.get("headers_rejected") else {}),
         }
 
-    outcomes = await asyncio.gather(*(run_one(i, item) for i, item in enumerate(items)))
+    tasks = [asyncio.create_task(run_one(i, item)) for i, item in enumerate(items)]
+    was_cancelled = False
+    try:
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, timeout=0.05)
+            del done
+            if pending and is_cancelled():
+                was_cancelled = True
+                release_gate.set()
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                break
+    except asyncio.CancelledError:
+        was_cancelled = True
+        release_gate.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    outcomes: list[dict[str, Any]] = []
+    for task in tasks:
+        if task.done() and not task.cancelled():
+            exc = task.exception()
+            if exc is None:
+                outcomes.append(task.result())
+            elif not isinstance(exc, asyncio.CancelledError):
+                raise exc
+
     total_elapsed_ms = round((time.perf_counter() - started) * 1000)
     status_counts = Counter(
         str(entry["status"]) if entry.get("status") is not None else "error"
@@ -151,16 +244,25 @@ async def execute_concurrent_http_batch(
         and 200 <= int(entry["status"]) < 300
     )
     rate_limited_count = sum(1 for entry in outcomes if entry.get("status") == 429)
-    any_writes = any(entry.get("method") in WRITE_METHODS for entry in outcomes)
     # Heuristic signal for the AI brain (never auto-promoted to verified without proof):
     # multiple concurrent 2xx writes or mixed status/body divergence under concurrency.
     race_signal = (write_successes > 1) or (len(distinct_statuses) > 1 and rate_limited_count == 0)
+    budget_consumed: dict[str, int] = {
+        "http_requests": max(dispatched_requests, len(outcomes)),
+        "active_actions": 1,
+        "tool_wall_seconds": max(1, round(total_elapsed_ms / 1000)),
+    }
+    if dispatched_writes > 0:
+        budget_consumed["state_changing_requests"] = dispatched_writes
     return {
-        "ok": True,
-        "status": "success" if all(e.get("ok") for e in outcomes) else "partial",
+        "ok": not was_cancelled,
+        "status": "cancelled" if was_cancelled else ("success" if all(e.get("ok") for e in outcomes) else "partial"),
+        "execution_started": dispatched_requests > 0,
+        **({"error": "cancelled"} if was_cancelled else {}),
         "observation": {
             "kind": "http_concurrent_batch",
             "total_requests": total,
+            "completed_requests": len(outcomes),
             "synchronized": synchronized,
             "elapsed_ms": total_elapsed_ms,
             "status_counts": dict(sorted(status_counts.items())),
@@ -171,10 +273,5 @@ async def execute_concurrent_http_batch(
             "race_anomaly_signal": race_signal,
             "results": outcomes,
         },
-        "budget_consumed": {
-            "http_requests": total,
-            "active_actions": 1,
-            "state_changing_requests": sum(1 for e in outcomes if e.get("method") in WRITE_METHODS) if any_writes else 0,
-            "tool_wall_seconds": max(1, round(total_elapsed_ms / 1000)),
-        },
+        "budget_consumed": budget_consumed,
     }

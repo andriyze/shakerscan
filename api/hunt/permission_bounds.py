@@ -303,7 +303,15 @@ class Bounds:
         return any(pattern.covers(host, port) for pattern in self.target_patterns)
 
     def covers_capability(self, flag: str) -> bool:
-        return flag in self.capability_flags
+        if flag in self.capability_flags:
+            return True
+        requested_fields = CAPABILITY_FLAGS.get(flag)
+        if not requested_fields:
+            return False
+        granted_fields: set[str] = set()
+        for bound_flag in self.capability_flags:
+            granted_fields.update(CAPABILITY_FLAGS.get(bound_flag, ()))
+        return set(requested_fields).issubset(granted_fields)
 
     def covers_saved_login(self, profile_id: str) -> bool:
         return str(profile_id).lower() in self.saved_logins

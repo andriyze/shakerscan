@@ -130,11 +130,11 @@ def test_coverage_keys_name_what_a_bound_covers():
 def test_withholding_is_by_distinctive_field_not_by_flag_name():
     from hunt.grant_authority import withheld_flags
 
-    # account-creation needs state-changing HTTP too, so it is withheld with it.
+    # account-creation, auth-path-probes, and full-hunt need state-changing HTTP too, so they are withheld with it.
     assert withheld_flags(("active_testing", "allow_state_changing_http")) == [
-        "account-creation", "active-replay", "state-changing"]
+        "account-creation", "active-replay", "auth-path-probes", "full-hunt", "state-changing"]
     assert withheld_flags(("active_testing", "allow_state_changing_http", "allow_account_creation")) == [
-        "account-creation", "active-replay", "state-changing"]
-    assert withheld_flags(("active_testing", "network_discovery")) == ["tcp-discovery"]
-    assert withheld_flags(("active_testing", "allow_oob_interactions")) == ["oob"]
+        "account-creation", "active-replay", "auth-path-probes", "full-hunt", "state-changing"]
+    assert withheld_flags(("active_testing", "network_discovery")) == ["full-hunt", "tcp-discovery"]
+    assert withheld_flags(("active_testing", "allow_oob_interactions")) == ["full-hunt", "oob"]
     assert withheld_flags(("active_testing",)) == ["active-testing"]

@@ -130,12 +130,11 @@ methodology contributes hypotheses and controls, not another execution engine or
 Start from retained evidence and the operator's current objective; do not rebuild scope policy,
 request copied approval receipts, or impose the example budgets as additional run limits.
 
-Declared capability names: `http.request`, `candidate.verify`.
+Declared capability names: `http.request`, `http.concurrent_batch`, `candidate.verify`.
 
 Optional techniques may use `browser.navigate` when available.
 
-Declared implementation gaps: `http.concurrent_batch`. These are not callable
-operations. Continue the compatible techniques and report the specific untested portion.
+Use `http.concurrent_batch` (2 to 20 synchronized target-pinned requests through an asyncio barrier) for race-condition, TOCTOU, and duplicate-execution probes rather than sequential replay alone.
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

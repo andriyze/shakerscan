@@ -26,7 +26,7 @@ def test_auth_and_http_routes_derive_from_the_canonical_registry():
         "auth.session.revoke",
     }
     assert http == {
-        "artifact.inspect", "authz.verify", "http.request", "javascript.analyze", "request.verify",
+        "artifact.inspect", "authz.verify", "http.concurrent_batch", "http.request", "javascript.analyze", "request.verify",
     }
     assert all(
         CAPABILITY_REGISTRY.require(name).hunt_executor == "worker_auth"
@@ -59,6 +59,8 @@ def test_planner_sees_only_opaque_session_and_principal_inputs():
         # planted_object: an action id of this Hunt and a field name. The planted value itself is
         # read by the worker from the archived create request, never supplied by the planner.
         "create_action_id", "planted_field",
+        # function write-mode: opt-in state-changing verification and optional JSON payload.
+        "allow_state_changing", "json_body",
     }
     assert authz["required"] == ["routes"]
     # Two logins the Hunt captured itself are named by reference only, never by value.
@@ -110,7 +112,8 @@ def test_worker_reloads_every_authority_before_session_or_http_execution():
         "WorkerCredentialResolver().resolve(",
         "session_store.load_for_worker(",
         "authorization proof requires distinct primary and secondary profiles",
-        "else verify_target_bound_object_authorization)(",
+        "verify_target_bound_object_authorization(",
+        "verify_function_authorization(",
         "prepare_http_operation(",
         "terminalize_hunt_capability(",
         "reservation_store.persist_terminal(",

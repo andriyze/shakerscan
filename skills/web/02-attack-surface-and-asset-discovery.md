@@ -4,22 +4,23 @@ name: attack-surface-and-asset-discovery
 title: 02. Attack-Surface and Asset Discovery
 description: Build a canonical, scope-aware graph of reachable web assets, origins, ports, virtual hosts,
   environments, APIs, and third-party dependencies.
-version: 2.2.0
+version: 2.3.0
 kind: discovery
 phase: discovery
 risk: low
-support: partial
+support: supported
 target_kinds:
 - web
 - api
 capabilities:
 - ports.discover
+- service.fingerprint
 - tls.inspect
 - http.request
 optional_capabilities:
+- subdomains.discover
 - templates.scan
-missing_capabilities:
-- dns.resolve
+missing_capabilities: []
 server_enforced:
 - policy.evaluate
 routing:
@@ -122,12 +123,9 @@ methodology contributes hypotheses and controls, not another execution engine or
 Start from retained evidence and the operator's current objective; do not rebuild scope policy,
 request copied approval receipts, or impose the example budgets as additional run limits.
 
-Declared capability names: `ports.discover`, `tls.inspect`, `http.request`.
+Declared capability names: `ports.discover`, `service.fingerprint`, `tls.inspect`, `http.request`.
 
-Optional techniques may use `templates.scan` when available.
-
-Declared implementation gaps: `dns.resolve`. These are not callable
-operations. Continue the compatible techniques and report the specific untested portion.
+Optional techniques may use `subdomains.discover` and `templates.scan` when available.
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

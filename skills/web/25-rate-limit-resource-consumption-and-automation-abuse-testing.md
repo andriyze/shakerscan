@@ -135,14 +135,13 @@ methodology contributes hypotheses and controls, not another execution engine or
 Start from retained evidence and the operator's current objective; do not rebuild scope policy,
 request copied approval receipts, or impose the example budgets as additional run limits.
 
-Declared capability names: `http.request`, `candidate.verify`.
+Declared capability names: `http.request`, `http.concurrent_batch`, `candidate.verify`.
 
 Optional techniques may use `request.verify` when available (`check=rate_limit` on a sign-in POST
 with `parameter` naming the password field runs bounded sign-in rate-limit observation when
 state-changing HTTP is permitted; returns an observation, never an unverified finding).
 
-Declared implementation gaps: `http.concurrent_batch`. These are not callable
-operations. Continue the compatible techniques and report the specific untested portion.
+Use `http.concurrent_batch` (2 to 20 synchronized requests) for bounded burst and rate-limit consistency checks without load-testing or causing denial of service.
 
 Check `withheld_capabilities`, `missing_capabilities`, and `deferred_techniques` in the returned
 metadata. A name in the library is not a guarantee that every technique below is executable;

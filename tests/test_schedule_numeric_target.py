@@ -120,7 +120,7 @@ def test_recurring_normal_scan_accepts_validated_passive_options():
 
 
 @pytest.mark.parametrize("options", [
-    {},
+    {"unknown_option": True},
     {"approval_receipt_id": "not-a-uuid"},
     {"batch_size": 0, "approval_receipt_id": str(uuid.uuid4())},
     {"batch_size": True, "approval_receipt_id": str(uuid.uuid4())},
@@ -134,6 +134,10 @@ def test_recurring_normal_scan_accepts_validated_passive_options():
 def test_scheduled_asm_rejects_unbounded_or_unknown_options(options):
     with pytest.raises(ValueError):
         _resolve_asm_schedule_options(options)
+
+
+def test_scheduled_asm_allows_omitted_receipt_for_standing_target_authorization():
+    assert _resolve_asm_schedule_options({}) == {}
 
 
 def test_scheduled_asm_normalizes_supported_options():

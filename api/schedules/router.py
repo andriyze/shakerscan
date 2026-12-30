@@ -350,14 +350,11 @@ def _resolve_asm_schedule_options(scan_options: Mapping[str, Any]) -> dict[str, 
         if endpoint_filter is not None:
             normalized["endpoint_filter"] = endpoint_filter
     approval_receipt_id = str(options.get("approval_receipt_id") or "").strip()
-    if not approval_receipt_id:
-        raise ValueError(
-            "scheduled ASM requires a current target-bound asm.improve approval receipt"
-        )
-    try:
-        normalized["approval_receipt_id"] = str(uuid.UUID(approval_receipt_id))
-    except ValueError as exc:
-        raise ValueError("scheduled ASM approval_receipt_id must be a UUID") from exc
+    if approval_receipt_id:
+        try:
+            normalized["approval_receipt_id"] = str(uuid.UUID(approval_receipt_id))
+        except ValueError as exc:
+            raise ValueError("scheduled ASM approval_receipt_id must be a UUID") from exc
     return normalized
 
 
@@ -373,9 +370,18 @@ async def validate_schedule_asm_approval(
             status_code=503,
             detail="schedule approval validation is not configured",
         )
+    receipt_id = str(scan_options.get("approval_receipt_id") or "").strip() or None
+    if not receipt_id:
+        try:
+            import target_authorization
+        except ModuleNotFoundError:
+            from api import target_authorization
+        standing = await target_authorization.current_target_authorization(conn, target_id)
+        if standing and standing.get("approval_receipt_id"):
+            receipt_id = str(standing["approval_receipt_id"])
     return await _approval_validator(
         conn,
-        str(scan_options.get("approval_receipt_id") or "") or None,
+        receipt_id,
         target_url=target_url,
         target_id=target_id,
         action_name="asm.improve",

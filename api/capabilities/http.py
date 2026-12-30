@@ -665,14 +665,25 @@ async def execute_bound_http_request(
         allow_proxy_override_headers=allow_proxy_override_headers,
         allow_crafted_auth_headers=allow_crafted_auth_headers,
     )
+    resolved_trusted = _trusted_headers(trusted_headers)
+    if resolved_trusted:
+        trusted_lower = {str(name).strip().lower() for name in resolved_trusted}
+        protected_lower = trusted_lower | agent_tools.CRAFTED_AUTH_HEADERS
+        colliding = [
+            name for name in list(headers)
+            if str(name).strip().lower() in protected_lower
+        ]
+        for name in colliding:
+            headers.pop(name, None)
+            rejected_headers[str(name).strip().lower()] = "conflicts_with_managed_principal"
     accepted_header_names = sorted(str(name).strip().lower() for name in headers)
-    headers.update(_trusted_headers(trusted_headers))
+    headers.update(resolved_trusted)
     # Declared identification (traffic_attribution): the run header, and the ShakerScan token on
     # the client's own User-Agent. A User-Agent the request sets itself is left as it is.
     # The caller's own headers decide whether a redirect may carry identity elsewhere; the
     # declared identification below is neutral (it names the run, not a principal).
     identity_headers = dict(headers)
-    sender_key = _sender_key(principal_slot, headers, cookies, _trusted_headers(trusted_headers))
+    sender_key = _sender_key(principal_slot, headers, cookies, resolved_trusted)
     present = {str(name).strip().lower() for name in headers}
     for name, value in agent_tools.traffic_attribution.headers().items():
         if name.lower() not in present:

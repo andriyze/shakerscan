@@ -297,7 +297,28 @@ class AuthzVerificationExecutionAdapter(_MeasuredObservationExecutionAdapter):
 
 
 class HttpConcurrentBatchExecutionAdapter(_MeasuredObservationExecutionAdapter):
-    """Normalize one synchronized concurrent HTTP batch observation and exact budget."""
+    """Normalize one synchronized concurrent HTTP batch observation with cooperative cancellation."""
+
+    manages_cancellation = True
+
+    async def execute(
+        self, *, heartbeat: Heartbeat, cancelled: Cancelled,
+    ) -> CapabilityAdapterResult:
+        operation = self._operation
+        self._operation = lambda: operation(cancelled)  # type: ignore[misc, call-arg]
+        try:
+            result = await super().execute(heartbeat=heartbeat, cancelled=cancelled)
+        finally:
+            self._operation = operation
+        status = str(self.result.get("status") or "")
+        if status == "cancelled":
+            return replace(
+                result,
+                status="cancelled",
+                partial=bool(result.execution_started),
+                errors=result.errors or ("cancelled",),
+            )
+        return result
 
 
 class ControlPlaneExecutionAdapter(_InlineAdapter):

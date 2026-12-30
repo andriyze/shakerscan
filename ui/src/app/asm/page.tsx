@@ -1835,7 +1835,7 @@ function HypothesisLeadsCard({
           <Crosshair className="h-5 w-5 text-amber-300" />
           <h2 className="text-sm font-medium text-gray-300">Proof leads</h2>
         </div>
-        <Link href="/findings/candidates" className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300">
+        <Link href={`/findings/candidates?target_id=${encodeURIComponent(targetId)}`} className="inline-flex items-center gap-1 text-xs text-blue-400 hover:text-blue-300">
           Investigation candidates <ExternalLink className="h-3.5 w-3.5" />
         </Link>
       </div>
@@ -2025,6 +2025,10 @@ function TargetView({ targetId }: { targetId: string }) {
           )}
         </div>
       </div>
+
+      {error && (
+        <ErrorState message="Failed to load endpoint inventory." onRetry={load} />
+      )}
 
       <CoverageAdvisorCard
         targetId={targetId}
