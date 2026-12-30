@@ -349,13 +349,22 @@ async def _freshness(conn: Any, target: uuid.UUID, observer: Observer, anchor: d
 
 # --- the report ------------------------------------------------------------------------------------
 
+def _interpretation_scope(device: bool) -> str:
+    if not device:
+        return "target_id=$1"
+    return (
+        "target_id IN (SELECT id FROM targets WHERE id=$1 OR "
+        "(asset_owner_id=$1 AND target_asset_access_owner(id)=$1))"
+    )
+
+
 async def _review_revision(conn: Any, target_id: Any, *, device: bool) -> str | None:
     """Bind cached continuation projections to the reviewed rows visible to this reader.
 
     Avoid a timestamp watermark: transactions can commit out of order. A large asset
     skips the cache instead of trusting a truncated set. No interpretation text leaves SQL.
     """
-    scope = (asset_scope("target_id") if device else "target_id=$1") + " AND " + REVIEWABLE
+    scope = _interpretation_scope(device) + " AND " + REVIEWABLE
     return await conn.fetchval(f"""
         SELECT CASE WHEN count(*) <= 5000 THEN
             encode(sha256(convert_to(coalesce(string_agg(
@@ -386,6 +395,7 @@ async def continue_report(conn: Any, target_id: Any, *, device: bool, audience: 
         if _revision is _UNSET_REVISION and REPORT_CACHE_SECONDS
         else (None if _revision is _UNSET_REVISION else _revision)
     )
+    prefix = json.dumps([str(target_id), device, audience, since, str((run or {}).get("id"))])[:-1] + ","
     key = json.dumps([str(target_id), device, audience, since, str((run or {}).get("id")), revision])
     cached = _cache.get(key) if revision else None
     now = time.monotonic()
@@ -397,6 +407,8 @@ async def continue_report(conn: Any, target_id: Any, *, device: bool, audience: 
         if len(_cache) > 2_000:
             _cache.clear()
         if revision:
+            for stale_key in [k for k in _cache if k.startswith(prefix) and k != key]:
+                _cache.pop(stale_key, None)
             _cache[key] = (time.monotonic(), base)
     scoped = None
     if run is not None and audience == "hunt":
@@ -561,7 +573,7 @@ async def _continue_report(conn: Any, target_id: Any, *, device: bool, audience:
                                    current_hunt_id=(run or {}).get("id"), limit=MAX_LISTED)
     anchor = _time((changes.get("since") or {}).get("at")) if (changes.get("since") or {}).get("resolved") else None
     observer = Observer(conn, target)
-    scope = (asset_scope("target_id") if device else "target_id=$1") + " AND " + REVIEWABLE
+    scope = _interpretation_scope(device) + " AND " + REVIEWABLE
     columns = ("id, kind, negative_state, status, applicability, applicability_reason, dependencies, conditions, "
                "written_by, created_at, observed_at, status_changed_by, status_changed_at, finding_id")
     conclusion = ("status='active' AND (kind IN ('observation','explanation') "

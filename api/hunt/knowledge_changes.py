@@ -366,9 +366,18 @@ async def _deployment(observer: Observer, at: datetime) -> dict[str, Any]:
     return result
 
 
+def _interpretation_scope(device: bool) -> str:
+    if not device:
+        return "target_id=$1"
+    return (
+        "target_id IN (SELECT id FROM targets WHERE id=$1 OR "
+        "(asset_owner_id=$1 AND target_asset_access_owner(id)=$1))"
+    )
+
+
 async def _responses(conn: Any, observer: Observer, target: uuid.UUID, at: datetime, *, device: bool) -> dict[str, Any]:
     """Responses of the requests active knowledge depends on: latest before vs latest after."""
-    scope = asset_scope("target_id") if device else "target_id=$1"
+    scope = _interpretation_scope(device) + " AND " + REVIEWABLE
     rows = await conn.fetch(f"""SELECT DISTINCT item->>'method' AS method, item->>'path' AS path,
             COALESCE(item->>'session_ref','') AS session_ref, item->>'principal' AS principal,
             COALESCE(item->>'origin','') AS origin
@@ -474,7 +483,7 @@ async def _findings(conn: Any, target: uuid.UUID, at: datetime) -> dict[str, Any
 
 
 async def _knowledge(conn: Any, target: uuid.UUID, at: datetime, *, device: bool) -> dict[str, Any]:
-    scope = (asset_scope("target_id") if device else "target_id=$1") + " AND " + REVIEWABLE
+    scope = _interpretation_scope(device) + " AND " + REVIEWABLE
     states = await conn.fetch(f"""SELECT applicability, count(*) AS count FROM (
             SELECT applicability FROM target_interpretations WHERE {scope} AND status='active' LIMIT 5001) b
         GROUP BY applicability""", target)
@@ -575,15 +584,36 @@ def _brief_knowledge(knowledge: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _review_revision(conn: Any, target_id: Any, *, device: bool) -> str | None:
+    """Single-query digest of reviewable interpretation states so hot caches stay O(1) while
+    invalidating immediately when an operator retracts or reopens an interpretation."""
+    if conn is None:
+        return ""
+    scope = _interpretation_scope(device) + " AND " + REVIEWABLE
+    return await conn.fetchval(f"""
+        SELECT CASE WHEN count(*) <= 5000 THEN
+            encode(sha256(convert_to(coalesce(string_agg(
+                json_build_array(id, status, status_changed_at)::text, ',' ORDER BY id), ''), 'UTF8')), 'hex')
+            END
+        FROM (SELECT id, status, status_changed_at
+              FROM target_interpretations WHERE {scope} LIMIT 5001) reviewed
+    """, uuid.UUID(str(target_id)))
+
+
 async def target_changes(conn: Any, target_id: Any, *, device: bool, since: Any = "last_hunt",
                          current_hunt_id: Any = None, limit: int = MAX_LISTED) -> dict[str, Any]:
     """What changed on this asset since a point, from existing records, and the knowledge it affects.
 
     A report for ``last_hunt``, ``release``, a Scan or a Hunt is built at most once per
-    ``REPORT_CACHE_SECONDS`` in this process for the same target, scope, caller Hunt and limit;
-    the knowledge section is always read fresh (``built_at`` says when)."""
+    ``REPORT_CACHE_SECONDS`` in this process for the same target, scope, caller Hunt, limit,
+    and review revision; the knowledge section is always read fresh (``built_at`` says when)."""
     since_key = _cache_key(since)
-    key = json.dumps([str(target_id), device, since_key, str(current_hunt_id), int(limit)]) if since_key else None
+    revision = await _review_revision(conn, target_id, device=device) if since_key else None
+    key = (
+        json.dumps([str(target_id), device, since_key, str(current_hunt_id), int(limit), revision])
+        if since_key and revision is not None
+        else None
+    )
     cached = _report_cache.get_with_age(key) if key else None
     if cached is not None:
         knowledge = await _current_knowledge(conn, target_id, cached[0], device=device)
@@ -657,14 +687,17 @@ async def briefing_changes(conn: Any, target_id: Any, *, device: bool, hunt_id: 
     """The bounded "changed since the last Hunt" briefing section: counts and a few headlines.
 
     ``GET /hunts/{id}`` can be polled; one Hunt's section is computed at most once per
-    ``BRIEFING_CACHE_SECONDS`` in this process except for the live knowledge section."""
-    key = f"{target_id}:{hunt_id}:{int(device)}"
-    cached = _briefing_cache.get(key)
+    ``BRIEFING_CACHE_SECONDS`` in this process for the same review revision except for the live
+    knowledge section."""
+    revision = await _review_revision(conn, target_id, device=device)
+    key = f"{target_id}:{hunt_id}:{int(device)}:{revision}" if revision is not None else None
+    cached = _briefing_cache.get(key) if key else None
     if cached is not None:
         knowledge = await _current_knowledge(conn, target_id, cached, device=device)
         return {**cached, "knowledge": _brief_knowledge(knowledge)}
     section = await _briefing_changes(conn, target_id, device=device, hunt_id=hunt_id)
-    _briefing_cache.put(key, {k: v for k, v in section.items() if k != "knowledge"})
+    if key:
+        _briefing_cache.put(key, {k: v for k, v in section.items() if k != "knowledge"})
     return section
 
 

@@ -43,11 +43,32 @@ def network_component(row: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     raw_version = _clean(row.get("version"), 120)
     cpes = row.get("cpe") if isinstance(row.get("cpe"), list) else [row.get("cpe")] if row.get("cpe") else []
+    app_cpes = [cpe for cpe in cpes if str(cpe).startswith(("cpe:/a:", "cpe:2.3:a:"))]
+    if app_cpes:
+        cpes = app_cpes
+    else:
+        cpes = [
+            cpe for cpe in cpes
+            if (str(cpe).startswith("cpe:/") and len(str(cpe).split(":")) >= 5 and str(cpe).split(":")[4] not in ("", "*", "-"))
+            or (str(cpe).startswith("cpe:2.3:") and len(str(cpe).split(":")) >= 6 and str(cpe).split(":")[5] not in ("", "*", "-"))
+        ]
     if web_identity.is_version_span(raw_version) or raw_version.isdigit():
         # "3.X - 4.X", "9.6.0 or later" and a bare "4" name a release line, not a release. Its
         # lowest member must not be compared with advisory ranges as if the product stated it.
         raw_version = ""
-        cpes = [":".join(cpe.split(":")[:4]) if str(cpe).startswith("cpe:/") else cpe for cpe in cpes]
+        stripped_cpes: list[str] = []
+        for cpe in cpes:
+            s = str(cpe)
+            if s.startswith("cpe:/"):
+                stripped_cpes.append(":".join(s.split(":")[:4]))
+            elif s.startswith("cpe:2.3:"):
+                parts = s.split(":")
+                if len(parts) > 5:
+                    parts[5] = "*"
+                stripped_cpes.append(":".join(parts))
+            else:
+                stripped_cpes.append(s)
+        cpes = stripped_cpes
     if product == "MariaDB":
         # Older Nmap releases attach MySQL's CPE to a MariaDB greeting.
         cpes = [cpe for cpe in cpes if "mariadb" in str(cpe).lower()]

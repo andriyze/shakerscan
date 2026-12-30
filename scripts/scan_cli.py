@@ -278,6 +278,11 @@ def _request_json(
         if not url.startswith("https://"):
             raise ScanCliError("SHAKERSCAN_API_TOKEN requires an https:// API URL")
         headers["Authorization"] = "Bearer " + token
+        workspace = (os.environ.get("SHAKERSCAN_WORKSPACE") or os.environ.get("SHAKERSCAN_TENANT") or "").strip()
+        if workspace:
+            if any(ord(ch) < 33 or ord(ch) > 126 for ch in workspace):
+                raise ScanCliError("workspace must be printable ASCII without spaces")
+            headers["X-ShakerScan-Tenant"] = workspace
     data = None
     method = "GET"
     if payload is not None:

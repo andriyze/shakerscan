@@ -483,10 +483,17 @@ class ServiceFingerprintAdapter:
         text = str(output or "")
         try:
             root = ET.fromstring(text)
-            # Nmap exits 0 and writes well-formed XML after giving up on a host or refusing its
-            # target. Neither says the requested ports carry no service.
-            if root.find("host") is None and root.find("./runstats/finished") is not None:
-                errors.append("nmap_no_host_scanned")
+            runstats_node = root.find("runstats")
+            finished_node = root.find("./runstats/finished")
+            if finished_node is not None and str(finished_node.attrib.get("exit") or "success").lower() != "success":
+                errors.append("nmap_incomplete_run")
+            elif runstats_node is not None and finished_node is None:
+                errors.append("nmap_incomplete_run")
+            elif root.find("host") is None:
+                if finished_node is None:
+                    errors.append("nmap_incomplete_run")
+                else:
+                    errors.append("nmap_no_host_scanned")
             for host in root.findall("host"):
                 if str(host.attrib.get("timedout") or "").lower() in {"true", "1", "yes"}:
                     errors.append("nmap_host_timeout")
@@ -509,6 +516,27 @@ class ServiceFingerprintAdapter:
                     state = (state_node.attrib if state_node is not None else {}).get("state")
                     port = int(port_node.attrib["portid"])
                     transport = port_node.attrib.get("protocol", "tcp")
+                    raw_cpes = [node.text for node in port_node.findall("./service/cpe") if node.text]
+                    app_cpes = [c for c in raw_cpes if c.startswith(("cpe:/a:", "cpe:2.3:a:"))]
+                    if app_cpes:
+                        cpes = app_cpes
+                    elif product:
+                        # Keep a non-application CPE only when it states its own version, never an
+                        # accompanying unversioned OS tag (e.g. cpe:/o:fortinet:fortios) that would
+                        # otherwise inherit the application's version during advisory matching.
+                        cpes = [
+                            c for c in raw_cpes
+                            if (c.startswith("cpe:/") and len(c.split(":")) >= 5 and c.split(":")[4] not in ("", "*", "-"))
+                            or (c.startswith("cpe:2.3:") and len(c.split(":")) >= 6 and c.split(":")[5] not in ("", "*", "-"))
+                        ]
+                    else:
+                        cpes = raw_cpes
+                    if product == "MariaDB":
+                        cpes = [c for c in cpes if "mariadb" in c.lower()]
+                    distribution = (
+                        web_identity.distribution_of(attributes.get("extrainfo"))
+                        or web_identity.distribution_of(attributes.get("version"))
+                    )
                     if state == "open":
                         observations.append({
                             "kind": "open_port", "address": address, "port": port,
@@ -521,7 +549,7 @@ class ServiceFingerprintAdapter:
                             "confidence": confidence,
                             "tunnel": attributes.get("tunnel"),
                             # Only the distribution's name leaves the free-text field.
-                            "distribution": web_identity.distribution_of(attributes.get("extrainfo")),
+                            "distribution": distribution,
                         }.items() if value is not None},
                         "address": address,
                         "port": port,
@@ -531,7 +559,7 @@ class ServiceFingerprintAdapter:
                         "service": (service_node.attrib if service_node is not None else {}).get("name"),
                         "product": product or None,
                         "version": version or None,
-                        "cpe": [node.text for node in port_node.findall("./service/cpe") if node.text],
+                        "cpe": cpes,
                     })
         except (ET.ParseError, ValueError, KeyError) as exc:
             errors.append(f"malformed_nmap_xml:{type(exc).__name__}")

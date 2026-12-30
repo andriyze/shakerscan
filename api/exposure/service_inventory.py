@@ -130,7 +130,9 @@ def _cpe_list(value: Any) -> list[str]:
 
 
 # Words a scanner appends to a product name to say what kind of server it is.
-_SERVER_WORDS = frozenset({"ssh", "sshd", "smtp", "smtpd", "ftpd", "httpd", "server", "key-value", "store"})
+_SERVER_WORDS = frozenset({
+    "ssh", "sshd", "smtp", "smtpd", "ftp", "ftpd", "httpd", "db", "service", "server", "key-value", "store",
+})
 
 
 def _product_name(value: Any) -> str:
@@ -263,7 +265,11 @@ def normalized_observation(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     # it by the evidence present, regardless of which tool supplied the state.
     state_only = (kind == "device_service" and service == "unknown" and not method
                   and not any(row.get(key) for key in ("protocol", "product", "version", "cpe")))
-    if method == "table" or kind == "open_port" or state_only:
+    adapter_identified = (
+        row.get("identity_basis") == "protocol_adapter"
+        or object_value(row.get("field_sources")).get("service_name") == "native_protocol_adapters"
+    )
+    if (method == "table" and not adapter_identified) or kind == "open_port" or state_only:
         identity_basis = "port_hint"
         service = "unknown"
         row.update(service_name=None, product=None, version=None, cpe=[])

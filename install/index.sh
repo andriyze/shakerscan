@@ -480,7 +480,7 @@ dotenv_port() {
     LC_ALL=C awk -v key="$2" '
         function closing(s, q,    i) {
             for (i = 1; i <= length(s); i++) {
-                if (substr(s, i, 1) == "\\") i++
+                if (q == "\"" && substr(s, i, 1) == "\\") i++
                 else if (substr(s, i, 1) == q) return i
             }
             return 0
@@ -500,8 +500,8 @@ dotenv_port() {
             while (i <= length(s)) {
                 c = substr(s, i++, 1)
                 if (skip) {
-                    if (c == "{") skip++
-                    if (c == "}") skip--
+                    if (c == "$" && substr(s, i, 1) == "{") { skip++; i++ }
+                    else if (c == "}") skip--
                     continue
                 }
                 if (c == "}" && depth) {
@@ -569,7 +569,8 @@ dotenv_port() {
                 }
                 value = substr(value, 1, endpos - 1)
             } else {
-                sub(/[[:space:]]+#.*$/, "", value)
+                if (value ~ /^#/) value = ""
+                else sub(/[[:space:]]+#.*$/, "", value)
                 sub(/[[:space:]]+$/, "", value)
             }
             values[name] = quote == "\047" ? digits(value) : expand(value)
@@ -581,10 +582,61 @@ dotenv_port() {
     ' "$1"
 }
 
+dotenv_host() {
+    [ -f "$1" ] && [ -r "$1" ] || return 0
+    LC_ALL=C awk -v key="$2" '
+        function closing(s, q,    i) {
+            for (i = 1; i <= length(s); i++) {
+                if (q == "\"" && substr(s, i, 1) == "\\") i++
+                else if (substr(s, i, 1) == q) return i
+            }
+            return 0
+        }
+        NR == 1 { sub(/^\357\273\277/, "") }
+        { sub(/\r$/, "") }
+        multiline != "" {
+            if (closing($0, multiline)) multiline = ""
+            next
+        }
+        {
+            sub(/^[[:space:]]*/, "")
+            sub(/^export[[:space:]]+/, "")
+            if (!match($0, /^[^[:space:]#:=]+[[:space:]]*[:=][[:space:]]*/)) next
+            name = substr($0, 1, RLENGTH)
+            sub(/[[:space:]:=].*$/, "", name)
+            value = substr($0, RLENGTH + 1)
+            q = substr(value, 1, 1)
+            if (q == "\"" || q == "\047") {
+                rest = substr(value, 2)
+                endpos = closing(rest, q)
+                if (!endpos) {
+                    multiline = q
+                    next
+                }
+                value = substr(rest, 1, endpos - 1)
+            } else {
+                if (value ~ /^#/) value = ""
+                else sub(/[[:space:]]+#.*$/, "", value)
+                sub(/[[:space:]]+$/, "", value)
+            }
+            if (name == key) found = value
+        }
+        END { if (found != "") print found }
+    ' "$1"
+}
+
 print_next_steps() {
     started="${1:-1}"
     SHAKERSCAN_UI_PORT="${SHAKERSCAN_UI_PORT:-$(dotenv_port "$INSTALL_DIR/.env" SHAKERSCAN_UI_PORT)}"
     SHAKERSCAN_API_PORT="${SHAKERSCAN_API_PORT:-$(dotenv_port "$INSTALL_DIR/.env" SHAKERSCAN_API_PORT)}"
+    persisted_host="${SHAKERSCAN_PUBLIC_HOST:-$(dotenv_host "$INSTALL_DIR/.env" SHAKERSCAN_PUBLIC_HOST)}"
+    if [ -z "$persisted_host" ]; then
+        persisted_host="${SHAKERSCAN_BIND_HOST:-$(dotenv_host "$INSTALL_DIR/.env" SHAKERSCAN_BIND_HOST)}"
+    fi
+    display_host="localhost"
+    if [ -n "$persisted_host" ] && [ "$persisted_host" != "127.0.0.1" ] && [ "$persisted_host" != "localhost" ] && [ "$persisted_host" != "::1" ] && [ "$persisted_host" != "0.0.0.0" ]; then
+        display_host="$persisted_host"
+    fi
     say ""
     if [ "$started" != "1" ]; then
         if [ "$IS_UPDATE" = "1" ]; then
@@ -595,7 +647,7 @@ print_next_steps() {
         say ""
         print_path_activation
         say "Start ShakerScan when ready:"
-        say "  $(sk) start            # local (UI on http://localhost:${SHAKERSCAN_UI_PORT:-3000})"
+        say "  $(sk) start            # local (UI on http://${display_host}:${SHAKERSCAN_UI_PORT:-3000})"
         say "  $(sk) start --remote   # VPS access over Tailscale"
         say ""
         say "Once running, drive it with an AI agent or the CLI:"
@@ -622,8 +674,8 @@ print_next_steps() {
         if [ "$REMOTE_ACCESS" = "1" ]; then
             say "  UI:     open the remote URL printed above"
         else
-            say "  UI:     http://localhost:${SHAKERSCAN_UI_PORT:-3000}"
-            say "  API:    http://localhost:${SHAKERSCAN_API_PORT:-8080}"
+            say "  UI:     http://${display_host}:${SHAKERSCAN_UI_PORT:-3000}"
+            say "  API:    http://${display_host}:${SHAKERSCAN_API_PORT:-8080}"
         fi
         say "  Agent:  $(sk) agent        # codex, claude, opencode, pi, omp, or agy"
         say "  Check:  $(sk) status       # service health & worker fleet"
@@ -652,7 +704,7 @@ print_next_steps() {
     if [ "$REMOTE_ACCESS" = "1" ]; then
         say "   Remote mode is on - open the UI from your laptop using the URL printed above."
     else
-        say "   Web UI:  http://localhost:${SHAKERSCAN_UI_PORT:-3000}"
+        say "   Web UI:  http://${display_host}:${SHAKERSCAN_UI_PORT:-3000}"
         say "   (On a remote server? Run:  $(sk) start --remote)"
     fi
     say ""

@@ -1,4 +1,4 @@
-"""Shared eligibility predicate for Hunt projections of target_interpretations.
+"""Shared eligibility predicate for active Hunt projections and continuation/change recommendations.
 
 Follow explicit interpretation citations and subjects, never text similarity or
 writer identity. A superseding version is not automatically a derivative.

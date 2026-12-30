@@ -77,14 +77,29 @@ def serve(server, stdin, stdout, *, limit, error_type, error_response):
                                and isinstance(params.get('name'), str) and params['name'] in CONTROL_TOOLS)
                     tasks, executor, cap = (control_pending, control_pool, 8) if control else (pending, pool, 32)
                     if len(tasks)>=cap:
-                        emit(error_response(request.get('id'),error_type(-32009,'Too many concurrent MCP calls')))
+                        if 'id' in request:
+                            emit(error_response(request['id'],error_type(-32009,'Too many concurrent MCP calls')))
                     else:
                         tasks.add(executor.submit(handle,request))
                 elif method=='events/stream':
                     if len(events_pending)>=16:
-                        emit(error_response(request.get('id'),error_type(-32009,'Too many concurrent MCP event streams')))
+                        if 'id' in request:
+                            emit(error_response(request['id'],error_type(-32009,'Too many concurrent MCP event streams')))
                     else:
-                        events_pending.add(events_pool.submit(handle,request))
+                        req_id = request.get('id')
+                        prepare = getattr(server, 'prepare_stream', None)
+                        release = getattr(server, 'release_prepared_stream', None)
+                        if req_id is not None and callable(prepare):
+                            prepare(req_id)
+
+                        def handle_stream(req, rid=req_id):
+                            try:
+                                handle(req)
+                            finally:
+                                if rid is not None and callable(release):
+                                    release(rid)
+
+                        events_pending.add(events_pool.submit(handle_stream, request))
                 else:
                     handle(request)
         finally:

@@ -2942,9 +2942,10 @@ class ArsenalClient:
             if workspace is not None
             else (os.environ.get("SHAKERSCAN_WORKSPACE") or os.environ.get("SHAKERSCAN_TENANT") or "")
         )
-        self.workspace: str | None = (
-            str(raw_ws).strip() if api_token and str(raw_ws).strip() else None
-        )
+        ws_val = str(raw_ws).strip()
+        if api_token and ws_val and any(ord(ch) < 33 or ord(ch) > 126 for ch in ws_val):
+            raise ValueError("workspace must be printable ASCII without spaces")
+        self.workspace: str | None = ws_val if api_token and ws_val else None
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 60.0))
         self.max_response_bytes = max(1_024, min(int(max_response_bytes), MAX_RESPONSE_BYTES))
         self.opener = urllib.request.build_opener(_NoRedirect())
@@ -4383,6 +4384,14 @@ class MCPServer:
             wrapped.setdefault("ttlMs", 0)
             wrapped.setdefault("cacheScope", "private")
         return wrapped
+
+    def prepare_stream(self, request_id: Any) -> None:
+        if self._events is not None:
+            self._events.prepare_stream(request_id)
+
+    def release_prepared_stream(self, request_id: Any) -> None:
+        if self._events is not None:
+            self._events.release_prepared_stream(request_id)
 
     def cancel_request(self, request_id: Any) -> bool:
         if self._events is None:

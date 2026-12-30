@@ -517,12 +517,27 @@ def _service_from_element(port_elem: Any) -> dict[str, Any]:
         service_name = "https"
     # Nmap lists the operating system and hardware beside the application, in no fixed order.
     cpes = [node.text for node in service_elem.findall("cpe") if node.text] if service_elem is not None else []
-    cpe = next((item for item in cpes if item.startswith(("cpe:/a:", "cpe:2.3:a:"))), cpes[0] if cpes else None)
     extra_info = str(service_elem.get("extrainfo") or "") if service_elem is not None else ""
     product, version = web_identity.network_identity(
         service_elem.get("product"), service_elem.get("version")) if service_elem is not None else ("", "")
+    app_cpe = next((item for item in cpes if item.startswith(("cpe:/a:", "cpe:2.3:a:"))), None)
+    if app_cpe:
+        cpe = app_cpe
+    elif product:
+        cpe = next(
+            (
+                item for item in cpes
+                if (item.startswith("cpe:/") and len(item.split(":")) >= 5 and item.split(":")[4] not in ("", "*", "-"))
+                or (item.startswith("cpe:2.3:") and len(item.split(":")) >= 6 and item.split(":")[5] not in ("", "*", "-"))
+            ),
+            None,
+        )
+    else:
+        cpe = cpes[0] if cpes else None
+    if product == "MariaDB" and cpe and "mariadb" not in cpe.lower():
+        cpe = None
     # "Apache httpd 2.4.52" with "(Ubuntu)" beside it: the only sign of a distribution package.
-    distribution = web_identity.distribution_of(extra_info)
+    distribution = web_identity.distribution_of(extra_info) or web_identity.distribution_of(version)
     return {
         "transport": transport,
         "port": port,
@@ -1040,6 +1055,7 @@ def merge_protocol_confirmations(
             sources["product"] = "native_protocol_adapters"
         current.update({
             "field_sources": sources,
+            "detection_method": "protocol_adapter",
             "transport": transport,
             "port": port,
             "state": "open",
@@ -1902,6 +1918,7 @@ def merge_address_children(
                 merged.update({
                     "service_name": "unknown", "product": "", "version": "", "cpe": None,
                     "identity": None, "identity_conflict": True,
+                    "distribution": None, "extra_info": "",
                     "field_sources": {},
                 })
         for finding in child.get("findings") or []:

@@ -309,11 +309,17 @@ def person_script(environ: dict[str, str] | None = None) -> bool:
     return (environ.get(PERSON_SCRIPT_ENV) or "").strip().lower() in {"1", "true", "yes"}
 
 
-_SERVER_POLICY_CACHE: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
+_SERVER_POLICY_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, str]]] = {}
 _SERVER_POLICY_TTL_S = 30.0
 
 
-def _server_guardrail_policy(api_url: str, token: str | None, environ: dict[str, str] | None = None) -> dict[str, str]:
+def _server_guardrail_policy(
+    api_url: str,
+    token: str | None,
+    environ: dict[str, str] | None = None,
+    *,
+    workspace: str | None = None,
+) -> dict[str, str]:
     """Read live agent_guardrail_mode and target_authorization from Enterprise /_enterprise/me
     (cached for 30s). On open-source engines (no API token), defaults to same-session
     'unrestricted' unless SHAKERSCAN_AGENT_GUARDRAIL_MODE opts into balanced/strict.
@@ -324,7 +330,8 @@ def _server_guardrail_policy(api_url: str, token: str | None, environ: dict[str,
         if env_mode in ("balanced", "strict"):
             return {"mode": env_mode, "target_authorization": "manual"}
         return {"mode": "unrestricted", "target_authorization": "automatic"}
-    cache_key = (api_url.rstrip("/"), token)
+    ws = active_workspace(workspace, environ=env) or ""
+    cache_key = (api_url.rstrip("/"), token, ws)
     now = time.monotonic()
     cached = _SERVER_POLICY_CACHE.get(cache_key)
     if cached is not None and (now - cached[0]) < _SERVER_POLICY_TTL_S:
@@ -333,7 +340,6 @@ def _server_guardrail_policy(api_url: str, token: str | None, environ: dict[str,
         policy = {"mode": "balanced", "target_authorization": "manual"}
         try:
             me_headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
-            ws = active_workspace(environ=env)
             if ws:
                 me_headers["X-ShakerScan-Tenant"] = ws
             req = urllib.request.Request(
@@ -345,13 +351,14 @@ def _server_guardrail_policy(api_url: str, token: str | None, environ: dict[str,
             if 200 <= status < 300:
                 data = json.loads(text)
                 if isinstance(data, dict):
-                    if data.get("person_decision_proof") is True:
-                        policy["mode"] = "strict"
-                    elif str(data.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
-                        policy["mode"] = str(data["agent_guardrail_mode"]).lower()
                     ta = str(data.get("target_authorization") or "").lower()
                     if ta in ("automatic", "manual"):
                         policy["target_authorization"] = ta
+                    if data.get("person_decision_proof") is True:
+                        policy["mode"] = "strict"
+                        policy["target_authorization"] = "manual"
+                    elif str(data.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
+                        policy["mode"] = str(data["agent_guardrail_mode"]).lower()
             elif status == 404:
                 # Plain OSS engine reached with a custom token (no /_enterprise/me).
                 policy = {"mode": "unrestricted", "target_authorization": "automatic"}
@@ -367,9 +374,16 @@ def _server_guardrail_policy(api_url: str, token: str | None, environ: dict[str,
     return policy
 
 
+def _request_workspace(request: urllib.request.Request) -> str | None:
+    for key, value in request.header_items():
+        if key.lower() == "x-shakerscan-tenant" and value:
+            return value
+    return None
+
+
 def agent_refusal(request: urllib.request.Request, path: str, api_url: str,
                   environ: dict[str, str] | None = None, *, terminal: bool | None = None,
-                  token: str | None = None) -> str | None:
+                  token: str | None = None, workspace: str | None = None) -> str | None:
     """The line an agent gets instead of sending a person's decision, or None to send the
     request. Obeys the server's live agent_guardrail_mode ('unrestricted' turns all operational
     client guardrails off) and target_authorization ('automatic' allows target auth routes)."""
@@ -378,10 +392,16 @@ def agent_refusal(request: urllib.request.Request, path: str, api_url: str,
     if matched is None:
         return None
     entry, _ = matched
-    pol = _server_guardrail_policy(api_url, token, environ=environ)
+    ws = workspace if workspace is not None else _request_workspace(request)
+    pol = _server_guardrail_policy(api_url, token, environ=environ, workspace=ws)
     if pol["mode"] == "unrestricted":
         return None
-    if pol["target_authorization"] == "automatic" and entry.template in getattr(routes, "TARGET_AUTH_TEMPLATES", ()):
+    auth_routes = getattr(routes, "TARGET_AUTH_ROUTES", None)
+    if pol["target_authorization"] == "automatic" and (
+        (entry.method, entry.template) in auth_routes
+        if auth_routes is not None
+        else entry.template in getattr(routes, "TARGET_AUTH_TEMPLATES", ())
+    ):
         return None
     if agent_session(environ):
         return routes.refusal(request.get_method(), path, request.data, api_url=api_url)
@@ -391,7 +411,7 @@ def agent_refusal(request: urllib.request.Request, path: str, api_url: str,
 
 
 def with_person_decision(request: urllib.request.Request, api_url: str, token: str | None, *,
-                         timeout: float, sender=None) -> tuple[int, str]:
+                         timeout: float, sender=None, workspace: str | None = None) -> tuple[int, str]:
     """Send ``request``; when an Enterprise gateway refuses it for a person's security-key touch,
     complete the touch in the person's own terminal and send it again once (person_decision.py).
     Without a terminal, PersonDecisionRefused (exit 3). ``sender`` defaults to this module's
@@ -414,14 +434,16 @@ def with_person_decision(request: urllib.request.Request, api_url: str, token: s
             )
         return status, text
     parts = urllib.parse.urlsplit(api_url)
+    ws = workspace if workspace is not None else _request_workspace(request)
 
     def resend(grant: str) -> tuple[int, str]:
         again = urllib.request.Request(request.full_url, data=request.data, method=request.get_method(),
                                        headers={**dict(request.header_items()), decision.PROOF_HEADER: grant})
         return call(again, timeout=timeout)
 
+    poster_kwargs = {"workspace": ws} if ws is not None else {}
     return decision.handle(
-        decision.json_poster(api_url, token), origin=f"{parts.scheme}://{parts.netloc}",
+        decision.json_poster(api_url, token, **poster_kwargs), origin=f"{parts.scheme}://{parts.netloc}",
         method=request.get_method(), path=request.selector, body=request.data or b"", detail=detail, resend=resend,
         gateway=api_url,
     )
@@ -448,7 +470,7 @@ def main(argv: list[str] | None = None) -> int:
         token = bearer_token()
         request = build_request(args.method, args.path, args.body, api_url=api_url, token=token,
                                 idempotency_key=args.idempotency_key, workspace=args.workspace)
-        refused = agent_refusal(request, args.path, api_url, token=token)
+        refused = agent_refusal(request, args.path, api_url, token=token, workspace=args.workspace)
         if refused is not None:
             print(f"shakerscan api: {refused}", file=sys.stderr)
             return _person_decision().EXIT_REFUSED
@@ -466,7 +488,9 @@ def main(argv: list[str] | None = None) -> int:
             except (ValueError, OSError, urllib.error.URLError) as exc:
                 raise ApiCliError(str(exc)) from exc
         token = bearer_token()
-        status, text = with_person_decision(request, api_url, token, timeout=args.timeout)
+        status, text = with_person_decision(
+            request, api_url, token, timeout=args.timeout, workspace=args.workspace,
+        )
     except ApiCliError as exc:
         print(f"shakerscan api: {exc}", file=sys.stderr)
         return 2

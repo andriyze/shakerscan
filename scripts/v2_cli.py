@@ -233,7 +233,10 @@ class ApiClient:
             if workspace is not None
             else (os.environ.get("SHAKERSCAN_WORKSPACE") or os.environ.get("SHAKERSCAN_TENANT") or "")
         )
-        self.workspace = str(raw_ws).strip() if self.api_token and str(raw_ws).strip() else None
+        ws_val = str(raw_ws).strip()
+        if self.api_token and ws_val and any(ord(ch) < 33 or ord(ch) > 126 for ch in ws_val):
+            raise CliError("workspace must be printable ASCII without spaces")
+        self.workspace = ws_val if self.api_token and ws_val else None
 
     def _auth_headers(self) -> dict[str, str]:
         if not self.api_token:
@@ -325,8 +328,9 @@ class ApiClient:
         decision = _person_decision()
         parsed = urllib.parse.urlsplit(self.base_url)
         try:
+            poster_kwargs = {"workspace": self.workspace} if self.workspace is not None else {}
             return decision.handle(
-                decision.json_poster(self.base_url, self.api_token),
+                decision.json_poster(self.base_url, self.api_token, **poster_kwargs),
                 origin=f"{parsed.scheme}://{parsed.netloc}", method=method, path=path, body=body, detail=detail,
                 resend=lambda grant: self.request(method, path, _person_proof=grant, **again),
                 gateway=self.base_url,
@@ -3264,12 +3268,14 @@ def _run_secrets(args: argparse.Namespace, client: ApiClient) -> int:
     try:
         terminal.require(touch_required=approval.touch_switch(send))
         terminal.say(approval._knowledge_summary(approval.reference_decision(action, target, ref_id, payload)))
-        features = approval.gateway_features(send) if approval.instance_kind(send) == "enterprise" else {}
-        needs_secret_stepup = (
-            approval.instance_kind(send) == "enterprise"
-            and (
-                (command == "reveal" and features.get("guardrail_mode") != "unrestricted")
-                or _needs_knowledge_stepup(approval, send)
+        is_enterprise = approval.instance_kind(send) == "enterprise"
+        features = approval.gateway_features(send) if is_enterprise else {}
+        needs_secret_stepup = is_enterprise and (
+            (command == "reveal" and features.get("guardrail_mode") != "unrestricted")
+            or (
+                not features.get("names_approver")
+                or features.get("touch_required") is True
+                or features.get("guardrail_mode") == "strict"
             )
         )
         if needs_secret_stepup:

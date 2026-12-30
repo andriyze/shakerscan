@@ -70,7 +70,13 @@ def serve(endpoint: str, token: str, stdin: BinaryIO, stdout: BinaryIO,
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "Authorization": f"Bearer {token}", "MCP-Protocol-Version": protocol}
         if workspace:
-            headers["X-ShakerScan-Tenant"] = workspace
+            ws = str(workspace).strip()
+            if ws:
+                if any(ord(ch) < 33 or ord(ch) > 126 for ch in ws):
+                    if ident is not None:
+                        write(_error(ident, "workspace must be printable ASCII without spaces"))
+                    continue
+                headers["X-ShakerScan-Tenant"] = ws
         if session:
             headers["Mcp-Session-Id"] = session
         try:

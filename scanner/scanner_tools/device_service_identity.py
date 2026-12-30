@@ -83,6 +83,7 @@ async def identify_device_services(
             sources["service_name"] = "native_protocol_adapters"
             service["service_name"] = public["protocol"]
             service["identity_basis"] = "protocol_adapter"
+            service["detection_method"] = "protocol_adapter"
         if not service.get("product") and public.get("product"):
             sources["product"] = "native_protocol_adapters"
             service["product"] = public["product"]

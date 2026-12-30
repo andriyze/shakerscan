@@ -599,7 +599,8 @@ def full_advisories(service: Mapping[str, Any], snapshot: Mapping[str, Any],
         rows.append({"id": aid, **fields, "range_source": range_source,
                      **{key: evaluated[key] for key in (
                          "status", "unresolved_reason", "not_affected_basis", "version_evaluation", "match_type",
-                         "component", "matching_range", "excluding_ranges", "observation")}})
+                         "component", "matching_range", "excluding_ranges", "observation",
+                         "identity_stale", "version_observed_at", "version_freshness") if key in evaluated}})
     order = {"affected": 0, "unresolved": 1, "not_affected": 2}
     rows.sort(key=lambda row: (order[row["status"]], *candidate_priority(row)))
     out["advisories"] = rows

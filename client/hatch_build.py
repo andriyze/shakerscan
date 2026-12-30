@@ -127,21 +127,25 @@ def expand_kit_from_manifest(mapping: Mapping[str, str], repo: Path) -> dict[str
     nested worktrees while keeping ``plan_force_include``'s directory contract stable.
     """
     expanded = dict(mapping)
-    manifest = (repo / "install" / "MANIFEST.sha256").read_text(encoding="utf-8")
+    resolved_repo = repo.resolve()
+    manifest = (resolved_repo / "install" / "MANIFEST.sha256").read_text(encoding="utf-8")
     entries = [line.partition("  ")[2] for line in manifest.splitlines()]
     for name in ("skills", ".claude"):
         directory = repo / name
         destination = expanded.pop(str(directory), None)
         if destination is None:
+            destination = expanded.pop(str(resolved_repo / name), None)
+        if destination is None:
             continue
+        resolved_dir = resolved_repo / name
         files = [entry for entry in entries if entry.startswith(name + "/")]
         if not files:
             raise RuntimeError(f"No {name} files in the installer manifest")
         for entry in files:
-            path = repo / entry
+            path = resolved_repo / entry
             if not path.is_file() or path.resolve() != path:
                 raise RuntimeError(f"Invalid agent kit path: {entry}")
-            expanded[str(path)] = destination + "/" + path.relative_to(directory).as_posix()
+            expanded[str(path)] = destination + "/" + path.relative_to(resolved_dir).as_posix()
     return expanded
 
 
