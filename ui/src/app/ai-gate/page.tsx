@@ -859,6 +859,9 @@ export default function AIGateSettingsPage() {
           <div className="flex items-center gap-2">
             <Bot className="h-6 w-6 text-blue-400" />
             <h1 className="text-2xl font-bold text-white">AI Gate</h1>
+            <span className="rounded-full border border-blue-500/40 bg-blue-500/10 px-2 py-0.5 text-xs font-medium text-blue-300">
+              Preview
+            </span>
           </div>
           <p className="mt-1 text-gray-400">Manage AI chat, RAG, agent trace, and MCP targets.</p>
         </div>

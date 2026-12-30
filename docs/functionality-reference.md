@@ -1312,8 +1312,9 @@ authorized once (`POST /targets/{id}/authorization`, standing, revocable) suppli
 automatically for active, network, mutation, OOB, identity-header and direct-origin authority;
 credential use keeps an explicit credential-tier receipt.
 
-`GET /hunt/skills` publishes metadata for 31 server-shipped web-testing methodologies. Complete
-methodology bodies remain server-side. A Hunt normally starts with no selection, then
+`GET /hunt/skills` publishes metadata for 42 server-shipped testing methodologies (40 bindable and
+2 reference-only, plus 7 core guides). Complete methodology bodies remain server-side. A Hunt
+normally starts with no selection, then
 `POST /hunts/{id}/skills/suggestions` returns at most three compact recommendations from the
 objective, target metadata, and bounded observed-stack signals. The planner loads exactly one at the
 Hunt-specific `/read` endpoint before `/bind`; it can later unbind or record evidenced use. Binding
@@ -2078,8 +2079,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 445 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 372 | `api/**/*.py` |
+| Public REST operations | 446 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 373 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2420,6 +2421,7 @@ for the profile contract, invocation, limits and acceptance gates.
 | `GET` | `/scans/{scan_id}/parity-artifact` | `get_scan_parity_artifact` |
 | `GET` | `/scans/{scan_id}/queue-delivery` | `get_scan_queue_delivery` |
 | `GET` | `/scans/{scan_id}/result` | `get_scan_result` |
+| `GET` | `/scans/{scan_id}/sarif` | `get_scan_sarif` |
 | `GET` | `/schedules` | `list_schedules` |
 | `POST` | `/schedules` | `create_schedule` |
 | `DELETE` | `/schedules/{schedule_id}` | `delete_schedule` |

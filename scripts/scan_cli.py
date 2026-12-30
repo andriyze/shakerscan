@@ -53,7 +53,7 @@ def _parser(prog: str | None = None) -> argparse.ArgumentParser:
         description=(
             "Submit and follow deterministic V2 Scans. `scan TARGET` submits one: policy selects "
             "permission and families; the budget profile supplies hard ceilings. Follow it with "
-            "`scan status|coverage|result|cancel SCAN_ID` and `scan list [--status S] [--target-id ID]`."
+            "`scan status|coverage|result|sarif|gate|cancel SCAN_ID` and `scan list [--status S] [--target-id ID]`."
         ),
     )
     parser.add_argument("target", help="Authorized HTTP(S) target")
@@ -236,9 +236,9 @@ _WARNED_TIMEOUTS: set[str] = set()
 
 
 def _is_scan_result_url(url: str) -> bool:
-    """GET /scans/{id}/result: a large Scan's result is legitimately large, so it is not capped."""
+    """GET /scans/{id}/result or /sarif: a large Scan's result or SARIF is legitimately large, so it is not capped."""
     parts = urllib.parse.urlsplit(url).path.rstrip("/").split("/")
-    return len(parts) >= 3 and parts[-1] == "result" and parts[-3] == "scans"
+    return len(parts) >= 3 and parts[-1] in {"result", "sarif"} and parts[-3] == "scans"
 
 
 def _request_timeout() -> float:
@@ -627,14 +627,27 @@ def _active_template_hint(args: argparse.Namespace, contract: dict[str, Any]) ->
             "refuses them when the ceiling cannot hold their sweep).")
 
 
-FOLLOW_COMMANDS = ("status", "coverage", "result", "list", "cancel")
+FOLLOW_COMMANDS = ("status", "coverage", "result", "sarif", "gate", "list", "cancel")
+
+
+def _gate_exit_code(decision: Any, *, allow_review: bool = False) -> int:
+    normalized = str(decision or "needs_review").strip().lower()
+    if normalized == "allow":
+        return 0
+    if normalized == "block":
+        return 1
+    if normalized in {"needs_approval", "needs_review"} and allow_review:
+        return 0
+    return 2
 
 
 def _follow_parser(prog: str | None) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=prog or "scanner.sh scan",
-                                     description="Follow Scans: status, coverage, result, list, cancel.")
+    parser = argparse.ArgumentParser(
+        prog=prog or "scanner.sh scan",
+        description="Follow Scans: status, coverage, result, sarif, gate, list, cancel.",
+    )
     parser.add_argument("command", choices=FOLLOW_COMMANDS)
-    parser.add_argument("scan_id", nargs="?", help="the Scan id (status, coverage, result, cancel)")
+    parser.add_argument("scan_id", nargs="?", help="the Scan id (status, coverage, result, sarif, gate, cancel)")
     parser.add_argument("--status", help="list: only Scans in this status")
     parser.add_argument("--target-id", help="list: only this target's Scans")
     parser.add_argument(
@@ -643,6 +656,12 @@ def _follow_parser(prog: str | None) -> argparse.ArgumentParser:
               "an older engine ignores it and lists without this filter)"),
     )
     parser.add_argument("--limit", type=int, default=20, help="list: rows (at most 200)")
+    parser.add_argument("-o", "--output", metavar="FILE", help="sarif: write SARIF 2.1.0 output to FILE")
+    parser.add_argument(
+        "--allow-review",
+        action="store_true",
+        help="gate: exit 0 on needs_review/needs_approval (block still exits 1)",
+    )
     parser.add_argument("--json", action="store_true", help="print the API answer as JSON")
     parser.add_argument("--api-url", required=True, help=argparse.SUPPRESS)
     parser.add_argument("--ui-url", required=True, help=argparse.SUPPRESS)
@@ -650,7 +669,7 @@ def _follow_parser(prog: str | None) -> argparse.ArgumentParser:
 
 
 def _follow(argv: list[str], prog: str | None) -> int:
-    """`scan status|coverage|result|list|cancel`: read or stop Scans already submitted."""
+    """`scan status|coverage|result|sarif|gate|list|cancel`: read, export, gate, or stop Scans."""
     parser = _follow_parser(prog)
     args = parser.parse_args(argv)
     api_url = args.api_url.rstrip("/")
@@ -668,11 +687,66 @@ def _follow(argv: list[str], prog: str | None) -> int:
         elif args.command == "cancel":
             answer = _request_json(f"{api_url}/scans/{scan}/cancel", payload={})
         else:
-            path = {"status": "", "coverage": "/coverage", "result": "/result"}[args.command]
+            path = {
+                "status": "",
+                "coverage": "/coverage",
+                "result": "/result",
+                "sarif": "/sarif",
+                "gate": "/deployment-decision",
+            }[args.command]
             answer = _request_json(f"{api_url}/scans/{scan}{path}")
     except ScanCliError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return getattr(exc, "exit_code", 1)
+    if args.command == "sarif":
+        rendered = json.dumps(answer, indent=None if args.json else 2)
+        if args.output:
+            try:
+                with open(args.output, "w", encoding="utf-8") as handle:
+                    handle.write(rendered + "\n")
+            except OSError as exc:
+                print(f"Error: cannot write {args.output}: {exc.strerror or exc}", file=sys.stderr)
+                return 1
+            runs = answer.get("runs") if isinstance(answer, dict) else None
+            result_count = sum(
+                len(run.get("results") or ()) for run in (runs or ()) if isinstance(run, dict)
+            )
+            print(f"Wrote SARIF 2.1.0 report to {args.output} ({result_count} result(s))", file=sys.stderr)
+        else:
+            print(rendered)
+        return 0
+    if args.command == "gate":
+        exit_code = _gate_exit_code(answer.get("decision"), allow_review=bool(args.allow_review))
+        if args.json:
+            print(json.dumps(answer, sort_keys=True))
+        else:
+            print(f"Scan ID: {answer.get('scan_id') or args.scan_id}")
+            print(f"Decision: {answer.get('decision') or 'needs_review'}")
+            if answer.get("status"):
+                print(f"Status: {answer['status']}")
+            policy_name = answer.get("policy_name")
+            policy_profile = answer.get("policy_profile")
+            if policy_name and policy_profile:
+                print(f"Policy: {policy_name} ({policy_profile})")
+            elif policy_name or policy_profile:
+                print(f"Policy: {policy_name or policy_profile}")
+            if answer.get("blocking_count") is not None:
+                print(f"Blocking findings: {answer['blocking_count']}")
+            if answer.get("rationale"):
+                print(f"Rationale: {answer['rationale']}")
+            missing = answer.get("required_evidence_missing") or []
+            if missing:
+                formatted_missing = []
+                for item in missing:
+                    if isinstance(item, dict):
+                        label = str(item.get("label") or item.get("id") or item)
+                        status = str(item.get("status") or "").strip()
+                        formatted_missing.append(f"{label} ({status})" if status else label)
+                    else:
+                        formatted_missing.append(str(item))
+                print(f"Missing evidence: {', '.join(formatted_missing)}")
+            print(f"View: {args.ui_url.rstrip('/')}/scans/{args.scan_id}")
+        return exit_code
     if args.json or args.command in {"coverage", "result"}:
         print(json.dumps(answer, indent=None if args.json else 2, sort_keys=True))
     elif args.command == "list":

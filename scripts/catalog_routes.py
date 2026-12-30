@@ -320,6 +320,7 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("GET", "/scans/{scan_id}/parity-artifact", "Get Scan Parity Artifact"),
     ("GET", "/scans/{scan_id}/queue-delivery", "Get Scan Queue Delivery"),
     ("GET", "/scans/{scan_id}/result", "Get Scan Result"),
+    ("GET", "/scans/{scan_id}/sarif", "Get Scan Sarif"),
     ("GET", "/schedules", "List Schedules"),
     ("POST", "/schedules", "Create Schedule"),
     ("GET", "/schedules/{schedule_id}", "Get Schedule"),

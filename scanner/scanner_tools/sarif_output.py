@@ -25,7 +25,9 @@ Usage:
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -33,11 +35,29 @@ from urllib.parse import urlparse
 SARIF_VERSION = "2.1.0"
 SARIF_SCHEMA = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json"
 
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _load_tool_version() -> str:
+    for candidate in (
+        Path(__file__).resolve().parents[2] / "VERSION",
+        Path("/app/VERSION"),
+    ):
+        try:
+            text = candidate.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+        except OSError:
+            continue
+    return "2.25.0"
+
+
 # Tool information
-TOOL_NAME = "Security Scanner"
-TOOL_VERSION = "1.0.0"
-TOOL_INFO_URI = "https://github.com/anthropics/security-scanner"
-TOOL_ORGANIZATION = "Security Scanner"
+TOOL_NAME = "ShakerScan"
+TOOL_VERSION = _load_tool_version()
+TOOL_INFO_URI = "https://github.com/andriyze/shakerscan"
+TOOL_ORGANIZATION = "ShakerScan"
 
 # Severity mapping: scanner severity -> SARIF level
 SEVERITY_TO_SARIF_LEVEL = {
@@ -90,47 +110,57 @@ CWE_DESCRIPTIONS = {
 
 
 def get_rule_id(finding: dict[str, Any]) -> str:
-    """Generate a unique rule ID for a finding."""
-    tool = finding.get("tool", "scanner")
-    finding_id = finding.get("id", "unknown")
+    """Generate a stable rule ID for a finding."""
+    tool = str(finding.get("tool") or "shakerscan").strip().lower() or "shakerscan"
+    for candidate_key in ("rule_id", "template_id", "check_id", "finding_type", "category"):
+        raw = str(finding.get(candidate_key) or "").strip()
+        if raw and not _UUID_RE.match(raw):
+            return f"{tool}/{raw.split(':', 1)[0]}"
 
-    # Extract base rule from finding ID (e.g., "xss:abc123" -> "xss")
-    if ":" in finding_id:
-        base_rule = finding_id.split(":")[0]
-    else:
-        base_rule = finding_id
+    finding_id = str(finding.get("id") or "").strip()
+    if finding_id and not _UUID_RE.match(finding_id):
+        base_rule = finding_id.split(":", 1)[0]
+        return f"{tool}/{base_rule}"
 
-    return f"{tool}/{base_rule}"
+    title = str(finding.get("title") or "finding").strip().lower()
+    slug = _SLUG_RE.sub("-", title).strip("-")[:64] or "finding"
+    return f"{tool}/{slug}"
 
 
 def get_cwe_id(finding: dict[str, Any]) -> str | None:
     """Extract CWE ID from finding."""
     cwe = finding.get("cwe")
     if cwe:
-        if cwe.startswith("CWE-"):
-            return cwe
-        return f"CWE-{cwe}"
+        text = str(cwe).strip()
+        if not text:
+            return None
+        if text.upper().startswith("CWE-"):
+            return text.upper()
+        return f"CWE-{text}"
     return None
 
 
 def create_rule(finding: dict[str, Any]) -> dict[str, Any]:
     """Create a SARIF rule definition from a finding."""
     rule_id = get_rule_id(finding)
-    severity = finding.get("severity", "medium").lower()
+    severity = str(finding.get("severity") or "medium").lower()
     cwe_id = get_cwe_id(finding)
+    title = str(finding.get("title") or "Security Finding")
+    description = str(finding.get("description") or title)
+    remediation = str(finding.get("remediation") or "Review and remediate this security finding.")
 
     rule = {
         "id": rule_id,
-        "name": finding.get("title", "Security Finding"),
+        "name": title,
         "shortDescription": {
-            "text": finding.get("title", "Security Finding")
+            "text": title
         },
         "fullDescription": {
-            "text": finding.get("description", finding.get("title", "Security finding detected"))
+            "text": description
         },
         "help": {
-            "text": finding.get("remediation", "Review and remediate this security finding."),
-            "markdown": f"**Remediation:** {finding.get('remediation', 'Review and remediate this security finding.')}"
+            "text": remediation,
+            "markdown": f"**Remediation:** {remediation}"
         },
         "defaultConfiguration": {
             "level": SEVERITY_TO_SARIF_LEVEL.get(severity, "warning")
@@ -156,7 +186,7 @@ def create_rule(finding: dict[str, Any]) -> dict[str, Any]:
 
     # Add CVSS score if present
     cvss = finding.get("cvss_score")
-    if cvss:
+    if cvss is not None:
         rule["properties"]["cvss"] = str(cvss)
 
     return rule
@@ -165,19 +195,31 @@ def create_rule(finding: dict[str, Any]) -> dict[str, Any]:
 def create_result(finding: dict[str, Any], target_url: str) -> dict[str, Any]:
     """Create a SARIF result from a finding."""
     rule_id = get_rule_id(finding)
-    severity = finding.get("severity", "medium").lower()
+    severity = str(finding.get("severity") or "medium").lower()
+    evidence = finding.get("evidence")
+    location_uri = (
+        (evidence.get("url") or evidence.get("endpoint") if isinstance(evidence, dict) else None)
+        or finding.get("url")
+        or finding.get("affected_url")
+        or target_url
+    )
+    location_uri = str(location_uri or target_url or "unknown")
+    fingerprint_seed = str(
+        finding.get("fingerprint")
+        or f"{rule_id}:{location_uri}:{finding.get('title', '')}"
+    )
 
     result = {
         "ruleId": rule_id,
         "level": SEVERITY_TO_SARIF_LEVEL.get(severity, "warning"),
         "message": {
-            "text": finding.get("description", finding.get("title", "Security finding"))
+            "text": str(finding.get("description") or finding.get("title") or "Security finding")
         },
         "locations": [
             {
                 "physicalLocation": {
                     "artifactLocation": {
-                        "uri": target_url,
+                        "uri": location_uri,
                         "uriBaseId": "ROOTPATH"
                     }
                 }
@@ -185,40 +227,35 @@ def create_result(finding: dict[str, Any], target_url: str) -> dict[str, Any]:
         ],
         "partialFingerprints": {
             "primaryLocationLineHash": hashlib.sha256(
-                f"{rule_id}:{target_url}:{finding.get('title', '')}".encode()
+                fingerprint_seed.encode("utf-8", "replace")
             ).hexdigest()[:16]
         }
     }
 
     # Add evidence if present
-    evidence = finding.get("evidence")
     if evidence:
         if isinstance(evidence, dict):
-            evidence_text = json.dumps(evidence, indent=2)
+            evidence_text = json.dumps(evidence, indent=2, default=str)
         else:
             evidence_text = str(evidence)
         result["message"]["text"] += f"\n\nEvidence:\n{evidence_text}"
 
-    # Add snippet if URL is present in evidence
-    if isinstance(evidence, dict):
-        url = evidence.get("url") or evidence.get("endpoint")
-        if url:
-            result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = url
-
     # Add properties
     result["properties"] = {}
 
-    # Add tool info
     if finding.get("tool"):
         result["properties"]["tool"] = finding["tool"]
-
-    # Add CVSS
-    if finding.get("cvss_score"):
+    if finding.get("cvss_score") is not None:
         result["properties"]["cvss_score"] = finding["cvss_score"]
-
-    # Add OWASP
     if finding.get("owasp"):
         result["properties"]["owasp"] = finding["owasp"]
+    if finding.get("verified") is not None:
+        result["properties"]["verified"] = bool(finding["verified"])
+    if finding.get("confidence"):
+        result["properties"]["confidence"] = finding["confidence"]
+    cwe_id = get_cwe_id(finding)
+    if cwe_id:
+        result["properties"]["cwe"] = cwe_id
 
     return result
 
@@ -231,36 +268,45 @@ def convert_to_sarif(
     Convert scanner report to SARIF format.
 
     Args:
-        report: Scanner report dictionary
+        report: Scanner report dictionary (V1 or V2 canonical format)
         include_passed: Whether to include passed checks (default False)
 
     Returns:
         SARIF-formatted dictionary
     """
-    # Get target information
-    input_info = report.get("input", {})
-    target = input_info.get("target", "unknown")
-    host = input_info.get("normalized_host", urlparse(target).netloc or target)
+    # Support both V1 (report.input.target) and V2 (report.target / report.target_url)
+    input_info = report.get("input") if isinstance(report.get("input"), dict) else {}
+    raw_target = (
+        input_info.get("target")
+        or report.get("target_url")
+        or (report.get("target") if isinstance(report.get("target"), str) else None)
+        or (report.get("target", {}).get("url") if isinstance(report.get("target"), dict) else None)
+        or "unknown"
+    )
+    target = str(raw_target)
+    parsed = urlparse(target)
+    scheme = parsed.scheme if parsed.scheme in {"http", "https"} else "https"
+    host = input_info.get("normalized_host") or parsed.netloc or target
+    root_uri = f"{scheme}://{host}/" if host and host != "unknown" else "https://unknown/"
 
     # Get findings
-    findings = report.get("findings", [])
+    findings = report.get("findings") or []
 
     # Build rules and results
-    rules = {}
-    results = []
+    rules: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
 
     for finding in findings:
-        # Create rule if not exists
+        if not isinstance(finding, dict):
+            continue
         rule_id = get_rule_id(finding)
         if rule_id not in rules:
             rules[rule_id] = create_rule(finding)
 
-        # Create result
-        result = create_result(finding, target)
-        results.append(result)
+        results.append(create_result(finding, target))
 
     # Build SARIF document
-    sarif = {
+    sarif: dict[str, Any] = {
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
         "runs": [
@@ -277,28 +323,35 @@ def convert_to_sarif(
                 "results": results,
                 "invocations": [
                     {
-                        "executionSuccessful": True,
-                        "endTimeUtc": report.get("timestamp_utc", datetime.now(UTC).isoformat())
+                        "executionSuccessful": str(report.get("status") or "completed").lower() != "failed",
+                        "endTimeUtc": report.get("timestamp_utc") or report.get("completed_at") or datetime.now(UTC).isoformat()
                     }
                 ],
                 "originalUriBaseIds": {
                     "ROOTPATH": {
-                        "uri": f"https://{host}/"
+                        "uri": root_uri
                     }
                 }
             }
         ]
     }
 
-    # Add scan metadata
-    scan_metadata = report.get("scan_metadata", {})
-    if scan_metadata:
-        sarif["runs"][0]["properties"] = {
-            "scan_id": scan_metadata.get("scan_id"),
-            "target": target,
-            "score": report.get("result", {}).get("score"),
-            "grade": report.get("result", {}).get("grade")
-        }
+    # Add scan metadata & Risk/Assurance scoring if available
+    scan_metadata = report.get("scan_metadata") if isinstance(report.get("scan_metadata"), dict) else {}
+    score_block = report.get("result") if isinstance(report.get("result"), dict) else {}
+    run_props = {
+        "scan_id": scan_metadata.get("scan_id") or report.get("scan_id"),
+        "target": target,
+        "score": score_block.get("score"),
+        "grade": score_block.get("grade"),
+        "risk_score": score_block.get("risk_score"),
+        "risk_grade": score_block.get("risk_grade"),
+        "assurance_score": score_block.get("assurance_score"),
+        "assurance_band": score_block.get("assurance_band"),
+    }
+    run_props = {k: v for k, v in run_props.items() if v is not None}
+    if run_props:
+        sarif["runs"][0]["properties"] = run_props
 
     return sarif
 

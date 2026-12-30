@@ -366,6 +366,107 @@ async def get_scan_parity_artifact(scan_id: str):
     )
 
 
+@router.get("/scans/{scan_id}/sarif")
+async def get_scan_sarif(scan_id: str):
+    """Export one Scan's redacted findings as SARIF 2.1.0 JSON."""
+    from fastapi.responses import Response
+
+    try:
+        from scanner_tools.sarif_output import convert_to_sarif
+    except ModuleNotFoundError:
+        from scanner.scanner_tools.sarif_output import convert_to_sarif
+    try:
+        from runtime.public_secrecy import PublicSecrecy
+    except ModuleNotFoundError:
+        from api.runtime.public_secrecy import PublicSecrecy
+
+    try:
+        parsed_scan_id = uuid.UUID(str(scan_id))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=404, detail="Scan not found") from exc
+
+    async with _pool().acquire() as conn:
+        scan_row = await conn.fetchrow(
+            """
+            SELECT id, target_url, status, completed_at, score, grade, assurance_score, result
+              FROM scans
+             WHERE id=$1
+            """,
+            parsed_scan_id,
+        )
+        if not scan_row:
+            raise HTTPException(status_code=404, detail="Scan not found")
+        raw_result = _decode_json_value(scan_row["result"])
+        result_dict = raw_result if isinstance(raw_result, Mapping) else {}
+        result_findings = result_dict.get("findings")
+        finding_rows = []
+        if not isinstance(result_findings, list) or not result_findings:
+            finding_rows = await conn.fetch(
+                """
+                SELECT id, tool, severity, title, description, url,
+                       cwe, owasp, cvss_score, evidence, fingerprint,
+                       last_verification_verdict, last_verification_confidence
+                  FROM findings
+                 WHERE scan_id=$1
+                 ORDER BY id
+                """,
+                parsed_scan_id,
+            )
+
+    secrecy = PublicSecrecy()
+    findings: list[dict[str, Any]] = []
+    if isinstance(result_findings, list) and result_findings:
+        for item in result_findings:
+            if isinstance(item, Mapping):
+                findings.append(secrecy.value(dict(item)))
+    else:
+        for row in finding_rows:
+            item = dict(row)
+            item["id"] = str(item.get("id") or "")
+            item["evidence"] = _decode_json_value(item.get("evidence"))
+            if item.get("cvss_score") is not None:
+                item["cvss_score"] = float(item["cvss_score"])
+            if item.get("last_verification_verdict") == "confirmed":
+                item["verified"] = True
+            if item.get("last_verification_confidence") is not None:
+                item["confidence"] = float(item["last_verification_confidence"])
+            findings.append(secrecy.value(item))
+
+    completed_at = scan_row["completed_at"]
+    nested_result = (
+        dict(result_dict.get("result"))
+        if isinstance(result_dict.get("result"), Mapping)
+        else {}
+    )
+    if scan_row["score"] is not None and "score" not in nested_result:
+        nested_result["score"] = scan_row["score"]
+    if scan_row["grade"] is not None and "grade" not in nested_result:
+        nested_result["grade"] = scan_row["grade"]
+    if scan_row["assurance_score"] is not None and "assurance_score" not in nested_result:
+        nested_result["assurance_score"] = scan_row["assurance_score"]
+
+    report_payload: dict[str, Any] = {
+        "scan_id": str(parsed_scan_id),
+        "target_url": str(scan_row["target_url"] or ""),
+        "status": str(scan_row["status"] or "completed"),
+        "completed_at": completed_at.isoformat() if hasattr(completed_at, "isoformat") else completed_at,
+        "scan_metadata": {
+            **(result_dict.get("scan_metadata") if isinstance(result_dict.get("scan_metadata"), Mapping) else {}),
+            "scan_id": str(parsed_scan_id),
+        },
+        "result": nested_result,
+        "findings": findings,
+    }
+    sarif_doc = convert_to_sarif(report_payload)
+    return Response(
+        content=json.dumps(sarif_doc, indent=2, default=str),
+        media_type="application/sarif+json",
+        headers={
+            "Content-Disposition": f'attachment; filename="shakerscan-{parsed_scan_id}.sarif"',
+        },
+    )
+
+
 __all__ = [
     "PUBLIC_SCAN_ACTIONS_SQL",
     "configure_scan_read_router",
@@ -374,6 +475,7 @@ __all__ = [
     "get_scan_coverage",
     "get_scan_parity_artifact",
     "get_scan_public_contract",
+    "get_scan_sarif",
     "preview_scan_contract",
     "load_public_scan_execution_explanation",
     "public_scan_execution_explanation",

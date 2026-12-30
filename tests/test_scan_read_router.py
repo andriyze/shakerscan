@@ -23,6 +23,7 @@ def test_canonical_scan_read_routes_are_owned_by_native_router():
         "/scans/{scan_id}/capabilities": "get_scan_capabilities",
         "/scans/{scan_id}/coverage": "get_scan_coverage",
         "/scans/{scan_id}/parity-artifact": "get_scan_parity_artifact",
+        "/scans/{scan_id}/sarif": "get_scan_sarif",
     }
 
 
@@ -36,6 +37,7 @@ def test_primary_api_mounts_router_without_duplicate_endpoint_implementations():
         "/scans/{scan_id}/capabilities",
         "/scans/{scan_id}/coverage",
         "/scans/{scan_id}/parity-artifact",
+        "/scans/{scan_id}/sarif",
     ):
         assert f'@app.get("{path}")' not in source
 
