@@ -5,9 +5,13 @@ product vocabulary and support boundary of that release; do not rewrite old note
 current product. For current behavior use `../functionality-reference.md`, and for publication state
 use `../release-process.md` plus `RELEASES.md` at the repository root.
 
+## 2.25 line
+
+- [`2.25.0.md`](2.25.0.md) — release candidate; first release of the 2.25 line (follows 2.24.4).
+
 ## 2.24 line
 
-- [`2.24.4.md`](2.24.4.md) — release candidate (follows 2.24.3).
+- [`2.24.4.md`](2.24.4.md) — published 2026-12-19 (follows 2.24.3).
 - [`2.24.3.md`](2.24.3.md) — published 2026-12-18 (follows 2.24.2).
 - [`2.24.2.md`](2.24.2.md) — published 2026-12-18 (follows 2.24.1).
 - [`2.24.1.md`](2.24.1.md) — published 2026-12-18 (follows 2.24.0).
