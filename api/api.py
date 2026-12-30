@@ -88,7 +88,11 @@ from targets.liveness import target_liveness_runner as _target_liveness_runner
 from targets.insert_race import fetch_target_upsert
 from targets.archive import assert_target_not_archived
 from scan.finding_verification_overrides import scan_result_verification_overrides, matching_verification_override
-from scan.finding_reconciliation import reconcile_legacy_finding_row
+from scan.finding_reconciliation import (
+    existing_finding_is_verified, merge_preserved_evidence,
+    preserve_cross_tool_severity, preserve_verified_existing_finding,
+    reconcile_legacy_finding_row,
+)
 from scan.admission_actions import _compile_allocated_scan_action_plan, _compile_scan_admission_action_authority
 from scan.browser_login import browser_login_scan_limits, admit_scan_browser_login_profiles
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -2209,7 +2213,8 @@ async def save_findings_from_partial(conn, scan_id: uuid.UUID, target_id: uuid.U
         # Check if this finding already exists for this target
         async with conn.transaction():
             existing = await conn.fetchrow("""
-                SELECT id, status, resurfaced_count
+                SELECT id, status, resurfaced_count, title, tool, severity, cvss_score,
+                       evidence, last_verification_verdict
                 FROM findings
                 WHERE target_id = $1 AND fingerprint = $2
                 FOR UPDATE
@@ -2218,92 +2223,49 @@ async def save_findings_from_partial(conn, scan_id: uuid.UUID, target_id: uuid.U
                 conn, target_uuid=target_id, fingerprint=fingerprint, finding=finding)
 
         if existing:
-            # Update existing finding
-            if existing['status'] == 'resolved':
-                await conn.execute("""
-                    UPDATE findings SET
-                        status = 'active',
-                        resolved_at = NULL,
-                        last_seen_at = NOW(),
-                        resurfaced_count = $1,
-                        scan_id = $2,
-                        title = $3,
-                        description = $4,
-                        severity = $5,
-                        cvss_score = $6,
-                        tool = $7,
-                        cwe = $8,
-                        cwe_name = $9,
-                        owasp = $10,
-                        url = $11,
-                        evidence = $12,
-                        ai_verdict = $13,
-                        ai_confidence = $14,
-                        ai_rationale = $15,
-                        ai_recommendations = $16,
-                        ai_classification_source = $17,
-                        updated_at = NOW()
-                    WHERE id = $18
-                """,
-                    existing['resurfaced_count'] + 1,
-                    scan_id,
-                    finding.get('title'),
-                    finding.get('description'),
-                    finding.get('severity', 'info'),
-                    finding.get('cvss_score'),
-                    finding.get('tool'),
-                    finding.get('cwe'),
-                    finding.get('cwe_name'),
-                    finding.get('owasp'),
-                    finding.get('url'),
-                    evidence_json,
-                    finding.get('ai_verdict'),
-                    finding.get('ai_confidence'),
-                    finding.get('ai_rationale'),
-                    ai_recommendations_json,
-                    ai_classification_source,
-                    existing['id'],
+            incoming_fields = _scan_time_verification_fields(finding) or {}
+            incoming_verified = str(incoming_fields.get("last_verification_verdict") or "").strip().lower() == "exploited"
+            if preserve_verified_existing_finding(
+                existing, incoming_verified=incoming_verified,
+                scan_time_verifier=_scan_time_verification_fields,
+            ):
+                await conn.execute(
+                    "UPDATE findings SET last_seen_at = NOW(), scan_id = $1, updated_at = NOW() WHERE id = $2",
+                    scan_id, existing['id'],
                 )
             else:
+                existing_verified = existing_finding_is_verified(
+                    existing, scan_time_verifier=_scan_time_verification_fields,
+                )
+                merged_evidence = merge_preserved_evidence(existing.get('evidence'), evidence_with_triage)
+                merged_evidence_json = json.dumps(merged_evidence) if merged_evidence else None
+                effective_severity, effective_cvss = preserve_cross_tool_severity(
+                    existing, finding, existing_verified=existing_verified, incoming_verified=incoming_verified,
+                )
+                was_resolved = existing['status'] == 'resolved'
                 await conn.execute("""
                     UPDATE findings SET
+                        status = CASE WHEN $18 THEN 'active' ELSE status END,
+                        resolved_at = CASE WHEN $18 THEN NULL ELSE resolved_at END,
+                        resurfaced_count = CASE WHEN $18 THEN $1 ELSE resurfaced_count END,
                         last_seen_at = NOW(),
-                        scan_id = $1,
-                        title = $2,
-                        description = $3,
-                        severity = $4,
-                        cvss_score = $5,
-                        tool = $6,
-                        cwe = $7,
-                        cwe_name = $8,
-                        owasp = $9,
-                        url = $10,
-                        evidence = $11,
-                        ai_verdict = $12,
-                        ai_confidence = $13,
-                        ai_rationale = $14,
-                        ai_recommendations = $15,
-                        ai_classification_source = $16,
+                        scan_id = $2, title = $3, description = $4,
+                        severity = $5, cvss_score = $6, tool = $7,
+                        cwe = $8, cwe_name = $9, owasp = $10, url = $11,
+                        evidence = $12, ai_verdict = $13, ai_confidence = $14,
+                        ai_rationale = $15, ai_recommendations = $16,
+                        ai_classification_source = $17,
                         updated_at = NOW()
-                    WHERE id = $17
+                    WHERE id = $19
                 """,
-                    scan_id,
-                    finding.get('title'),
-                    finding.get('description'),
-                    finding.get('severity', 'info'),
-                    finding.get('cvss_score'),
-                    finding.get('tool'),
-                    finding.get('cwe'),
-                    finding.get('cwe_name'),
-                    finding.get('owasp'),
-                    finding.get('url'),
-                    evidence_json,
-                    finding.get('ai_verdict'),
-                    finding.get('ai_confidence'),
-                    finding.get('ai_rationale'),
-                    ai_recommendations_json,
-                    ai_classification_source,
-                    existing['id'],
+                    (existing['resurfaced_count'] or 0) + 1,
+                    scan_id, finding.get('title'), finding.get('description'),
+                    effective_severity, effective_cvss, finding.get('tool'),
+                    finding.get('cwe'), finding.get('cwe_name'), finding.get('owasp'),
+                    finding.get('url'), merged_evidence_json,
+                    finding.get('ai_verdict'), finding.get('ai_confidence'),
+                    finding.get('ai_rationale'), ai_recommendations_json,
+                    ai_classification_source, was_resolved, existing['id'],
                 )
             saved_count += 1
         else:

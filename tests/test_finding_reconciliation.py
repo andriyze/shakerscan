@@ -178,3 +178,195 @@ def test_same_templated_dom_route_retains_legacy_triage_across_ids_and_payloads(
         conn, target_uuid=TARGET, fingerprint=canonical, finding=finding,
     )) is legacy
     assert conn.rows == {canonical: legacy} and legacy["status"] == "accepted_risk"
+
+
+def test_unverified_scan_lead_preserves_active_verified_hunt_finding():
+    """Live E2E regression: a Scan's sqlmap likely_vulnerable lead must not overwrite an
+    active deterministically verified Hunt finding's title, severity, proof or verdict."""
+    import json
+    from api.scan.finding_reconciliation import (
+        merge_preserved_evidence,
+        preserve_cross_tool_severity,
+        preserve_verified_existing_finding,
+    )
+    from api.scan_verification_state import scan_time_verification_fields
+
+    verified_hunt_row = {
+        "id": uuid.uuid4(),
+        "status": "active",
+        "resurfaced_count": 0,
+        "title": "Verified SQL injection",
+        "severity": "critical",
+        "cvss_score": 9.8,
+        "tool": "shakerscan_request_verify",
+        "cwe": "CWE-89",
+        "last_verification_verdict": "exploited",
+        "evidence": json.dumps({
+            "proof_state": "verified",
+            "proof_contract": "sqli_error_differential/v1",
+            "hunt_corroboration": [{"hypothesis_id": "hyp-1"}],
+        }),
+    }
+    assert preserve_verified_existing_finding(
+        verified_hunt_row,
+        incoming_verified=False,
+        scan_time_verifier=scan_time_verification_fields,
+    ) is True
+    # Resolved findings must still resurface on a new Scan observation.
+    assert preserve_verified_existing_finding(
+        {**verified_hunt_row, "status": "resolved"},
+        incoming_verified=False,
+        scan_time_verifier=scan_time_verification_fields,
+    ) is False
+    # Incoming verified findings are allowed to update, while preserving corroboration & higher cross-tool severity.
+    assert preserve_verified_existing_finding(
+        verified_hunt_row,
+        incoming_verified=True,
+        scan_time_verifier=scan_time_verification_fields,
+    ) is False
+
+    merged = merge_preserved_evidence(
+        verified_hunt_row["evidence"],
+        {"proof_state": "verified", "proof_contract": "metrics_endpoint_exposure/v1"},
+    )
+    assert merged["hunt_corroboration"] == [{"hypothesis_id": "hyp-1"}]
+
+    sev, cvss = preserve_cross_tool_severity(
+        {**verified_hunt_row, "severity": "high", "cvss_score": 7.5},
+        {"tool": "shakerscan_exposure_probe", "severity": "medium", "cvss_score": 5.3},
+        existing_verified=True,
+        incoming_verified=True,
+    )
+    assert sev == "high" and cvss == 7.5
+
+    # Same tool updating its own severity is permitted.
+    sev_same, cvss_same = preserve_cross_tool_severity(
+        {**verified_hunt_row, "severity": "high", "cvss_score": 7.5, "tool": "shakerscan_exposure_probe"},
+        {"tool": "shakerscan_exposure_probe", "severity": "medium", "cvss_score": 5.3},
+        existing_verified=True,
+        incoming_verified=True,
+    )
+    assert sev_same == "medium" and cvss_same == 5.3
+
+
+def test_save_findings_from_partial_preserves_verified_finding_against_unverified_lead(monkeypatch):
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root / "scanner"))
+    monkeypatch.syspath_prepend(str(root / "api"))
+    import api.api as api_module
+
+    finding = {
+        "title": "Potential SQL injection",
+        "tool": "sqlmap",
+        "cwe": "CWE-89",
+        "severity": "high",
+        "url": "http://juice-shop:3000/rest/products/search?q=apple",
+        "evidence": {"proof_state": "likely_vulnerable", "sqlmap_message": "GET parameter 'q' is vulnerable."},
+    }
+    verified_row = {
+        "id": uuid.uuid4(),
+        "status": "active",
+        "resurfaced_count": 0,
+        "title": "Verified SQL injection",
+        "tool": "shakerscan_request_verify",
+        "severity": "critical",
+        "cvss_score": 9.8,
+        "last_verification_verdict": "exploited",
+        "evidence": json.dumps({
+            "proof_state": "verified",
+            "proof_contract": "sqli_error_differential/v1",
+        }),
+    }
+    executed = []
+
+    class _PartialConn:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetchrow(self, query, *args):
+            return verified_row
+
+        async def execute(self, query, *args):
+            executed.append((query.strip(), args))
+
+    async def _noop_scrub(*_a, **_k):
+        return None
+
+    monkeypatch.setattr("scan.finding_secrets.scrub_findings", _noop_scrub)
+    saved = asyncio.run(api_module.save_findings_from_partial(_PartialConn(), uuid.uuid4(), TARGET, [finding]))
+    assert saved == 1
+    assert len(executed) == 1
+    sql = executed[0][0]
+    assert "SET last_seen_at = NOW(), scan_id = $1, updated_at = NOW()" in sql
+    assert "title =" not in sql and "evidence =" not in sql and "severity =" not in sql
+
+
+def test_worker_save_findings_preserves_verified_finding_against_unverified_lead(monkeypatch):
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root / "scanner"))
+    monkeypatch.syspath_prepend(str(root / "api"))
+    import worker as worker_module
+
+    finding = {
+        "title": "Potential SQL injection",
+        "tool": "sqlmap",
+        "cwe": "CWE-89",
+        "severity": "high",
+        "url": "http://juice-shop:3000/rest/products/search?q=apple",
+        "evidence": {"proof_state": "likely_vulnerable", "sqlmap_message": "GET parameter 'q' is vulnerable."},
+    }
+    verified_row = {
+        "id": uuid.uuid4(),
+        "status": "active",
+        "resurfaced_count": 0,
+        "title": "Verified SQL injection",
+        "tool": "shakerscan_request_verify",
+        "severity": "critical",
+        "cvss_score": 9.8,
+        "cwe": "CWE-89",
+        "last_verification_verdict": "exploited",
+        "evidence": json.dumps({
+            "proof_state": "verified",
+            "proof_contract": "sqli_error_differential/v1",
+        }),
+    }
+    executed = []
+
+    class _WorkerConn:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+        async def fetchrow(self, query, *args):
+            return verified_row
+
+        async def execute(self, query, *args):
+            executed.append((query.strip(), args))
+
+    class _Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield _WorkerConn()
+
+    async def _noop(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(worker_module, "db_pool", _Pool())
+    monkeypatch.setattr(worker_module, "scrub_findings", _noop)
+    monkeypatch.setattr(worker_module, "_persist_evidence_object", _noop)
+    monkeypatch.setattr(worker_module, "_refresh_target_active_finding_count", _noop)
+    saved = asyncio.run(worker_module.save_findings(str(uuid.uuid4()), str(TARGET), [finding]))
+    assert saved == 1
+    assert len(executed) == 1
+    sql = executed[0][0]
+    assert "SET last_seen_at = NOW(), scan_id = $1, updated_at = NOW()" in sql
+    assert "title =" not in sql and "evidence =" not in sql and "severity =" not in sql
+
+
