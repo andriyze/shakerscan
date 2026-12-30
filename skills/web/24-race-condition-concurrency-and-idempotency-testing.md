@@ -4,21 +4,21 @@ name: race-condition-concurrency-and-idempotency-testing
 title: 24. Race Condition, Concurrency, and Idempotency Testing
 description: Test one-time actions, state transitions, quotas, transactions, uploads, and object creation
   for concurrency, TOCTOU, duplicate execution, and idempotency failures.
-version: 2.2.0
+version: 2.3.0
 kind: specialist
 phase: active_testing
 risk: high
-support: partial
+support: supported
 target_kinds:
 - web
 - api
 capabilities:
 - http.request
+- http.concurrent_batch
 - candidate.verify
 optional_capabilities:
 - browser.navigate
-missing_capabilities:
-- http.concurrent_batch
+missing_capabilities: []
 server_enforced:
 - policy.evaluate
 routing:

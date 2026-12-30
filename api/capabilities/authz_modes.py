@@ -35,10 +35,12 @@ def authz_call_budget(values):
 
 
 async def verify_function_authorization(base_url,routes,*,target,primary_headers,
-                                        secondary_headers,transaction_recorder=None):
-    normalized=_normalized_routes(base_url,routes,target=target)
+                                        secondary_headers,transaction_recorder=None,
+                                        allow_state_changing=False,json_body=None):
+    normalized=_normalized_routes(base_url,routes,target=target,allow_state_changing=allow_state_changing)
     if len(normalized)!=len(routes) or not 1<=len(normalized)<=MAX_AUTHZ_ROUTES:
-        raise AuthzVerificationContractError(f'Function comparison requires 1 to {MAX_AUTHZ_ROUTES} bound GET routes')
+        kind = 'bound HTTP' if allow_state_changing else 'bound GET'
+        raise AuthzVerificationContractError(f'Function comparison requires 1 to {MAX_AUTHZ_ROUTES} {kind} routes')
     if not primary_headers or not secondary_headers or dict(primary_headers)==dict(secondary_headers):
         raise AuthzVerificationContractError('Function comparison requires two distinct authenticated principals')
     started=time.monotonic()
@@ -47,8 +49,14 @@ async def verify_function_authorization(base_url,routes,*,target,primary_headers
     comparisons=[]
     observations=[]
     incomplete=False
-    async def send(url,slot,headers):
+    async def send(route_spec,slot,headers):
         nonlocal attempted
+        method = 'GET'
+        url = route_spec
+        if allow_state_changing and ' ' in route_spec:
+            prefix, remainder = route_spec.split(' ', 1)
+            if prefix.upper() in {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'}:
+                method, url = prefix.upper(), remainder
         parsed=urlsplit(url)
         origin=parsed.scheme+'://'+parsed.netloc
         path=parsed.path+('?' + parsed.query if parsed.query else '')
@@ -59,9 +67,13 @@ async def verify_function_authorization(base_url,routes,*,target,primary_headers
         remaining=wall_seconds-(time.monotonic()-started)
         if remaining<=0:
             return PrincipalProbe(0,'',0,False,True)
+        is_write = method in {'POST', 'PUT', 'PATCH', 'DELETE'}
+        req_args = {'method': method, 'path': path, 'follow_redirects': False}
+        if is_write and json_body is not None:
+            req_args['json_body'] = json_body
         try:
-            result=await asyncio.wait_for(execute_bound_http_request(origin,{'method':'GET','path':path,'follow_redirects':False},
-                target=target,allow_write=False,trusted_headers=headers,principal_slot=slot,
+            result=await asyncio.wait_for(execute_bound_http_request(origin,req_args,
+                target=target,allow_write=bool(allow_state_changing and is_write),trusted_headers=headers,principal_slot=slot,
                 selected_headers=['content-type'],timeout_seconds=min(8,remaining),
                 private_response_sink=captured.append,transaction_recorder=record),timeout=remaining)
         except TimeoutError:

@@ -119,7 +119,7 @@
     "HuntCoverageAngleRequest": "5eaaf84f357a8edfd4aee9b03494cdcf2d02c594b2bb95fc136f99b7b5f8f45d",
     "HuntFinishRequest": "fa30ec855178d031bdca313c1cadbeaa351d5491693698ad35130f22a38bb766",
     "HuntQueryRequest": "a57e7dc9da28e0f5bc3c5a10d966e5142f18b275b848c647755df49250245804",
-    "HuntSkillBindRequest": "89c12e18f3f55a126cb209590bca6163c97e3300b987c1173fafeff762ed13ac",
+    "HuntSkillBindRequest": "310346155f9724812f4e0e5f987d86783a131caddbf9a9428921a47b34d60c57",
     "HuntSkillSuggestionRequest": "12f4bced74b87bcfaa23c429aaa6c8851a80d6325a57706dafb2614952e49487",
     "HuntSkillUsageRequest": "9a1b268fd05dfd816f0295f80103c06e6e6b0f52104085cbacba08ccdb88e5af",
     "HuntStartV2Response": "ff475b8ed3844b4cb9e3c1af02164becc04553c4b7cd607eb5bd6c1ad8a37996",
@@ -206,9 +206,9 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "75711e9354ece8fd3043a72cfddb4bc4404af9f60cc4de292606310b70ef6d8b",
+  "contract_sha256": "b4a6e70e1589ecdd5b11cf819dd4ef2e473f9b1683bed6a7613af0afea3957d8",
   "openapi": "3.1.0",
-  "operation_count": 442,
+  "operation_count": 444,
   "operations": {
     "DELETE /ai/scans/{scan_id}/transcript": {
       "deprecated": false,
@@ -1802,6 +1802,35 @@
       "deprecated": false,
       "operation_id": "list_hunt_skills_hunt_skills_get",
       "parameters_sha256": "40db1b44005101a8a4b3e2d4c3a7093a5d4ff677b92d421ac4691b12a3716e9c",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "422": "e1fe533ef371cc6965d4015e800b2b5ca90e470f4aae3d57c2754a32b61e8c2d"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": null,
+      "tags": [
+        "Hunt"
+      ]
+    },
+    "GET /hunt/skills/core": {
+      "deprecated": false,
+      "operation_id": "list_hunt_skill_core_guides_hunt_skills_core_get",
+      "parameters_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "request_schema_sha256": null,
+      "response_schema_sha256": {
+        "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      },
+      "security_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "surface": null,
+      "tags": [
+        "Hunt"
+      ]
+    },
+    "GET /hunt/skills/core/{guide_id}": {
+      "deprecated": false,
+      "operation_id": "get_hunt_skill_core_guide_hunt_skills_core__guide_id__get",
+      "parameters_sha256": "66c96f3999b34c859f2188f744651b708c1b30faa24fb2102682c658fc20a3af",
       "request_schema_sha256": null,
       "response_schema_sha256": {
         "200": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -4708,7 +4737,7 @@
       "deprecated": false,
       "operation_id": "start_hunt_hunts_post",
       "parameters_sha256": "ddaf7d03a5e33d1d0116950a13b7b4a7fd3db89282553bec193c97867ef72115",
-      "request_schema_sha256": "ccdb94c98ca7b9af4a512be2f04da84266537ca761d8d1558b0691460ad35e91",
+      "request_schema_sha256": "e115c3fd2858f52bc7a6ecbb910aa4c2edf8e0b24cf786d3632fc50d7561bd4f",
       "response_schema_sha256": {
         "200": "87f160d6eeb2c1bfa78deaf517c99df762cf0fc7ce99a07a44df48383dcf9421"
       },

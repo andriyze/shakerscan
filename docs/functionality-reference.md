@@ -2078,8 +2078,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 443 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 370 | `api/**/*.py` |
+| Public REST operations | 445 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 372 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2312,6 +2312,8 @@ for the profile contract, invocation, limits and acceptance gates.
 | `POST` | `/gungnir/stop` | `gungnir_stop` |
 | `GET` | `/health` | `health` |
 | `GET` | `/hunt/skills` | `list_hunt_skills` |
+| `GET` | `/hunt/skills/core` | `list_hunt_skill_core_guides` |
+| `GET` | `/hunt/skills/core/{guide_id}` | `get_hunt_skill_core_guide` |
 | `GET` | `/hunt/skills/{skill_id}` | `get_hunt_skill` |
 | `GET` | `/hunts` | `list_hunts` |
 | `POST` | `/hunts` | `start_hunt` |

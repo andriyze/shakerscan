@@ -4,21 +4,21 @@ name: rate-limit-resource-consumption-and-automation-abuse-testing
 title: 25. Rate Limit, Resource Consumption, and Automation Abuse Testing
 description: Test authentication, expensive APIs, uploads, searches, GraphQL, messages, OTPs, exports,
   and sensitive business flows for bounded rate, cost, quota, and automation controls.
-version: 2.2.0
+version: 2.3.0
 kind: specialist
 phase: active_testing
 risk: high
-support: partial
+support: supported
 target_kinds:
 - web
 - api
 capabilities:
 - http.request
+- http.concurrent_batch
 - candidate.verify
 optional_capabilities:
 - request.verify
-missing_capabilities:
-- http.concurrent_batch
+missing_capabilities: []
 server_enforced:
 - policy.evaluate
 routing:

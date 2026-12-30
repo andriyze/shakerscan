@@ -1532,7 +1532,7 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
             _http_principal_schema({
                 "method": {"type": "string", "enum": ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]},
                 **HTTP_EXCHANGE_PROPERTIES,
-                "json_body": {"type": "object", "description": "JSON object body for an authorized write. Use request_bindings for PINs/tokens; mutually exclusive with form_body and raw_body."},
+                "json_body": {"type": ["object", "array"], "description": "JSON object or array body for an authorized write (e.g. GraphQL batching). Use request_bindings for PINs/tokens; mutually exclusive with form_body and raw_body."},
                 "form_body": {"type": "object", "description": "Non-secret form fields for an authorized write. Mutually exclusive with json_body and raw_body."},
                 "raw_body": {"type": "string", "maxLength": 65536, "description": "Raw UTF-8 body (XML, top-level JSON array, GraphQL, or custom text) for an authorized write. Mutually exclusive with json_body and form_body."},
                 "content_type": {"type": "string", "maxLength": 200, "description": "Optional Content-Type header for raw_body (e.g. application/xml, application/json, text/plain)."},
@@ -1562,6 +1562,31 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
                 "via_address": {"type": "string", "maxLength": 45},
             }, required=("method", "path")),
             "http-observation/v1", ("http_observation", "authentication_health", "tool_receipt"),
+            hunt_executor="worker_http",
+            credential_transport="exact_origin", credential_interruption="cooperative",
+        ),
+        CapabilitySpec(
+            "http.concurrent_batch",
+            "Send 2 to 20 synchronized concurrent target-pinned HTTP requests through an asyncio barrier "
+            "to test race conditions, TOCTOU, duplicate redemptions, and rate-limit bursts. "
+            "Supply either 'request' + 'count' (2..20) or an explicit 'requests' array (2..20).",
+            "http", "active", _HTTP_TARGETS, "agent.http_concurrent_batch", "1",
+            "active_testing", {"http_requests": 20, "active_actions": 1, "tool_wall_seconds": 30},
+            {"network_reachability": True, "runtime_target_binding": True, "credentials_resolved_server_side": True},
+            _http_principal_schema({
+                "origin": {"type": "string", "minLength": 1, "maxLength": 2048,
+                           "description": _SERVICE_ORIGIN_DESCRIPTION},
+                "request": {"type": "object", "description": "Single HTTP request template repeated 'count' times concurrently."},
+                "count": {"type": "integer", "minimum": 2, "maximum": 20, "description": "Number of concurrent copies of 'request' (2..20)."},
+                "requests": {"type": "array", "minItems": 2, "maxItems": 20, "items": {"type": "object"},
+                             "description": "Explicit list of 2..20 HTTP request objects to fire concurrently."},
+                "synchronized": {"type": "boolean", "default": True, "description": "Release all requests simultaneously through a barrier (default true)."},
+                "session_ref": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                },
+            }),
+            "http-concurrent-batch/v1", ("http_concurrent_batch", "tool_receipt"),
             hunt_executor="worker_http",
             credential_transport="exact_origin", credential_interruption="cooperative",
         ),
@@ -1795,6 +1820,15 @@ CAPABILITY_REGISTRY = CapabilityRegistry(
                     "items": {"type": "string", "maxLength": 4_000},
                     "minItems": 1,
                     "maxItems": 50,
+                },
+                "allow_state_changing": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "For mode='function', allow POST/PUT/PATCH/DELETE routes ('PUT /api/items/1') when the Hunt has allow_state_changing_http.",
+                },
+                "json_body": {
+                    "type": ["object", "array"],
+                    "description": "Optional JSON body sent on state-changing routes when mode='function' and allow_state_changing=true.",
                 },
             }, required=("routes",)) | {"oneOf": [
                 {"required": ["primary_session_ref", "secondary_session_ref"]},

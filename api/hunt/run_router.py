@@ -60,6 +60,9 @@ class HuntStartV2PolicyRequest(BaseModel):
     allow_oob_interactions: bool | None = None
     allow_account_creation: bool = False
     allow_identity_headers: bool = False
+    allow_proxy_override_headers: bool | None = None
+    allow_crafted_auth_headers: bool | None = None
+    allow_auth_path_probes: bool | None = None
     allow_direct_origin: bool = False
     traffic_attribution: bool | None = None
     authorization_confirmed: bool = False
@@ -220,6 +223,10 @@ class HuntSkillBindRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(default="", max_length=500)
     evidence_refs: list[str] = Field(default_factory=list, max_length=20)
+    auto_read: bool = Field(
+        default=False,
+        description="If true, record the methodology read event automatically before binding so binding succeeds in one call.",
+    )
 
 
 class HuntSkillUsageRequest(BaseModel):
@@ -239,7 +246,9 @@ _target_scope_refusal_resolver: Callable[[str], Awaitable[Mapping[str, Any] | No
 
 PRIVILEGED_POLICY_FLAGS = (
     "active_testing", "allow_state_changing_http", "network_discovery",
-    "allow_oob_interactions", "allow_account_creation", "allow_identity_headers", "allow_direct_origin",
+    "allow_oob_interactions", "allow_account_creation", "allow_identity_headers",
+    "allow_proxy_override_headers", "allow_crafted_auth_headers", "allow_auth_path_probes",
+    "allow_direct_origin",
 )
 
 
@@ -529,7 +538,26 @@ async def list_hunt_skills(
             goal=goal, target_kind=target_kind or "web",
         ))
         result["suggestions_are_advisory"] = True
+    from .skills import list_core_guides
+    result["core_guides"] = list_core_guides()
     return result
+
+
+@router.get("/hunt/skills/core", tags=["Hunt"])
+async def list_hunt_skill_core_guides():
+    """List the prose core methodology guides referenced by skills/web/*.md."""
+    from .skills import list_core_guides
+    return {"guides": list_core_guides()}
+
+
+@router.get("/hunt/skills/core/{guide_id}", tags=["Hunt"])
+async def get_hunt_skill_core_guide(guide_id: str):
+    """Return one core methodology guide from skills/web/core/."""
+    from .skills import read_core_guide
+    try:
+        return read_core_guide(guide_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"unknown core guide {guide_id}") from exc
 
 
 @router.get("/hunt/skills/{skill_id}", tags=["Hunt"])
@@ -577,6 +605,7 @@ async def bind_hunt_skill(
         hunt_id, skill_id, reason=request.reason,
         evidence_refs=request.evidence_refs,
         include_actions=include_actions,
+        auto_read=request.auto_read,
     )
 
 

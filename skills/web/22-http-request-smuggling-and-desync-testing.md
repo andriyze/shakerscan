@@ -4,7 +4,7 @@ name: http-request-smuggling-and-desync-testing
 title: 22. HTTP Request Smuggling and Desynchronization Testing
 description: Test HTTP/1.1, HTTP/2, proxy, CDN, load balancer, and origin parsing discrepancies using
   tightly bounded non-poisoning probes.
-version: 2.2.0
+version: 2.3.0
 kind: specialist
 phase: active_testing
 risk: very_high
@@ -12,9 +12,9 @@ support: partial
 target_kinds:
 - web
 - api
-capabilities: []
-optional_capabilities:
+capabilities:
 - http.request
+optional_capabilities:
 - tls.inspect
 missing_capabilities:
 - http.raw_single_connection

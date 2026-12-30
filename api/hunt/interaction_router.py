@@ -2114,6 +2114,27 @@ async def _execute_hunt_capability_lifecycle(
                             if coded is not None:
                                 raise coded from exc
                             raise HTTPException(status_code=403, detail=str(exc)) from exc
+                    if name == "http.concurrent_batch":
+                        try:
+                            from capabilities.http_batch import batch_uses_write_method
+                        except ModuleNotFoundError:
+                            from api.capabilities.http_batch import batch_uses_write_method
+                        try:
+                            writes_http = batch_uses_write_method(request.input)
+                        except ValueError as exc:
+                            raise HTTPException(status_code=422, detail=str(exc)) from exc
+                        if writes_http and policy.get("allow_state_changing_http") is not True:
+                            raise HTTPException(
+                                status_code=403,
+                                detail="http.concurrent_batch with write methods requires allow_state_changing_http",
+                            )
+                    if name == "authz.verify" and request.input.get("allow_state_changing") is True:
+                        if policy.get("allow_state_changing_http") is not True:
+                            raise HTTPException(
+                                status_code=403,
+                                detail="authz.verify with allow_state_changing=true requires allow_state_changing_http",
+                            )
+                        writes_http = True
                     if name == "collections.replay_active":
                         from capabilities.replay import require_hunt_replay_authority
                         try:
@@ -2125,7 +2146,8 @@ async def _execute_hunt_capability_lifecycle(
                     principal_slot = (
                         agent_tools.normalize_principal_slot(request.input.get("as_principal"))
                         if name in {
-                            "http.request", "collections.replay_safe", "collections.replay_active", "auth.session.establish",
+                            "http.request", "http.concurrent_batch", "collections.replay_safe",
+                            "collections.replay_active", "auth.session.establish",
                         }
                         else "anonymous"
                     )
@@ -2195,7 +2217,7 @@ async def _execute_hunt_capability_lifecycle(
                         validated_device_input = dict(request.input)
                     uses_session = bool(
                         (
-                            (name in {"http.request", "browser.navigate", "browser.interact", "browser.workflow"}
+                            (name in {"http.request", "http.concurrent_batch", "browser.navigate", "browser.interact", "browser.workflow"}
                              or is_scanner)
                             and request.input.get("session_ref")
                         )
@@ -2250,7 +2272,7 @@ async def _execute_hunt_capability_lifecycle(
                         if service_origin_changed(original, read_base):
                             raise HuntRefusal("artifact_origin_required", artifact_origin_required(name))
                     if request.input.get("origin") is not None and (
-                        name in {"http.request", "tls.inspect", "auth.session.establish", "authz.verify", "request.verify"}
+                        name in {"http.request", "http.concurrent_batch", "tls.inspect", "auth.session.establish", "authz.verify", "request.verify"}
                         or name in ARTIFACT_READ_CAPABILITIES or is_scanner or is_browser
                     ):
                         original, _ = web_hunt_target(run, context, policy)

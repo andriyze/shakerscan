@@ -39,6 +39,15 @@ additional executors. They do not label ordinary port discovery as an implementa
 | [36. Router assessment](36-router-network-and-management-assessment.md) | Routers, gateways, firewalls and access-point management exposure |
 | [37. Managed SSH assessment](37-managed-ssh-authentication-and-host-review.md) | Stored SSH identities, port 22/custom ports, host-key checks and optional host review |
 | [38. Advisory, CVE, and finding-seeded investigation](38-advisory-and-cve-seeded-investigation.md) | Triage, confirm, or refute seeded CVEs, Zero Wire briefings, KEV signals, and findings across web, API, network, and device targets |
+| [39. Modern auth, MFA, passkey, and federated identity](39-modern-auth-mfa-passkey-and-federated-identity.md) | MFA/step-up binding, WebAuthn/passkey checks, OAuth/OIDC account linking, JWT claim/key confusion, API-key scope, and challenge-token verification |
+| [40. Data isolation, derived views, and lifecycle](40-data-isolation-derived-views-and-lifecycle.md) | Cross-tenant/user write-BOLA, exports, search indexes, shared caches, bulk/batch bypasses, and post-revocation/deletion persistence |
+| [41. AI, LLM, and MCP agent target testing](41-ai-llm-and-mcp-agent-target-testing.md) | RAG retrieval isolation, tool/action authorization, indirect prompt injection, MCP trust boundaries, and secret/output disclosure |
+| [42. Framework security defaults and parser disagreements](42-framework-security-defaults-and-parser-disagreements.md) | Framework defaults (Django, Flask, Spring Boot, Express, Rails, nginx, Caddy, Envoy, Vite, Cloudflare Workers), proxy overrides, and parser disagreements |
+
+Skills 39–42 are live-testing Hunt methodologies adapted from attack-class catalogs in
+`cloudflare/security-audit-skill` (MIT License) for authorized HTTP/API/Hunt execution. Shared
+core guides in `skills/web/core/*.md` are served over the API via `GET /hunt/skills/core` and
+`GET /hunt/skills/core/{guide_id}`.
 
 Frontmatter declares real planner-visible capabilities, missing implementations and advisory
 budget hints. Server-enforced labels describe responsibilities, not planner-callable operations.

@@ -557,6 +557,8 @@ async def execute_bound_http_request(
     allow_write: bool = False,
     trusted_headers: Mapping[str, Any] | None = None,
     allow_identity_headers: bool = False,
+    allow_proxy_override_headers: bool = False,
+    allow_crafted_auth_headers: bool = False,
     direct_origin_addresses: Sequence[str] = (),
     # Receives the complete request and response for the archive. Kept separate from
     # private_response_sink, which deliberately hands back only three header names: the
@@ -658,7 +660,10 @@ async def execute_bound_http_request(
         return {"ok": False, "error": f"scope: {exc}"}
 
     headers, rejected_headers = agent_tools.classify_request_headers(
-        args.get("headers"), allow_identity_headers=allow_identity_headers,
+        args.get("headers"),
+        allow_identity_headers=allow_identity_headers,
+        allow_proxy_override_headers=allow_proxy_override_headers,
+        allow_crafted_auth_headers=allow_crafted_auth_headers,
     )
     accepted_header_names = sorted(str(name).strip().lower() for name in headers)
     headers.update(_trusted_headers(trusted_headers))
@@ -678,11 +683,9 @@ async def execute_bound_http_request(
         headers["User-Agent"] = agent_tools.traffic_attribution.with_user_agent(
             f"python-httpx/{httpx.__version__}")
     query = args.get("query") if isinstance(args.get("query"), dict) else None
-    if isinstance(args.get("json_body"), list):
-        return {"ok": False, "error": "invalid_input: this HTTP sender does not support JSON arrays"}
     json_body = (
         args.get("json_body")
-        if isinstance(args.get("json_body"), dict) else None
+        if isinstance(args.get("json_body"), (dict, list)) else None
     )
     form_body = (
         args.get("form_body")
@@ -1179,6 +1182,13 @@ async def execute_bound_http_request(
         "connection_attempts": connection_attempts,
         "connected_addresses": list(connected_addresses),
     }
+    if rejected_headers:
+        result["headers_rejected"] = dict(sorted(rejected_headers.items()))
+        result["header_rejection_warning"] = (
+            "One or more requested headers were not sent; see headers_rejected. "
+            "Enable allow_identity_headers, allow_proxy_override_headers, or "
+            "allow_crafted_auth_headers in Hunt policy to unlock them."
+        )
     if follow_redirects:
         result["redirect_chain"] = redirect_chain
         result["hops_followed"] = hops_followed

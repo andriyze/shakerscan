@@ -16,7 +16,7 @@ export const HUNT_START_CONTRACT = {
       "budget.raise:<max_dimension>=<total>",
       "credential.use:<target-id|host>,...",
       "target.authorize:<host[:port]|*.domain[:port]>,...",
-      "capability:account-creation|active-replay|active-testing|oob|state-changing|tcp-discovery",
+      "capability:account-creation|active-replay|active-testing|auth-path-probes|crafted-auth-headers|full-hunt|identity-headers|oob|proxy-headers|state-changing|tcp-discovery",
       "ssh.host_trust:first-contact",
       "login.use:<saved-login-profile-id>,..."
     ]
@@ -477,9 +477,12 @@ export const HUNT_START_CONTRACT = {
   "policy_fields": [
     "active_testing",
     "allow_account_creation",
+    "allow_auth_path_probes",
+    "allow_crafted_auth_headers",
     "allow_direct_origin",
     "allow_identity_headers",
     "allow_oob_interactions",
+    "allow_proxy_override_headers",
     "allow_state_changing_http",
     "approval_receipt_id",
     "authorization_confirmed",
@@ -1772,6 +1775,40 @@ export const HUNT_START_CONTRACT = {
     {
       "call": {
         "method": "POST",
+        "url_template": "/hunts/{hunt_id}/capabilities/http.concurrent_batch"
+      },
+      "description": "Send 2 to 20 synchronized concurrent target-pinned HTTP requests through an asyncio barrier to test race conditions, TOCTOU, duplicate redemptions, and rate-limit bursts. Supply either 'request' + 'count' (2..20) or an explicit 'requests' array (2..20).",
+      "input": {
+        "fields": [
+          "origin",
+          "request",
+          "count",
+          "requests",
+          "synchronized",
+          "session_ref",
+          "as_principal",
+          "principal_binding_digest"
+        ],
+        "required": []
+      },
+      "name": "http.concurrent_batch",
+      "required_approval": "active_testing",
+      "target_kinds": [
+        "api",
+        "device",
+        "network",
+        "web"
+      ],
+      "tool": {
+        "adapter": "agent.http_concurrent_batch",
+        "alternate_adapters": [],
+        "binary": null,
+        "name": "agent.http_concurrent_batch"
+      }
+    },
+    {
+      "call": {
+        "method": "POST",
         "url_template": "/hunts/{hunt_id}/capabilities/artifact.inspect"
       },
       "description": "Read one small redacted byte window from a target-bound artifact or page, anonymously or as one identity http.request takes (session_ref, as_principal, or request_bindings sending a captured session cookie: a signed-in page past what http.request shows). Reserves two requests: the second is spent only when tab-separated rows need the resource's head read to tell a database dump from plain text (once per resource; a failed read is retried once). Both requests share the 30-second wall-time reservation. A non-2xx answer fails the read, but the error page it carried is still sampled and searched (search_scope error_body, http_status); body_searched false with search_not_performed_reason says when nothing was searched, so a zero count is never mistaken for an unsearched body.",
@@ -1989,7 +2026,9 @@ export const HUNT_START_CONTRACT = {
           "secondary_session_ref",
           "primary_bindings",
           "secondary_bindings",
-          "routes"
+          "routes",
+          "allow_state_changing",
+          "json_body"
         ],
         "required": [
           "routes"

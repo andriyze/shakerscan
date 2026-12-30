@@ -21,7 +21,8 @@ printed by `./scanner.sh status`.
    If the scanner is not running, ask whether to start it with `./scanner.sh start`. Do not measure
    scan quality on a build-stale fleet.
 
-2. Choose `fast`, `balanced`, or `thorough` ceilings. Passive `balanced` is the default:
+2. Choose `fast`, `balanced`, `thorough`, or `deep` ceilings (or `preset: "custom"` with
+   `page_path` for a focused single-page check). Passive `balanced` is the default:
 
    ```bash
    shakerscan api POST /scans '{
@@ -32,11 +33,10 @@ printed by `./scanner.sh status`.
    ```
 
 3. Before enabling `active_testing`, confirm the user owns or is explicitly authorized to test the
-   exact target. State-changing HTTP, network discovery, and encrypted credential profiles also
-   require the matching target-bound approval receipt. That authorization is the person's: they
-   run `shakerscan targets authorize <target>` in their own terminal (the scan then resolves it
-   itself); never record an authorization or approval receipt yourself. Never put raw credentials
-   in the request:
+   exact target. On local OSS, confirm in chat and authorize via
+   `shakerscan_target(action="request_authorization", ..., confirm=true)`. On Enterprise with strict
+   step-up, ask the person to run `shakerscan targets authorize <target>` in their terminal. Never
+   put raw credentials in the request:
 
    ```bash
    shakerscan api POST /scans '{

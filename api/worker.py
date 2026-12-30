@@ -18957,7 +18957,22 @@ async def process_canonical_http_capability_job(job_data: dict[str, Any]) -> Non
                         secondary_headers=secondary_headers, creator=planted[0],
                         planted_field=str(capability_input.get("planted_field") or ""),
                         planted_value=planted[1], transaction_recorder=_record_call)
-                return await (verify_function_authorization if capability_input.get("mode") == "function" else verify_target_bound_object_authorization)(
+                if capability_input.get("mode") == "function":
+                    allow_write_authz = bool(
+                        capability_input.get("allow_state_changing") is True
+                        and hunt_policy.get("allow_state_changing_http") is True
+                    )
+                    return await verify_function_authorization(
+                        authz_base,
+                        routes,
+                        target=target,
+                        primary_headers=primary_headers,
+                        secondary_headers=secondary_headers,
+                        transaction_recorder=_record_call,
+                        allow_state_changing=allow_write_authz,
+                        json_body=capability_input.get("json_body"),
+                    )
+                return await verify_target_bound_object_authorization(
                     authz_base,
                     routes,
                     target=target,
@@ -19084,25 +19099,53 @@ async def process_canonical_http_capability_job(job_data: dict[str, Any]) -> Non
             public_input.pop("session_ref", None)
             public_input.pop("as_principal", None)
 
-            from functools import partial
-            from capabilities.http_workflow import prepare_http_operation
-            operation, http_exchange, workflow_headers = await prepare_http_operation(
-                pool=db_pool, run=run, context=context, policy=hunt_policy, action_id=action_id,
-                target=target, target_url=target_url, inputs=public_input, trusted_headers=trusted_headers,
-                principal_slot=principal_slot, requested_budget=persisted.record.requested,
-                timeout_seconds=min(60, max(1, int(spec.default_timeout_ms / 1000))), recorder=_record_call,
-                revalidate=partial(_revalidate_hunt_action_authority, run=run, target=target,
-                    target_url=target_url, policy=policy, capability_name=capability_name,
-                    capability_input=capability_input),
-            )
-            adapter_type = HttpRequestExecutionAdapter
-            redacted_execution = _redact_receipt_value({
-                **redact_http_request_body(public_input),
-                "as_principal": principal_slot,
-                "session_ref": str(supplied_session_ref or "") or None,
-                "credential_headers_injected": workflow_headers,
-                "secret_values_visible": False,
-            })
+            if capability_name == "http.concurrent_batch":
+                from capabilities.http_batch import execute_concurrent_http_batch, expand_concurrent_batch_requests
+
+                async def execute_batch() -> dict[str, Any]:
+                    return await execute_concurrent_http_batch(
+                        target_url,
+                        public_input,
+                        target=target,
+                        policy=hunt_policy,
+                        trusted_headers=trusted_headers,
+                        principal_slot=principal_slot,
+                        transaction_recorder=_record_call,
+                        timeout_seconds=min(30, max(1, int(spec.default_timeout_ms / 1000))),
+                    )
+
+                from capabilities.inline import HttpConcurrentBatchExecutionAdapter
+                operation = execute_batch
+                adapter_type = HttpConcurrentBatchExecutionAdapter
+                batch_count = len(expand_concurrent_batch_requests(public_input))
+                redacted_execution = _redact_receipt_value({
+                    "request_count": batch_count,
+                    "synchronized": public_input.get("synchronized", True) is not False,
+                    "as_principal": principal_slot,
+                    "session_ref": str(supplied_session_ref or "") or None,
+                    "credential_headers_injected": bool(trusted_headers),
+                    "secret_values_visible": False,
+                })
+            else:
+                from functools import partial
+                from capabilities.http_workflow import prepare_http_operation
+                operation, http_exchange, workflow_headers = await prepare_http_operation(
+                    pool=db_pool, run=run, context=context, policy=hunt_policy, action_id=action_id,
+                    target=target, target_url=target_url, inputs=public_input, trusted_headers=trusted_headers,
+                    principal_slot=principal_slot, requested_budget=persisted.record.requested,
+                    timeout_seconds=min(60, max(1, int(spec.default_timeout_ms / 1000))), recorder=_record_call,
+                    revalidate=partial(_revalidate_hunt_action_authority, run=run, target=target,
+                        target_url=target_url, policy=policy, capability_name=capability_name,
+                        capability_input=capability_input),
+                )
+                adapter_type = HttpRequestExecutionAdapter
+                redacted_execution = _redact_receipt_value({
+                    **redact_http_request_body(public_input),
+                    "as_principal": principal_slot,
+                    "session_ref": str(supplied_session_ref or "") or None,
+                    "credential_headers_injected": workflow_headers,
+                    "secret_values_visible": False,
+                })
 
         from runtime.hunt_http_exchange import known_values_seed, settle_private_results, withholding_operation
         operation, withheld_values = withholding_operation(capability_name, action_id, operation, known_values_seed(db_pool, hunt_id, target))

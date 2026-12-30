@@ -146,6 +146,9 @@ class TestTheProjectionSurfacesWhatTheServerResolved:
             "allow_state_changing_http": True,
             "network_discovery": True,
             "allow_oob_interactions": True,
+            "allow_proxy_override_headers": True,
+            "allow_crafted_auth_headers": True,
+            "allow_auth_path_probes": True,
             "authorization_confirmed": True,
             "approval_receipt_id": "receipt-1",
         }))

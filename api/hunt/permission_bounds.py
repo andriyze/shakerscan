@@ -73,6 +73,21 @@ CAPABILITY_FLAGS: Mapping[str, tuple[str, ...]] = {
     "account-creation": ("active_testing", "allow_state_changing_http", "allow_account_creation"),
     "tcp-discovery": ("active_testing", "network_discovery"),
     "active-replay": ("active_testing", "allow_state_changing_http"),
+    "identity-headers": ("active_testing", "allow_identity_headers"),
+    "proxy-headers": ("active_testing", "allow_proxy_override_headers"),
+    "crafted-auth-headers": ("active_testing", "allow_crafted_auth_headers"),
+    "auth-path-probes": ("active_testing", "allow_state_changing_http", "allow_auth_path_probes"),
+    "full-hunt": (
+        "active_testing",
+        "allow_state_changing_http",
+        "network_discovery",
+        "allow_oob_interactions",
+        "allow_account_creation",
+        "allow_identity_headers",
+        "allow_proxy_override_headers",
+        "allow_crafted_auth_headers",
+        "allow_auth_path_probes",
+    ),
 }
 _LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
 _DIMENSION = re.compile(r"^max_[a-z_]{2,40}$")
