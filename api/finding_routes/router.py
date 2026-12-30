@@ -508,12 +508,17 @@ async def list_findings(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # Apply the legacy switch to the same proof projection as the row badges,
+    # including scan-time proof and the latest retest's verification mode.
+    if verified_only:
+        proof_states = ["verified"] if proof_states is None or "verified" in proof_states else []
+
     target_ids = parse_target_ids(target_id)
     filters = FindingFilters(
         severities=severities, status=status, source_type=source_type, target_id=target_ids,
         ai_target_id=ai_target_id, device_target_id=device_target_id, scan_id=scan_id,
         hunt_id=hunt_id, root_domain=root_domain, verification_verdict=verification_verdict,
-        verification_mode=verification_mode, verified_only=verified_only, driven_by=driven_by,
+        verification_mode=verification_mode, empty_proof_intersection=proof_states == [], driven_by=driven_by,
         research_campaign_id=research_campaign_id, search=search,
         seen_within_days=seen_within_days, not_seen_within_days=not_seen_within_days,
         first_seen_within_days=first_seen_within_days, resolved_within_days=resolved_within_days,

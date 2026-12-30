@@ -200,7 +200,7 @@ class FindingFilters:
     root_domain: Optional[str] = None
     verification_verdict: Optional[str] = None
     verification_mode: Optional[str] = None
-    verified_only: bool = False
+    empty_proof_intersection: bool = False
     driven_by: Optional[str] = None
     research_campaign_id: Optional[str] = None
     search: Optional[str] = None
@@ -274,8 +274,9 @@ class FindingFilters:
             )""")
         if self.verification_verdict:
             where.append(f"f.last_verification_verdict = {params.add(self.verification_verdict)}")
-        if self.verified_only:
-            where.append("f.last_verification_verdict = 'exploited'")
+        if self.empty_proof_intersection:
+            # An explicit proof_state that excludes verified conflicts with verified_only.
+            where.append("FALSE")
         if self.driven_by == "autonomous_research":
             # Findings produced by research-driven work (a deep-hunt decision queued the scan that
             # found them), stamped by backfill_campaign_scan_finding_links. Distinct from

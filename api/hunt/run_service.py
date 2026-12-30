@@ -621,7 +621,7 @@ def hunt_action_outcome_summary(actions: list[dict[str, Any]]) -> dict[str, Any]
 
 
 def public_hunt_action_trace(row: Any) -> dict[str, Any]:
-    """One explicit, redacted planner decision and its persisted outcome.
+    """One redacted action, its persisted outcome and its own proof records.
 
     This is deliberately not hidden model chain-of-thought. It contains the operator-visible
     capability choice, planner-supplied input, durable receipt references and outcome that
@@ -634,10 +634,15 @@ def public_hunt_action_trace(row: Any) -> dict[str, Any]:
     if not isinstance(decision_input, Mapping):
         decision_input = {}
     public = public_hunt_action(row)
+    # A reference in a result can be an existing finding. Only the verification
+    # ledger tells us which findings this particular action actually verified.
+    engine = input_summary.get("engine_work")
     return {
         **public,
+        "verified_finding_ids": [str(value) for value in item.get("verified_finding_ids") or ()],
         "decision": {
             "kind": "explicit_capability_selection",
+            "origin": "engine" if engine is True else "external" if engine is False else "unknown",
             "input": redact_sensitive(
                 dict(decision_input), redact_strings=True, scrub_text=True,
             ),
@@ -1819,10 +1824,15 @@ class HuntRunService:
                 {"amendments": [], "has_more": False, "next_revision": None}
             )
             actions = await connection.fetch(
-                """SELECT id, capability_name, status, input_summary,
-                          result_summary, receipt_id, started_at, completed_at
-                   FROM hunt_actions WHERE hunt_run_id=$1
-                   ORDER BY started_at ASC, id ASC""",
+                """SELECT a.*, v.verified_finding_ids
+                   FROM (SELECT id, capability_name, status, input_summary,
+                                result_summary, receipt_id, started_at, completed_at
+                         FROM hunt_actions WHERE hunt_run_id=$1) a
+                   LEFT JOIN (
+                       SELECT action_id, array_agg(finding_id ORDER BY finding_id) AS verified_finding_ids
+                       FROM finding_hunt_verifications WHERE hunt_run_id=$1 GROUP BY action_id
+                   ) v ON v.action_id=a.id
+                   ORDER BY a.started_at ASC, a.id ASC""",
                 hunt_uuid,
             )
             skill_events = await connection.fetch(
@@ -1882,6 +1892,7 @@ class HuntRunService:
                 "includes": [
                     "objective", "bound_skills", "policy", "budgets",
                     "planner_capability_inputs", "action_outcomes", "receipt_references",
+                    "action_origins", "verified_finding_ids",
                     "coverage_events", "persisted_notes", "final_debrief",
                     "http_transactions", "budget_amendments", "credential_uses",
                     "discovered_secret_uses",
@@ -1896,6 +1907,7 @@ class HuntRunService:
                 "residual_secret_risk": True,
             },
             "hunt": run,
+            "decision_trace_count": len(actions),
             "budget_amendments": budget_history,
             "credential_uses": credential_uses,
             "discovered_secret_uses": secret_uses,

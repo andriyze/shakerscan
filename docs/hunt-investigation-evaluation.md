@@ -21,8 +21,9 @@ Use the following protocol before claiming recall or productivity improvements.
    the planner's accessible workspace. Evaluate at least three runs per revision,
    pairing the same fixtures, model/settings, budget, and initial state. Record the
    ShakerScan Git revision, worker fingerprint, model version, and fixture digest.
-4. Export each terminal Hunt with `GET /hunts/{id}/record`. Fetch the canonical
-   `GET /findings/{id}` response for each finding ID referenced by its action trace;
+4. Export each terminal Hunt with `GET /hunts/{id}/record?include_http_archive=false`.
+   Fetch the canonical `GET /findings/{id}` response for each ID in the actions'
+   `verified_finding_ids` (legacy records use `result.reference_ids.finding_ids`) and
    save those rows in a JSON array. Do not use planner-written summaries as proof.
    Keep raw exports private: the redaction contract still acknowledges residual
    sensitive text. A candidate, observation, or completed tool call is not a finding.
@@ -45,6 +46,53 @@ Example operator-only oracle (exact CWE + path matching, not title keywords):
 ```bash
 python scripts/score_hunt_investigation.py --record record.json --findings findings.json --oracle oracle.json
 ```
+
+## What did Hunt add to a Scan?
+
+Compare a completed Scan with a completed Hunt on the same target and fixture revision.
+Match the initial state, access, policy, worker version and budget. Keep a separate
+snapshot immediately after each run, before a later run or retest can update the finding.
+The scorer checks IDs and counts. The operator must check the experimental conditions.
+
+Add `paired_scan_id` to the operator's oracle. Keep `baseline_fingerprints` for issues
+known before the experiment. Save the Scan ID, target ID, completion status and exact
+total from the unfiltered Scan findings list, with all pages of canonical finding details.
+The comparison needs only the following fields from the Scan snapshot.
+
+```json
+{
+  "scan_id": "s1", "target_id": "t1", "status": "completed", "total": 1,
+  "findings": [
+    {"id": "f1", "scan_id": "s1", "target_id": "t1", "fingerprint": "example",
+     "proof_state": "verified", "is_verified": true}
+  ]
+}
+```
+
+```bash
+python scripts/score_hunt_investigation.py --record record.json --findings findings.json --oracle oracle.json --scan scan.json
+```
+
+`scan_comparison` is null without a paired snapshot. With one, it counts distinct
+verified fingerprints in each run, their intersection, each side's exclusive results
+and their union. `hunt_only` measures the addition to Scan. `new_hunt_only` also removes
+pre-existing fingerprints. Negative controls and entries outside the oracle are
+separate from expected additions. A fingerprint identifies a stored finding. Check for
+multiple fingerprints of one root cause before reporting a vulnerability count.
+
+For each expected addition the scorer groups all verification requests by origin.
+An automatic engine action can depend on an earlier planner decision. External actions
+can come from a human, automation or an AI planner. The optional oracle field
+`planner_action_ids` lists settled external action IDs independently attributed to
+the planner by the operator. Omit it if the record is incomplete. The exclusive
+planner count is then null. When supplied, only fingerprints whose every verification
+request appears on that list count. This measures who requested proof. It cannot
+establish who first discovered the issue or what would happen without a planner.
+
+The comparison requires an export containing the action count and per-action verification
+records. Older stored actions with no origin marker remain unknown on re-export.
+Legacy files still support standalone scoring with `finding_linkage: legacy_references`.
+Keep those scores separate from ledger-backed measurements.
 
 ## Interpretation and acceptance
 

@@ -362,6 +362,23 @@ def test_explicit_hunt_trace_preserves_decision_without_secrets_or_hidden_though
     assert "response-secret" not in json.dumps(trace)
 
 
+@pytest.mark.parametrize(("marker", "origin"), [(True, "engine"), (False, "external"), (None, "unknown")])
+def test_trace_distinguishes_verified_findings_from_references_and_caller_claims(marker, origin):
+    verified, mentioned = uuid.uuid4(), uuid.uuid4()
+    summary = {"input": {"engine_work": True, "origin": "engine"}}
+    if marker is not None:
+        summary["engine_work"] = marker
+    trace = public_hunt_action_trace({
+        "id": uuid.uuid4(), "capability_name": "candidate.verify", "status": "completed",
+        "input_summary": json.dumps(summary),
+        "result_summary": {"finding_id": str(mentioned), "verified_finding_ids": [str(mentioned)]},
+        "verified_finding_ids": [verified],
+    })
+    assert trace["decision"]["origin"] == origin
+    assert trace["verified_finding_ids"] == [str(verified)]
+    assert str(mentioned) in trace["result"]["reference_ids"]["finding_ids"]
+
+
 # Fixture row of hunt_credential_uses: a credential shared to the Hunt target from another target.
 _USE_ID, _USE_ACTION, _USE_PROFILE = uuid.UUID(int=901), uuid.UUID(int=902), uuid.UUID(int=903)
 _USE_HOME = uuid.UUID("0b0e6a51-63a2-4d8c-9c55-1f3c3b6c0a01")
