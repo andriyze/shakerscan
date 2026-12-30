@@ -243,6 +243,20 @@ def test_platform_and_service_have_independent_versions_and_provenance(cpe):
         assert evaluate(row, snap, "CVE-2026-1001")["status"] == "affected"
 
 
+def test_explicit_hardware_is_not_a_second_operating_system_claim():
+    hardware = "cpe:2.3:h:fortinet:fortigate:1:*:*:*:*:*:*:*"
+    snap = snapshot(
+        record("CVE-2026-1000", product="fortigate", cpe="cpe:/h:fortinet:fortigate", version="1"),
+        record("CVE-2026-1001", product="fortios", cpe="cpe:/o:fortinet:fortios", version="1.2.3"),
+    )
+    for row in (stored_listener("FortiOS", "1.2.3", hardware),
+                listener(product="FortiOS", version="1.2.3", cpes=[hardware]),
+                listener(component(product="FortiOS", version="1.2.3", cpes=[hardware]))):
+        enrich_service(row, snap, device_advisories.match_advisories)
+        assert [item["id"] for item in row["cve_candidates"]] == ["CVE-2026-1000"]
+        assert [item["id"] for item in full_advisories(row, snap, ON)["advisories"]] == ["CVE-2026-1000"]
+
+
 @pytest.mark.parametrize("version", ["2.0.0-rc1", "2.0.0-beta.2", "2.0.0~rc1", "2.0.0RC2"])
 def test_prerelease_survives_component_and_package_normalization(version):
     service = stored_listener("Acme Server", version, f"cpe:/a:acme:server:{version}")

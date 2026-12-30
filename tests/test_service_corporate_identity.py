@@ -55,3 +55,18 @@ def test_explicit_cpe_is_not_replaced_by_a_product_alias():
                    {'status': 'available', 'advisories': []}, matcher)
     # The second query (advisories the version is outside of) wildcards only the version.
     assert seen == [explicit, 'cpe:2.3:h:fortinet:fortigate:*:*:*:*:*:*:*:*']
+
+
+def test_independent_application_and_platform_use_their_own_versions():
+    seen = []
+
+    def matcher(records, **kwargs):
+        if kwargs["version"]:
+            seen.append((kwargs["cpe"], kwargs["version"]))
+        return []
+
+    hardware = "cpe:/h:acme:appliance:2.0"
+    application = "cpe:/a:acme:server:1.2.3"
+    enrich_service({"product": "Acme Server", "version": "1.2.3", "cpes": [hardware, application]},
+                   {"status": "available", "advisories": []}, matcher)
+    assert sorted(seen) == [(application, "1.2.3"), (hardware, "2.0")]
