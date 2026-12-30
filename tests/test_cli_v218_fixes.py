@@ -133,7 +133,7 @@ def clean_environ(monkeypatch, tmp_path):
 def test_api_cli_accepts_url_alias_and_timeout(monkeypatch, capsys):
     seen = {}
 
-    def fake_send(request, api_url, token, *, timeout, workspace):
+    def fake_send(request, api_url, token, *, timeout, workspace=None):
         seen.update(url=request.full_url, api_url=api_url, timeout=timeout, workspace=workspace)
         return 200, '{"ok": true}'
 
