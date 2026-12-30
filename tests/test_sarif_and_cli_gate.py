@@ -20,6 +20,7 @@ from scanner.scanner_tools.sarif_output import (
     TOOL_NAME,
     TOOL_VERSION,
     convert_to_sarif,
+    quality_gate_check,
 )
 
 
@@ -135,7 +136,8 @@ class _FakePool:
         return _FakeAcquire(self._conn)
 
 
-def test_get_scan_sarif_endpoint_returns_sarif_and_scrubs_secrets(monkeypatch):
+@pytest.mark.parametrize("verdict", ["exploited", "confirmed"])
+def test_get_scan_sarif_endpoint_returns_sarif_and_scrubs_secrets(monkeypatch, verdict):
     raw_secret = "AKIAIOSFODNN7EXAMPLE"
     fake_scan = {
         "id": uuid.UUID(SCAN_ID),
@@ -163,7 +165,7 @@ def test_get_scan_sarif_endpoint_returns_sarif_and_scrubs_secrets(monkeypatch):
             "cvss_score": 9.1,
             "evidence": json.dumps({"url": "https://example.test/static/app.js", "snippet": f"key={raw_secret}"}),
             "fingerprint": "fp-aws-key",
-            "last_verification_verdict": "confirmed",
+            "last_verification_verdict": verdict,
             "last_verification_confidence": 0.95,
         }
     ]
@@ -183,6 +185,111 @@ def test_get_scan_sarif_endpoint_returns_sarif_and_scrubs_secrets(monkeypatch):
     assert len(payload["runs"][0]["results"]) == 1
     assert payload["runs"][0]["results"][0]["properties"]["cwe"] == "CWE-798"
     assert payload["runs"][0]["results"][0]["properties"]["verified"] is True
+
+
+def _export(monkeypatch, report, *, rows=(), **fields):
+    scan = {
+        "target_url": "https://example.test", "status": "completed", "completed_at": None,
+        "score": None, "grade": None, "assurance_score": None, "result": report, **fields,
+    }
+    monkeypatch.setattr(read_router, "_pool", lambda: _FakePool(_FakeConn(scan, list(rows))))
+    return json.loads(asyncio.run(read_router.get_scan_sarif(SCAN_ID)).body)
+
+
+@pytest.mark.parametrize("status", ["pending", "running", "cancelling"])
+def test_sarif_waits_for_a_terminal_scan(monkeypatch, status):
+    with pytest.raises(HTTPException) as exc:
+        _export(monkeypatch, None, status=status)
+    assert exc.value.status_code == 409
+    exported = convert_to_sarif({"status": status, "findings": []})
+    assert exported["runs"][0]["invocations"] == [{"executionSuccessful": False}]
+
+
+@pytest.mark.parametrize("fields", [
+    {"status": "cancelled"}, {"status": "failed"}, {"coverage_status": "partial"},
+    {"current_phase": "auth_missing"},
+])
+def test_sarif_keeps_incomplete_evidence_without_certifying_success(monkeypatch, fields):
+    exported = _export(monkeypatch, {"findings": [{"title": "Saved evidence", "severity": "info"}]}, **fields)
+    run = exported["runs"][0]
+    assert run["results"][0]["message"]["text"] == "Saved evidence"
+    assert run["invocations"] == [{"executionSuccessful": False}]
+    assert not quality_gate_check(exported)["passed"]
+
+
+def test_sarif_marks_interrupted_ai_gate_unsuccessful(monkeypatch):
+    exported = _export(monkeypatch, {
+        "ai_gate": {"decision": {"decision": "allow"}, "usage": {"stopped_by_cancellation": True}},
+        "findings": [],
+    }, run_kind="ai_api")
+    assert not exported["runs"][0]["invocations"][0]["executionSuccessful"]
+
+
+def test_sarif_distinguishes_empty_snapshot_from_missing_or_truncated_history(monkeypatch):
+    rows = [{"title": "Later change", "severity": "medium"}]
+    run = _export(monkeypatch, {"findings": []}, rows=rows)["runs"][0]
+    assert run["results"] == []
+    assert run["invocations"] == [{"executionSuccessful": True}]
+    for historical in ([], rows):
+        run = _export(monkeypatch, None, rows=historical, findings_count=2)["runs"][0]
+        assert len(run["results"]) == len(historical)
+        assert run["properties"]["findings_complete"] is False
+        assert run["invocations"] == [{"executionSuccessful": False}]
+
+
+def test_sarif_withholds_historical_cookie_values_in_all_export_paths(monkeypatch):
+    finding = {
+        "tool": "cookies_analyzer", "title": "Cookie without Secure flag", "severity": "medium",
+        "evidence": {"raw_sample": "JSESSIONID=private-canary-62f5; Path=/", "cookie_secure": False},
+    }
+    snapshot = {"findings": [finding]}
+    for exported in (convert_to_sarif(snapshot), _export(monkeypatch, snapshot),
+                     _export(monkeypatch, None, rows=[finding])):
+        assert "private-canary-62f5" not in json.dumps(exported)
+        assert "cookie_secure" in exported["runs"][0]["results"][0]["message"]["text"]
+    assert "raw_sample" in finding["evidence"]  # exporting never edits retained evidence
+
+
+def test_cookie_posture_findings_keep_only_the_cookie_identity_and_flags():
+    from scanner.reporting import emit_config_findings
+
+    report = {
+        "input": {"normalized_host": "localhost"}, "findings": [],
+        "http": {"cookies": {"details": [{"raw": "JSESSIONID=private-canary-62f5; Path=/"}]}},
+    }
+    emit_config_findings(report)
+    cookies = [f for f in report["findings"] if f["tool"] == "cookies_analyzer"]
+    assert len(cookies) == 3
+    assert all(f["evidence"]["cookie_name"] == "JSESSIONID" for f in cookies)
+    assert "private-canary-62f5" not in json.dumps(cookies)
+
+
+def test_sarif_distinguishes_header_checks_and_counts_each_result_in_either_order():
+    headers = [
+        {"tool": "http_headers", "id": "http_headers:0123456789abcdef",
+         "title": "HSTS header missing", "cwe": "CWE-693", "severity": "medium"},
+        {"tool": "http_headers", "id": "http_headers:abcdef0123456789",
+         "title": "Referrer-Policy missing", "cwe": "CWE-200", "severity": "low"},
+    ]
+    for findings in (headers, headers[::-1]):
+        exported = convert_to_sarif({"findings": findings})
+        rules = exported["runs"][0]["tool"]["driver"]["rules"]
+        assert {r["properties"]["cwe"] for r in rules} == {"CWE-693", "CWE-200"}
+        gate = quality_gate_check(exported, max_medium=0)
+        assert not gate["passed"]
+        assert gate["counts"]["medium"] == gate["counts"]["low"] == 1
+
+
+def test_sarif_shared_rule_uses_strongest_default_and_per_result_severity():
+    for order in (["critical", "low"], ["low", "critical"]):
+        exported = convert_to_sarif({"findings": [
+            {"rule_id": "same:rule", "severity": severity} for severity in order
+        ]})
+        rules = exported["runs"][0]["tool"]["driver"]["rules"]
+        assert len(rules) == 1 and rules[0]["properties"]["security-severity"] == "9.0"
+        gate = quality_gate_check(exported)
+        assert not gate["passed"]
+        assert gate["counts"]["critical"] == gate["counts"]["low"] == 1
 
 
 def test_get_scan_sarif_endpoint_404_on_invalid_or_missing(monkeypatch):

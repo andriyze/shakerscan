@@ -21,14 +21,14 @@ TARGET_BLOCKING_SQL = """
     SELECT id, fingerprint, title, severity, tool, url, scan_id, hunt_run_id
     FROM findings
     WHERE target_id = ANY($1::uuid[]) AND status = 'active'
-      AND severity IN ('critical', 'high')
-    ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END, created_at, id
-    LIMIT $2
+      AND severity = ANY($2::text[])
+    ORDER BY array_position($2::text[], severity::text), created_at, id
+    LIMIT $3
 """
 TARGET_BLOCKING_COUNT_SQL = """
     SELECT count(*) FROM findings
     WHERE target_id = ANY($1::uuid[]) AND status = 'active'
-      AND severity IN ('critical', 'high')
+      AND severity = ANY($2::text[])
 """
 # The rows a scan observed, in any status: the persisted identity of each report row.
 SCAN_FINDING_IDS_SQL = f"""
@@ -37,13 +37,17 @@ SCAN_FINDING_IDS_SQL = f"""
 """
 
 
-async def load_target_blocking_rows(conn: Any, target_ids: Sequence[Any], *, cap: int = HISTORY_ROW_CAP) -> dict[str, Any]:
+async def load_target_blocking_rows(
+    conn: Any, target_ids: Sequence[Any], *, minimum: str = "high", cap: int = HISTORY_ROW_CAP,
+) -> dict[str, Any]:
     """The target's active blocking rows, and whether every one of them was loaded."""
     ids = list(target_ids or [])
     if not ids:
         return {"rows": [], "total": 0, "complete": True}
-    total = int(await conn.fetchval(TARGET_BLOCKING_COUNT_SQL, ids) or 0)
-    rows = list(await conn.fetch(TARGET_BLOCKING_SQL, ids, int(cap)))
+    threshold = _RANK.get(minimum, _RANK["high"])
+    severities = [name for name in SEVERITY_ORDER if _RANK[name] >= threshold]
+    total = int(await conn.fetchval(TARGET_BLOCKING_COUNT_SQL, ids, severities) or 0)
+    rows = list(await conn.fetch(TARGET_BLOCKING_SQL, ids, severities, int(cap)))
     return {"rows": rows, "total": total, "complete": total <= len(rows)}
 
 
@@ -69,7 +73,7 @@ def gate_completeness(
     if decision == "block":
         return decision, rationale
     return "needs_review", (
-        f"Only {loaded} of the target's {total} unresolved high/critical findings could be "
+        f"Only {loaded} of the target's {total} unresolved blocking findings could be "
         "evaluated; the decision is withheld until all of them can be."
     )
 

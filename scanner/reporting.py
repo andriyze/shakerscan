@@ -206,14 +206,18 @@ def emit_config_findings(report: dict[str, Any]) -> None:
     # ---- Cookies ----
     cookies = http.get("cookies", {}) or {}
     for det in cookies.get("details", [])[:10]:
-        raw = det.get("raw", "")
+        # The finding travels to reports and CI artifacts. Retain the cookie
+        # identity and the flag under test without copying a session value.
+        name, separator, _ = str(det.get("raw") or "").partition("=")
+        name = name.strip()
+        cookie = {"cookie_name": name} if separator and re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name) else {}
         # Determine issues for this cookie
         if not det.get("secure", False):
             report["findings"].append(normalize_finding(
                 "cookies_analyzer",
                 "Cookie without Secure flag",
                 "medium",
-                {"raw_sample": raw[:200], "cookie_secure": False, "reproduction": _reproCurlHost(base_url)},
+                {**cookie, "cookie_secure": False, "reproduction": _reproCurlHost(base_url)},
                 "CWE-614"
             ))
         if not det.get("httponly", False):
@@ -221,7 +225,7 @@ def emit_config_findings(report: dict[str, Any]) -> None:
                 "cookies_analyzer",
                 "Cookie without HttpOnly flag",
                 "medium",
-                {"raw_sample": raw[:200], "cookie_httponly": False, "reproduction": _reproCurlHost(base_url)},
+                {**cookie, "cookie_httponly": False, "reproduction": _reproCurlHost(base_url)},
                 "CWE-1004"
             ))
         if det.get("samesite") is None:
@@ -229,7 +233,7 @@ def emit_config_findings(report: dict[str, Any]) -> None:
                 "cookies_analyzer",
                 "Cookie without SameSite attribute",
                 "low",
-                {"raw_sample": raw[:200], "cookie_samesite": None, "reproduction": _reproCurlHost(base_url)},
+                {**cookie, "cookie_samesite": None, "reproduction": _reproCurlHost(base_url)},
                 "CWE-16"
             ))
 

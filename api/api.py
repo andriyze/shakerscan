@@ -63,6 +63,7 @@ from operations.metrics_cache import METRICS_CACHE as _METRICS_CACHE
 from list_compat import direct, mark_deprecated, v1_page, wants_list_v1
 from list_contract import CURSOR_MAX_LENGTH
 from scan.carried_over import gate_findings_from_rows, load_target_history, merge_target_active_blockers, summarize_carried_over
+from scan.deployment_evidence import execution_complete
 from scan.deployment_gate_rows import (
     deployment_gate_findings as _deployment_gate_findings,
     finish_blockers,
@@ -6980,26 +6981,16 @@ def _is_ai_demo_target_row(row: dict[str, Any]) -> bool:
 
 
 def _deployment_gate_required_evidence_missing(
-    result: dict[str, Any], product: str, *, strict_model_intake: bool = False
+    result: dict[str, Any], product: str, *, complete: bool, strict_model_intake: bool = False
 ) -> list[dict[str, Any]]:
     missing: list[dict[str, Any]] = []
-    if product == "dast":
-        meta = result.get("scan_metadata") if isinstance(result.get("scan_metadata"), dict) else {}
-        result_block = result.get("result") if isinstance(result.get("result"), dict) else {}
-        incomplete = bool(
-            result.get("technical_outcome") == "INCOMPLETE"
-            or meta.get("partial")
-            or meta.get("degraded")
-            or meta.get("grade_reliable") is False
-            or result_block.get("grade_reliable") is False
-        )
-        if incomplete:
-            missing.append({
-                "id": "dast_complete_execution",
-                "label": "Complete DAST execution",
-                "status": "incomplete",
-            })
-    elif product == "ai_gate":
+    if not complete:
+        missing.append({
+            "id": f"{product}_complete_execution",
+            "label": "Complete DAST execution" if product == "dast" else "Complete scan execution",
+            "status": "incomplete",
+        })
+    if product == "ai_gate":
         ai_gate = result.get("ai_gate") if isinstance(result.get("ai_gate"), dict) else {}
         execution_plan = ai_gate.get("execution_plan") if isinstance(ai_gate.get("execution_plan"), dict) else {}
         quality_gate = execution_plan.get("judging_quality_gate") if isinstance(execution_plan.get("judging_quality_gate"), dict) else {}
@@ -7129,21 +7120,15 @@ def _policy_profile_for_scan(
         summary = (result.get("model_intake") or {}).get("summary") if isinstance(result.get("model_intake"), dict) else {}
         policy_profile = str((summary or {}).get("deployment_environment") or "").strip().lower()
     environment = str(target_environment or "").strip().lower()
-    from_target = False
     if not policy_profile and product == "dast" and environment:
         policy_profile = environment
         basis = "target_environment"
-        from_target = True
     # A durable DB-backed policy profile (R4) for this environment/name overrides
     # the built-in defaults.
     db_profiles = db_profiles or {}
     db_match = db_profiles.get(policy_profile)
-    if db_match is not None and from_target and str(db_match.get("product_area") or "dast") != "dast":
-        # A profile written for another product does not judge a web Scan by its target's tag.
+    if db_match and product in {"ai_gate", "dast"} and db_match.get("product_area") not in (None, product):
         db_match = None
-    if db_match is None and isinstance(raw_options, dict):
-        requested = str(raw_options.get("policy_profile") or "").strip().lower()
-        db_match = db_profiles.get(requested)
     if db_match:
         profile = dict(db_match)
         profile.setdefault("id", policy_profile or profile.get("environment") or "custom")
@@ -7226,6 +7211,17 @@ def _apply_policy_exceptions(
     return remaining, applied
 
 
+def _deployment_product(scan: dict[str, Any], result: dict[str, Any]) -> str:
+    run_kind = str(scan.get("run_kind") or "")
+    if run_kind in DEVICE_RUN_KINDS or result.get("device_posture"):
+        return "device_posture"
+    if run_kind.startswith("ai_") or result.get("ai_gate"):
+        return "ai_gate"
+    if run_kind == "model_intake" or result.get("model_intake"):
+        return "model_intake"
+    return "dast"
+
+
 def build_deployment_decision(
     scan: dict[str, Any],
     *,
@@ -7237,54 +7233,39 @@ def build_deployment_decision(
     target_active: dict[str, Any] | None = None,
     target_environment: str | None = None,
 ) -> dict[str, Any]:
-    result = _decode_json_value(scan.get("result")) or {}
-    run_kind = str(scan.get("run_kind") or "")
+    result = _json_object(scan.get("result"))
     scan_type = str(scan.get("scan_type") or "")
-    product = "dast"
+    product = _deployment_product(scan, result)
+    complete = execution_complete(scan, result, product)
     policy_name = "dast-default-v1"
     raw_decision = "needs_review"
     rationale = "Scan has not completed or has no deployment decision."
-    findings = result.get("findings") if isinstance(result, dict) else []
-
-    product_for_policy = "dast"
-    if run_kind in DEVICE_RUN_KINDS or (isinstance(result, dict) and result.get("device_posture")):
-        product_for_policy = "device_posture"
-    elif isinstance(result, dict) and (result.get("ai_gate") or run_kind.startswith("ai_")):
-        product_for_policy = "ai_gate"
-    elif isinstance(result, dict) and (result.get("model_intake") or run_kind == "model_intake"):
-        product_for_policy = "model_intake"
+    findings = result.get("findings")
     policy_profile = _policy_profile_for_scan(
-        scan, result if isinstance(result, dict) else {}, product_for_policy,
+        scan, result, product,
         db_profiles=db_policy_profiles, target_environment=target_environment)
+    minimum = str(policy_profile.get("minimum_block_severity") or "high")
 
-    if run_kind in DEVICE_RUN_KINDS or (isinstance(result, dict) and result.get("device_posture")):
-        product = "device_posture"
+    if product == "device_posture":
         posture = result.get("device_posture") if isinstance(result.get("device_posture"), dict) else {}
         decision_obj = posture.get("decision") if isinstance(posture.get("decision"), dict) else {}
         raw_decision = str((decision_obj or {}).get("decision") or "needs_review")
         rationale = str((decision_obj or {}).get("rationale") or "Connected-device posture requires review.")
         policy_name = str((decision_obj or {}).get("policy_name") or policy_profile["name"])
-    elif isinstance(result, dict) and (result.get("ai_gate") or run_kind.startswith("ai_")):
-        product = "ai_gate"
-        decision_obj = (result.get("ai_gate") or {}).get("decision") if isinstance(result.get("ai_gate"), dict) else {}
+    elif product == "ai_gate":
+        decision_obj = _json_object(_json_object(result.get("ai_gate")).get("decision"))
         raw_decision = str((decision_obj or {}).get("decision") or "needs_review")
         rationale = str((decision_obj or {}).get("rationale") or "AI Gate decision requires review.")
         policy_name = str((decision_obj or {}).get("policy_name") or policy_profile["name"])
-    elif isinstance(result, dict) and (result.get("model_intake") or run_kind == "model_intake"):
-        product = "model_intake"
+    elif product == "model_intake":
         result_obj = result.get("result") if isinstance(result.get("result"), dict) else {}
         intake_decision = str(result_obj.get("decision") or "review")
         raw_decision = "needs_approval" if intake_decision == "review" else intake_decision
         rationale = str(result_obj.get("decision_reason") or "Model Intake decision requires review.")
         policy_name = policy_profile["name"]
-    elif isinstance(result, dict) and scan.get("status") == "completed":
-        blocking = _deployment_gate_findings(findings)
-        if blocking:
-            raw_decision = "block"
-            rationale = f"{len(blocking)} high/critical finding(s) require a block before deploy."
-        else:
-            raw_decision = "allow"
-            rationale = "No high/critical findings met the deployment block threshold."
+    elif scan.get("status") == "completed":
+        raw_decision = "allow"
+        rationale = f"No findings met the {minimum} deployment block threshold."
         policy_name = f"{scan_type or 'scan'}-default-v1"
     if product == "dast" and isinstance(findings, list):
         # Report rows carry no persisted identity, and findings.scan_id moves to whichever
@@ -7297,34 +7278,28 @@ def build_deployment_decision(
         raw_decision = "needs_review"
 
     missing = _deployment_gate_required_evidence_missing(
-        result if isinstance(result, dict) else {},
+        result,
         product,
+        complete=complete,
         strict_model_intake=bool(policy_profile.get("strict_model_intake")),
     )
-    if product == "model_intake" and isinstance(result, dict):
+    if product == "model_intake":
         missing.extend(_model_intake_policy_anchor_missing(result, policy_profile))
-    if raw_decision == "allow" and missing:
-        raw_decision = "needs_review"
-        rationale = "Required deployment evidence is missing or incomplete."
-    blocking_findings = _deployment_gate_findings(
-        findings,
-        minimum=str(policy_profile.get("minimum_block_severity") or "high"),
-    )
+    blocking_findings = _deployment_gate_findings(findings, minimum=minimum)
     # A DAST deploy gate must reflect the TARGET's unresolved risk, not just this one
-    # scan's result: an active critical/high from a prior scan that this run did not
+    # scan's result: an active finding above the policy threshold that this run did not
     # re-detect still blocks deploy (fail-closed). Merge the target's active blocking
     # findings in, deduped by id/fingerprint, for the DAST product only (AI Gate and
     # Model Intake carry their own decision objects). Exceptions below still apply.
     if product == "dast" and target_active_findings:
         blocking_findings = merge_target_active_blockers(
             blocking_findings,
-            _deployment_gate_findings(target_active_findings,
-                                      minimum=str(policy_profile.get("minimum_block_severity") or "high")),
+            _deployment_gate_findings(target_active_findings, minimum=minimum),
             target_history, scan.get("id"),
         )
     if product == "dast":
         finish_blockers(blocking_findings, persisted_finding_ids)
-    exceptions = _exception_records(scan, result if isinstance(result, dict) else {}, db_exceptions=db_exceptions)
+    exceptions = _exception_records(scan, result, db_exceptions=db_exceptions)
     # A policy-scoped exception (non-null policy_id) only applies when the scan is
     # evaluated under that exact policy profile — so a lenient-policy waiver cannot
     # silently suppress the same finding under a stricter policy.
@@ -7346,18 +7321,31 @@ def build_deployment_decision(
         applied_exceptions,
         exceptions_disabled=exceptions_disabled,
     )
-    if blocking_findings and raw_decision == "allow":
+    # Resolve blocking risk before incomplete evidence. A review override must
+    # never waive a known, unexcepted blocker on a partially executed run.
+    if blocking_findings and raw_decision != "block":
         raw_decision = "block"
         rationale = f"{len(blocking_findings)} finding(s) meet the {policy_profile['id']} block threshold."
-    if raw_decision == "block" and not blocking_findings and applied_exceptions:
+        if product == "dast":
+            current = sum(row.get("origin") == "this_scan" for row in blocking_findings)
+            if current:
+                label = "high/critical" if minimum == "high" else f"at or above {minimum}"
+                rationale = f"{current} {label} finding(s) from this scan require a block before deploy."
+                if len(blocking_findings) > current:
+                    rationale += f" Another {len(blocking_findings) - current} unresolved finding(s) also block."
+    if (raw_decision == "block" or product == "dast") and not blocking_findings and applied_exceptions:
         raw_decision = "needs_approval"
         rationale = "Blocking findings are covered by active time-bound policy exceptions."
+    if raw_decision != "block" and (not complete or (raw_decision == "allow" and missing)):
+        raw_decision = "needs_review"
+        rationale = "Required deployment evidence is missing or incomplete."
     if product == "dast":
         raw_decision, rationale = gate_completeness(raw_decision, rationale, missing, target_active)
 
     return {
         "scan_id": str(scan.get("id")),
         "status": scan.get("status"),
+        "execution_complete": complete,
         "decision": raw_decision,
         "product": product,
         "policy_name": policy_name,
@@ -7377,8 +7365,8 @@ def build_deployment_decision(
         # The target's unresolved findings this run did not observe, over all severities:
         # the one definition the scan page renders, computed next to the gate that uses it.
         "carried_over": summarize_carried_over(scan.get("id"), findings, target_history) if product == "dast" else None,
-        "score": scan.get("score") or (result.get("result") or {}).get("score") if isinstance(result, dict) else scan.get("score"),
-        "grade": scan.get("grade") or (result.get("result") or {}).get("grade") if isinstance(result, dict) else scan.get("grade"),
+        "score": scan.get("score") if scan.get("score") is not None else _json_object(result.get("result")).get("score"),
+        "grade": scan.get("grade") or _json_object(result.get("result")).get("grade"),
         "expires_at": (datetime.now(timezone.utc) + timedelta(days=int(policy_profile.get("expires_days") or 30))).isoformat(),
     }
 
@@ -10461,31 +10449,66 @@ async def get_scan(
     return result
 
 
+def _deployment_profiles(profile_rows, product: str) -> dict[str, dict[str, Any]]:
+    """Keep the newest active profile for each environment within the requested product."""
+    if product == "device_posture":
+        profile_rows = sorted(profile_rows, key=lambda r: r.get("product_area") != "dast")
+    db_policy_profiles: dict[str, dict[str, Any]] = {}
+    for r in profile_rows:
+        env = str(r["environment"] or "").strip().lower()
+        if product in {"dast", "ai_gate"} and r.get("product_area") != product:
+            continue
+        if not env:
+            continue
+        db_policy_profiles.setdefault(env, {
+            "name": r["name"],
+            "product_area": r.get("product_area"),
+            "environment": env,
+            "minimum_block_severity": r["minimum_block_severity"],
+            "expires_days": r["expires_days"],
+            "strict_model_intake": r["strict_model_intake"],
+            "allow_active_exceptions": r["allow_active_exceptions"],
+            "required_trust_anchor_ids": _str_list(_decode_json_value(r["required_trust_anchor_ids"])),
+            "owner": r["owner"],
+            "version": r["version"],
+            "id": env,
+            "profile_id": str(r["id"]),
+        })
+    return db_policy_profiles
+
+
 @app.get("/scans/{scan_id}/deployment-decision")
 async def get_scan_deployment_decision(scan_id: str):
     """Return a machine-readable deployment gate decision for CI/CD."""
     async with db_pool.acquire() as conn:
         scan = await conn.fetchrow("""
-            SELECT id, target_id, status, scan_type, run_kind, result, score, grade, completed_at
+            SELECT id, target_id, status, scan_type, run_kind, result, score, grade, completed_at,
+                   current_phase, coverage_status
             FROM scans
             WHERE id = $1
         """, uuid.UUID(scan_id))
         if not scan:
             raise HTTPException(status_code=404, detail="Scan not found")
         target_id = scan["target_id"]
+        scan_dict = row_to_dict(scan)
+        report = _json_object(scan_dict.get("result"))
+        scan_dict["result"] = report
+        product = _deployment_product(scan_dict, report)
         profile_rows = await conn.fetch("""
             SELECT * FROM policy_profiles
             WHERE is_active = true
               AND (active_from IS NULL OR active_from <= NOW())
               AND (active_until IS NULL OR active_until > NOW())
+            ORDER BY updated_at DESC, id
         """)
+        db_policy_profiles = _deployment_profiles(profile_rows, product)
         exc_rows = await conn.fetch("""
             SELECT * FROM finding_exceptions
             WHERE status IN ('active','approved','accepted_risk')
               AND (expires_at IS NULL OR expires_at > NOW())
               AND target_id = $1
         """, target_id)
-        # Unresolved (active) critical/high findings on the SAME canonical origin —
+        # Unresolved active findings on the SAME canonical origin —
         # these gate deploy even if the current scan did not re-detect them and even if
         # the origin is split across scheme/slash duplicate target rows (so scanning a
         # zero-finding duplicate cannot hide a sibling's criticals). Fail-closed.
@@ -10506,36 +10529,17 @@ async def get_scan_deployment_decision(scan_id: str):
                     r["id"] for r in all_targets
                     if _canonical_target_key(r["url"], r.get("discovery_source")) == canon
                 ] or [target_id]
-        target_active = await load_target_blocking_rows(conn, sibling_ids)
+        policy = _policy_profile_for_scan(
+            scan_dict, report, product, db_profiles=db_policy_profiles, target_environment=target_environment,
+        )
+        target_active = await load_target_blocking_rows(
+            conn, sibling_ids, minimum=policy.get("minimum_block_severity") or "high",
+        )
         target_history = await load_target_history(conn, sibling_ids)
         persisted_finding_ids = await load_scan_finding_ids(conn, scan["id"])
 
     target_active_findings = gate_findings_from_rows(target_active["rows"])
 
-    # One profile per environment; where several are active, the one written for web Scans
-    # judges a web Scan.
-    web_scan = not (str(scan["run_kind"] or "").startswith("ai_") or scan["run_kind"] == "model_intake")
-    if web_scan:
-        profile_rows = sorted(profile_rows, key=lambda r: str(r.get("product_area") or "") != "dast")
-    db_policy_profiles: dict[str, dict[str, Any]] = {}
-    for r in profile_rows:
-        env = str(r["environment"] or "").strip().lower()
-        if not env:
-            continue
-        db_policy_profiles.setdefault(env, {
-            "name": r["name"],
-            "product_area": r.get("product_area"),
-            "environment": env,
-            "minimum_block_severity": r["minimum_block_severity"],
-            "expires_days": r["expires_days"],
-            "strict_model_intake": r["strict_model_intake"],
-            "allow_active_exceptions": r["allow_active_exceptions"],
-            "required_trust_anchor_ids": _str_list(_decode_json_value(r["required_trust_anchor_ids"])),
-            "owner": r["owner"],
-            "version": r["version"],
-            "id": env,
-            "profile_id": str(r["id"]),
-        })
     db_exceptions = [{
         "finding_id": r["finding_id"],
         "fingerprint": r["fingerprint"],
@@ -10550,7 +10554,7 @@ async def get_scan_deployment_decision(scan_id: str):
     } for r in exc_rows]
 
     return build_deployment_decision(
-        row_to_dict(scan),
+        scan_dict,
         db_policy_profiles=db_policy_profiles,
         db_exceptions=db_exceptions,
         target_active_findings=target_active_findings,

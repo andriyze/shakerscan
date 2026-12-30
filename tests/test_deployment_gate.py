@@ -34,6 +34,99 @@ def test_clean_scan_blocks_on_target_active_criticals():
 def test_no_target_active_clean_scan_allows():
     decision = api.build_deployment_decision(_scan([]), target_active_findings=[])
     assert decision["decision"] == "allow"
+    assert decision["execution_complete"] is True
+
+
+def test_empty_findings_are_distinct_from_skipped_missing_and_incomplete_runs():
+    for change in (
+        {"result": None}, {"result": {}}, {"result": "invalid"}, {"result": {"findings": None}},
+        {"current_phase": "no_untested_endpoints"},
+        {"result": {"findings": [], "scan_metadata": {"auth_missing": True}}},
+        {"result": {"findings": [], "coverage": {"status": "partial"}}},
+        {"coverage_status": "partial"}, {"current_phase": "partial"},
+        {"status": "running"}, {"status": "failed"}, {"status": "cancelled"},
+    ):
+        decision = api.build_deployment_decision({**_scan([]), **change})
+        assert decision["decision"] == "needs_review", change
+        assert decision["execution_complete"] is False, change
+        assert decision["required_evidence_missing"][0]["id"] == "dast_complete_execution"
+
+
+def test_known_blockers_take_precedence_over_incomplete_execution():
+    scan = {**_scan([]), "coverage_status": "partial"}
+    decision = api.build_deployment_decision(scan, target_active_findings=[_crit("old", "fp")])
+    assert decision["decision"] == "block"
+    assert decision["blocking_count"] == 1
+    assert decision["execution_complete"] is False
+
+
+def _ai_scan(findings):
+    return {**_scan([], run_kind="ai_rag"), "result": {
+        "findings": findings, "ai_gate": {"decision": {"decision": "allow", "environment": "staging"}},
+    }}
+
+
+def test_ai_decision_cannot_override_a_stopped_execution():
+    assert api.build_deployment_decision(_ai_scan([]))["decision"] == "allow"
+    for key, value in (("execution_plan", {"stopped": {"reason": "stopped"}}),
+                       ("usage", {"stopped_by_cancellation": True})):
+        scan = _ai_scan([])
+        scan["result"]["ai_gate"][key] = value
+        decision = api.build_deployment_decision(scan)
+        assert decision["decision"] == "needs_review"
+        assert decision["execution_complete"] is False
+        assert decision["required_evidence_missing"][0]["id"] == "ai_gate_complete_execution"
+    scan = _ai_scan([])
+    scan["result"]["scan_metadata"] = {"stop_reason": "authorization_withdrawn", "grade_reliable": False}
+    assert api.build_deployment_decision(scan)["decision"] == "needs_review"
+
+
+def test_policy_is_product_specific_even_when_the_environment_is_shared():
+    def profile(area, minimum):
+        return dict(name=area, id=area, product_area=area, environment="staging",
+                    minimum_block_severity=minimum, expires_days=7, strict_model_intake=False,
+                    allow_active_exceptions=True, required_trust_anchor_ids=[], owner=None, version=None)
+
+    ai, web = profile("ai_gate", "low"), profile("dast", "critical")
+    for rows in ([ai, web], [web, ai]):
+        ai_scan = _ai_scan([{"id": "one", "title": "AI risk", "severity": "low"}])
+        ai_scan.pop("options")
+        assert api.build_deployment_decision(
+            ai_scan, db_policy_profiles=api._deployment_profiles(rows, "ai_gate"),
+        )["decision"] == "block"
+        high = {"id": "high", "title": "Web risk", "severity": "high"}
+        decision = api.build_deployment_decision(
+            _scan([high]), db_policy_profiles=api._deployment_profiles(rows, "dast"),
+            target_active_findings=[high],
+        )
+        assert decision["decision"] == "allow" and decision["blocking_count"] == 0
+
+
+def test_gate_loads_all_active_rows_at_the_selected_policy_threshold():
+    import asyncio
+    from scan.deployment_gate_rows import load_target_blocking_rows
+
+    row = {"id": "previous", "fingerprint": "old", "title": "Existing risk", "severity": "medium",
+           "tool": "headers", "url": "https://example.test/", "hunt_run_id": "hunt-1", "scan_id": None}
+
+    class Connection:
+        async def fetchval(self, query, ids, severities):
+            assert ids == ["t"] and "ANY($2::text[])" in query
+            assert severities == ["critical", "high", "medium"]
+            return 1
+
+        async def fetch(self, query, ids, severities, limit):
+            assert ids == ["t"] and "ANY($2::text[])" in query and limit > 0
+            assert severities == ["critical", "high", "medium"]
+            return [row]
+
+    active = asyncio.run(load_target_blocking_rows(Connection(), ["t"], minimum="medium"))
+    decision = api.build_deployment_decision(
+        _scan([]), db_policy_profiles={"staging": {"minimum_block_severity": "medium"}},
+        target_active=active, target_active_findings=api.gate_findings_from_rows(active["rows"]),
+    )
+    assert decision["decision"] == "block" and decision["blocking_count"] == 1
+    assert decision["blocking_findings"][0]["origin"] == "hunt"
 
 
 def test_target_active_deduped_against_this_scan_finding():
