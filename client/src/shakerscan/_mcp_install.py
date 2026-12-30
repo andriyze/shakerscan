@@ -899,17 +899,29 @@ def plan_install(target_: Target, server: Server, major: Callable[[], int | None
             for key, blank in cli.LAUNCH_BOUND_ENV.items():
                 opencode_env.setdefault(key, blank)
             # A pre-existing OpenCode service can carry a different connection.
-            # A plain HTTP engine never accepts credentials.
+            # Clear inherited Enterprise credentials for both plain-HTTP engines and
+            # saved unauthenticated (no token_file) HTTPS OSS engines.
             origin = ""
+            unauthenticated_oss = False
+            saved = cli.profile(environ)
             if "--url" in server.args:
                 url_index = server.args.index("--url")
                 if url_index + 1 < len(server.args):
                     origin = server.args[url_index + 1]
-            else:
-                saved = cli.profile(environ)
-                if saved.get("url") and not saved.get("token_file"):
-                    origin = saved["url"]
-            if origin.startswith("http://"):
+                if origin.startswith("http://"):
+                    unauthenticated_oss = True
+                elif (
+                    origin
+                    and "--token-file" not in server.args
+                    and saved.get("url")
+                    and not saved.get("token_file")
+                    and cli.same_origin(origin, saved["url"])
+                ):
+                    unauthenticated_oss = True
+            elif saved.get("url") and not saved.get("token_file"):
+                origin = saved["url"]
+                unauthenticated_oss = True
+            if unauthenticated_oss:
                 opencode_env.update(cli.OSS_MCP_ENV)
         plan.current = jsonc_get(text, path) if filled else None
         other = _json_path("opencode", not legacy, plan.name) if target_.form == "opencode" else None

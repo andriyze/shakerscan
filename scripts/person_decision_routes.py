@@ -110,14 +110,16 @@ _READ_PROPOSALS = "read GET /targets/{target_id}/instruction-proposals"
 _READ_FINDING = "read GET /findings/{finding_id}"
 _SETTINGS = "read GET {path}"
 
-# Target-authorization routes: skipped automatically when Enterprise advertises
+# Target-authorization grant routes: skipped automatically when Enterprise advertises
 # target_authorization == "automatic" (or agent_guardrail_mode == "unrestricted").
-TARGET_AUTH_TEMPLATES = frozenset({
-    "/targets/authorization/bulk",
-    "/targets/{target_id}/authorization",
-    "/targets",
-    "/targets/hosts",
+# Revocation (DELETE /targets/{target_id}/authorization) stays guarded unless unrestricted.
+TARGET_AUTH_ROUTES = frozenset({
+    ("POST", "/targets/authorization/bulk"),
+    ("POST", "/targets/{target_id}/authorization"),
+    ("POST", "/targets"),
+    ("POST", "/targets/hosts"),
 })
+TARGET_AUTH_TEMPLATES = frozenset(template for _, template in TARGET_AUTH_ROUTES)
 
 ROUTES: tuple[PersonRoute, ...] = (
     # Target standing authorization (auto-skipped on Enterprise when target_authorization=automatic).

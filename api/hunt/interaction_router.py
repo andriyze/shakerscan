@@ -531,7 +531,10 @@ async def _hunt_activity(hunt_id: str, request: HuntQueryRequest) -> dict[str, A
     while True:
         async with _pool().acquire() as conn:
             run = await _hunt_run_or_404(conn, hunt_id)
-            report = await activity_since(conn, run, after, action_id=action_id)
+            try:
+                report = await activity_since(conn, run, after, action_id=action_id)
+            except ActivityQueryError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         # A Hunt that ended has nothing left to wait for.
         ended = hunt_finished(run)
         if after is None and wait_seconds and not ended:

@@ -420,6 +420,7 @@ class EventManager:
         self.max_stream_seconds = max(1.0, float(max_stream_seconds))
         self._lock = threading.Lock()
         self._active: dict[str | int, threading.Event] = {}
+        self._prepared: dict[str | int, threading.Event] = {}
         self._closed = False
         self._action_filter_supported = True
 
@@ -428,11 +429,25 @@ class EventManager:
             raise self.error_type(ERR_INVALID_CURSOR, "Unknown pagination cursor for events/list")
         return {"events": [dict(item) for item in EVENT_CATALOG]}
 
+    def prepare_stream(self, request_id: Any) -> None:
+        if type(request_id) not in (str, int):
+            return
+        with self._lock:
+            if self._closed or request_id in self._active or request_id in self._prepared:
+                return
+            self._prepared[request_id] = threading.Event()
+
+    def release_prepared_stream(self, request_id: Any) -> None:
+        if type(request_id) not in (str, int):
+            return
+        with self._lock:
+            self._prepared.pop(request_id, None)
+
     def cancel(self, request_id: Any) -> bool:
         if type(request_id) not in (str, int):
             return False
         with self._lock:
-            flag = self._active.get(request_id)
+            flag = self._active.get(request_id) or self._prepared.get(request_id)
         if flag is not None:
             flag.set()
             return True
@@ -441,7 +456,7 @@ class EventManager:
     def close(self) -> None:
         with self._lock:
             self._closed = True
-            flags = list(self._active.values())
+            flags = [*self._active.values(), *self._prepared.values()]
         for flag in flags:
             flag.set()
 
@@ -461,6 +476,7 @@ class EventManager:
     def _read(
         self, name: str, arguments: Mapping[str, str], cursor: str | None, *,
         limit: int, wait_seconds: int, streaming: bool = False, floor: datetime | None = None,
+        cancel_flag: threading.Event | None = None,
     ) -> tuple[dict[str, Any], bool]:
         seen, before = decode_cursor(cursor, name, arguments, self.error_type)
         if seen and ("action_id" in arguments or name == "hunt.sweep_completed"):
@@ -468,7 +484,7 @@ class EventManager:
             # sweep markers too, which included the Hunt's mutable status.
             batch = _Batch([], before, done=True)
         else:
-            batch = self._collect(name, arguments, before, wait_seconds=wait_seconds)
+            batch = self._collect(name, arguments, before, wait_seconds=wait_seconds, cancel_flag=cancel_flag)
         # Activity reports acknowledge the entire upstream page. Until the last
         # occurrence is delivered, replay from the page's starting position and
         # suppress only IDs the client has already received. This also makes a
@@ -548,13 +564,14 @@ class EventManager:
             raise self.error_type(ERR_INVALID_PARAMS, "heartbeatMs must be a positive integer")
         heartbeat = max(MIN_HEARTBEAT_MS, min(MAX_HEARTBEAT_MS, heartbeat))
         heartbeat_seconds = heartbeat / 1000.0
-        cancel_flag = threading.Event()
         key = request_id
         with self._lock:
-            if self._closed:
+            prepared = self._prepared.pop(key, None)
+            if self._closed or (prepared is not None and prepared.is_set()):
                 return None
             if key in self._active or len(self._active) >= MAX_CONCURRENT_STREAMS:
                 raise self.error_type(-32009, "Duplicate or excessive concurrent MCP event streams")
+            cancel_flag = prepared if prepared is not None else threading.Event()
             self._active[key] = cancel_flag
 
         meta = {SUBSCRIPTION_ID_META: request_id}
@@ -592,12 +609,20 @@ class EventManager:
                     result, done = self._read(
                         name, arguments, current_cursor, limit=MAX_POLL_LIMIT, streaming=True,
                         wait_seconds=min(self.activity_wait_seconds, int(heartbeat_seconds / 2)) if floor is None else 0,
-                        floor=floor,
+                        floor=floor, cancel_flag=cancel_flag,
                     )
                 except self.error_type as exc:
                     if cancel_flag.is_set():
                         break
                     if _is_fatal_upstream(exc):
+                        if not active:
+                            fallback_cursor = current_cursor or encode_cursor(
+                                name, arguments, seen, activity_cursor=activity_cursor,
+                            )
+                            send("notifications/events/active", {
+                                "cursor": fallback_cursor, "truncated": replay_gap, "heartbeatMs": heartbeat,
+                            })
+                            active = True
                         send("notifications/events/terminated", {"error": {
                             "code": getattr(exc, "code", ERR_INTERNAL),
                             "message": f"ShakerScan API returned HTTP {_http_status(exc)}",
@@ -660,6 +685,7 @@ class EventManager:
 
     def _collect(
         self, name: str, arguments: Mapping[str, str], activity_cursor: str | None, *, wait_seconds: int,
+        cancel_flag: threading.Event | None = None,
     ) -> _Batch:
         if name == "scan.settled":
             scan_id = arguments["scan_id"]
@@ -690,7 +716,7 @@ class EventManager:
         if initial:
             # Baseline BEFORE the snapshot. A settlement concurrent with the
             # lookup is visible either in the snapshot or after this cursor.
-            action = self._lookup_action(hunt_id, action_id)
+            action = self._lookup_action(hunt_id, action_id, cancel_flag=cancel_flag)
             if action is not None:
                 settled = _action_payload(hunt_id, action, in_flight_actions=in_flight)
                 if settled:
@@ -719,7 +745,9 @@ class EventManager:
         done = (action_id is not None and bool(events)) or (finished and not more and in_flight == 0)
         return _Batch(events, new_cursor, done=done, more=more and not done)
 
-    def _lookup_action(self, hunt_id: str, action_id: str) -> Mapping[str, Any] | None:
+    def _lookup_action(
+        self, hunt_id: str, action_id: str, *, cancel_flag: threading.Event | None = None,
+    ) -> Mapping[str, Any] | None:
         path = f"/hunts/{_seg(hunt_id)}"
         record = self.client.request_json("GET", path + "?include_actions=false")
 
@@ -736,7 +764,12 @@ class EventManager:
         # settlements once, in bounded pages, without chasing new arrivals.
         total = _safe_int(record.get("actions_total")) or 0
         offset = 0
-        while offset < total:
+        pages = 0
+        max_pages = 50
+        while offset < total and pages < max_pages:
+            if cancel_flag is not None and cancel_flag.is_set():
+                return None
+            pages += 1
             page = self.client.fetch_hunt_action_page(path, offset)
             rows = page.get("actions") or []
             match = find(rows)
@@ -766,13 +799,16 @@ class EventManager:
             else:
                 discovery = cov.get("discovery")
                 if not isinstance(discovery, Mapping):
-                    return _Batch([])
-                # coverage_map reports active engine work as auto_discovery
-                # in pending. A sweep in 'following' is waiting for the planner.
-                steps = discovery.get("steps") or {}
-                sweep_running = bool(discovery.get("pending") or discovery.get("running")
-                                     or steps.get("sweep") in {"queued", "running"})
-                pairs_open = _safe_int(cov.get("pairs_open"))
+                    if not terminal:
+                        return _Batch([])
+                else:
+                    # coverage_map reports active engine work as auto_discovery
+                    # in pending. A sweep in 'following' is waiting for the planner.
+                    raw_steps = discovery.get("steps")
+                    steps = raw_steps if isinstance(raw_steps, Mapping) else {}
+                    sweep_running = bool(discovery.get("pending") or discovery.get("running")
+                                         or steps.get("sweep") in {"queued", "running"})
+                    pairs_open = _safe_int(cov.get("pairs_open"))
         if not terminal and (sweep_running or in_flight):
             return _Batch([])
         payload = {

@@ -3149,9 +3149,10 @@ async def _verify_device_firmware_candidate(
             )
             if not service or str(service["state"] or "") != "open":
                 raise HTTPException(status_code=409, detail="The candidate's exact service is no longer confirmed open")
+            service_metadata = _decode_json_value(service["metadata_json"]) or {}
             service_identity = device_advisories.identity_evidence_tier({
                 **dict(service),
-                "metadata_json": _decode_json_value(service["metadata_json"]) or {},
+                "metadata_json": service_metadata,
             })
             advisory_id = str(locus.get("advisory_id") or "")
             # Review the named advisory, independently of the service's display limit.
@@ -3160,12 +3161,14 @@ async def _verify_device_firmware_candidate(
                 if isinstance(row, dict) and advisory_id
                 and str(row.get("advisory_id") or row.get("cve") or "") == advisory_id
             ]
+            distribution = service_metadata.get("distribution") if isinstance(service_metadata, dict) else None
             matches = device_advisories.match_advisories(
                 records,
                 cpe=str(service["cpe"] or "") or None,
                 product=str(service["product"] or service["service_name"] or "") or None,
                 version=str(service["version"] or "") or None,
                 identity_evidence_tier=service_identity["tier"],
+                distribution=str(distribution).strip() or None if distribution else None,
                 limit=50,
             )
             match = next((item for item in matches if str(item.get("advisory_id") or "") == advisory_id), None)

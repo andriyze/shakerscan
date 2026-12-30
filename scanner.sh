@@ -166,9 +166,47 @@ public_access_host() {
 
 read_dotenv_value() {
     local key="$1"
-    [ -f "$SCRIPT_DIR/.env" ] || return 0
-    awk -F= -v key="$key" '$1 == key { value = substr($0, index($0, "=") + 1) } END { print value }' "$SCRIPT_DIR/.env" |
-        sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+    [ -f "$SCRIPT_DIR/.env" ] && [ -r "$SCRIPT_DIR/.env" ] || return 0
+    LC_ALL=C awk -v key="$key" '
+        function closing(s, q,    i) {
+            for (i = 1; i <= length(s); i++) {
+                if (q == "\"" && substr(s, i, 1) == "\\") i++
+                else if (substr(s, i, 1) == q) return i
+            }
+            return 0
+        }
+        NR == 1 { sub(/^\357\273\277/, "") }
+        { sub(/\r$/, "") }
+        multiline != "" {
+            if (closing($0, multiline)) multiline = ""
+            next
+        }
+        {
+            sub(/^[[:space:]]*/, "")
+            sub(/^export[[:space:]]+/, "")
+            if (!match($0, /^[^[:space:]#:=]+[[:space:]]*=[[:space:]]*/)) next
+            name = substr($0, 1, RLENGTH)
+            sub(/[[:space:]=].*$/, "", name)
+            raw = substr($0, RLENGTH + 1)
+            q = substr(raw, 1, 1)
+            if (q == "\"" || q == "\047") {
+                rest = substr(raw, 2)
+                endpos = closing(rest, q)
+                if (!endpos) {
+                    multiline = q
+                    next
+                }
+                val = substr(rest, 1, endpos - 1)
+            } else {
+                val = raw
+                if (val ~ /^#/) val = ""
+                else sub(/[[:space:]]+#.*$/, "", val)
+                sub(/[[:space:]]+$/, "", val)
+            }
+            if (name == key) found = val
+        }
+        END { print found }
+    ' "$SCRIPT_DIR/.env"
 }
 
 # Resolve numeric Compose port settings without sourcing .env. Skip quoted
@@ -178,7 +216,7 @@ dotenv_port() {
     LC_ALL=C awk -v key="$2" '
         function closing(s, q,    i) {
             for (i = 1; i <= length(s); i++) {
-                if (substr(s, i, 1) == "\\") i++
+                if (q == "\"" && substr(s, i, 1) == "\\") i++
                 else if (substr(s, i, 1) == q) return i
             }
             return 0
@@ -198,8 +236,8 @@ dotenv_port() {
             while (i <= length(s)) {
                 c = substr(s, i++, 1)
                 if (skip) {
-                    if (c == "{") skip++
-                    if (c == "}") skip--
+                    if (c == "$" && substr(s, i, 1) == "{") { skip++; i++ }
+                    else if (c == "}") skip--
                     continue
                 }
                 if (c == "}" && depth) {
@@ -267,7 +305,8 @@ dotenv_port() {
                 }
                 value = substr(value, 1, endpos - 1)
             } else {
-                sub(/[[:space:]]+#.*$/, "", value)
+                if (value ~ /^#/) value = ""
+                else sub(/[[:space:]]+#.*$/, "", value)
                 sub(/[[:space:]]+$/, "", value)
             }
             values[name] = quote == "\047" ? digits(value) : expand(value)
@@ -2853,7 +2892,11 @@ reload_services() {
     if [ -n "$worker" ]; then
         sleep 4
         for f in constants.py grading.py findings.py reporting.py signals.py target_context.py; do
-            host_sha=$(shasum -a 256 "$SCRIPT_DIR/scanner/$f" 2>/dev/null | awk '{print $1}')
+            if command -v shasum >/dev/null 2>&1; then
+                host_sha=$(shasum -a 256 "$SCRIPT_DIR/scanner/$f" 2>/dev/null | awk '{print $1}')
+            else
+                host_sha=$(sha256sum "$SCRIPT_DIR/scanner/$f" 2>/dev/null | awk '{print $1}')
+            fi
             cont_sha=$(docker exec "$worker" sha256sum "/app/$f" 2>/dev/null | awk '{print $1}')
             if [ -n "$host_sha" ] && [ "$host_sha" != "$cont_sha" ]; then
                 echo -e "  ${YELLOW}drift${NC} scanner/$f (host $host_sha != worker $cont_sha)"
@@ -4463,17 +4506,28 @@ ensure_agy_skills() {
     if [ -e "$SCRIPT_DIR/.git" ]; then
         return 0
     fi
-    local skill name dst marker
+    local skill name dst marker existing
     mkdir -p "$SCRIPT_DIR/.agents/skills"
+    for existing in "$SCRIPT_DIR"/.agents/skills/*; do
+        if [ -d "$existing" ] && [ -f "$existing/.shakerscan-managed" ]; then
+            name="$(basename "$existing")"
+            if [ ! -f "$SCRIPT_DIR/skills/$name/SKILL.md" ]; then
+                rm -rf "$existing"
+            fi
+        fi
+    done
     for skill in "$SCRIPT_DIR"/skills/*/SKILL.md; do
         if [ -f "$skill" ]; then
             name="$(basename "$(dirname "$skill")")"
             dst="$SCRIPT_DIR/.agents/skills/$name"
             marker="$dst/.shakerscan-managed"
-            # Never overwrite or delete a user-owned skill directory.
-            if [ -e "$dst" ] && [ ! -f "$marker" ]; then
+            # Never overwrite or delete a user-owned skill directory or symlink.
+            if { [ -e "$dst" ] || [ -L "$dst" ]; } && [ ! -f "$marker" ]; then
                 echo "Keeping existing .agents/skills/$name (not managed by ShakerScan)."
                 continue
+            fi
+            if [ -f "$marker" ]; then
+                rm -rf "$dst"
             fi
             mkdir -p "$dst"
             cp -R "$(dirname "$skill")/." "$dst/"
@@ -4899,7 +4953,7 @@ fi
 configure_runtime_mode "$COMMAND"
 
 case $COMMAND in
-    help|--help|-h|install-deps|doctor|env|agent|ai|record)
+    help|--help|-h|install-deps|doctor|env|agent|ai|codex|claude|opencode|pi|omp|agy|record)
         ;;
     *)
         if [ "$COMMAND_HELP_ONLY" -ne 1 ] && ! ensure_command_dependencies "$COMMAND" "${ARGS[0]}"; then

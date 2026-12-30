@@ -843,24 +843,36 @@ def prepare_workspace(
         # a reduced environment. Rewritten on every launch, so a launch without --allow clears them.
         env = dict(mcp_env or {})
         remote = dict(remote_servers or {})
+        remote_ws_env = {"SHAKERSCAN_WORKSPACE": env["SHAKERSCAN_WORKSPACE"]} if env.get("SHAKERSCAN_WORKSPACE") else {}
         config, kept = _workspace.merge_mcp_json(_workspace.read_config(root, ".mcp.json", notes), {
             "command": executable, "args": mcp_args, **({"env": env} if env else {}),
-        }, {name: {"command": executable, "args": ["mcp", "--remote", endpoint]} for name, endpoint in remote.items()})
+        }, {name: {"command": executable, "args": ["mcp", "--remote", endpoint], **({"env": dict(remote_ws_env)} if remote_ws_env else {})}
+            for name, endpoint in remote.items()})
         _workspace.write_config(root, ".mcp.json", config)
         notes += filter(None, [_workspace.kept_note(".mcp.json", kept, "mcpServers.shakerscan")])
         written.append(".mcp.json")
         # A running OpenCode service can predate the launcher's environment. Explicitly
-        # clear inherited Enterprise credentials for the OSS server process, and clear
+        # clear inherited Enterprise credentials for the OSS server process, clear stale
+        # workspace env vars when authenticated without a workspace override, and clear
         # any stale Hunt launch bounds unless this launch granted them via --allow.
         if not authenticated:
             env.update(OSS_MCP_ENV)
+        elif "SHAKERSCAN_WORKSPACE" not in env:
+            env["SHAKERSCAN_WORKSPACE"] = ""
+            env["SHAKERSCAN_TENANT"] = ""
         for key, blank in LAUNCH_BOUND_ENV.items():
             env.setdefault(key, blank)
         env["SHAKERSCAN_MCP_EXPLICIT_START"] = "1"
+        opencode_remote_env = (
+            {"SHAKERSCAN_WORKSPACE": env["SHAKERSCAN_WORKSPACE"]}
+            if env.get("SHAKERSCAN_WORKSPACE")
+            else ({"SHAKERSCAN_WORKSPACE": "", "SHAKERSCAN_TENANT": ""} if authenticated else {})
+        )
         config, kept = _workspace.merge_opencode_config(_workspace.read_config(root, "opencode.json", notes), {
             "type": "local", "command": [executable, *mcp_args], "enabled": True,
             **({"environment": env} if env else {}),
-        }, {name: {"type": "local", "command": [executable, "mcp", "--remote", endpoint], "enabled": True}
+        }, {name: {"type": "local", "command": [executable, "mcp", "--remote", endpoint], "enabled": True,
+                   **({"environment": dict(opencode_remote_env)} if opencode_remote_env else {})}
             for name, endpoint in remote.items()})
         _workspace.write_config(root, "opencode.json", config)
         notes += filter(None, [_workspace.kept_note(
@@ -1149,8 +1161,11 @@ def cmd_agent(args: argparse.Namespace) -> int:
             detail = (result.stderr or result.stdout).strip().splitlines()[-1:] or ["no output"]
             print(f"codex:     MCP registration skipped ({detail[0]})")
         for name, endpoint in remote.items():
-            added = subprocess.run(["codex", "mcp", "add", name, "--", executable, "mcp", "--remote", endpoint],
-                                   capture_output=True, text=True, timeout=120, check=False)
+            remote_env_flags = ["--env", f"SHAKERSCAN_WORKSPACE={active_tenant}"] if active_tenant else []
+            added = subprocess.run(
+                ["codex", "mcp", "add", name, *remote_env_flags, "--", executable, "mcp", "--remote", endpoint],
+                capture_output=True, text=True, timeout=120, check=False,
+            )
             print(f"codex:     MCP server '{name}' " + ("registered" if added.returncode == 0 else "registration skipped"))
     argv = [agent]
     if agent == "pi":
@@ -1164,8 +1179,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
     command = shlex.join(argv)
     if args.no_launch:
         bounds = "".join(f"{key}={shlex.quote(value)} " for key, value in allowed.items())
+        ws_prefix = f"{ENV_WORKSPACE}={shlex.quote(active_tenant)} " if authenticated and active_tenant else ""
         if authenticated:
-            print(f"launch:    cd {shlex.quote(str(workspace))} && {bounds}{command}")
+            print(f"launch:    cd {shlex.quote(str(workspace))} && {ws_prefix}{bounds}{command}")
         else:
             # The kit's `shakerscan api` calls need the engine's address; the MCP registration
             # already carries it.
@@ -1878,7 +1894,10 @@ def cmd_workspaces(args: argparse.Namespace) -> int:
         if exc.http_status == 403 and client.workspace and action in ("list", "use"):
             # Recover gracefully if a previously saved workspace was archived or revoked.
             fallback_client = mcp.ArsenalClient(base_url, timeout_seconds=timeout, api_token=token, workspace="")
-            payload = fallback_client.request_json("GET", "/_enterprise/tenants")
+            try:
+                payload = fallback_client.request_json("GET", "/_enterprise/tenants")
+            except mcp.MCPError as fallback_exc:
+                raise ClientError(f"failed to load workspaces from {url}: {_with_reason(fallback_exc)}") from None
         elif exc.http_status in {404, 405}:
             if getattr(args, "json", False):
                 print(json.dumps({"enterprise": False, "active_tenant": {"id": "default", "slug": "default", "name": "Default Workspace"}, "tenants": []}, indent=2))
@@ -1913,6 +1932,16 @@ def cmd_workspaces(args: argparse.Namespace) -> int:
                 + (f" (accessible: {names})" if names else "")
             )
         slug_val = str(chosen.get("slug") or chosen.get("id") or "")
+        saved_profile = profile()
+        if saved_profile.get("url") and not same_origin(saved_profile["url"], url):
+            raise ClientError(
+                f"saved connection points to {saved_profile['url']}, not {url}; "
+                "run `shakerscan connect` for this instance first or pass `--workspace` / `SHAKERSCAN_WORKSPACE` per command"
+            )
+        if saved_profile.get("url") and not saved_profile.get("token_file") and getattr(args, "token_file", None):
+            raise ClientError(
+                "saved connection has no token; run `shakerscan connect` with your token before saving a default workspace"
+            )
         save_profile_workspace(None if slug_val == "default" else slug_val)
         if getattr(args, "json", False):
             print(json.dumps({"active_tenant": dict(chosen), "saved_workspace": None if slug_val == "default" else slug_val}, indent=2))
@@ -1941,7 +1970,7 @@ def cmd_workspaces(args: argparse.Namespace) -> int:
         role = str(item.get("role") or "")
         name = str(item.get("name") or slug_val)
         print(_shown(f"{mark} {slug_val:<22} {role:<14} {tid:<22} {name}"))
-    print("\n* active workspace. Switch with `shakerscan workspaces use <SLUG>` or override per command with `--workspace <SLUG>` / `SHAKERSCAN_WORKSPACE=<SLUG>`.")
+    print("\n* active workspace. Switch with `shakerscan workspaces use <SLUG>` or override per command with `--workspace <SLUG>` (`--tenant <SLUG>` on `agent` commands) / `SHAKERSCAN_WORKSPACE=<SLUG>`.")
     return 0
 
 
@@ -2281,7 +2310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if any(token in ("-h", "--help") for token in own):
                 own = [token for token in own if token not in ("-h", "--help")]
                 forwarded = ["--help", *forwarded]
-        if argv[0] in {"catalog", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials"}:
+        if argv[0] in {"scan", "catalog", "evidence", "hunt", "approve", "deny", "knowledge", "secrets", "credentials"}:
             extra, forwarded = extract_connection_options(forwarded)
             own += extra
         args = parser.parse_args([argv[0], *own])

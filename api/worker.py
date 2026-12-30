@@ -12771,9 +12771,7 @@ async def process_scan_shard_job(job_data: dict):
         # Do not publish stale artifacts after a newer delivery has taken over.
         async with db_pool.acquire() as conn:
             owner = await conn.fetchrow("SELECT status, started_at FROM scans WHERE id=$1", uuid.UUID(scan_id))
-        if not owner or owner['status'] in ('completed', 'failed'):
-            return
-        if owner.get('started_at') and _naive_utc_timestamp(owner['started_at']) != now:
+        if not owner or owner['status'] != 'running' or not owner.get('started_at') or _naive_utc_timestamp(owner['started_at']) != now:
             return
         filepath = await persist_result_artifact(
             result,

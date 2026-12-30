@@ -109,10 +109,10 @@ def plan_accounting(
         rows = [row for group in resolved if group for row in group]
         ids = {row["action_id"] for row in rows}
         key = next(iter(ids)) if len(ids) == 1 else action.action_id
-        if any(row["status"] == "blocked" for row in rows):
-            outcome = "blocked"
-        elif not rows or not all(resolved):
+        if not rows or not all(resolved):
             outcome = "unresolved"
+        elif any(row["status"] == "blocked" for row in rows):
+            outcome = "blocked"
         elif all(
             row["status"] == "skipped" and row.get("reason_code") == "not_applicable"
             for row in rows

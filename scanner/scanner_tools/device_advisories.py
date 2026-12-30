@@ -312,7 +312,24 @@ def _load_pinned_snapshot(
             os.close(descriptor)
 
 
-_PRE_RELEASE = frozenset({"dev", "alpha", "beta", "pre", "preview", "rc"})
+_PRE_RELEASE_RANK: dict[str, int] = {
+    "dev": 0,
+    "alpha": 1,
+    "beta": 2,
+    "pre": 3,
+    "preview": 3,
+    "rc": 4,
+}
+_PRE_RELEASE = frozenset(_PRE_RELEASE_RANK)
+
+# Names Nmap's probe file still emits that no NVD record carries -> current NVD identities.
+_RETIRED_CPE_ALIASES: dict[tuple[str, str, str], tuple[tuple[str, str, str], ...]] = {
+    ("a", "igor_sysoev", "nginx"): (("a", "f5", "nginx"), ("a", "nginx", "nginx")),
+    ("a", "matt_johnston", "dropbear_ssh_server"): (("a", "dropbear_ssh_project", "dropbear_ssh"),),
+    ("a", "mysql", "mysql"): (("a", "oracle", "mysql"),),
+    ("a", "mortbay", "jetty"): (("a", "eclipse", "jetty"),),
+    ("a", "redislabs", "redis"): (("a", "redis", "redis"),),
+}
 
 
 def _version_parts(value: Any) -> tuple[tuple[int, Any], ...]:
@@ -324,7 +341,7 @@ def _version_parts(value: Any) -> tuple[tuple[int, Any], ...]:
         # families; zero-padding keeps 1.0 == 1.0.0.
         # A pre-release sorts before the release it leads to (2.4.0-rc1 < 2.4.0).
         parts.append((1, int(token)) if token.isdigit()
-                     else (0, token) if token in _PRE_RELEASE else (2, token))
+                     else (0, _PRE_RELEASE_RANK[token]) if token in _PRE_RELEASE_RANK else (2, token))
     return tuple(parts)
 
 
@@ -474,12 +491,26 @@ def match_advisories(
     did not ask reads NVD-analysed records only."""
     query_cpe = str(cpe or "").strip()
     query_identity = _cpe_identity(query_cpe)
+    query_identities = [query_identity] if query_identity else []
+    if query_identity:
+        key = (query_identity[0].value, query_identity[1].value, query_identity[2].value)
+        ver_part = "*" if query_identity[3].wildcard else "-" if query_identity[3].not_applicable else query_identity[3].value
+        for part, vendor, prod in _RETIRED_CPE_ALIASES.get(key, ()):
+            alias_id = _cpe_identity(f"cpe:2.3:{part}:{vendor}:{prod}:{ver_part}:*:*:*:*:*:*:*")
+            if alias_id:
+                query_identities.append(alias_id)
     query_product = str(product or "").strip().lower()
-    query_version = "" if web_identity.is_version_span(version) else str(version or "").strip()
-    if not query_version and query_identity:
+    raw_version = str(version or "").strip()
+    version_is_span = web_identity.is_version_span(raw_version)
+    query_version = "" if version_is_span else raw_version
+    if query_version and "mariadb" in query_version.lower():
+        query_version = re.sub(r"-mariadb(?:\b.*)?$", "", query_version, flags=re.IGNORECASE).strip()
+    if not query_version and not version_is_span and query_identity:
         identity_version = query_identity[3]
         if not identity_version.wildcard and not identity_version.not_applicable:
             query_version = identity_version.value
+            if "mariadb" in query_version.lower():
+                query_version = re.sub(r"-mariadb(?:\b.*)?$", "", query_version, flags=re.IGNORECASE).strip()
     matches: list[dict[str, Any]] = []
     for raw in list(records or [])[:100_000]:
         if not isinstance(raw, dict):
@@ -489,8 +520,8 @@ def match_advisories(
         advisory_cpe = str(raw.get("cpe") or "").strip()
         advisory_identity = _cpe_identity(advisory_cpe)
         exact_identity = bool(
-            query_identity and advisory_identity
-            and _concrete_identity_matches(query_identity, advisory_identity)
+            query_identities and advisory_identity
+            and any(_concrete_identity_matches(qid, advisory_identity) for qid in query_identities)
         )
         heuristic_identity = bool(
             not exact_identity and query_product

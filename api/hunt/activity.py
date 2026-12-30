@@ -44,28 +44,38 @@ def _marker(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()[:32]
 
 
+def _is_hex_marker(token: str) -> bool:
+    return len(token) == 32 and all(ch in "0123456789abcdef" for ch in token)
+
+
 def encode_cursor(after: datetime, seen: list[str], *, positions: dict[str, _Position] | None = None,
-                  baseline: tuple[datetime, str] | None = None) -> str:
-    data = {"t": after.isoformat(), "s": seen}
+                  baseline: tuple[datetime, str] | None = None,
+                  action_id: uuid.UUID | None = None) -> str:
+    data: dict[str, Any] = {"t": after.isoformat(), "s": seen}
     if baseline:
         data["b"] = [baseline[0].isoformat(), baseline[1]]
     if positions is not None:
         data["p"] = {key: [at.isoformat(), str(row_id)] for key, (at, row_id) in positions.items()}
+    if action_id is not None:
+        data["a"] = str(action_id)
     raw = json.dumps(data, separators=(",", ":")).encode()
     if baseline and len(raw) > MAX_CURSOR_CHARS * 3 // 4:
         # Leave room for in-flight transactions even with three full feeds.
+        normalized = [item if _is_hex_marker(item) else _marker(item) for item in seen]
         data["s"] = []
-        data["markers"] = base64.b64encode(bytes.fromhex("".join(seen))).decode()
+        data["markers"] = base64.b64encode(bytes.fromhex("".join(normalized))).decode()
         raw = json.dumps(data, separators=(",", ":")).encode()
     elif positions is None and len(raw) > MAX_CURSOR_CHARS * 3 // 4:
-        return encode_cursor(after, [_marker(token) for token in seen], positions={})
+        return encode_cursor(after, [_marker(token) for token in seen], positions={}, action_id=action_id)
     cursor = base64.urlsafe_b64encode(raw).decode().rstrip("=")
     if len(cursor) > MAX_CURSOR_CHARS:
         raise ActivityQueryError("Activity cursor exceeded its size limit")
     return cursor
 
 
-def _read_cursor(cursor: Any) -> tuple[datetime, frozenset[str], dict[str, _Position], tuple[datetime, str] | None]:
+def _read_cursor(
+    cursor: Any,
+) -> tuple[datetime, frozenset[str], dict[str, _Position], tuple[datetime, str] | None, uuid.UUID | None]:
     if not isinstance(cursor, str) or not cursor or len(cursor) > MAX_CURSOR_CHARS:
         raise ActivityQueryError("after must be the cursor a previous activity read returned")
     try:
@@ -101,13 +111,14 @@ def _read_cursor(cursor: Any) -> tuple[datetime, frozenset[str], dict[str, _Posi
             if key not in _FEEDS or at.tzinfo is None:
                 raise ValueError
             positions[key] = (at, uuid.UUID(row_id))
+        scoped_action = uuid.UUID(data["a"]) if "a" in data and data["a"] is not None else None
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise ActivityQueryError("after must be the cursor a previous activity read returned") from None
-    return after, seen, positions, baseline
+    return after, seen, positions, baseline, scoped_action
 
 
 def decode_cursor(cursor: Any) -> tuple[datetime, frozenset[str]]:
-    after, seen, _, _ = _read_cursor(cursor)
+    after, seen, _, _, _ = _read_cursor(cursor)
     return after, seen
 
 
@@ -120,12 +131,15 @@ def parse_filters(filters: Mapping[str, Any] | None) -> tuple[str | None, int, u
     if isinstance(wait, bool) or not isinstance(wait, int) or not 0 <= wait <= MAX_WAIT_SECONDS:
         raise ActivityQueryError(f"wait_seconds is an integer from 0 to {MAX_WAIT_SECONDS}")
     after = supplied.get("after")
+    scoped_cursor_action = None
     if after is not None:
-        decode_cursor(after)
+        _, _, _, _, scoped_cursor_action = _read_cursor(after)
     try:
         action_id = uuid.UUID(supplied["action_id"]) if "action_id" in supplied else None
     except (ValueError, TypeError, AttributeError):
         raise ActivityQueryError("action_id must be a UUID") from None
+    if scoped_cursor_action is not None and action_id != scoped_cursor_action:
+        raise ActivityQueryError("after cursor is scoped to a specific action_id")
     # Waiting without an after cursor takes a baseline at the first read.
     return after, wait, action_id
 
@@ -165,9 +179,11 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None, *
     if after is None:
         # One MVCC snapshot covers any number of already settled rows. A time
         # cutoff alone would also suppress transactions still open at this read.
-        return _response(now, in_flight, encode_cursor(horizon, [], baseline=(now, snapshot)),
+        return _response(now, in_flight, encode_cursor(horizon, [], baseline=(now, snapshot), action_id=action_id),
                          actions, permissions, leads, [])
-    since, seen, positions, baseline = _read_cursor(after)
+    since, seen, positions, baseline, cursor_action = _read_cursor(after)
+    if cursor_action is not None and action_id != cursor_action:
+        raise ActivityQueryError("after cursor is scoped to a specific action_id")
     snapshot = baseline[1] if baseline else None
     more_feeds: list[str] = []
 
@@ -186,9 +202,9 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None, *
             positions[feed] = max(start, (horizon, _END))
         return rows
 
-    def fresh(token, at, feed):
+    def fresh(token, at, row_id, feed):
         marker = _marker(token)
-        if at >= positions[feed][0]:
+        if (at, uuid.UUID(str(row_id))) > positions[feed]:
             reported.append(marker)
         # Accept pre-upgrade cursors containing plain tokens.
         return marker not in seen and token not in seen
@@ -204,43 +220,46 @@ async def activity_since(conn: Any, run: Mapping[str, Any], after: str | None, *
             *positions.get("actions", (since, _END)), MAX_ITEMS + 1, action_id)
     for row in page("actions", rows, "at"):
         token = f"a:{row['id']}"
-        if fresh(token, row["at"], "actions"):
+        if fresh(token, row["at"], row["id"], "actions"):
             actions.append({"action_id": str(row["id"]), "capability": row["capability_name"],
                             "status": row["status"], "at": row["at"].isoformat()})
-    rows = await conn.fetch(
-        f"""SELECT id, kind, status, COALESCE(updated_at, decided_at) AS settled_at
-           FROM hunt_permission_requests
-           WHERE hunt_run_id=$1 AND decided_at IS NOT NULL
-             AND {_after_snapshot('$2')}
-             AND (COALESCE(updated_at, decided_at), id) > ($3::timestamptz, $4::uuid)
-           ORDER BY settled_at, id LIMIT $5""",
-        hunt, snapshot, *positions.get("permissions", (since, _END)), MAX_ITEMS + 1)
-    for row in page("permissions", rows, "settled_at"):
-        token = f"p:{row['id']}:{row['status']}"
-        if fresh(token, row["settled_at"], "permissions"):
-            permissions.append({"request_id": str(row["id"]), "kind": row["kind"], "status": row["status"],
-                                "at": row["settled_at"].isoformat()})
-    if target is not None:
+    if action_id is None:
         rows = await conn.fetch(
-            f"""SELECT id, status, version, claim_owner, claim_lease_expires_at, updated_at
-               FROM hypotheses
-               WHERE target_id=$1 AND (updated_at, id) > ($3::timestamptz, $4::uuid)
+            f"""SELECT id, kind, status, COALESCE(updated_at, decided_at) AS settled_at
+               FROM hunt_permission_requests
+               WHERE hunt_run_id=$1 AND decided_at IS NOT NULL
                  AND {_after_snapshot('$2')}
-                 AND NOT (metadata_json ? 'hunt_withheld')
-               ORDER BY updated_at, id LIMIT $5""", uuid.UUID(str(target)), snapshot,
-            *positions.get("leads", (since, _END)), MAX_ITEMS + 1)
-        for row in page("leads", rows, "updated_at"):
-            token = f"l:{row['id']}:{row['version']}"
-            held = bool(row["claim_owner"] == owner and row["claim_lease_expires_at"]
-                        and row["claim_lease_expires_at"] > now)
-            if fresh(token, row["updated_at"], "leads"):
-                leads.append({"hypothesis_id": str(row["id"]), "status": row["status"],
-                              "version": row["version"], "held_by_this_hunt": held,
-                              "at": row["updated_at"].isoformat()})
+                 AND (COALESCE(updated_at, decided_at), id) > ($3::timestamptz, $4::uuid)
+               ORDER BY settled_at, id LIMIT $5""",
+            hunt, snapshot, *positions.get("permissions", (since, _END)), MAX_ITEMS + 1)
+        for row in page("permissions", rows, "settled_at"):
+            token = f"p:{row['id']}:{row['status']}"
+            if fresh(token, row["settled_at"], row["id"], "permissions"):
+                permissions.append({"request_id": str(row["id"]), "kind": row["kind"], "status": row["status"],
+                                    "at": row["settled_at"].isoformat()})
+        if target is not None:
+            rows = await conn.fetch(
+                f"""SELECT id, status, version, claim_owner, claim_lease_expires_at, updated_at
+                   FROM hypotheses
+                   WHERE target_id=$1 AND (updated_at, id) > ($3::timestamptz, $4::uuid)
+                     AND {_after_snapshot('$2')}
+                     AND NOT (metadata_json ? 'hunt_withheld')
+                   ORDER BY updated_at, id LIMIT $5""", uuid.UUID(str(target)), snapshot,
+                *positions.get("leads", (since, _END)), MAX_ITEMS + 1)
+            for row in page("leads", rows, "updated_at"):
+                token = f"l:{row['id']}:{row['version']}"
+                held = bool(row["claim_owner"] == owner and row["claim_lease_expires_at"]
+                            and row["claim_lease_expires_at"] > now)
+                if fresh(token, row["updated_at"], row["id"], "leads"):
+                    leads.append({"hypothesis_id": str(row["id"]), "status": row["status"],
+                                  "version": row["version"], "held_by_this_hunt": held,
+                                  "at": row["updated_at"].isoformat()})
+    else:
+        positions = {"actions": positions["actions"]}
     cursor_time = min(at for at, _ in positions.values())
     if baseline and cursor_time > baseline[0]:
         baseline = None
-    cursor = encode_cursor(cursor_time, reported, positions=positions, baseline=baseline)
+    cursor = encode_cursor(cursor_time, reported, positions=positions, baseline=baseline, action_id=action_id)
     return _response(now, in_flight, cursor, actions, permissions, leads, more_feeds)
 
 

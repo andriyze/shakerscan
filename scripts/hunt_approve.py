@@ -211,7 +211,7 @@ def _detail_text(body: Any, limit: int = 400) -> str:
 ME_PATH = "/_enterprise/me"
 
 
-def gateway_features(send: Send) -> dict[str, bool]:
+def gateway_features(send: Send) -> dict[str, Any]:
     """What an Enterprise gateway says of itself (GET /_enterprise/me): ``known`` (it answered),
     ``names_approver`` (it reports ``person_decision_proof``: it takes an approval with no sign-in
     name, the approver being the person the token acts for, and serves the person-decision feed)

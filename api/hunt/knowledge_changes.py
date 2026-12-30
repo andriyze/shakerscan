@@ -366,9 +366,18 @@ async def _deployment(observer: Observer, at: datetime) -> dict[str, Any]:
     return result
 
 
+def _interpretation_scope(device: bool) -> str:
+    if not device:
+        return "target_id=$1"
+    return (
+        "target_id IN (SELECT id FROM targets WHERE id=$1 OR "
+        "(asset_owner_id=$1 AND target_asset_access_owner(id)=$1))"
+    )
+
+
 async def _responses(conn: Any, observer: Observer, target: uuid.UUID, at: datetime, *, device: bool) -> dict[str, Any]:
     """Responses of the requests active knowledge depends on: latest before vs latest after."""
-    scope = asset_scope("target_id") if device else "target_id=$1"
+    scope = _interpretation_scope(device) + " AND " + REVIEWABLE
     rows = await conn.fetch(f"""SELECT DISTINCT item->>'method' AS method, item->>'path' AS path,
             COALESCE(item->>'session_ref','') AS session_ref, item->>'principal' AS principal,
             COALESCE(item->>'origin','') AS origin
@@ -474,7 +483,7 @@ async def _findings(conn: Any, target: uuid.UUID, at: datetime) -> dict[str, Any
 
 
 async def _knowledge(conn: Any, target: uuid.UUID, at: datetime, *, device: bool) -> dict[str, Any]:
-    scope = (asset_scope("target_id") if device else "target_id=$1") + " AND " + REVIEWABLE
+    scope = _interpretation_scope(device) + " AND " + REVIEWABLE
     states = await conn.fetch(f"""SELECT applicability, count(*) AS count FROM (
             SELECT applicability FROM target_interpretations WHERE {scope} AND status='active' LIMIT 5001) b
         GROUP BY applicability""", target)
@@ -575,6 +584,31 @@ def _brief_knowledge(knowledge: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _refresh_cached_responses(
+    conn: Any, target_id: Any, cached: Mapping[str, Any], *, device: bool,
+) -> tuple[dict[str, Any] | None, bool | None]:
+    if conn is None:
+        return None, None
+    sections = cached.get("sections")
+    since = cached.get("since") or {}
+    at = _time(since.get("at")) if since.get("resolved") else None
+    if not isinstance(sections, Mapping) or "responses" not in sections or at is None:
+        return None, None
+    target = uuid.UUID(str(target_id))
+    observer = Observer(conn, target)
+    responses = await _responses(conn, observer, target, at, device=device)
+    updated_sections = {**sections, "responses": responses}
+    significant = bool(
+        (updated_sections.get("endpoints") or {}).get("removed", {}).get("count")
+        or (updated_sections.get("endpoints") or {}).get("auth_surface", {}).get("significant")
+        or (updated_sections.get("deployment") or {}).get("significant")
+        or any(c["significance"] == SIGNIFICANT for r in responses["changed"] for c in r["changes"])
+        or (updated_sections.get("services") or {}).get("added")
+        or (updated_sections.get("services") or {}).get("no_longer_observed")
+    )
+    return updated_sections, significant
+
+
 async def target_changes(conn: Any, target_id: Any, *, device: bool, since: Any = "last_hunt",
                          current_hunt_id: Any = None, limit: int = MAX_LISTED) -> dict[str, Any]:
     """What changed on this asset since a point, from existing records, and the knowledge it affects.
@@ -587,7 +621,12 @@ async def target_changes(conn: Any, target_id: Any, *, device: bool, since: Any 
     cached = _report_cache.get_with_age(key) if key else None
     if cached is not None:
         knowledge = await _current_knowledge(conn, target_id, cached[0], device=device)
-        return {**cached[0], "knowledge": knowledge, "cache": _cache_view(cached[1])}
+        updated_sections, significant = await _refresh_cached_responses(conn, target_id, cached[0], device=device)
+        merged = dict(cached[0])
+        if updated_sections is not None:
+            merged["sections"] = updated_sections
+            merged["significant"] = significant
+        return {**merged, "knowledge": knowledge, "cache": _cache_view(cached[1])}
     report = await _target_changes(conn, target_id, device=device, since=since, current_hunt_id=current_hunt_id,
                                    limit=limit)
     if key:
@@ -662,10 +701,21 @@ async def briefing_changes(conn: Any, target_id: Any, *, device: bool, hunt_id: 
     cached = _briefing_cache.get(key)
     if cached is not None:
         knowledge = await _current_knowledge(conn, target_id, cached, device=device)
-        return {**cached, "knowledge": _brief_knowledge(knowledge)}
+        merged = dict(cached)
+        since = cached.get("since") or {}
+        at = _time(since.get("at")) if conn is not None and since.get("resolved") else None
+        if at is not None:
+            target = uuid.UUID(str(target_id))
+            responses = await _responses(conn, Observer(conn, target), target, at, device=device)
+            merged["responses_changed"] = len(responses["changed"])
+            base_sig = bool(cached.get("_base_significant", cached.get("significant", False)))
+            resp_sig = any(c["significance"] == SIGNIFICANT for r in responses["changed"] for c in r["changes"])
+            merged["significant"] = base_sig or resp_sig
+        merged.pop("_base_significant", None)
+        return {**merged, "knowledge": _brief_knowledge(knowledge)}
     section = await _briefing_changes(conn, target_id, device=device, hunt_id=hunt_id)
     _briefing_cache.put(key, {k: v for k, v in section.items() if k != "knowledge"})
-    return section
+    return {k: v for k, v in section.items() if k != "_base_significant"}
 
 
 async def _briefing_changes(conn: Any, target_id: Any, *, device: bool, hunt_id: Any) -> dict[str, Any]:
@@ -675,9 +725,17 @@ async def _briefing_changes(conn: Any, target_id: Any, *, device: bool, hunt_id:
     endpoints = sections.get("endpoints") or {}
     deployment = sections.get("deployment") or {}
     knowledge = report.get("knowledge") or {}
+    base_significant = bool(
+        (endpoints.get("removed") or {}).get("count")
+        or (endpoints.get("auth_surface") or {}).get("significant")
+        or deployment.get("significant")
+        or (sections.get("services") or {}).get("added")
+        or (sections.get("services") or {}).get("no_longer_observed")
+    )
     return {
         "since": report["since"],
         "significant": report.get("significant", False),
+        "_base_significant": base_significant,
         "endpoints_added": (endpoints.get("added") or {}).get("count", 0),
         "endpoints_removed": (endpoints.get("removed") or {}).get("count", 0),
         "auth_surface_changed": bool((endpoints.get("auth_surface") or {}).get("significant")),

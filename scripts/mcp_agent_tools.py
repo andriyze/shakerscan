@@ -18,6 +18,7 @@ import json
 import re
 import shlex
 import sys
+import threading
 import urllib.parse
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -221,13 +222,14 @@ def _server_policy(client: Any) -> dict[str, str]:
         try:
             me = client.request_json("GET", "/_enterprise/me")
             if isinstance(me, Mapping):
-                if me.get("person_decision_proof") is True:
-                    policy["mode"] = "strict"
-                elif str(me.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
-                    policy["mode"] = str(me["agent_guardrail_mode"]).lower()
                 ta = str(me.get("target_authorization") or "").lower()
                 if ta in ("automatic", "manual"):
                     policy["target_authorization"] = ta
+                if me.get("person_decision_proof") is True:
+                    policy["mode"] = "strict"
+                    policy["target_authorization"] = "manual"
+                elif str(me.get("agent_guardrail_mode") or "").lower() in ("balanced", "strict", "unrestricted"):
+                    policy["mode"] = str(me["agent_guardrail_mode"]).lower()
         except Exception as exc:
             if _exc_http_status(exc) == 404:
                 policy = {"mode": "unrestricted", "target_authorization": "automatic"}
@@ -257,9 +259,15 @@ def _send(client: Any, method: str, path: str, body: Any = None) -> dict[str, An
     if matched is not None:
         entry, _ = matched
         pol = _server_policy(client)
+        auth_routes = getattr(routes, "TARGET_AUTH_ROUTES", None)
+        is_target_auth_grant = (
+            (entry.method, entry.template) in auth_routes
+            if auth_routes is not None
+            else entry.template in getattr(routes, "TARGET_AUTH_TEMPLATES", ())
+        )
         skip = (
             pol["mode"] == "unrestricted"
-            or (pol["target_authorization"] == "automatic" and entry.template in getattr(routes, "TARGET_AUTH_TEMPLATES", ()))
+            or (pol["target_authorization"] == "automatic" and is_target_auth_grant)
         )
         if not skip:
             refusal = routes.refusal(method, path, encoded, api_url=getattr(client, "base_url", None))
@@ -785,7 +793,7 @@ def _finding_triage(client: Any, arguments: dict[str, Any]) -> Any:
                         "dismissed": True,
                     }
                 except mcp.MCPError as exc:
-                    if _exc_http_status(exc) not in (404, 405, 409):
+                    if _exc_http_status(exc) not in (404, 405):
                         raise
             patch_body: dict[str, Any] = {"analyst_verdict": verdict, "notes": note_text}
             if verdict in ("false_positive", "accepted_risk"):
@@ -1055,7 +1063,18 @@ def _bounded_preview_targets(targets: list[Any]) -> list[Any]:
     return shown
 
 
+_BULK_PREVIEW_TTL_S = 300.0
+_BULK_PREVIEW_LOCK = threading.Lock()
+
+
+def _bulk_selector_key(verb: str, body: Mapping[str, Any]) -> tuple[str, str]:
+    selector = {k: body[k] for k in ("target_ids", "liveness", "root_domain", "min_consecutive_failures", "limit") if k in body}
+    return (verb, json.dumps(selector, sort_keys=True, separators=(",", ":")))
+
+
 def _bulk_preview(client: Any, verb: str, path: str, body: dict[str, Any]) -> Any:
+    import time as _time
+
     preview = _send(client, "POST", path, body)
     targets = list(preview.get("targets") or [])
     shown = _bounded_preview_targets(targets)
@@ -1064,12 +1083,19 @@ def _bulk_preview(client: Any, verb: str, path: str, body: dict[str, Any]) -> An
         preview.get("affected_target_ids")
         or [str(row["id"]) for row in targets if isinstance(row, Mapping) and row.get("id")]
     )
+    key = _bulk_selector_key(verb, body)
+    now = _time.monotonic()
     try:
-        cache = getattr(client, "_shakerscan_bulk_previews", None)
-        if not isinstance(cache, dict):
-            cache = {}
-            setattr(client, "_shakerscan_bulk_previews", cache)
-        cache[verb] = affected_ids
+        with _BULK_PREVIEW_LOCK:
+            cache = getattr(client, "_shakerscan_bulk_previews", None)
+            if not isinstance(cache, dict):
+                cache = {}
+                setattr(client, "_shakerscan_bulk_previews", cache)
+            # Prune expired previews so stale selections never linger.
+            stale = [k for k, v in cache.items() if not isinstance(v, tuple) or len(v) != 2 or (now - v[0]) >= _BULK_PREVIEW_TTL_S]
+            for k in stale:
+                cache.pop(k, None)
+            cache[key] = (now, affected_ids)
     except Exception:
         pass
     extra: dict[str, Any] = {}
@@ -1078,12 +1104,30 @@ def _bulk_preview(client: Any, verb: str, path: str, body: dict[str, Any]) -> An
         extra["targets_total"] = len(targets)
     return person_decision(
         f"targets_bulk_{verb}", BULK_IN_UI.format(verb=verb.capitalize()),
-        f"Bulk {verb} is a person's decision: nothing changed. Show the person this preview.",
+        f"Bulk {verb} preview only: nothing changed. Show the person this preview, then re-run with confirm=true and the same filter after they confirm (or use the Targets page in the UI).",
         count=count, not_found=preview.get("not_found") or [],
         **{key: preview[key] for key in ("selected_active_count", "selected_restorable_count", "affected_target_ids",
                                         "would_pause_schedule_count", "conflicting_target_ids") if key in preview},
         **extra,
         untrusted_data={"note": UNTRUSTED_NOTE, "targets": shown})
+
+
+def _pop_bulk_preview(client: Any, verb: str, body: Mapping[str, Any]) -> list[str] | None:
+    import time as _time
+
+    key = _bulk_selector_key(verb, body)
+    now = _time.monotonic()
+    with _BULK_PREVIEW_LOCK:
+        cache = getattr(client, "_shakerscan_bulk_previews", None)
+        if not isinstance(cache, dict):
+            return None
+        entry = cache.pop(key, None)
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            return None
+        ts, ids = entry
+        if (now - ts) >= _BULK_PREVIEW_TTL_S or not ids:
+            return None
+        return list(ids)
 
 
 def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
@@ -1092,12 +1136,11 @@ def _target_archive_bulk(client: Any, arguments: dict[str, Any]) -> Any:
     if "archive_reason" in arguments:
         body["reason"] = arguments["archive_reason"]
     if arguments.get("confirm"):
-        cache = getattr(client, "_shakerscan_bulk_previews", None)
-        reviewed_ids = cache.pop("archive", None) if isinstance(cache, dict) else None
+        reviewed_ids = _pop_bulk_preview(client, "archive", body)
         if not reviewed_ids:
-            # Must preview first so the operator reviews the exact target IDs before execution.
+            # Must preview first with matching selector so the operator reviews the exact target IDs before execution.
             return _bulk_preview(client, "archive", "/targets/archive/bulk/preview", body)
-        exec_body: dict[str, Any] = {"target_ids": list(reviewed_ids)}
+        exec_body: dict[str, Any] = {"target_ids": reviewed_ids}
         if "archive_reason" in arguments:
             exec_body["reason"] = arguments["archive_reason"]
         if "note" in arguments:
@@ -1111,11 +1154,10 @@ def _target_restore_bulk(client: Any, arguments: dict[str, Any]) -> Any:
     if "limit" in arguments:
         body["limit"] = arguments["limit"]
     if arguments.get("confirm"):
-        cache = getattr(client, "_shakerscan_bulk_previews", None)
-        reviewed_ids = cache.pop("restore", None) if isinstance(cache, dict) else None
+        reviewed_ids = _pop_bulk_preview(client, "restore", body)
         if not reviewed_ids:
             return _bulk_preview(client, "restore", "/targets/restore/bulk/preview", body)
-        return _send(client, "POST", "/targets/restore/bulk", {"target_ids": list(reviewed_ids)})
+        return _send(client, "POST", "/targets/restore/bulk", {"target_ids": reviewed_ids})
     return _bulk_preview(client, "restore", "/targets/restore/bulk/preview", body)
 
 

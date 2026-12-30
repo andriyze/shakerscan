@@ -72,6 +72,8 @@ class ScanFamilyPreviewRequest(BaseModel):
     advanced: ScanFamilyPreviewLimits | None = None
     # The Scan will carry a credential profile (a signed-in preset may add families).
     signed_in: bool = False
+    # Optional exact URL path for a single-page anonymous read-only Scan.
+    page_path: str | None = None
 
 PUBLIC_SCAN_ACTIONS_SQL = """
     SELECT a.action_id, a.stage, a.ordinal, a.capability_name, a.adapter_name,
@@ -275,6 +277,7 @@ async def preview_scan_contract(request: ScanFamilyPreviewRequest):
                 "subdomain_discovery": request.subdomain_discovery,
                 "include_families": request.include_families,
                 "exclude_families": request.exclude_families,
+                **({"page_path": request.page_path} if request.page_path is not None else {}),
             },
             advanced=(
                 request.advanced.model_dump(exclude_none=True) if request.advanced else None

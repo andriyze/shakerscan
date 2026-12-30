@@ -436,7 +436,14 @@ BROWSER_ONLY = (
 Post = Callable[[str, Mapping[str, Any]], tuple[int, Any]]
 
 
-def json_poster(api_url: str, token: str | None, *, opener: Any = None, timeout: float = TIMEOUT_SECONDS) -> Post:
+def json_poster(
+    api_url: str,
+    token: str | None,
+    *,
+    opener: Any = None,
+    timeout: float = TIMEOUT_SECONDS,
+    workspace: str | None = None,
+) -> Post:
     """``post(path, payload) -> (status, body)`` for the approval routes: the connection's bearer
     token, only over https, never a followed redirect."""
     base = api_url.rstrip("/")
@@ -450,7 +457,14 @@ def json_poster(api_url: str, token: str | None, *, opener: Any = None, timeout:
     chosen = opener or urllib.request.build_opener(_NoRedirect())
 
     def post(path: str, payload: Mapping[str, Any]) -> tuple[int, Any]:
-        ws = (os.environ.get("SHAKERSCAN_WORKSPACE") or os.environ.get("SHAKERSCAN_TENANT") or "").strip()
+        raw_ws = (
+            workspace
+            if workspace is not None
+            else (os.environ.get("SHAKERSCAN_WORKSPACE") or os.environ.get("SHAKERSCAN_TENANT") or "")
+        )
+        ws = str(raw_ws).strip()
+        if ws and any(ord(ch) < 33 or ord(ch) > 126 for ch in ws):
+            raise PersonDecisionError("workspace must be printable ASCII without spaces")
         request = urllib.request.Request(
             base + path, data=json.dumps(dict(payload), separators=(",", ":")).encode(), method="POST",
             headers={"Accept": "application/json", "Content-Type": "application/json",
