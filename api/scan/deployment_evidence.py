@@ -18,6 +18,14 @@ def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+def device_finding_blocks(finding: Mapping[str, Any]) -> bool:
+    """Service policies express their effect through disposition, independently of severity."""
+    disposition = str(_mapping(finding.get("evidence")).get("disposition") or "").lower()
+    return disposition in {"deny", "require"} or (
+        finding.get("tool") != "device_policy" and str(finding.get("severity") or "").lower() in {"critical", "high"}
+    )
+
+
 def execution_complete(scan: Mapping[str, Any], report: Mapping[str, Any], product: str) -> bool:
     """A terminal row alone is insufficient. Preserve legacy reports with no coverage fields."""
     if scan.get("status") != "completed" or not report or report.get("error"):
@@ -40,10 +48,25 @@ def execution_complete(scan: Mapping[str, Any], report: Mapping[str, Any], produ
         findings = report.get("findings")
         if not isinstance(findings, list) or not all(isinstance(row, dict) for row in findings):
             return False
+    if product in {"ai_gate", "device_posture"}:
+        decision = _mapping(_mapping(report.get(product)).get("decision")).get("decision")
+        if decision not in ("allow", "review", "needs_approval", "needs_review", "block"):
+            return False
     if product == "ai_gate":
         ai = _mapping(report.get("ai_gate"))
-        if (not _mapping(ai.get("decision")).get("decision")
-                or _mapping(ai.get("usage")).get("stopped_by_cancellation")
-                or _mapping(ai.get("execution_plan")).get("stopped")):
+        usage = _mapping(ai.get("usage"))
+        summary = _mapping(_mapping(ai.get("coverage_matrix")).get("summary"))
+        rate_stop = usage.get("stopped_by_rate_limit") or summary.get("stopped_by_rate_limit")
+        if (usage.get("stopped_by_cancellation") or _mapping(ai.get("execution_plan")).get("stopped")
+                or (rate_stop and summary.get("skipped") != 0)):
+            return False
+    if product == "device_posture":
+        posture = _mapping(report.get("device_posture"))
+        reachability = _mapping(posture.get("reachability"))
+        completeness = _mapping(posture.get("completeness"))
+        # Uncertainty alone can warrant review following a complete assessment.
+        if (reachability and reachability.get("status") != "online") or (
+            completeness.get("execution_complete", completeness.get("complete")) is False
+        ):
             return False
     return True

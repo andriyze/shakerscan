@@ -63,7 +63,7 @@ from operations.metrics_cache import METRICS_CACHE as _METRICS_CACHE
 from list_compat import direct, mark_deprecated, v1_page, wants_list_v1
 from list_contract import CURSOR_MAX_LENGTH
 from scan.carried_over import gate_findings_from_rows, load_target_history, merge_target_active_blockers, summarize_carried_over
-from scan.deployment_evidence import execution_complete
+from scan.deployment_evidence import device_finding_blocks, execution_complete
 from scan.deployment_gate_rows import (
     deployment_gate_findings as _deployment_gate_findings,
     finish_blockers,
@@ -7285,7 +7285,12 @@ def build_deployment_decision(
     )
     if product == "model_intake":
         missing.extend(_model_intake_policy_anchor_missing(result, policy_profile))
-    blocking_findings = _deployment_gate_findings(findings, minimum=minimum)
+    if product == "device_posture":
+        rows = findings if isinstance(findings, list) else []
+        device_blockers = [item for item in rows if isinstance(item, dict) and device_finding_blocks(item)]
+        blocking_findings = _deployment_gate_findings(device_blockers, minimum="info")
+    else:
+        blocking_findings = _deployment_gate_findings(findings, minimum=minimum)
     # A DAST deploy gate must reflect the TARGET's unresolved risk, not just this one
     # scan's result: an active finding above the policy threshold that this run did not
     # re-detect still blocks deploy (fail-closed). Merge the target's active blocking

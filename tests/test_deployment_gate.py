@@ -81,6 +81,42 @@ def test_ai_decision_cannot_override_a_stopped_execution():
     assert api.build_deployment_decision(scan)["decision"] == "needs_review"
 
 
+def test_ai_rate_limit_is_distinct_from_planned_budget_selection():
+    scan = _ai_scan([])
+    ai = scan["result"]["ai_gate"]
+    ai["coverage_matrix"] = {"summary": {"planned": 8, "executed": 1, "skipped": 7}}
+    ai["usage"] = {"stopped_by_request_budget": True}
+    assert api.build_deployment_decision(scan)["decision"] == "allow"
+    ai["usage"] = {"stopped_by_rate_limit": True}
+    interrupted = api.build_deployment_decision(scan)
+    assert interrupted["decision"] == "needs_review"
+    assert interrupted["execution_complete"] is False
+    ai["usage"] = {}
+    ai["decision"] = {"decision": "unknown"}
+    assert api.build_deployment_decision(scan)["execution_complete"] is False
+
+
+def test_gate_preserves_device_policy_dispositions_and_distinguishes_uncertainty():
+    finding = {"tool": "device_policy", "severity": "high", "evidence": {"disposition": "review"}}
+    scan = _scan([finding], run_kind="device_posture")
+    posture = scan["result"]["device_posture"] = {
+        "decision": {"decision": "needs_review"},
+        "completeness": {"complete": False, "execution_complete": True},
+    }
+    decision = api.build_deployment_decision(scan)
+    assert decision["execution_complete"] is True
+    assert decision["decision"] == "needs_review" and decision["blocking_count"] == 0
+    posture["reachability"] = {"status": "inconclusive"}
+    assert api.build_deployment_decision(scan)["execution_complete"] is False
+    posture["reachability"] = {"status": "online"}
+    posture["completeness"]["execution_complete"] = False
+    assert api.build_deployment_decision(scan)["execution_complete"] is False
+    finding.update(severity="low", evidence={"disposition": "deny"})
+    posture["decision"] = {"decision": "block"}
+    decision = api.build_deployment_decision(scan)
+    assert decision["decision"] == "block" and decision["blocking_count"] == 1
+
+
 def test_policy_is_product_specific_even_when_the_environment_is_shared():
     def profile(area, minimum):
         return dict(name=area, id=area, product_area=area, environment="staging",

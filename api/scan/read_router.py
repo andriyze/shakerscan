@@ -458,8 +458,11 @@ async def get_scan_sarif(scan_id: str):
     expected = len(result_findings) if snapshot else max(1, int(scan_row.get("findings_count") or 0))
     findings_complete = len(findings) >= expected
     is_ai = result_dict.get("ai_gate") or str(scan_row.get("run_kind") or "").startswith("ai_")
+    product = "ai_gate" if is_ai else "dast"
+    if result_dict.get("device_posture") or scan_row.get("run_kind") == "device_posture":
+        product = "device_posture"
     complete = findings_complete and execution_complete(
-        scan_row, {**result_dict, "findings": findings}, "ai_gate" if is_ai else "dast",
+        scan_row, {**result_dict, "findings": findings}, product,
     )
     report_payload: dict[str, Any] = {
         "scan_id": str(parsed_scan_id),

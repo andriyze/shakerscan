@@ -196,6 +196,7 @@ from scan.parallel_outcome import (
     mark_parallel_parent_degraded as _mark_parallel_parent_degraded,
 )
 from scan.assessment import finalize_parallel_assessment
+from scan.deployment_evidence import device_finding_blocks
 from scan.capability_execution import (
     ScanCapabilityContractError,
     fit_prepared_scan_capability,
@@ -7982,10 +7983,7 @@ def _device_score_with_web_findings(result: dict[str, Any]) -> None:
         evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
         disposition = str(evidence.get("disposition") or "").lower()
         severity = str(item.get("severity") or "info").lower()
-        tool = str(item.get("tool") or "")
-        if disposition in {"deny", "require"} or (
-            tool != "device_policy" and severity in {"critical", "high"}
-        ):
+        if device_finding_blocks(item):
             blocking.append(item)
         elif severity != "info" or disposition == "review":
             review.append(item)
