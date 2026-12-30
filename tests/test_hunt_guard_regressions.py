@@ -58,6 +58,27 @@ class HuntDispatchTests(IsolatedAsyncioTestCase):
         self.assertEqual(result.actual_budget["http_requests"], 0)
         self.send.assert_not_awaited()
 
+    async def test_malformed_path_fails_before_any_peer_is_sent(self):
+        with self.assertRaises(ValueError):
+            await http_batch.execute_concurrent_http_batch(
+                ORIGIN, {"requests": [FORM, {**READ, "path": "//outside.test"}]}, target=TARGET, policy=ACTIVE)
+        self.send.assert_not_awaited()
+
+    async def test_failed_child_does_not_erase_a_sibling_or_echo_exception_text(self):
+        async def send(request, **kwargs):
+            if request.url.path == "/fail":
+                raise RuntimeError("private-marker")
+            await asyncio.sleep(0)
+            return httpx.Response(200, request=request)
+
+        self.send.side_effect = send
+        result = await self.batch({"requests": [READ, {**READ, "path": "/fail"}]})
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.actual_budget["http_requests"], 2)
+        self.assertEqual(result.observations[0]["completed_requests"], 2)
+        self.assertEqual(result.observations[0]["results"][0]["status"], 200)
+        self.assertNotIn("private-marker", json.dumps(result.observations))
+
     async def test_cancellation_preserves_inflight_write_and_drains_children(self):
         cancelled, drained = asyncio.Event(), asyncio.Event()
 
@@ -77,6 +98,33 @@ class HuntDispatchTests(IsolatedAsyncioTestCase):
         self.assertTrue(result.execution_started)
         self.assertEqual(result.actual_budget["http_requests"], 1)
         self.assertEqual(result.actual_budget["state_changing_requests"], 1)
+
+    async def test_cancellation_between_form_page_and_write_only_charges_page(self):
+        cancelled = asyncio.Event()
+
+        def send(request, **kwargs):
+            cancelled.set()
+            return httpx.Response(200, request=request)
+
+        self.send.side_effect = send
+        result = await self.batch({"requests": [FORM, READ], "synchronized": False}, cancelled=cancelled.is_set)
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(result.actual_budget["http_requests"], 1)
+        self.assertEqual(result.actual_budget["state_changing_requests"], 0)
+        self.send.assert_awaited_once()
+        self.assertEqual(self.send.await_args.args[0].method, "GET")
+
+    async def test_hold_after_redirect_only_charges_first_dispatch(self):
+        self.send.side_effect = lambda request, **kwargs: httpx.Response(
+            302, request=request, headers={"Location": "/held"})
+        with patch.object(http.origin_pace, "origin_of", return_value=ORIGIN), \
+             patch.object(http.TARGET_BACKOFF, "wait_or_refuse", AsyncMock(side_effect=[0, 40])), \
+             patch.object(http.TARGET_BACKOFF, "observe"):
+            result = await self.batch({"requests": [
+                {**READ, "follow_redirects": True}, {**READ, "origin": "https://outside.test"}]})
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.actual_budget["http_requests"], 1)
+        self.send.assert_awaited_once()
 
     async def test_redirect_form_and_preflight_refusal_settle_actual_dispatches(self):
         def send(request, **kwargs):
@@ -113,7 +161,7 @@ class HuntDispatchTests(IsolatedAsyncioTestCase):
 
     async def test_query_and_seeded_echo_stay_out_of_public_batch_result(self):
         self.send.side_effect = lambda request, **kwargs: httpx.Response(
-            200, request=request, content=b"safe prefix held-value-012345")
+            200, request=request, content=b"safe prefix held-value-012345 private-marker")
         result = await self.batch(
             {"request": {**READ, "path": "/read?q=private-marker"}, "count": 2},
             seed=AsyncMock(return_value=["held-value-012345"]))
@@ -124,6 +172,16 @@ class HuntDispatchTests(IsolatedAsyncioTestCase):
         self.assertIn("safe prefix [withheld:", shown)
         self.assertIn("withheld://hunt/test-action/", shown)
         self.assertNotIn("state_changing_requests", result.actual_budget)
+
+    async def test_managed_headers_win_case_insensitively_on_the_wire(self):
+        self.send.side_effect = lambda request, **kwargs: httpx.Response(200, request=request)
+        result = await http.execute_bound_http_request(
+            ORIGIN, {**READ, "headers": {"aUthorization": "caller", "X-Note": "kept"}}, target=TARGET,
+            trusted_headers={"Authorization": "managed"}, allow_crafted_auth_headers=True)
+        headers = self.send.await_args.args[0].headers
+        self.assertEqual(headers.get_list("authorization"), ["managed"])
+        self.assertEqual(headers.get("x-note"), "kept")
+        self.assertEqual(result["headers_rejected"]["authorization"], "conflicts_with_managed_principal")
 
     async def test_credentials_stay_on_selected_origin_even_with_two_bound_services(self):
         self.send.side_effect = lambda request, **kwargs: httpx.Response(

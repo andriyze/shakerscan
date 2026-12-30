@@ -13,15 +13,17 @@ from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import parse_qsl
 
 try:
+    from agent_tools import scanner_credential_redaction_values, validate_same_origin_path
     from runtime.archive_body_masking import active_withheld_values, bounded_masked_text, mask_body_text
     from runtime.hunt_http_contract import http_request_writes, measure_http_dispatches, validate_http_request_input
     from runtime.models import TargetBinding
 except ModuleNotFoundError:  # package import layout
+    from api.agent_tools import scanner_credential_redaction_values, validate_same_origin_path
     from api.runtime.archive_body_masking import active_withheld_values, bounded_masked_text, mask_body_text
     from api.runtime.hunt_http_contract import http_request_writes, measure_http_dispatches, validate_http_request_input
     from api.runtime.models import TargetBinding
 
-from .http import MAX_REDIRECT_HOPS, agent_tools, execute_bound_http_request
+from .http import MAX_REDIRECT_HOPS, execute_bound_http_request
 
 MIN_BATCH_REQUESTS = 2
 MAX_BATCH_REQUESTS = 20
@@ -58,9 +60,9 @@ def expand_concurrent_batch_requests(values: Mapping[str, Any]) -> list[dict[str
         if top_origin and "origin" not in item:
             item["origin"] = top_origin
         validate_http_request_input(item)
-        agent_tools.validate_same_origin_path(item.get("path"))
+        validate_same_origin_path(item.get("path"))
         if item.get("form_prefetch") and item.get("form_page"):
-            agent_tools.validate_same_origin_path(item["form_page"])
+            validate_same_origin_path(item["form_page"])
     return expanded
 
 
@@ -149,7 +151,7 @@ async def execute_concurrent_http_batch(
     collector = active_withheld_values()
     if collector is not None:
         # A response can echo another item's query or the shared principal's credentials.
-        private = list(agent_tools.scanner_credential_redaction_values(trusted_headers))
+        private = list(scanner_credential_redaction_values(trusted_headers))
         for item in items:
             query = str(item["path"]).partition("?")[2].partition("#")[0]
             private.extend(value for _, value in parse_qsl(query))
@@ -163,10 +165,10 @@ async def execute_concurrent_http_batch(
     total = len(items)
     started = time.perf_counter()
     dispatched_requests = 0
-    dispatched_writes = 0
+    dispatched_writes: set[int] = set()
 
     async def run_one(index: int, item: Mapping[str, Any]) -> dict[str, Any]:
-        nonlocal ready_count, dispatched_requests, dispatched_writes
+        nonlocal ready_count, dispatched_requests
         if synchronized:
             ready_count += 1
             if ready_count >= total:
@@ -202,7 +204,8 @@ async def execute_concurrent_http_batch(
                 res = {"ok": False, "error": f"request_error:{type(exc).__name__}"}
             finally:
                 dispatched_requests += usage.requests
-                dispatched_writes += usage.writes
+                if usage.writes:
+                    dispatched_writes.add(index)
         elapsed_ms = round((time.perf_counter() - t0) * 1000)
         resp = res.get("response") if isinstance(res.get("response"), Mapping) else {}
         return {
@@ -264,7 +267,7 @@ async def execute_concurrent_http_batch(
     write_successes = sum(
         1
         for entry in outcomes
-        if http_request_writes(items[entry["index"]])
+        if entry["index"] in dispatched_writes
         and isinstance(entry.get("status"), int)
         and 200 <= int(entry["status"]) < 300
     )
@@ -278,7 +281,7 @@ async def execute_concurrent_http_batch(
         "tool_wall_seconds": max(1, round(total_elapsed_ms / 1000)),
     }
     if has_writes:
-        budget_consumed["state_changing_requests"] = dispatched_writes
+        budget_consumed["state_changing_requests"] = len(dispatched_writes)
     entries = collector.entries(*(entry["body_sample"] for entry in outcomes)) if collector and outcomes else []
     return {
         "ok": not was_cancelled,

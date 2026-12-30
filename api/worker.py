@@ -14131,6 +14131,7 @@ async def process_exploit_batch_job(job_data: dict):
                 'claimed_endpoints': len(endpoint_ids),
             },
         }
+        transitioned = False
         try:
             async with db_pool.acquire() as conn, conn.transaction():
                 owned = await asm_inventory.lock_owned_endpoint_ids(conn, endpoint_ids, batch_lease_owner)
@@ -14180,23 +14181,25 @@ async def process_exploit_batch_job(job_data: dict):
                         "skip_reason": "auth_missing",
                     },
                 )
-                if finish_campaign_on_complete:
-                    await asm_inventory.finish_campaign(conn, campaign_id, status='completed')
-                await conn.execute(
+                transition = await conn.execute(
                     """UPDATE scans SET status='completed', result=$1, score=NULL, grade=NULL,
                            findings_count=0, completed_at=$2, duration_seconds=0,
                            progress=100, current_phase='auth_missing', error_message=NULL
-                       WHERE id=$3""",
+                       WHERE id=$3 AND status IN ('running', 'pending')""",
                     json.dumps(result), completed_at, uuid.UUID(scan_id),
                 )
+                if transition == "UPDATE 1" and finish_campaign_on_complete:
+                    await asm_inventory.finish_campaign(conn, campaign_id, status='completed')
+            transitioned = transition == "UPDATE 1"
         except Exception as e:
             print(f"[asm {job_id[:8]}] auth-missing inventory stamp error: {e}", flush=True)
+        if not transitioned:
+            if slot_acquired:
+                _release_parallel_shard_slot(r, parent_id, slot_id)
+            await _reconcile_parallel_child_completion(parent_id, r, f"asm {job_id[:8]}")
+            return
         filepath = await persist_result_artifact(
-            result,
-            job_id,
-            scan_id,
-            parent_scan_id=parent_id,
-            shard_index=job_data.get('shard_index'),
+            result, job_id, scan_id, parent_scan_id=parent_id, shard_index=job_data.get('shard_index'),
         )
         r.hset(f"job:{job_id}", mapping={
             'status': 'completed',
@@ -14582,6 +14585,8 @@ async def process_exploit_batch_job(job_data: dict):
                         )
                     if finish_campaign_on_complete and not batch_cancelled:
                         await asm_inventory.finish_campaign(conn, campaign_id, status='completed')
+                # Worklist refresh is best effort and must not roll back committed evidence.
+                async with db_pool.acquire() as conn:
                     wl = await _harvest_asm_batch_worklist(
                         conn, result, scan_id=scan_id, target_url=target, scan_opts=scan_opts,
                     )
