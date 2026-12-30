@@ -176,6 +176,15 @@ def _older(provenance: Mapping[str, Any] | None, when: datetime | None, stale_af
     return bool(held and when and when - held > stale_after)
 
 
+def display_priority(claim: Mapping[str, Any]) -> tuple:
+    """Prefer a specific application on a listener when one receipt names several components."""
+    return (
+        claim["product_status"] != "identified", claim["role"] not in {"application", "service"},
+        claim["version_status"] != "reported", claim["base_path"] != "/",
+        _ROLE_ORDER.get(claim["role"], 99), claim["base_path"], claim["product"].lower(),
+    )
+
+
 def finalize(record: dict[str, Any], *, now: datetime, stale_after: timedelta) -> None:
     """Freshness per field, material changes from retained history, and the unknowns."""
     components = list(record.pop("_components", {}).values())
@@ -198,12 +207,6 @@ def finalize(record: dict[str, Any], *, now: datetime, stale_after: timedelta) -
         item["changes"] = changes[-4:]
     components.sort(key=lambda c: (_ROLE_ORDER.get(c["role"], 99), c["base_path"], c["product"].lower()))
     record["components"] = components
-    if not record.get("product") and components:
-        # A listener first named by a recipe: its row shows the most specific identified component.
-        ranked = sorted(components, key=lambda c: (
-            c["product_status"] != "identified", c["role"] not in {"application", "service"},
-            c["version_status"] != "reported", c["base_path"] != "/", _ROLE_ORDER.get(c["role"], 99)))
-        record["product"], record["version"] = ranked[0]["product"], ranked[0]["version"]
     unknowns = []
     http = record.get("identity_basis") == "http_response"
     bases = sorted({c["base_path"] for c in components} | ({"/"} if http else set()))

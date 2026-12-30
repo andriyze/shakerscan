@@ -115,10 +115,10 @@ def test_no_packages_is_an_error_before_any_commands(tmp_path):
     assert calls == []
 
 
-def test_both_build_stages_use_helper_without_weakening_apt_verification():
+def test_all_worker_build_stages_use_helper_without_weakening_apt_verification():
     dockerfile = (ROOT / "scanner/Dockerfile").read_text()
-    assert dockerfile.count("sh /tmp/apt_install.sh") == 2
-    assert dockerfile.count("source=scanner/apt_install.sh,target=/tmp/apt_install.sh,ro") == 2
+    assert dockerfile.count("sh /tmp/apt_install.sh") == 3
+    assert dockerfile.count("source=scanner/apt_install.sh,target=/tmp/apt_install.sh,ro") == 3
     api = (ROOT / "scanner/Dockerfile.api").read_text()
     assert "COPY scanner/apt_install.sh /opt/build-inputs/apt_install.sh" in dockerfile
     assert "COPY --from=scanner-runtime /opt/build-inputs/apt_install.sh /opt/build-inputs/apt_install.sh" in api
@@ -130,6 +130,26 @@ def test_both_build_stages_use_helper_without_weakening_apt_verification():
     for required in ("nmap", "hydra", "medusa", "nikto", "libpcap-dev", "libssl-dev", "bsdmainutils", "libbrotli1",
                      "apt libapt-pkg6.0t64"):
         assert required in dockerfile
+
+
+def test_nmap_is_only_installed_in_the_default_worker(tmp_path):
+    dockerfile = (ROOT / "scanner/Dockerfile").read_text().replace("\\\n", " ")
+    base, variants = dockerfile.split("\nFROM worker-base AS worker-no-nmap\n")
+    clean, full = variants.split("\nFROM worker-base AS worker\n")
+    assert "ENTRYPOINT" in base and "\nFROM " not in full
+    assert "verify_worker_image.py absent" in clean
+    assert "verify_worker_image.py present" in full
+    assert "COPY --from=worker-no-nmap /opt/shakerscan/release-manifest.json" in full
+    def installs(stage):
+        return [shlex.split(line.split("sh /tmp/apt_install.sh ", 1)[1])
+                for line in stage.splitlines() if "sh /tmp/apt_install.sh " in line]
+
+    builder, shared = installs(base)
+    assert builder == ["libpcap-dev"] and "nmap" not in shared
+    assert installs(clean) == [] and installs(full) == [["nmap"]]
+    result, calls = run_install(tmp_path, packages=installs(full)[0], installs=(100, 0))
+    assert result.returncode == 0
+    assert [args[-1] for args in apt_calls(calls, "install")] == ["nmap", "nmap"]
 
 
 @pytest.mark.parametrize("relative", ["sources.list", "sources.list.d/ubuntu.list", "sources.list.d/ubuntu.sources"])

@@ -57,6 +57,65 @@ test('one port seen by a Hunt and by a scan is listed once, with both as evidenc
   assert.deepEqual(fromScan.evidence, [{ scan_id: 'c2e71720-0000' }])
 })
 
+test('a port-only receipt cannot mask a saved name or inherit its identity across locator changes', () => {
+  const port = { ...ssh, address: '192.0.2.1', service: 'unknown', binding_status: 'current', evidence: [{ scan_id: '1' }] }
+  const named = { ...port, id: 'named', service: 'ssh', product: 'Example', version: '1.2', evidence: [{ scan_id: '2' }] }
+  for (const records of [[port, named], [named, port]]) {
+    const [row] = partitionSharedServices(records).confirmed
+    assert.deepEqual([row.id, row.service, row.product, row.version], ['named', 'ssh', 'Example', '1.2'])
+    assert.equal(row.evidence.length, 2)
+  }
+  const old = { ...named, binding_status: 'historical_locator' }
+  for (const records of [[old, port], [port, old]]) {
+    const [row] = partitionSharedServices(records).confirmed
+    assert.deepEqual([row.id, row.service, row.product, row.version], ['a', 'unknown', undefined, undefined])
+    assert.equal(row.evidence.length, 2)
+  }
+})
+
+test('a retained origin stays with its own service when port evidence is merged', () => {
+  const named = { ...ssh, service: 'ssh' }
+  const web = { ...ssh, id: 'web', service: 'https', application_origin: 'https://example.test:22' }
+  for (const records of [[named, web], [web, named]]) {
+    const [row] = partitionSharedServices(records).confirmed
+    assert.deepEqual([row.service, row.application_origin], ['https', web.application_origin])
+  }
+})
+
+test('an unattributed current receipt never borrows a historical address', () => {
+  const old = { ...ssh, address: '192.0.2.1', binding_status: 'historical_locator', service: 'ssh' }
+  const current = { ...ssh, id: 'current', address: null, binding_status: 'observation_only' }
+  for (const records of [[old, current], [current, old]]) {
+    const { confirmed } = partitionSharedServices(records)
+    assert.equal(confirmed.length, 2)
+    assert.deepEqual(confirmed.find(row => row.id === current.id), current)
+    assert.deepEqual(confirmed.find(row => row.id === old.id), old)
+  }
+})
+
+test('only a compatible open observation accounts for a no-response probe', () => {
+  const open = { ...ssh, address: '192.0.2.1', application_origin: 'https://one.test:22' }
+  const probe = { ...open, id: 'probe', presence: 'inconclusive', state: 'unknown' }
+  for (const changed of [{ address: '192.0.2.2' }, { application_origin: 'https://two.test:22' },
+    { binding_status: 'historical_locator' }]) {
+    const other = { ...probe, ...changed }
+    const result = partitionSharedServices([open, probe, other])
+    assert.deepEqual(result.unconfirmed, [other])
+    assert.deepEqual(result.confirmed, [open])
+  }
+  const missing = { ...open, address: null }
+  assert.deepEqual(partitionSharedServices([missing, probe]).unconfirmed, [probe])
+})
+
+test('distinct origins keep their own evidence and an ambiguous receipt stays separate', () => {
+  const first = { ...ssh, address: '192.0.2.1', service: 'https', application_origin: 'https://one.test:22', evidence: [{ scan_id: '1' }] }
+  const second = { ...first, id: 'second', application_origin: 'https://two.test:22', evidence: [{ scan_id: '2' }] }
+  const plain = { ...ssh, id: 'plain', address: first.address, evidence: [{ hunt_id: '3' }] }
+  for (const records of [[first, second, plain], [plain, second, first]]) {
+    assert.deepEqual(partitionSharedServices(records).confirmed, records)
+  }
+})
+
 test('repeated evidence from one source is one label with a count', () => {
   const hunt = '79d5443a-0000-4000-8000-000000000001'
   const evidence = [...Array(12)].map(() => ({ hunt_id: hunt, status: 'succeeded' }))

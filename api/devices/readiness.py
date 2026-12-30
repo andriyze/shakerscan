@@ -1,4 +1,5 @@
 """Operator-facing network capacity states, independent of scan authorization."""
+import os
 import time
 
 STARTED_AT = time.monotonic()
@@ -23,6 +24,10 @@ def _worker_remedy(reports):
 
 def capacity_state(*, enabled, configured, reports, capable_count, elapsed=None):
     """Startup is bounded; a missing heartbeat after grace is an actionable fault."""
+    if os.environ.get("SHAKERSCAN_WORKER_TARGET") == "worker-no-nmap":
+        return dict(status='disabled', reason='worker_without_nmap',
+                    message='The Nmap-free build disables live device scans. Saved services and results remain available.',
+                    remedy='To restore live device scans, run ./scanner.sh start --local --with-nmap.')
     if not enabled:
         return dict(status='disabled', reason='feature_disabled',
                     message='Network scanning is disabled by your operator.',

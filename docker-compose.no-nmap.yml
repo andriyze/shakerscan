@@ -1,0 +1,29 @@
+# Source-only overlay selected by scanner.sh. Keep separate local tags so a
+# switch of worker variant cannot silently reuse the other image.
+services:
+  worker:
+    image: &clean-worker ${COMPOSE_PROJECT_NAME:-shakerscan}-worker:no-nmap
+    build:
+      target: worker-no-nmap
+  agent-tool-worker:
+    image: *clean-worker
+  device-worker:
+    image: *clean-worker
+  fleet-edge:
+    image: *clean-worker
+    pull_policy: never
+    build:
+      target: worker-no-nmap
+  gungnir-worker:
+    image: *clean-worker
+    pull_policy: never
+    build:
+      target: worker-no-nmap
+  api:
+    image: ${COMPOSE_PROJECT_NAME:-shakerscan}-api:no-nmap
+    pull_policy: never
+    build:
+      args:
+        SCANNER_RUNTIME_IMAGE: *clean-worker
+    environment:
+      - SHAKERSCAN_WORKER_TARGET=worker-no-nmap

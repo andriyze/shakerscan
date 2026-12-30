@@ -154,14 +154,24 @@ const UNRESOLVED: Record<string, string> = {
 }
 
 function ComponentRow({ component }: { component: ServiceComponent }) {
-  const claim = component.claims.version || component.claims.product
   return <div className="rounded-sm border border-gray-800 p-3" data-testid="service-component">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h4 className="font-medium text-gray-200">{component.product}{component.version ? ` ${component.version}` : ''}<span className="ml-2 text-xs font-normal text-gray-500">{ROLE[component.role] || readable(component.role)} · {component.base_path}</span></h4>
       <span className={`rounded-sm px-2 py-1 text-xs ${component.product_status === 'identified' ? 'bg-teal-500/10 text-teal-200' : 'bg-gray-800 text-gray-300'}`}>{component.product_status === 'identified' ? 'Identified' : 'Probable'}</span>
     </div>
     <p className="mt-1 text-xs text-gray-400">Version: {VERSION_STATUS[component.version_status] || readable(component.version_status)}{component.package_version ? ` · package ${component.package_version}` : ''}{component.distribution ? ` · ${component.distribution} package: a backported fix is possible` : ''}</p>
-    <p className="mt-1 break-all text-xs text-gray-500">Evidence: {readable(component.claims.product.basis)}{component.claims.product.source_field ? ` (${component.claims.product.source_field})` : ''}{component.claims.product.recipe_version ? ` · recipe ${component.claims.product.recipe_version}` : ''}{claim?.connected_address ? ` · ${claim.connected_address}` : ''}{claim?.host ? ` · Host ${claim.host}` : ''}{claim?.sni ? ` · SNI ${claim.sni}` : ''} · product {readable(component.freshness.product)}{component.claims.version ? `, version ${readable(component.freshness.version)}` : ''} · {when(component.last_seen_at)}</p>
+    {(['product', 'version'] as const).map(field => {
+      const claim = component.claims[field]
+      if (!claim) return null
+      const provider = claim.provider && claim.provider !== 'unknown' ? readable(claim.provider) : null
+      return <p key={field} className="mt-1 break-words text-xs text-gray-400" data-testid={`${field}-evidence`}>
+        {field === 'product' ? 'Product' : 'Version'} evidence · {readable(component.freshness[field])} ·{' '}
+        <time dateTime={claim.observed_at || undefined}>{when(claim.observed_at)}</time>
+        {provider && ` · ${provider}`} · {readable(claim.basis)}{claim.source_field && ` (${claim.source_field})`}
+        {claim.recipe_version && ` · recipe ${claim.recipe_version}`}
+        {claim.connected_address && ` · ${claim.connected_address}`}{claim.host && ` · Host ${claim.host}`}{claim.sni && ` · SNI ${claim.sni}`}
+      </p>
+    })}
     {component.changes.map((change, index) => <p key={index} className="mt-1 text-xs text-amber-200">{change.kind === 'version_changed' ? `Version changed ${change.from} → ${change.to}` : 'New on this listener'} · {when(change.observed_at)}</p>)}
     {component.advisories_not_affected && component.advisories_not_affected.count > 0 && <p className="mt-1 text-xs text-gray-500">{component.advisories_not_affected.count} advisories for this product exclude the reported version.</p>}
   </div>
@@ -232,8 +242,10 @@ function ServiceDetails({
       return (b.cvss_score ?? -1) - (a.cvss_score ?? -1)
     })
     .slice(0, 3)
-  const latestScanEvidence = service.evidence.find((item) => item.scan_id)
-  const latestHuntEvidence = service.evidence.find((item) => item.hunt_id)
+  const sources = service.binding_status === 'historical_locator'
+    ? service.evidence : service.evidence.filter(item => !item.historical_locator)
+  const latestScanEvidence = sources.findLast(item => item.scan_id)
+  const latestHuntEvidence = sources.findLast(item => item.hunt_id)
   if (typeof document === 'undefined') return null
   return createPortal(
     <aside
@@ -532,7 +544,7 @@ function ServiceDetails({
                 {[
                   ['Identity evidence', readable(service.identity_basis)],
                   ['Freshness', readable(service.freshness)],
-                  ['Detection', `${service.detection_method || 'Method not retained'}${service.detection_confidence !== null ? ` · Nmap ${service.detection_confidence}/10` : ''}`],
+                  ['Detection', `${service.detection_method || 'Method not retained'}${service.detection_confidence != null ? ` · Confidence ${service.detection_confidence}/10` : ''}`],
                   ['Last observed', when(service.last_seen_at)],
                   ['Identity observed', when(service.identity_observed_at)],
                   ['Source execution', readable(service.observation_status)],
@@ -604,13 +616,13 @@ function ServiceDetails({
           {service.evidence_truncated && <p className="text-amber-300">Only the most recent evidence/history entries are shown.</p>}
           {service.evidence.map((evidence, index) => <div key={`${evidence.ref}:${index}`} className="rounded-sm border border-gray-800 p-3">
             <p className="break-all font-mono text-xs text-gray-300">{evidence.ref}</p>
-            <p className="mt-1 text-gray-500">{when(evidence.observed_at)} · {evidence.vantage || 'Runner not retained'} · {evidence.status}</p>
+            <p className="mt-1 text-gray-500">{evidence.historical_locator && 'Previous locator · '}{when(evidence.observed_at)} · {evidence.vantage || 'Runner not retained'} · {evidence.status}</p>
             {evidence.sha256 && <p className="mt-1 break-all text-xs text-gray-500">SHA-256: {evidence.sha256}</p>}
             {evidence.hunt_id && <Link href={`/hunt?target=${encodeURIComponent(target.id)}&run=${encodeURIComponent(evidence.hunt_id)}`} className="mt-2 inline-block text-blue-300 hover:underline">Open source Hunt</Link>}
             {evidence.scan_id && <Link href={`/scans/${encodeURIComponent(evidence.scan_id)}`} className="mt-2 inline-block text-blue-300 hover:underline">Open source scan</Link>}
           </div>)}
           <h4 className="pt-2 font-medium text-white">Observed history</h4>
-          {service.history.map((item, index) => <p key={`${item.evidence_ref}:${index}`} className="text-gray-400">{when(item.observed_at)} · {item.service} {item.product || ''} {item.version || 'version unknown'} · {item.state}</p>)}
+          {service.history.map((item, index) => <p key={`${item.evidence_ref}:${index}`} className="text-gray-400">{item.historical_locator && 'Previous locator · '}{when(item.observed_at)} · {item.service} {item.product || ''} {item.version || 'version unknown'} · {item.state}</p>)}
         </>}
       </div>
     </aside>,

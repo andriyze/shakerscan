@@ -96,6 +96,12 @@ sync_dev_sources() {
         [ -f "$package_dir/__init__.py" ] || continue
         package="$(basename "$package_dir")"
         mkdir -p "/app/$package"
+        # Mirror the clean worker's Python-only capabilities copy on every
+        # restart. Only the full image ships the NSE asset to be refreshed.
+        if [ "$package" = capabilities ] && [ ! -f /app/capabilities/nse_http.nse ]; then
+            cp -f "$package_dir"*.py "/app/$package/" || exit 1
+            continue
+        fi
         cp -rf "$package_dir." "/app/$package/"
     done
 }

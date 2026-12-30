@@ -2739,17 +2739,28 @@ def _web_components_section(rows: list[Mapping[str, Any]]) -> dict[str, Any] | N
     except ModuleNotFoundError:  # package import
         from scanner.scanner_tools.web_identity import sanitized_claim as sanitized
     items = []
-    for row in rows[:60]:
+    seen = set()
+    truncated = False
+    for row in rows:
         claim = sanitized(row)
         if claim is None:
             continue
-        items.append({key: claim[key] for key in (
+        item = {key: claim[key] for key in (
             "role", "base_path", "product", "product_status", "version", "version_status",
             "package_version", "distribution", "basis", "recipe_version",
-        )})
+        )}
+        # Repeated results for one binding must not crowd out other builds or backends.
+        key = (_http_origin(row.get("url")), str(row.get("connected_address") or ""), *item.values())
+        if key in seen:
+            continue
+        if len(items) == 60:
+            truncated = True
+            break
+        seen.add(key)
+        items.append(item)
     if not items:
         return None
-    return {"items": items, "count": len(items),
+    return {"items": items, "count": len(items), "truncated": truncated,
             "note": ("Products named by fixed read-only recipes against a negative control. A probable "
                      "product or an inferred version is not exact; advisory matches stay candidates.")}
 

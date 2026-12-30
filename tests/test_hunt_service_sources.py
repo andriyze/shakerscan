@@ -69,6 +69,60 @@ def test_shared_projection_preserves_provenance_without_raw_banners_or_duplicate
     assert "PRIVATE-BANNER" not in json.dumps(first)
 
 
+@pytest.mark.parametrize("status", ["completed", "partial"])
+def test_reported_package_survives_receipt_validation_and_advisory_review(status, monkeypatch):
+    from api.exposure.service_intel import enrich_service
+    from scanner.scanner_tools.device_advisories import match_advisories
+
+    monkeypatch.setenv("PATH", "")
+    package = "Example_1.2 Ubuntu-3ubuntu0.6"
+    observation = {**OBSERVATION, "protocol": "HTTPS", "product": "Example",
+                   "version_reported": package, "version_basis": "reported",
+                   "cpe": "cpe:/a:example:example:1.2"}
+    row, *_ = fixture(observations=[observation], status=status)
+    source = validated_hunt_source(row, TARGET)
+    services, rejected = build_inventory(TARGET, [source], now=NOW)
+    service, = services
+    assert not rejected and "PRIVATE-BANNER" not in json.dumps([source, service])
+    assert (service["protocol"], service["product"], service["version"]) == ("https", "Example", "1.2")
+    assert (service["version_reported"], service["version_basis"]) == (package, "reported")
+    component, = service["components"]
+    assert (component["package_version"], component["distribution"]) == (package, "ubuntu")
+    record = {"advisory_id": "CVE-2026-1000", "product": "Example",
+              "cpe": "cpe:/a:example:example", "version_end_excluding": "2.0"}
+    enrich_service(service, {"status": "available", "advisories": [record]}, match_advisories)
+    candidate, = service["cve_candidates"]
+    assert candidate["component"]["package_version"] == package
+    assert candidate["applicability_status"] == "unresolved"
+    assert candidate["unresolved_reason"] == "distribution_package"
+    assert service["findings"] == []
+
+
+@pytest.mark.parametrize("build", ["1.2", "1.2-ent", "1.2-3ubuntu0.6", "1.2 Debian 3+deb12u1"])
+def test_explicit_build_tokens_survive_the_shared_projection(build):
+    row, *_ = fixture(observations=[{**OBSERVATION, "version_reported": build, "version_basis": "reported"}])
+    source = validated_hunt_source(row, TARGET)
+    service, = build_inventory(TARGET, [source], now=NOW)[0]
+    assert service["version_reported"] == build and service["version"] == "1.2"
+
+
+@pytest.mark.parametrize("build", [
+    "PRIVATE-BANNER", "Example_8.1 Ubuntu-3ubuntu0.1", "Other_1.2 Ubuntu-3ubuntu0.1",
+    "Example_1.20 Ubuntu-3ubuntu0.1", "Example_1.2 PRIVATE-BANNER", "1.2?token=SECRET",
+])
+def test_unrelated_build_and_protocol_text_never_enters_the_shared_inventory(build):
+    row, *_ = fixture(observations=[{
+        **OBSERVATION, "product": "Example", "protocol": "https PRIVATE-PROTO",
+        "version_reported": build, "version_basis": "reported",
+    }])
+    source = validated_hunt_source(row, TARGET)
+    service, = build_inventory(TARGET, [source], now=NOW)[0]
+    assert (service["product"], service["version"]) == ("Example", "1.2")
+    assert service["version_reported"] is None and service["protocol"] is None
+    assert service["components"][0]["package_version"] is None
+    assert build not in json.dumps(source) and "PRIVATE" not in json.dumps(source)
+
+
 @pytest.mark.parametrize("status", ["partial", "failed", "cancelled"])
 def test_partial_and_interrupted_work_keeps_positive_evidence_without_claiming_completion(status):
     row, *_ = fixture(status=status)
@@ -125,6 +179,22 @@ def test_legacy_http_fingerprint_without_backend_address_remains_explicitly_unat
     row, *_ = fixture(observations=[{"kind": "http_fingerprint", "url": TARGET["locator"], "status": 200}], capability="web.probe")
     service = build_inventory(TARGET, [validated_hunt_source(row, TARGET)], now=NOW)[0][0]
     assert service["address"] is None and service["application_origin"] == TARGET["locator"]
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_saved_web_claims_keep_the_same_request_names_in_hunt_and_scan(scheme):
+    host = "app.example.test"
+    raw = {"kind": "http_fingerprint", "url": f"{scheme}://{host}:8443/?token=PRIVATE",
+           "status": 200, "webserver": "nginx/1.24.0 (Ubuntu)", "pinned_address": "192.0.2.1",
+           "host": "untrusted.example", "sni": "untrusted.example"}
+    row, *_ = fixture(observations=[raw], capability="web.probe", status="partial")
+    source = validated_hunt_source(row, TARGET)
+    hunt, = build_inventory(TARGET, [source], now=NOW)[0]
+    direct, = build_inventory(TARGET, [{**source, "observations": [raw]}], now=NOW)[0]
+    assert hunt["components"] == direct["components"]
+    for claim in hunt["components"][0]["claims"].values():
+        assert claim["host"] == host and claim["sni"] == (host if scheme == "https" else None)
+    assert "PRIVATE" not in json.dumps(hunt) and "untrusted" not in json.dumps(hunt)
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -227,9 +297,14 @@ def test_oversized_receipt_is_not_loaded_as_shared_knowledge():
 
 def test_a_port_hint_does_not_refresh_a_previous_product_fingerprint():
     old_row, *_ = fixture()
-    hint_row, *_ = fixture(observations=[{**OBSERVATION, "kind": "open_port"}], capability="ports.discover")
+    hint = {**OBSERVATION, "kind": "open_port", "protocol": "https",
+            "version_basis": "reported", "version_reported": "PRIVATE-BUILD"}
+    hint_row, *_ = fixture(observations=[hint], capability="ports.discover")
     old_source = validated_hunt_source(old_row, TARGET)
     new_source = validated_hunt_source(hint_row, TARGET)
+    projected, = new_source["observations"]
+    assert all(projected.get(key) is None for key in ("protocol", "version_basis", "version_reported"))
+    assert "PRIVATE-BUILD" not in json.dumps(new_source)
     new_source.update(ref="hunt:new:hint", observed_at=(NOW + timedelta(days=8)).isoformat())
     service = build_inventory(TARGET, [old_source, new_source], now=NOW + timedelta(days=9))[0][0]
     assert service["product"] == "test-server"

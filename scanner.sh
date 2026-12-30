@@ -44,6 +44,7 @@ PLATFORM_WSL=0
 USE_PREBUILT=1
 PREBUILT_COMPOSE_FILE="docker-compose.release.yml"
 IMAGE_TAG_OVERRIDE=""
+WORKER_TARGET_CHOICE=""
 LOCAL_BUILD_MARKER="$SCRIPT_DIR/.shakerscan-local-build"
 BUILD_RECEIPT_FILE="$SCRIPT_DIR/.shakerscan-build-receipt.json"
 BUILD_RECEIPT_ACTIVE=0
@@ -731,6 +732,9 @@ update_compose_file_args() {
         COMPOSE_FILE_ARGS=(-f "$PREBUILT_COMPOSE_FILE")
     else
         COMPOSE_FILE_ARGS=(-f docker-compose.yml)
+        if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ]; then
+            COMPOSE_FILE_ARGS+=(-f docker-compose.no-nmap.yml)
+        fi
     fi
 }
 
@@ -1964,7 +1968,7 @@ configure_runtime_mode() {
 
     if [ "$RUNTIME_MODE_EXPLICIT" -eq 0 ]; then
         case "$persisted_mode" in
-            local)
+            local-no-nmap|local)
                 # Never let stale runtime state turn a source-less curl install
                 # into a local build that it cannot perform.
                 if has_local_source_tree; then
@@ -2021,6 +2025,22 @@ configure_runtime_mode() {
         fi
     fi
 
+    # Never silently substitute a published worker for an Nmap-free source
+    # install, even when a release lock appears after the first build.
+    export SHAKERSCAN_WORKER_TARGET="${WORKER_TARGET_CHOICE:-worker}"
+    if [ "$persisted_mode" = local-no-nmap ] && [ -z "${WORKER_TARGET_CHOICE:-}" ]; then
+        export SHAKERSCAN_WORKER_TARGET=worker-no-nmap
+    fi
+    if [ "$SHAKERSCAN_WORKER_TARGET" = worker-no-nmap ]; then
+        if [ "$USE_PREBUILT" -eq 1 ] || [ -n "$IMAGE_TAG_OVERRIDE" ] ||
+           ! has_local_source_tree || [ ! -f "$SCRIPT_DIR/docker-compose.no-nmap.yml" ]; then
+            echo "The Nmap-free worker requires a source checkout and local build. Use ./scanner.sh start --local --without-nmap. Published images include Nmap." >&2
+            return 1
+        fi
+        export SCANNER_LOCAL_WORKER_IMAGE="${COMPOSE_PROJECT_NAME}-worker:no-nmap"
+        echo "Nmap-free source worker selected. Live device scans, Nmap fingerprints and NSE checks are unavailable. Saved reports remain accessible." >&2
+    fi
+
     case "$command" in
         build|rebuild)
             USE_PREBUILT=0
@@ -2051,6 +2071,9 @@ record_runtime_mode() {
             ;;
     esac
 
+    if [ "$mode" = local ] && [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ]; then
+        mode=local-no-nmap
+    fi
     printf '%s\n' "$mode" > "$tmp"
     chmod 600 "$tmp"
     mv "$tmp" "$LOCAL_BUILD_MARKER"
@@ -2600,6 +2623,8 @@ print_help() {
     echo "  -f, --follow       Follow logs"
     echo "  -y, --yes          Auto-confirm dependency installation"
     echo "  --local            Force local Docker build instead of prebuilt images"
+    echo "  --without-nmap     Source build without Nmap, live device scans or NSE (remembered)"
+    echo "  --with-nmap        Restore the default worker on the next start or build"
     echo "  --prebuilt         Force prebuilt Docker Hub images (default for curl installs)"
     echo "  --image-tag TAG    Override Docker image tag (default: latest)"
     echo "  --remote           Bind UI/API to this host's Tailscale IPv4 address"
@@ -2626,6 +2651,7 @@ print_help() {
     echo "  ./scanner.sh fleet join-token --ttl 24h"
     echo "  ./scanner.sh fleet join-token --ttl 1h --max-uses 5 --transport broker"
     echo "  ./scanner.sh start --local            # Build locally and start"
+    echo "  ./scanner.sh start --local --without-nmap  # Install from source without Nmap"
     echo "  ./scanner.sh rebuild ui               # Apply UI-only changes without touching the fleet"
     echo "  ./scanner.sh start -w 10              # Start with 10 workers"
     echo "  ./scanner.sh start --image-tag $(get_release_version)  # Use this release's published tag"
@@ -2689,7 +2715,6 @@ start_services() {
         else
             echo -e "${GREEN}Building application images from this checkout...${NC}"
             build_local_images || return 1
-            record_runtime_mode local || return 1
         fi
     fi
     if [ "$USE_PREBUILT" -eq 1 ]; then
@@ -2738,7 +2763,7 @@ start_services() {
         compose restart api worker agent-tool-worker || true
         REDIS_STATE_RESET=0
     fi
-    if [ "${SHAKERSCAN_NETWORK_WORKER_ENABLED:-true}" = "false" ]; then
+    if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ] || [ "${SHAKERSCAN_NETWORK_WORKER_ENABLED:-true}" = "false" ]; then
         compose --profile devices stop device-worker || return 1
         restore_device_workers=0
     elif [ "$restore_device_workers" -gt 0 ]; then
@@ -2752,6 +2777,9 @@ start_services() {
     if [ "$restore_gungnir" -gt 0 ]; then
         echo -e "${YELLOW}Recreating the Gungnir CT monitor from the selected image...${NC}"
         compose --profile gungnir up --no-build -d --force-recreate gungnir-worker || return 1
+    elif [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ]; then
+        # An in-place start can change variants without changing the release version.
+        refresh_clean_gungnir running || return 1
     fi
     echo ""
     wait_for_url "API" "$(api_probe_url)/health" 120 || return 1
@@ -2768,6 +2796,7 @@ start_services() {
     else
         # Local builds: remember the release (so a restart is not taken for an upgrade); their
         # images are the operator's, never pruned here.
+        record_runtime_mode local || return 1
         record_started_release keep || return 1
     fi
     echo -e "${GREEN}Services started.${NC}"
@@ -3332,10 +3361,11 @@ write_build_receipt() {
         --arg started_at "$BUILD_RECEIPT_STARTED_AT" \
         --arg finished_at "$finished_at" \
         --arg source_revision "${GIT_COMMIT:-unknown}" \
+        --arg worker_target "${SHAKERSCAN_WORKER_TARGET:-worker}" \
         --arg detail "$detail" \
         --argjson exit_code "$exit_code" \
         --argjson free_kb "${free_kb:-null}" \
-        '{schema_version:"shakerscan-build-receipt/v1",operation:$operation,scope:$scope,status:$status,phase:$phase,started_at:$started_at,finished_at:(if $finished_at == "" then null else $finished_at end),source_revision:$source_revision,exit_code:$exit_code,free_kb:$free_kb,detail:(if $detail == "" then null else $detail end)}' \
+        '{schema_version:"shakerscan-build-receipt/v1",operation:$operation,scope:$scope,worker_target:$worker_target,status:$status,phase:$phase,started_at:$started_at,finished_at:(if $finished_at == "" then null else $finished_at end),source_revision:$source_revision,exit_code:$exit_code,free_kb:$free_kb,detail:(if $detail == "" then null else $detail end)}' \
         > "$tmp" 2>/dev/null; then
         mv "$tmp" "$BUILD_RECEIPT_FILE"
     else
@@ -3361,8 +3391,9 @@ local_application_images_ready() {
     # Only a successful full build is an atomic application image set. A
     # scanner-only or UI-only rebuild deliberately cannot authorize startup of
     # the untouched roles at a new source revision.
-    if ! jq -e --arg revision "${GIT_COMMIT:-unknown}" '
+    if ! jq -e --arg revision "${GIT_COMMIT:-unknown}" --arg target "${SHAKERSCAN_WORKER_TARGET:-worker}" '
         .schema_version == "shakerscan-build-receipt/v1" and
+        (.worker_target // "worker") == $target and
         .status == "completed" and
         .phase == "complete" and
         .scope == "all" and
@@ -3371,6 +3402,10 @@ local_application_images_ready() {
         return 1
     fi
 
+    if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ]; then
+        api_image="${COMPOSE_PROJECT_NAME:-shakerscan}-api:no-nmap"
+        verify_clean_worker "$worker_image" || return 1
+    fi
     for image in "$worker_image" "$api_image" "$ui_image"; do
         docker image inspect "$image" >/dev/null 2>&1 || return 1
     done
@@ -3518,17 +3553,27 @@ resolve_built_image_id() {
     return 1
 }
 
+verify_clean_worker() {
+    local variant
+    variant="$(docker_cli image inspect --format '{{index .Config.Labels "org.shakerscan.worker.nmap"}}' "$1")" || return 1
+    [ "$variant" = absent ]
+}
+
 build_local_scanner_family() {
     local no_cache="${1:-}"
     local worker_image_id
     local worker_image="${SCANNER_LOCAL_WORKER_IMAGE:-shakerscan-worker:local}"
 
     # Build the scanner runtime once. The slim API image uses it as a source stage.
-    run_build_step scanner_runtime compose build $no_cache worker
+    run_build_step scanner_runtime compose build $no_cache worker || return 1
     # The source Compose service builds and tags this exact explicit image.
     # Querying a running worker here can return the retired pre-build ID.
     if ! worker_image_id="$(resolve_built_image_id "$worker_image")"; then
         fail_build 1 "could not resolve the newly built worker image"
+        return 1
+    fi
+    if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ] && ! verify_clean_worker "$worker_image_id"; then
+        fail_build 1 "worker is missing the verified Nmap-free image label"
         return 1
     fi
     run_build_step api_overlay compose build $no_cache api
@@ -3540,7 +3585,7 @@ build_local_images() {
     # Every local build path (build, rebuild, and start from a checkout without a full build
     # receipt) reaches this; after the first check the probe is a no-op.
     ensure_build_network_supported
-    build_local_scanner_family "$no_cache"
+    build_local_scanner_family "$no_cache" || return 1
     run_build_step ui compose build $no_cache ui
 }
 
@@ -3627,16 +3672,6 @@ rebuild_images() {
     existing_agent_tool_worker="$(running_compose_service_count agent-tool-worker)"
     existing_device_workers="$(running_device_worker_count)"
     existing_api="$(running_compose_service_count api)"
-    # A running installation should gain default network capacity on rebuild too.
-    # Building a stopped stack still leaves all services stopped.
-    if [ "$REFRESH_WORKERS" -eq 1 ] && [ "${existing_api:-0}" -gt 0 ]; then
-        if [ "${SHAKERSCAN_NETWORK_WORKER_ENABLED:-true}" = "false" ]; then
-            compose --profile devices stop device-worker || return 1
-            existing_device_workers=0
-        elif [ "${existing_device_workers:-0}" -eq 0 ]; then
-            existing_device_workers=1
-        fi
-    fi
     existing_ui="$(running_compose_service_count ui)"
 
     if [ "$SERVICES" = "ui" ]; then
@@ -3648,14 +3683,23 @@ rebuild_images() {
         run_build_step ui compose build $NO_CACHE ui
     fi
 
-    record_runtime_mode local
-
+    # Leave running services and the remembered variant intact through builds and backup.
     if [ "$REFRESH_WORKERS" -eq 1 ] && \
         [ "$((${existing_api:-0} + ${existing_workers:-0} + ${existing_device_workers:-0} + ${existing_agent_tool_worker:-0}))" -gt 0 ]; then
         source "$SCRIPT_DIR/scripts/target_upgrade_backup.sh"
         ensure_target_upgrade_backup || return 1
+        # A device worker can survive a stopped API. Never recreate it in a clean image.
+        if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ] || [ "${SHAKERSCAN_NETWORK_WORKER_ENABLED:-true}" = "false" ]; then
+            compose --profile devices stop device-worker || return 1
+            existing_device_workers=0
+        elif [ "${existing_api:-0}" -gt 0 ] && [ "${existing_device_workers:-0}" -eq 0 ]; then
+            existing_device_workers=1
+        fi
     fi
     if [ "$REFRESH_WORKERS" -eq 1 ]; then
+        if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ]; then
+            refresh_clean_gungnir running || return 1
+        fi
         refresh_workers_after_rebuild "$existing_workers"
         refresh_running_service_after_rebuild agent-tool-worker "$existing_agent_tool_worker"
         refresh_device_worker_after_rebuild "$existing_device_workers"
@@ -3687,6 +3731,7 @@ rebuild_images() {
         verify_specialized_worker_identity "$existing_agent_tool_worker" "$existing_device_workers"
     fi
 
+    record_runtime_mode local
     finish_build_receipt
     echo -e "${GREEN}Rebuild complete${NC}"
     echo ""
@@ -3760,6 +3805,37 @@ refresh_device_worker_after_rebuild() {
     fi
     echo -e "${YELLOW}Recreating connected-device worker from rebuilt image...${NC}"
     compose --profile devices up --no-build -d --force-recreate device-worker
+}
+
+refresh_clean_gungnir() {
+    local rows id state config_hash
+    local selection=(--filter status=running)
+    local dependencies=(--no-deps)
+    if [ "$1" = start ]; then
+        # Only an explicit start may replace a stopped monitor or start dependencies.
+        if ! verify_clean_worker "$SCANNER_LOCAL_WORKER_IMAGE"; then
+            echo "Cannot verify the Nmap-free worker. Run ./scanner.sh build --local --without-nmap first." >&2
+            return 1
+        fi
+        selection=(--all)
+        dependencies=()
+    fi
+    rows="$(docker_cli ps --no-trunc "${selection[@]}" \
+        --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-shakerscan}" \
+        --filter "label=com.docker.compose.service=gungnir-worker" \
+        --filter "label=com.docker.compose.oneoff=False" \
+        --format '{{.ID}}|{{.State}}|{{.Label "com.docker.compose.config-hash"}}')" || return 1
+    [ "$1" = start ] || [ -n "$rows" ] || return 0
+    # Compose can replace its own containers. The dashboard creates monitors without
+    # a config hash, so retire those by ID first to free the Compose service name.
+    while IFS='|' read -r id state config_hash; do
+        [ -n "$id" ] && [ -z "$config_hash" ] || continue
+        if [ "$state" = running ]; then
+            docker_cli stop "$id" >/dev/null || return 1
+        fi
+        docker_cli rm "$id" >/dev/null || return 1
+    done <<< "$rows"
+    compose --profile gungnir up --no-build -d "${dependencies[@]}" --force-recreate gungnir-worker
 }
 
 reset_database() {
@@ -4633,6 +4709,8 @@ gungnir_cmd() {
             echo -e "${GREEN}Starting Gungnir CT monitor...${NC}"
             if [ "$USE_PREBUILT" -eq 1 ]; then
                 compose --profile gungnir up --no-build -d gungnir-worker
+            elif [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ]; then
+                refresh_clean_gungnir start || return 1
             else
                 compose --profile gungnir up -d gungnir-worker
             fi
@@ -4692,6 +4770,10 @@ model_intake_cmd() {
 devices_cmd() {
     local subcmd=${1:-"status"}
 
+    if [ "${SHAKERSCAN_WORKER_TARGET:-worker}" = worker-no-nmap ] && [[ "$subcmd" = start || "$subcmd" = restart ]]; then
+        echo "Device scans require the full worker. Run ./scanner.sh start --local --with-nmap to restore it." >&2
+        return 1
+    fi
     case "$subcmd" in
         start)
             echo -e "${GREEN}Starting network scanning capacity...${NC}"
@@ -4770,6 +4852,22 @@ while [[ $# -gt 0 ]]; do
             ;;
         -y|--yes)
             ASSUME_YES=1
+            shift
+            ;;
+        --without-nmap|--with-nmap)
+            case "$COMMAND" in
+                start|restart|build|rebuild) ;;
+                *) echo "Use $1 with start, restart, build or rebuild." >&2; exit 2 ;;
+            esac
+            if [ -n "$WORKER_TARGET_CHOICE" ]; then
+                echo "Choose one worker variant." >&2
+                exit 2
+            fi
+            if [ "$1" = --without-nmap ]; then
+                WORKER_TARGET_CHOICE=worker-no-nmap
+            else
+                WORKER_TARGET_CHOICE=worker
+            fi
             shift
             ;;
         --local)
@@ -4875,6 +4973,15 @@ if [ "$COMMAND_HELP_ONLY" -eq 1 ]; then
             exit 0
             ;;
     esac
+fi
+
+if [ "$COMMAND" = rebuild ] && [ -n "$WORKER_TARGET_CHOICE" ]; then
+    for arg in "${ARGS[@]}"; do
+        if [ "$arg" = ui ]; then
+            echo "A UI-only rebuild cannot change the worker variant." >&2
+            exit 2
+        fi
+    done
 fi
 
 if [ "$LAN_ACCESS" -eq 1 ]; then

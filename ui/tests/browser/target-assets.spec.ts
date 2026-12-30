@@ -73,6 +73,7 @@ async function expectNoResponseProbeIsNotADiscoveredPort(page: Page) {
   await expect(page.getByText('53/udp',{exact:true})).toBeHidden()
   await probes.click()
   await expect(page.getByText('53/udp',{exact:true})).toBeVisible()
+  await expect(page.locator('details').filter({ has: probes }).getByText('192.0.2.10',{exact:true})).toBeVisible()
   await expect(page.getByText('No response',{exact:true})).toBeVisible()
   await expect(page.getByText('Expected protocol: domain',{exact:true})).toBeVisible()
 }

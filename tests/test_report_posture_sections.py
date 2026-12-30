@@ -159,6 +159,60 @@ def test_technologies_are_collected_without_duplicates():
     assert "nginx" in names
 
 
+def _component_row(**changes):
+    return {
+        "kind": "http_component", "role": "application", "base_path": "/",
+        "url": "https://app.example.test/?private=SECRET", "connected_address": "192.0.2.1",
+        "product_key": "jenkins", "product_status": "identified", "product": "SECRET",
+        "version": "2.401.3", "version_status": "reported", "basis": "recipe",
+        "headers": {"token": "SECRET"}, **changes,
+    }
+
+
+def test_only_distinct_valid_web_claims_count_toward_the_report_limit():
+    invalid = _component_row(product_key="invalid")
+    first = _component_row()
+    rows = [invalid, first] * 60 + [
+        _component_row(basis=[]),
+        _component_row(version="2.401.4"),
+        _component_row(connected_address="192.0.2.2"),
+        _component_row(url="https://other.example.test/"),
+        _component_row(product_key="grafana", version="10.2.3"),
+    ]
+    section = _posture_sections({"discover.identify": rows})["discovery"]["web_components"]
+    assert section["count"] == 5 and not section["truncated"]
+    assert [(item["product"], item["version"]) for item in section["items"]] == [
+        ("Jenkins", "2.401.3"), ("Jenkins", "2.401.4"), ("Jenkins", "2.401.3"),
+        ("Jenkins", "2.401.3"), ("Grafana", "10.2.3"),
+    ]
+    assert "SECRET" not in str(section) and "192.0.2." not in str(section)
+
+
+def test_web_claims_report_truncation_only_for_an_omitted_distinct_claim():
+    rows = [_component_row(version=f"2.401.{i}") for i in range(60)]
+    rows.extend([rows[0], _component_row(product_key="invalid")])
+    section = _posture_sections({"discover.identify": rows})["discovery"]["web_components"]
+    assert section["count"] == 60 and not section["truncated"]
+    rows.append(_component_row(version="2.401.60"))
+    section = _posture_sections({"discover.identify": rows})["discovery"]["web_components"]
+    assert section["truncated"] and len(section["items"]) == section["count"] == 60
+
+
+def test_malformed_web_claim_fields_do_not_break_the_report_or_inventory():
+    from api.exposure.service_inventory import build_inventory
+
+    invalid = [_component_row(**{field: {}}) for field in ("basis", "recipe", "distribution")]
+    rows = [*invalid, _component_row(signals=[{}, ["bad"], "header:x-jenkins"]),
+            _component_row(product_key="grafana", version="10.2.3")]
+    section = _posture_sections({"discover.identify": rows})["discovery"]["web_components"]
+    assert [item["product"] for item in section["items"]] == ["Jenkins", "Grafana"]
+    services, rejected = build_inventory({"kind": "web", "id": "example"}, [{"observations": rows}])
+    assert rejected == len(invalid)
+    components = {item["product"]: item for item in services[0]["components"]}
+    assert set(components) == {"Jenkins", "Grafana"}
+    assert components["Jenkins"]["claims"]["product"]["signals"] == ["header:x-jenkins"]
+
+
 def test_a_section_with_no_observations_is_omitted_not_faked():
     # An http-only target has no TLS action, and reporting an empty certificate would imply one was
     # inspected.

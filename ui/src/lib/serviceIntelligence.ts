@@ -4,6 +4,7 @@ import { fetchHeavyRead } from './busyRetry.mjs'
 
 export interface ServiceEvidence {
   ref: string
+  historical_locator?: boolean
   scan_id: string | null
   hunt_id?: string | null
   action_id: string | null
@@ -43,6 +44,7 @@ export interface ServiceCandidate {
   new_since_observation?: boolean
 }
 export interface ComponentClaim {
+  provider?: string
   basis: string
   source_field: string | null
   recipe: string | null
@@ -166,7 +168,7 @@ export interface ServiceRecord {
   observation_status: string
   evidence: ServiceEvidence[]
   evidence_truncated: boolean
-  history: Array<{ service: string; product: string | null; version: string | null; state: string; observed_at: string | null; evidence_ref: string }>
+  history: Array<{ service: string; product: string | null; version: string | null; state: string; observed_at: string | null; evidence_ref: string; historical_locator?: boolean }>
   findings: Array<{ id: string; title: string; severity: string; status: string; proof_state: string | null; last_verification_verdict: string | null }>
   cve_candidates: ServiceCandidate[]
   candidates_truncated: boolean

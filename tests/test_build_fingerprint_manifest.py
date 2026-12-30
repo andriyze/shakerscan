@@ -94,9 +94,44 @@ def test_worker_handler_package_is_copied_into_release_image():
         for line in dockerfile.splitlines()
         if line.startswith("COPY api/")
         and not line.startswith("COPY api/*.py")
+        # Only complete package copies count here. The shared worker stage
+        # also copies Python modules before the full worker adds the NSE file.
+        and not line.startswith("COPY api/capabilities/*.py ")
     }
 
     assert api_packages == copied_packages
+
+
+def test_worker_target_matches_only_its_actual_runtime_contents(tmp_path, monkeypatch):
+    from scanner.scanner_tools.build_fingerprint import runtime_file_map
+
+    workspace = tmp_path / "workspace"
+    runtime = tmp_path / "app"
+    inputs = tmp_path / "build-inputs"
+    for path in ("scanner/findings.py", "api/worker.py", "api/capabilities/nse.py",
+                 "api/capabilities/nse_http.nse", "api/capabilities/other.json"):
+        for copy in (workspace / path, runtime / path.split("/", 1)[1]):
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_text("fixture\n")
+
+    def runtime_hash():
+        return hash_source_files(runtime_file_map(str(runtime), str(inputs)), require_all=True)
+
+    monkeypatch.delenv("SHAKERSCAN_WORKER_TARGET", raising=False)
+    full_files = source_file_map(str(workspace))
+    full = hash_source_files(full_files, require_all=True)
+    assert full and full == runtime_hash()
+    monkeypatch.setenv("SHAKERSCAN_WORKER_TARGET", "worker-no-nmap")
+    clean_files = source_file_map(str(workspace))
+    assert set(clean_files) == set(full_files) - {"capabilities/nse_http.nse"}
+    clean = hash_source_files(clean_files, require_all=True)
+    # Environment alone must never hide a script actually present in the runtime.
+    assert clean and clean != full and runtime_hash() == full
+    (runtime / "capabilities/nse_http.nse").unlink()
+    assert runtime_hash() == clean
+    monkeypatch.setenv("SHAKERSCAN_WORKER_TARGET", "worker")
+    assert source_file_map(str(workspace)) == full_files
+    assert runtime_hash() != full
 
 
 def test_dockerfile_and_payload_pack_changes_invalidate_fingerprint(tmp_path):

@@ -30,7 +30,7 @@ or the SBOM, or open an issue and we will provide it.
 | ffuf | Joona Hoikkala and contributors | https://github.com/ffuf/ffuf | MIT | Built from source; content discovery |
 | meg | Tom Hudson (tomnomnom) | https://github.com/tomnomnom/meg | MIT | Built from source; bulk path fetching |
 | gungnir | g0lden (g0ldencybersec) | https://github.com/g0ldencybersec/gungnir | MIT | Built from source; certificate-transparency monitoring |
-| Nmap and the Nmap Scripting Engine | Gordon Lyon and the Nmap Project | https://nmap.org | Nmap Public Source License (see `/usr/share/doc/nmap/copyright`) | Ubuntu package; bounded service and NSE checks |
+| Nmap and the Nmap Scripting Engine | Gordon Lyon and the Nmap Project | https://nmap.org | Nmap Public Source License (see `/usr/share/doc/nmap/copyright`) | Ubuntu package in the default worker for service and NSE checks. Excluded from the `worker-no-nmap` build target. |
 | sqlmap | Bernardo Damele A. G., Miroslav Stampar | https://sqlmap.org | GPL-2.0-or-later with the sqlmap licence clarifications | Python package; SQL injection confirmation |
 | testssl.sh | Dirk Wetter and contributors | https://github.com/testssl/testssl.sh | GPL-2.0 | Pinned snapshot bundled; TLS assessment |
 | Playwright (Python) and Chromium | Microsoft Corporation; The Chromium Authors | https://playwright.dev | Apache-2.0; Chromium BSD-3-Clause and bundled third-party licences | Base image and browser automation |
