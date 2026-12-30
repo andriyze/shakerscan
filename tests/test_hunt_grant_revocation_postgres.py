@@ -526,8 +526,12 @@ def test_a_revoked_pre_authorized_grant_is_not_granted_again_by_the_start_bounds
     note = shown["auto_grant_withheld_note"]  # printed by `shakerscan approve` and `permissions show`
     assert note.startswith(f"Asked again because grant {auto['id']} (state-changing) was revoked at ")
     assert "by alice@example.test" in note and "allow_state_changing_http" in note
-    withheld = {"coverage": "capability:state-changing", "fields": ["allow_state_changing_http"],
-                "flags": ["account-creation", "active-replay", "state-changing"]}
+    # Every bundle that could restore the revoked write permission must stay withheld.
+    withheld = {
+        "coverage": "capability:state-changing",
+        "fields": ["allow_state_changing_http"],
+        "flags": ["account-creation", "active-replay", "auth-path-probes", "full-hunt", "state-changing"],
+    }
     (listed,) = run(env, list_grants(env.conn, hunt["id"]))
     assert listed["auto_grant_withheld"] == withheld
     revoked_event = run(env, env.conn.fetchval(

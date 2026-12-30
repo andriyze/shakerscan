@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, Mapping
 
 from hunt.capability_executor import CapabilityAdapterResult, Cancelled, Heartbeat
 from runtime.capability_registry import CapabilitySpec
+from runtime.hunt_http_contract import WRITE_METHODS, measure_http_dispatches
 
 
 InlineOperation = Callable[[], Awaitable[Mapping[str, Any]]]
@@ -78,7 +79,8 @@ class HttpRequestExecutionAdapter(_InlineAdapter):
     ) -> CapabilityAdapterResult:
         del heartbeat
         started = time.perf_counter()
-        operation = asyncio.create_task(self._operation())
+        with measure_http_dispatches() as usage:
+            operation = asyncio.create_task(self._operation())
         try:
             while not operation.done():
                 await asyncio.wait({operation}, timeout=0.1)
@@ -88,10 +90,15 @@ class HttpRequestExecutionAdapter(_InlineAdapter):
                         await operation
                     except asyncio.CancelledError:
                         pass
+                    actual = {**self._requested_budget, **self._wall_budget(started, execution_started=True)}
+                    if usage.measured:
+                        for key, amount in (("http_requests", usage.requests), ("state_changing_requests", usage.writes)):
+                            if key in actual:
+                                actual[key] = amount
                     return CapabilityAdapterResult(status="cancelled", errors=("cancelled",),
-                        execution_started=True,
-                        actual_budget={**self._requested_budget, **self._wall_budget(started, execution_started=True)},
-                        redacted_execution={**self._redacted_execution, "usage_uncertain": True})
+                        execution_started=not usage.measured or usage.requests > 0,
+                        actual_budget=actual,
+                        redacted_execution={**self._redacted_execution, "usage_uncertain": not usage.measured})
             result = dict(await operation)
         finally:
             if not operation.done():
@@ -101,24 +108,18 @@ class HttpRequestExecutionAdapter(_InlineAdapter):
                 except asyncio.CancelledError:
                     pass
         self.result = result
-        execution_started = isinstance(result.get("request"), Mapping)
-        followed = max(0, int(result.get("hops_followed") or 0))
+        request_view = result.get("request") if isinstance(result.get("request"), Mapping) else {}
+        usage.reconcile(result, write=str(request_view.get("method") or "").upper() in WRITE_METHODS)
+        execution_started = usage.requests > 0
         # The wall it took, at least a second, whether or not a request was sent: a request
         # refused before sending (scope, approval) is charged that second rather than leaving the
         # whole hold on the clock, as an omitted dimension would.
         actual = self._wall_budget(started, execution_started=True)
         if "http_requests" in self._requested_budget:
-            actual["http_requests"] = min(
-                int(self._requested_budget["http_requests"]),
-                1 + followed if execution_started else 0,
-            )
+            actual["http_requests"] = min(int(self._requested_budget["http_requests"]), usage.requests)
         if "state_changing_requests" in self._requested_budget:
             # Charge an attempted write even if its response was lost.
-            request_view = result.get("request") if execution_started else {}
-            request_method = str(request_view.get("method") or "").upper()
-            actual["state_changing_requests"] = (
-                1 if execution_started and request_method in {"POST", "PUT", "PATCH", "DELETE"} else 0
-            )
+            actual["state_changing_requests"] = usage.writes
         error = str(result.get("error") or "").strip()
         blocked = bool(
             result.get("needs_approval")

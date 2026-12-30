@@ -78,8 +78,12 @@ def test_web_census_reports_the_untested_frontier_and_settled_work():
     pack = asyncio.run(prior_knowledge.web_prior_knowledge(_web_conn(), "t1"))
     assert pack["schema_version"] == "hunt-prior-knowledge/v1"
     assert pack["endpoints"]["total"] == 3417
-    # The frontier: what a Hunt should spend budget on rather than rediscovering.
-    assert pack["endpoints"]["untested"] == 1944
+    # The actionable frontier includes stale work. Keep the original inventory
+    # split visible so first-time and repeat coverage remain distinguishable.
+    assert pack["endpoints"]["untested"] == 1944 + 831
+    assert pack["endpoints"]["by_test_status"] == {
+        "untested": 1944, "tested": 634, "stale": 831, "gone": 8,
+    }
     assert pack["endpoints"]["by_auth_state"] == {"anonymous": 3000, "user1": 417}
     # Settled work: a Hunt must not re-hunt what the deployment already proved.
     assert pack["findings"]["active"] == 182

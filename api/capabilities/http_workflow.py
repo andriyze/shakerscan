@@ -88,7 +88,7 @@ async def prepare_http_operation(
     timeout_seconds: int, recorder: Callable[..., Any], revalidate: Callable[..., Any],
 ) -> tuple[Callable[..., Any], HttpWorkflowExchange, bool]:
     workflow = uses_http_workflow(inputs)
-    require_http_request_authority(inputs, policy, requested_budget=requested_budget)
+    authorized_write = require_http_request_authority(inputs, policy, requested_budget=requested_budget)
     exchange = HttpWorkflowExchange(str(run['id']), str(action_id), target, tuple(inputs.get('capture') or ()))
     injects_headers = bool(trusted_headers) or any('header' in item for item in inputs.get('request_bindings') or ())
     bindings = tuple(inputs.get('request_bindings') or ())
@@ -154,7 +154,7 @@ async def prepare_http_operation(
                     exchange.capture_response(private)
             response = await execute_bound_http_request(
                 target_url, wire_input, target=target,
-                allow_write=inputs['method'] in {'POST', 'PUT', 'PATCH', 'DELETE'},
+                allow_write=inputs['method'] in {'POST', 'PUT', 'PATCH', 'DELETE'} or authorized_write,
                 transaction_recorder=record, trusted_headers=headers,
                 allow_identity_headers=bool(policy.get('allow_identity_headers')),
                 allow_proxy_override_headers=bool(policy.get('allow_proxy_override_headers')),

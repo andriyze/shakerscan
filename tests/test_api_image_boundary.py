@@ -73,7 +73,8 @@ def test_api_process_execution_reasons_remain_narrow_and_named():
     asm = (API / "asm_inventory.py").read_text(encoding="utf-8")
     arsenal = (API / "command_arsenal.py").read_text(encoding="utf-8")
 
-    assert '"curl", "-sS"' in asm
+    # Globbing stays disabled so one approved URL cannot expand into multiple requests.
+    assert '"curl", "-g", "-sS"' in asm
     assert "version probe" in arsenal
     # The public posture check runs only the bundled engine with a fixed argv and a
     # minimal environment; target input travels on stdin, never in argv.

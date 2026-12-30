@@ -6,14 +6,99 @@ Hunt's explicitly enabled state-changing authority and existing budgets.
 """
 from __future__ import annotations
 
+import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 import json
-from typing import Any, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 BODY_FIELDS = ("json_body", "form_body", "raw_body")
 _BODY_KINDS = {"json_body": "json", "form_body": "form", "raw_body": "raw"}
 MAX_RAW_BODY_BYTES = 262_144
+_VERB_HEADERS = frozenset({"x-http-method-override", "x-http-method", "x-method-override"})
+
+
+def uses_privileged_headers(headers: Any) -> bool:
+    if not isinstance(headers, Mapping) or not headers:
+        return False
+    try:
+        from agent_tools import is_privileged_header
+    except ModuleNotFoundError:  # package import layout
+        from ..agent_tools import is_privileged_header
+    return any(is_privileged_header(name) for name in headers)
+
+
+def overrides_to_write(headers: Any) -> bool:
+    """An ambiguous or non-read override cannot inherit a passive verb's authority."""
+    return isinstance(headers, Mapping) and any(
+        str(name).strip().lower() in _VERB_HEADERS and str(value).strip().upper() not in READ_METHODS
+        for name, value in headers.items()
+    )
+
+
+def http_request_writes(values: Mapping[str, Any]) -> bool:
+    return str(values.get("method") or "GET").upper() in WRITE_METHODS or overrides_to_write(values.get("headers"))
+
+
+def protect_managed_headers(
+    accepted: dict[str, str], rejected: dict[str, str], managed: Mapping[str, Any],
+) -> None:
+    """A broker identity owns all its header names and the standard authentication slots."""
+    if managed:
+        protected = {"authorization", "cookie", *(str(name).strip().lower() for name in managed)}
+        for name in list(accepted):
+            key = name.strip().lower()
+            if key in protected:
+                del accepted[name]
+                rejected[key] = "conflicts_with_managed_principal"
+
+
+@dataclass
+class HttpDispatchUsage:
+    """One logical request, including its prefetch and any redirect requests."""
+    requests: int = 0
+    writes: int = 0
+    measured: bool = False
+    cancelled: Callable[[], bool] | None = None
+
+    def sent(self, write: bool) -> None:
+        if self.cancelled is not None and self.cancelled():
+            raise asyncio.CancelledError()
+        self.requests += 1
+        self.writes += int(write)
+
+    def reconcile(self, result: Mapping[str, Any], *, write: bool = False) -> None:
+        # Operations that provide their own result instead of running the bound sender.
+        if self.measured:
+            return
+        dispatched = bool(result.get("ok") or isinstance(result.get("request"), Mapping))
+        self.requests = int(result.get("prefetch_requests") or 0) + int(result.get("hops_followed") or 0)
+        if dispatched and not str(result.get("error") or "").startswith("target_hold_after_redirect:"):
+            self.sent(write)
+
+
+_USAGE: ContextVar[HttpDispatchUsage | None] = ContextVar("http_dispatch_usage", default=None)
+
+
+@contextmanager
+def measure_http_dispatches(cancelled: Callable[[], bool] | None = None) -> Iterator[HttpDispatchUsage]:
+    """Child tasks inherit the meter, so cancellation cannot erase a send already attempted."""
+    usage = HttpDispatchUsage(cancelled=cancelled)
+    token = _USAGE.set(usage)
+    try:
+        yield usage
+    finally:
+        _USAGE.reset(token)
+
+
+def bound_http_usage() -> HttpDispatchUsage | None:
+    usage = _USAGE.get()
+    if usage is not None:
+        usage.measured = True
+    return usage
 
 
 class HttpAuthorityWithdrawn(ValueError):
@@ -81,7 +166,7 @@ def validate_http_request_input(values: Mapping[str, Any]) -> None:
                 items = value if isinstance(value, list) else [value]
                 if any(not isinstance(item, (str, int, float, bool, type(None))) for item in items):
                     raise ValueError("form_body values must be scalars or lists of scalars")
-    if method in WRITE_METHODS and values.get("follow_redirects") is True:
+    if http_request_writes(values) and values.get("follow_redirects") is True:
         raise ValueError(
             "write redirects are returned without replay; set follow_redirects=false "
             "and issue an explicit next request when required"
@@ -98,8 +183,15 @@ def require_http_request_authority(
     existing target-bound approval revalidation, reservation and cancellation.
     """
     validate_http_request_input(values)
-    writes = values["method"] in WRITE_METHODS
-    if is_saved_login_request(values) or is_default_credential_request(values):
+    writes = http_request_writes(values)
+    if uses_privileged_headers(values.get("headers")):
+        if policy.get("active_testing") is not True:
+            raise HttpAuthorityWithdrawn("privileged HTTP headers require this Hunt's active_testing permission")
+        if requested_budget is not None:
+            amount = requested_budget.get("active_actions")
+            if type(amount) is not int or amount < 1:
+                raise ValueError("privileged HTTP headers require an active_actions reservation")
+    if (is_saved_login_request(values) or is_default_credential_request(values)) and not overrides_to_write(values.get("headers")):
         # A saved login's POST (hunt/saved_logins.py): the person's login.use grant is its write
         # authority (checked at admission and again in the worker, with its URL and count), not
         # the Hunt's state-changing permission, and it is not charged as a state-changing request.

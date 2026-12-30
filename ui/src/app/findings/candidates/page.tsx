@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { Suspense, useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import Link from '@/components/WorkspaceLink'
 import {
   formatDate,
@@ -32,6 +33,20 @@ const OPEN_STATUSES: InvestigationCandidateStatus[] = [
 const PAGE_SIZE = 50
 
 export default function InvestigationCandidatesPage() {
+  return (
+    <Suspense fallback={null}>
+      <CandidateSearch />
+    </Suspense>
+  )
+}
+
+function CandidateSearch() {
+  const params = useSearchParams()
+  const targetId = params.get('target_id')?.trim() || undefined
+  return <CandidateResults key={targetId} targetId={targetId} />
+}
+
+function CandidateResults({ targetId }: { targetId?: string }) {
   const [candidates, setCandidates] = useState<InvestigationCandidate[]>([])
   const [total, setTotal] = useState(0)
   const [unversioned, setUnversioned] = useState(0)
@@ -65,6 +80,7 @@ export default function InvestigationCandidatesPage() {
     setError(false)
     try {
       const filter = {
+        target_id: targetId,
         plane: plane || undefined,
         status: showTerminal ? undefined : OPEN_STATUSES,
         search: debouncedSearch || undefined,
@@ -88,7 +104,7 @@ export default function InvestigationCandidatesPage() {
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
-  }, [plane, showTerminal, showUnversioned, debouncedSearch, offset])
+  }, [targetId, plane, showTerminal, showUnversioned, debouncedSearch, offset])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -131,6 +147,11 @@ export default function InvestigationCandidatesPage() {
       />
 
       <Card className="flex flex-wrap items-center gap-3 p-4">
+        {targetId && (
+          <Link href="/findings/candidates" className={buttonClasses('secondary', 'sm')}>
+            Show all targets
+          </Link>
+        )}
         <div className="min-w-[14rem] flex-1">
           <Input
             type="search"

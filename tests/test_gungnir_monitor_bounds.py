@@ -154,6 +154,10 @@ def test_a_legacy_public_suffix_root_keeps_monitoring_under_the_customers_domain
     # run yet): monitoring continues for example.co.uk and never covers co.uk.
     class Conn:
         async def fetch(self, query, *args):
+            assert "tenant_id" in query
+            return [dict(row, tenant_id="default") for row in self.rows(query, *args)]
+
+        def rows(self, query, *args):
             if "DISTINCT root_domain" in query:
                 return [{"root_domain": "co.uk"}, {"root_domain": "example.com"}, {"root_domain": "github.io"},
                         {"root_domain": "sslip.io"}]
@@ -176,7 +180,7 @@ def test_a_legacy_public_suffix_root_keeps_monitoring_under_the_customers_domain
             return Acquire()
 
     gungnir.db_pool = Pool()
-    roots = gungnir.monitored_roots(asyncio.run(gungnir.get_monitored_domains()))
+    roots = asyncio.run(gungnir.get_monitored_domains())["default"]
     assert roots == ["example.com", "example.co.uk", "10-0-0-5.sslip.io", "victim.github.io"]
     assert gungnir.match_root_domain("203-0-113-9.sslip.io", roots) is None
     assert gungnir.match_root_domain("new.example.co.uk", roots) == "example.co.uk"

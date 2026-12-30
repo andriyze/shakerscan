@@ -703,16 +703,19 @@ def _probe_auth_curl_config(options: dict[str, Any] | None) -> str:
 def _pinned_resolve_arg(url: str, *, environment: str = "production") -> str | None:
     """Resolve and validate the target host against deployment/SSRF address policy, returning a
     curl ``--resolve host:port:ip`` entry or ``""`` when policy blocks the destination (``None``
-    when the address is a literal IP already validated or DNS is unavailable)."""
+    only when the address is a literal IP already validated)."""
     import ipaddress as _ipaddress
     import socket as _socket
     import urllib.parse as _urlparse
 
-    parsed = _urlparse.urlsplit(url)
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host:
+    try:
+        parsed = _urlparse.urlsplit(url)
+        host = (parsed.hostname or "").strip().lower()
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    except ValueError:
         return ""
-    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    if not host or not port or parsed.scheme not in {"http", "https"}:
+        return ""
     try:
         import action_scope as _action_scope
     except ModuleNotFoundError:
@@ -734,15 +737,13 @@ def _pinned_resolve_arg(url: str, *, environment: str = "production") -> str | N
         pass
     try:
         infos = _socket.getaddrinfo(host, port, type=_socket.SOCK_STREAM)
-    except OSError:
-        return None
-    addresses = list(dict.fromkeys(info[4][0] for info in infos if info and info[4]))
-    if not addresses:
-        return None
-    for addr in addresses:
-        if not _is_admitted(addr):
+        addresses = list(dict.fromkeys(info[4][0] for info in infos if info and info[4]))
+        if not addresses or any(not _is_admitted(addr) for addr in addresses):
             return ""
-    chosen = _tap.primary_frozen_address(addresses)
+        chosen = _tap.primary_frozen_address(addresses)
+    except (OSError, ValueError, UnicodeError):
+        # Never let curl resolve an unchecked hostname after a failed policy lookup.
+        return ""
     formatted = f"[{chosen}]" if ":" in chosen else chosen
     return f"{host}:{port}:{formatted}"
 
@@ -759,7 +760,10 @@ async def _probe_path_status(base_url: str, path: str, auth_config: str, timeout
     if "://" not in base_url:
         base_url = "https://" + base_url.lstrip("/")
     url = base_url.rstrip("/") + (path if path.startswith("/") else "/" + path)
-    resolve_arg = await asyncio.to_thread(_pinned_resolve_arg, url)
+    try:
+        resolve_arg = await asyncio.wait_for(asyncio.to_thread(_pinned_resolve_arg, url), timeout=timeout)
+    except (OSError, ValueError, asyncio.TimeoutError):
+        return ("ERR", -1)
     if resolve_arg == "":
         return ("ERR", -1)
     cmd = [
@@ -2088,6 +2092,25 @@ async def load_leased_test_batch(
     return [by_id[str(item)] for item in normalized_ids if str(item) in by_id]
 
 
+async def lock_owned_endpoint_ids(conn, endpoint_ids: list, lease_owner: str) -> list:
+    """Lock the still-owned subset until the caller commits both inventory and ledger.
+
+    A delayed worker may finish after part of its batch has been reassigned.
+    Never let that worker append a newer attempt against a superseded lease.
+    """
+    rows = await conn.fetch(
+        """
+        SELECT id FROM target_endpoints
+        WHERE id = ANY($1::uuid[]) AND test_status = 'in_progress'
+          AND lease_owner = $2 AND lease_expires_at > NOW()
+        ORDER BY id FOR UPDATE
+        """,
+        endpoint_ids, lease_owner,
+    )
+    owned = {str(row["id"]) for row in rows}
+    return [eid for eid in endpoint_ids if str(eid) in owned]
+
+
 async def renew_leased_test_batch(
     conn,
     endpoint_ids: list,
@@ -2340,6 +2363,7 @@ async def mark_tested(
             WHERE id = ANY($1::uuid[])
               AND test_status = 'in_progress'
               AND lease_owner = $3
+              AND lease_expires_at > NOW()
             """,
             endpoint_ids, verdict, str(lease_owner),
         )
@@ -2391,6 +2415,7 @@ async def mark_partial(
             WHERE id = ANY($1::uuid[])
               AND test_status = 'in_progress'
               AND lease_owner = $3
+              AND lease_expires_at > NOW()
             """,
             endpoint_ids, verdict, str(lease_owner),
         )

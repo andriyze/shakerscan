@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import inspect
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -153,6 +154,26 @@ def test_asm_schedule_options_allow_standing_authorization_without_pasted_receip
     assert "approval_receipt_id" not in normalized
 
 
+def test_asm_auth_focus_keeps_credentials_required_and_read_only_v2_authority():
+    from api.targets import router as targets
+
+    with pytest.raises(targets.HTTPException) as exc:
+        targets._enforce_asm_family_preconditions("auth", {}, exploit_depth=False)
+    assert exc.value.status_code == 400 and "primary user credentials" in exc.value.detail
+    guard = {"canonical_host": "app.test", "allowed_origins": ["https://app.test"],
+             "allowed_addresses": ["192.0.2.1"], "environment": "production"}
+    with patch.object(targets, "_freeze_scan_target_binding", new=AsyncMock(return_value=guard)):
+        opts, contract = asyncio.run(targets._canonical_asm_scan_options(
+            target_id="00000000-0000-0000-0000-000000000099", target_url="https://app.test",
+            base_options={"asm_check_family": "auth", "scan_policy": {"allow_state_changing_http": True}},
+            check_family="auth",
+        ))
+    assert opts["asm_check_family"] == "auth"
+    assert tuple(contract.policy.include_families) == ("authz_surface",)
+    assert contract.policy.allow_state_changing_http is False
+    assert contract.policy.approval_receipt_id is None
+
+
 def test_tenant_schema_asm_parent_mappings():
     by_table = dict(tenant_schema.CHILD_TENANT_TABLES)
     assert by_table["scan_campaigns"] == (("target_id", "targets"),)
@@ -276,6 +297,8 @@ def test_v2_asm_per_endpoint_receipt_evidence_separates_completed_auth_blocked_a
     ]
 
     class _FakeConn:
+        transaction = staticmethod(nullcontext)
+
         async def fetch(self, sql, *_args):
             if "scan_work_manifests" in sql:
                 return manifests
@@ -291,12 +314,15 @@ def test_v2_asm_per_endpoint_receipt_evidence_separates_completed_auth_blocked_a
 
         async def record_endpoint_attempts(self, conn, endpoint_ids, **kwargs):
             recorded_attempts.append((list(endpoint_ids), kwargs))
+            return len(endpoint_ids)
 
         async def mark_tested(self, conn, endpoint_ids, *, verdict, lease_owner=None):
             tested_calls.append((list(endpoint_ids), verdict, lease_owner))
+            return len(endpoint_ids)
 
         async def mark_partial(self, conn, endpoint_ids, *, verdict, lease_owner=None):
             partial_calls.append((list(endpoint_ids), verdict, lease_owner))
+            return len(endpoint_ids)
 
     completed_n, incomplete_n = asyncio.run(
         record_canonical_v2_asm_evidence(
@@ -375,6 +401,7 @@ def test_mark_tested_and_mark_partial_enforce_lease_owner_guard():
     for sql, args in executed:
         assert "test_status = 'in_progress'" in sql
         assert "lease_owner = $3" in sql
+        assert "lease_expires_at > NOW()" in sql
         assert args[2] == "owner-A"
 
 

@@ -2043,10 +2043,26 @@ class _FakeCancelRedis:
 class _FakeAsmConn:
     def __init__(self, *, child_status="pending", parent_status="running", running_update_result="UPDATE 1"):
         self.executions = []
+        self.leases = {}
+        self.in_transaction = False
         self.child_status = child_status
         self.parent_status = parent_status
         self.running_update_result = running_update_result
         self.started_at = None
+
+    @asynccontextmanager
+    async def transaction(self):
+        self.in_transaction = True
+        try:
+            yield
+        finally:
+            self.in_transaction = False
+
+    async def fetch(self, query, endpoint_ids, lease_owner):
+        assert self.in_transaction
+        assert "SELECT id FROM target_endpoints" in query and "FOR UPDATE" in query
+        assert "lease_owner = $2" in query and "lease_expires_at > NOW()" in query
+        return [{"id": eid} for eid in endpoint_ids if self.leases.get(eid) == lease_owner]
 
     async def execute(self, query, *args):
         self.executions.append((query, args))
@@ -6133,6 +6149,7 @@ def test_exploit_batch_without_endpoint_telemetry_marks_partial_not_tested(monke
     calls = {"mark_partial": [], "record": [], "reserved_scan": None}
 
     async def fake_claim_test_batch(conn, target_id, **kwargs):
+        conn.leases[endpoint_id] = kwargs["lease_owner"]
         return [
             {
                 "id": endpoint_id,
@@ -6155,7 +6172,8 @@ def test_exploit_batch_without_endpoint_telemetry_marks_partial_not_tested(monke
             "active_checks": {},
         }
 
-    async def fake_mark_partial(conn, endpoint_ids, *, verdict):
+    async def fake_mark_partial(conn, endpoint_ids, *, verdict, lease_owner):
+        assert conn.in_transaction and lease_owner == conn.leases[endpoint_id]
         calls["mark_partial"].append({"endpoint_ids": endpoint_ids, "verdict": verdict})
 
     async def fake_mark_tested(*args, **kwargs):
@@ -6215,12 +6233,44 @@ def test_exploit_batch_without_endpoint_telemetry_marks_partial_not_tested(monke
     assert record["scanner_telemetry_json"]["completed_without_endpoint_telemetry"] is True
 
 
+def test_asm_attempt_ledger_excludes_reassigned_endpoint(monkeypatch):
+    conn = _FakeAsmConn()
+    kept, reassigned = uuid.uuid4(), uuid.uuid4()
+    conn.leases = {kept: "original", reassigned: "replacement"}
+    writes = []
+
+    async def resolve_ids(conn, target_id, worklist, **kwargs):
+        return [kept, reassigned]
+
+    async def record(conn, endpoint_ids, **kwargs):
+        assert conn.in_transaction
+        writes.extend(endpoint_ids)
+        return len(endpoint_ids)
+
+    monkeypatch.setattr(worker.asm_inventory, "endpoint_ids_for_worklist", resolve_ids)
+    monkeypatch.setattr(worker.asm_inventory, "record_endpoint_attempts", record)
+
+    async def finish():
+        async with conn.transaction():
+            owned = await worker.asm_inventory.lock_owned_endpoint_ids(conn, [kept, reassigned], "original")
+            return await worker._record_endpoint_telemetry_attempts(
+                conn, target_id=str(uuid.uuid4()), source="asm_exploit_batch",
+                attempts=[{"custom_endpoint": "GET /items", "status": "completed"}],
+                owned_ids={str(eid) for eid in owned},
+            )
+
+    result = asyncio.run(finish())
+    assert writes == result["completed_ids"] == [kept]
+    assert result["written"] == 1
+
+
 def test_dynamic_coverage_batch_records_parent_attempts_and_reconciles(monkeypatch):
     endpoint_id = "11111111-1111-1111-1111-111111111111"
     calls = {"claim": None, "run": None, "record": None, "mark_tested": None, "reconcile": None}
     redis = _FakeJobRedis()
 
     async def fake_claim_test_batch(conn, target_id, **kwargs):
+        conn.leases[endpoint_id] = kwargs["lease_owner"]
         calls["claim"] = {"target_id": target_id, **kwargs}
         return [
             {
@@ -6259,7 +6309,8 @@ def test_dynamic_coverage_batch_records_parent_attempts_and_reconciles(monkeypat
         calls["record"] = kwargs
         return {"written": 1, "completed_ids": [endpoint_id], "partial_ids": [], "error_ids": []}
 
-    async def fake_mark_tested(conn, endpoint_ids, *, verdict):
+    async def fake_mark_tested(conn, endpoint_ids, *, verdict, lease_owner):
+        assert conn.in_transaction and lease_owner == conn.leases[endpoint_id]
         calls["mark_tested"] = {"endpoint_ids": endpoint_ids, "verdict": verdict}
 
     async def fake_reconcile(conn, parent_id, r, queue_name):
@@ -6323,6 +6374,7 @@ def test_dynamic_coverage_batch_records_parent_attempts_and_reconciles(monkeypat
     assert calls["record"]["campaign_id"] == "44444444-4444-4444-4444-444444444444"
     assert calls["record"]["check_family"] == "xss"
     assert calls["record"]["source"] == "dynamic_full_coverage_batch"
+    assert calls["record"]["owned_ids"] == {endpoint_id}
     assert calls["mark_tested"] == {"endpoint_ids": [endpoint_id], "verdict": "findings"}
     assert calls["reconcile"]["parent_id"] == "55555555-5555-5555-5555-555555555555"
     assert worker._parallel_shard_slot_key("55555555-5555-5555-5555-555555555555") not in redis.values
@@ -6334,6 +6386,7 @@ def test_dynamic_bola_batch_preserves_phase4_budget_and_comparator(monkeypatch):
     redis = _FakeJobRedis()
 
     async def fake_claim_test_batch(conn, target_id, **kwargs):
+        conn.leases[endpoint_id] = kwargs["lease_owner"]
         calls["claim"] = {"target_id": target_id, **kwargs}
         return [
             {
@@ -6372,7 +6425,8 @@ def test_dynamic_bola_batch_preserves_phase4_budget_and_comparator(monkeypatch):
         calls["record"] = kwargs
         return {"written": 1, "completed_ids": [endpoint_id], "partial_ids": [], "error_ids": []}
 
-    async def fake_mark_tested(conn, endpoint_ids, *, verdict):
+    async def fake_mark_tested(conn, endpoint_ids, *, verdict, lease_owner):
+        assert conn.in_transaction and lease_owner == conn.leases[endpoint_id]
         calls["mark_tested"] = {"endpoint_ids": endpoint_ids, "verdict": verdict}
 
     async def fake_reconcile(conn, parent_id, r, queue_name):
@@ -6432,6 +6486,7 @@ def test_dynamic_bola_batch_preserves_phase4_budget_and_comparator(monkeypatch):
     assert calls["run"]["custom_budget"]["phase4_max_seconds"] == worker.parallel_scan.BOLA_DYNAMIC_PHASE4_SECONDS
     assert calls["run"]["custom_budget"]["nuclei_max_targets"] == 0
     assert calls["record"]["check_family"] == "bola"
+    assert calls["record"]["owned_ids"] == {endpoint_id}
     assert calls["mark_tested"] == {"endpoint_ids": [endpoint_id], "verdict": "findings"}
 
 
@@ -6442,6 +6497,7 @@ def test_exploit_batch_partial_domain_rate_grant_releases_ungranted_endpoints(mo
     calls = {"run": None, "record": None, "mark_tested": None}
 
     async def fake_claim_test_batch(conn, target_id, **kwargs):
+        conn.leases.update(dict.fromkeys((first_id, second_id), kwargs["lease_owner"]))
         return [
             {
                 "id": first_id,
@@ -6497,7 +6553,8 @@ def test_exploit_batch_partial_domain_rate_grant_releases_ungranted_endpoints(mo
         calls["record"] = kwargs
         return {"written": 1, "completed_ids": [first_id], "partial_ids": [], "error_ids": []}
 
-    async def fake_mark_tested(conn, endpoint_ids, *, verdict):
+    async def fake_mark_tested(conn, endpoint_ids, *, verdict, lease_owner):
+        assert conn.in_transaction and lease_owner == conn.leases[first_id]
         calls["mark_tested"] = {"endpoint_ids": endpoint_ids, "verdict": verdict}
 
     async def fake_upsert_endpoints(*args, **kwargs):
@@ -6529,6 +6586,7 @@ def test_exploit_batch_partial_domain_rate_grant_releases_ungranted_endpoints(mo
 
     assert calls["run"]["custom_endpoints"] == ["GET /api/a?id=1"]
     assert calls["record"]["attempts"][0]["custom_endpoint"] == "GET /api/a?id=1"
+    assert calls["record"]["owned_ids"] == {first_id}
     assert calls["mark_tested"] == {"endpoint_ids": [first_id], "verdict": "clean"}
     assert any(
         "last_attempt_status='rate_limited'" in query and args[0] == [second_id]

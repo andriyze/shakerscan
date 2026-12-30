@@ -510,6 +510,26 @@ async def _install_serialized(conn: Any) -> None:
         await _ensure_on_conn(conn)
 
 
+async def _repair_asm_ownership(conn: Any, table: str, col: str, parent: str) -> None:
+    """Adopt rows created before the ASM propagation triggers, including on upgrades.
+
+    The marker and repair share the schema transaction. Only the primary FK chosen by
+    CHILD_TENANT_TABLES is authoritative; an unbound campaign has no owner to infer.
+    """
+    if await _table_exists(conn, "app_schema_migrations"):
+        claimed = await conn.fetchval(
+            "INSERT INTO app_schema_migrations(name) VALUES ($1) "
+            "ON CONFLICT (name) DO NOTHING RETURNING name",
+            f"repair_{table}_tenant_from_{col}_v1",
+        )
+        if not claimed:
+            return
+    await conn.execute(
+        f"UPDATE {table} AS child SET tenant_id = owner.tenant_id FROM {parent} AS owner "
+        f"WHERE child.{col} = owner.id AND child.tenant_id IS DISTINCT FROM owner.tenant_id"
+    )
+
+
 async def _ensure_on_conn(conn: Any) -> None:
     await conn.execute(_BOOTSTRAP_SQL)
 
@@ -577,8 +597,9 @@ async def _ensure_on_conn(conn: Any) -> None:
         valid_pairs = [(col, parent) for col, parent in fk_pairs if col in cols and parent in present_tables]
         if not valid_pairs:
             continue
-        # Adopt pre-existing children on first installation of their ownership column.
-        if table in new_children:
+        repair_asm = table in {"scan_campaigns", "asm_endpoint_attempts"} and valid_pairs[0] == fk_pairs[0]
+        # The ASM repair below covers both new columns and existing, misassigned rows.
+        if table in new_children and not repair_asm:
             col, parent = valid_pairs[0]
             await conn.execute(
                 f"UPDATE {table} c SET tenant_id=p.tenant_id FROM {parent} p "
@@ -596,13 +617,14 @@ async def _ensure_on_conn(conn: Any) -> None:
             table,
             trig_name,
         )
-        if existing_def and expected_call in str(existing_def):
-            continue
-        await conn.execute(f"DROP TRIGGER IF EXISTS {trig_name} ON {table}")
-        await conn.execute(
-            f"CREATE TRIGGER {trig_name} BEFORE INSERT ON {table} "
-            f"FOR EACH ROW EXECUTE FUNCTION {expected_call}"
-        )
+        if not existing_def or expected_call not in str(existing_def):
+            await conn.execute(f"DROP TRIGGER IF EXISTS {trig_name} ON {table}")
+            await conn.execute(
+                f"CREATE TRIGGER {trig_name} BEFORE INSERT ON {table} "
+                f"FOR EACH ROW EXECUTE FUNCTION {expected_call}"
+            )
+        if repair_asm:
+            await _repair_asm_ownership(conn, table, *valid_pairs[0])
 
     # Grant DML privileges on the active schema to shakerscan_tenant_app only where missing,
     # avoiding table-wide SHARE ROW EXCLUSIVE locks during rolling restarts or concurrent index builds.

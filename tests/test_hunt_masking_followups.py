@@ -191,6 +191,9 @@ ALLOWED_PLAIN_DIGESTS = {
     ("api/hunt/planner_lease.py", "write_lease"): "token",
     ("api/hunt/skills.py", "__init__"): "canonical",
     ("api/hunt/skills.py", "build_skill_spec"): "request",
+    # These fingerprints identify the public Markdown guide served from the local core catalog.
+    ("api/hunt/skills.py", "list_core_guides"): "public",
+    ("api/hunt/skills.py", "read_core_guide"): "public",
     ("api/hunt/skills.py", "read_skill_body"): "request",
     ("api/hunt/ssh_routing.py", "worker_key"): "finding",
     ("api/hunt/ssh_routing.py", "worker_queue"): "canonical",
