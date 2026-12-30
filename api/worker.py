@@ -478,14 +478,22 @@ except ImportError:
     from scanner.constants import resolve_scan_budget
 try:
     from scan.finding_identity import canonical_finding_fingerprint
-    from scan.finding_reconciliation import reconcile_legacy_finding_row
+    from scan.finding_reconciliation import (
+        existing_finding_is_verified, merge_preserved_evidence,
+        preserve_cross_tool_severity, preserve_verified_existing_finding,
+        reconcile_legacy_finding_row,
+    )
     from scan.retired_findings import retire_after_scan, without_superseded_duplicates
     from devices.posture_completeness import device_missing_resolution
 except ModuleNotFoundError as exc:
     if exc.name not in {"findings", "scan"}:
         raise
     from api.scan.finding_identity import canonical_finding_fingerprint
-    from api.scan.finding_reconciliation import reconcile_legacy_finding_row
+    from api.scan.finding_reconciliation import (
+        existing_finding_is_verified, merge_preserved_evidence,
+        preserve_cross_tool_severity, preserve_verified_existing_finding,
+        reconcile_legacy_finding_row,
+    )
     from api.scan.retired_findings import retire_after_scan, without_superseded_duplicates
     from api.devices.posture_completeness import device_missing_resolution
 
@@ -3098,7 +3106,8 @@ async def save_findings(scan_id: str, target_id: str, findings: list) -> int:
             # side we fall back to UPDATE rather than crashing.
             async with conn.transaction():
                 existing = await conn.fetchrow("""
-                    SELECT id, status, resurfaced_count, title, tool, cwe, evidence
+                    SELECT id, status, resurfaced_count, title, tool, cwe, evidence,
+                           severity, cvss_score, last_verification_verdict
                     FROM findings
                     WHERE target_id = $1 AND fingerprint = $2
                     FOR UPDATE
@@ -3107,40 +3116,50 @@ async def save_findings(scan_id: str, target_id: str, findings: list) -> int:
                     conn, target_uuid=target_uuid, fingerprint=fingerprint, finding=finding)
 
                 if existing:
-                    # Canonicalize JSON so cosmetic key-order/whitespace differences
-                    # (PG JSONB does not preserve key order on read-back) do not
-                    # falsely fire verification_signature_changed and churn
-                    # last_verification_* on every re-scan.
-                    existing_evidence = _canonicalize_jsonish(existing['evidence'])
-                    new_evidence = _canonicalize_jsonish(evidence_json)
-                    verification_signature_changed = (
-                        existing['title'] != finding.get('title') or
-                        existing['tool'] != finding_tool or
-                        existing['cwe'] != finding.get('cwe') or
-                        existing_evidence != new_evidence
-                    )
-                    if existing['status'] == 'resolved':
+                    incoming_verified = str(scan_verification_verdict or "").strip().lower() == "exploited"
+                    if preserve_verified_existing_finding(
+                        existing, incoming_verified=incoming_verified,
+                        scan_time_verifier=_scan_time_verification_fields_dict,
+                    ):
+                        # Keep the existing deterministic proof, title, severity and verification state
+                        # intact when a subsequent Scan emits a weaker unverified lead for the same key.
+                        await conn.execute(
+                            "UPDATE findings SET last_seen_at = NOW(), scan_id = $1, updated_at = NOW() WHERE id = $2",
+                            scan_uuid, existing['id'],
+                        )
+                    else:
+                        existing_verified = existing_finding_is_verified(
+                            existing, scan_time_verifier=_scan_time_verification_fields_dict,
+                        )
+                        merged_evidence = merge_preserved_evidence(existing.get('evidence'), evidence_with_triage)
+                        merged_evidence_json = json.dumps(merged_evidence) if merged_evidence else None
+                        effective_severity, effective_cvss = preserve_cross_tool_severity(
+                            existing, finding, existing_verified=existing_verified, incoming_verified=incoming_verified,
+                        )
+                        # Canonicalize JSON so cosmetic key-order/whitespace differences
+                        # (PG JSONB does not preserve key order on read-back) do not
+                        # falsely fire verification_signature_changed and churn
+                        # last_verification_* on every re-scan.
+                        existing_evidence = _canonicalize_jsonish(existing['evidence'])
+                        new_evidence = _canonicalize_jsonish(merged_evidence_json)
+                        verification_signature_changed = (
+                            existing['title'] != finding.get('title') or
+                            existing['tool'] != finding_tool or
+                            existing['cwe'] != finding.get('cwe') or
+                            existing_evidence != new_evidence
+                        )
+                        was_resolved = existing['status'] == 'resolved'
                         await conn.execute("""
                             UPDATE findings SET
-                                status = 'active',
-                                resolved_at = NULL,
+                                status = CASE WHEN $23 THEN 'active' ELSE status END,
+                                resolved_at = CASE WHEN $23 THEN NULL ELSE resolved_at END,
+                                resurfaced_count = CASE WHEN $23 THEN $1 ELSE resurfaced_count END,
                                 last_seen_at = NOW(),
-                                resurfaced_count = $1,
-                                scan_id = $2,
-                                title = $3,
-                                description = $4,
-                                severity = $5,
-                                cvss_score = $6,
-                                tool = $7,
-                                cwe = $8,
-                                cwe_name = $9,
-                                owasp = $10,
-                                url = $11,
-                                evidence = $12,
-                                ai_verdict = $13,
-                                ai_confidence = $14,
-                                ai_rationale = $15,
-                                ai_recommendations = $16,
+                                scan_id = $2, title = $3, description = $4,
+                                severity = $5, cvss_score = $6, tool = $7,
+                                cwe = $8, cwe_name = $9, owasp = $10, url = $11,
+                                evidence = $12, ai_verdict = $13, ai_confidence = $14,
+                                ai_rationale = $15, ai_recommendations = $16,
                                 ai_classification_source = $17,
                                 source = COALESCE($18, source),
                                 last_verification_status = CASE WHEN $20::text IS NOT NULL THEN $20 ELSE CASE WHEN $19 THEN NULL ELSE last_verification_status END END,
@@ -3148,82 +3167,19 @@ async def save_findings(scan_id: str, target_id: str, findings: list) -> int:
                                 last_verification_confidence = CASE WHEN $21::text IS NOT NULL THEN $22 ELSE CASE WHEN $19 THEN NULL ELSE last_verification_confidence END END,
                                 last_verified_at = CASE WHEN $21::text IS NOT NULL THEN NOW() ELSE CASE WHEN $19 THEN NULL ELSE last_verified_at END END,
                                 updated_at = NOW()
-                            WHERE id = $23
+                            WHERE id = $24
                         """,
-                            existing['resurfaced_count'] + 1,
-                            scan_uuid,
-                            finding.get('title'),
-                            finding.get('description'),
-                            finding.get('severity', 'info'),
-                            finding.get('cvss_score'),
-                            finding_tool,
-                            finding.get('cwe'),
-                            finding.get('cwe_name'),
-                            finding.get('owasp'),
-                            finding.get('url'),
-                            evidence_json,
-                            finding.get('ai_verdict'),
-                            finding.get('ai_confidence'),
-                            finding.get('ai_rationale'),
-                            ai_recommendations_json,
-                            ai_classification_source,
-                            finding_source,
-                            verification_signature_changed,
-                            scan_verification_status,
-                            scan_verification_verdict,
-                            scan_verification_confidence,
-                            existing['id'],
-                        )
-                    else:
-                        await conn.execute("""
-                            UPDATE findings SET
-                                last_seen_at = NOW(),
-                                scan_id = $1,
-                                title = $2,
-                                description = $3,
-                                severity = $4,
-                                cvss_score = $5,
-                                tool = $6,
-                                cwe = $7,
-                                cwe_name = $8,
-                                owasp = $9,
-                                url = $10,
-                                evidence = $11,
-                                ai_verdict = $12,
-                                ai_confidence = $13,
-                                ai_rationale = $14,
-                                ai_recommendations = $15,
-                                ai_classification_source = $16,
-                                source = COALESCE($17, source),
-                                last_verification_status = CASE WHEN $19::text IS NOT NULL THEN $19 ELSE CASE WHEN $18 THEN NULL ELSE last_verification_status END END,
-                                last_verification_verdict = CASE WHEN $20::text IS NOT NULL THEN $20 ELSE CASE WHEN $18 THEN NULL ELSE last_verification_verdict END END,
-                                last_verification_confidence = CASE WHEN $20::text IS NOT NULL THEN $21 ELSE CASE WHEN $18 THEN NULL ELSE last_verification_confidence END END,
-                                last_verified_at = CASE WHEN $20::text IS NOT NULL THEN NOW() ELSE CASE WHEN $18 THEN NULL ELSE last_verified_at END END,
-                                updated_at = NOW()
-                            WHERE id = $22
-                        """,
-                            scan_uuid,
-                            finding.get('title'),
-                            finding.get('description'),
-                            finding.get('severity', 'info'),
-                            finding.get('cvss_score'),
-                            finding_tool,
-                            finding.get('cwe'),
-                            finding.get('cwe_name'),
-                            finding.get('owasp'),
-                            finding.get('url'),
-                            evidence_json,
-                            finding.get('ai_verdict'),
-                            finding.get('ai_confidence'),
-                            finding.get('ai_rationale'),
-                            ai_recommendations_json,
-                            ai_classification_source,
-                            finding_source,
-                            verification_signature_changed,
-                            scan_verification_status,
-                            scan_verification_verdict,
-                            scan_verification_confidence,
-                            existing['id'],
+                            (existing['resurfaced_count'] or 0) + 1,
+                            scan_uuid, finding.get('title'), finding.get('description'),
+                            effective_severity, effective_cvss, finding_tool,
+                            finding.get('cwe'), finding.get('cwe_name'), finding.get('owasp'),
+                            finding.get('url'), merged_evidence_json,
+                            finding.get('ai_verdict'), finding.get('ai_confidence'),
+                            finding.get('ai_rationale'), ai_recommendations_json,
+                            ai_classification_source, finding_source,
+                            verification_signature_changed, scan_verification_status,
+                            scan_verification_verdict, scan_verification_confidence,
+                            was_resolved, existing['id'],
                         )
                     saved += 1
                     evidence_finding_id = existing['id']

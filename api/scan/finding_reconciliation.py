@@ -104,7 +104,8 @@ async def reconcile_legacy_finding_row(
             continue
         legacy_row = await conn.fetchrow(
             f"""
-            SELECT id, status, resurfaced_count, title, tool, cwe, url, evidence
+            SELECT id, status, resurfaced_count, title, tool, cwe, url, evidence,
+                   severity, cvss_score, last_verification_verdict
             FROM findings
             WHERE {target_column} = $1 AND fingerprint = $2
             FOR UPDATE
@@ -156,9 +157,103 @@ async def reconcile_legacy_finding_row(
             if getattr(exc, "sqlstate", None) != "23505":
                 raise
             return await conn.fetchrow(
-                f"SELECT id, status, resurfaced_count, title, tool, cwe, url, evidence "
+                f"SELECT id, status, resurfaced_count, title, tool, cwe, url, evidence, "
+                f"severity, cvss_score, last_verification_verdict "
                 f"FROM findings WHERE {target_column}=$1 AND fingerprint=$2 FOR UPDATE",
                 target_uuid, fingerprint,
             )
         return legacy_row
     return None
+
+
+_SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def _evidence_dict(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def existing_finding_is_verified(
+    existing: Any,
+    *,
+    scan_time_verifier: Any,
+) -> bool:
+    """True when an existing findings row already carries deterministic proof."""
+    if not existing:
+        return False
+    ev = _evidence_dict(existing.get("evidence"))
+    fields = scan_time_verifier({"evidence": ev, "tool": existing.get("tool")}) or {}
+    if str(fields.get("last_verification_verdict") or "").strip().lower() == "exploited":
+        return True
+    verdict = str(existing.get("last_verification_verdict") or "").strip().lower()
+    proof_state = str(ev.get("proof_state") or "").strip().lower()
+    return verdict == "exploited" and proof_state == "verified"
+
+
+def preserve_verified_existing_finding(
+    existing: Any,
+    *,
+    incoming_verified: bool,
+    scan_time_verifier: Any,
+) -> bool:
+    """Do not let an unverified Scan lead overwrite an active deterministically verified finding."""
+    if not existing or incoming_verified:
+        return False
+    if str(existing.get("status") or "").strip().lower() == "resolved":
+        return False
+    return existing_finding_is_verified(existing, scan_time_verifier=scan_time_verifier)
+
+
+def merge_preserved_evidence(
+    existing_evidence: Any,
+    incoming_evidence: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Preserve Hunt corroboration links and CVSS metadata across Scan re-upserts."""
+    prior = _evidence_dict(existing_evidence)
+    preserved: dict[str, Any] = {}
+    if isinstance(prior.get("hunt_corroboration"), list) and prior["hunt_corroboration"]:
+        preserved["hunt_corroboration"] = prior["hunt_corroboration"]
+    if prior.get("cvss") is not None:
+        preserved["cvss"] = prior["cvss"]
+    if not preserved:
+        return incoming_evidence
+    merged = dict(incoming_evidence) if isinstance(incoming_evidence, dict) else {}
+    for key, value in preserved.items():
+        if key not in merged or merged[key] in (None, []):
+            merged[key] = value
+    return merged
+
+
+def preserve_cross_tool_severity(
+    existing: Any,
+    incoming_finding: dict[str, Any],
+    *,
+    existing_verified: bool,
+    incoming_verified: bool,
+) -> tuple[str, Any]:
+    """Avoid silently downgrading an active verified finding's severity across different tools."""
+    incoming_sev = str(incoming_finding.get("severity") or "info").strip().lower() or "info"
+    incoming_cvss = incoming_finding.get("cvss_score")
+    if (
+        not existing
+        or not (existing_verified and incoming_verified)
+        or str(existing.get("status") or "").strip().lower() == "resolved"
+    ):
+        return incoming_sev, incoming_cvss
+    existing_tool = str(existing.get("tool") or "").strip().lower()
+    incoming_tool = str(incoming_finding.get("tool") or "").strip().lower()
+    if not existing_tool or not incoming_tool or existing_tool == incoming_tool:
+        return incoming_sev, incoming_cvss
+    existing_sev = str(existing.get("severity") or "").strip().lower()
+    if _SEVERITY_RANK.get(existing_sev, -1) > _SEVERITY_RANK.get(incoming_sev, -1):
+        return existing_sev, existing.get("cvss_score") if existing.get("cvss_score") is not None else incoming_cvss
+    return incoming_sev, incoming_cvss
+
