@@ -29,6 +29,7 @@ def test_running_batch_refreshes_immediately_and_beyond_the_first_lease_window()
     async def advance(seconds):
         nonlocal now
         now += seconds
+        assert now <= 2 * DEFAULT_LEASE_TTL_SECONDS
 
     pool = SimpleNamespace(acquire=lambda: nullcontext(SimpleNamespace(execute=refresh)))
     with patch("api.asm_inventory.asyncio.sleep", advance):
@@ -47,9 +48,13 @@ def test_inventory_loss_qualifies_the_report_without_discarding_other_evidence()
         "findings": [{"title": "preserve"}],
     }
     mark_inventory_gap(report, reason="asm_lease_lost", lost_leases=1)
-    assert report["coverage"] == {"status": "partial", "reasons": ["other", "asm_lease_lost"]}
+    assert report["coverage"] == {
+        "status": "partial", "reasons": ["other", "asm_lease_lost"],
+        "grade_reliability": {"reliable": False, "reasons": ["asm_lease_lost"]},
+    }
     assert report["scan_metadata"] == {
         "partial": True, "grade_reliable": False, "asm_lost_leases": 1, "scan_id": "first",
+        "status": "partial", "grade_reliability_reasons": ["asm_lease_lost"],
     }
     assert report["findings"] == [{"title": "preserve"}]
 

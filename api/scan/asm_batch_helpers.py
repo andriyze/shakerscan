@@ -591,10 +591,19 @@ def mark_inventory_gap(report: dict, *, reason: str, lost_leases: int = 0) -> No
         reasons.append(reason)
     if lost_leases:
         metadata["asm_lost_leases"] = lost_leases
-    report["scan_metadata"] = {**metadata, "partial": True, "grade_reliable": False}
     if coverage.get("status") not in {"cancelled", "failed"}:
         coverage["status"] = "partial"
-    report["coverage"] = {**coverage, "reasons": reasons}
+    reliability = dict(coverage.get("grade_reliability") or {})
+    gaps = list(dict.fromkeys([
+        *(metadata.get("grade_reliability_reasons") or ()), *(reliability.get("reasons") or ()), reason,
+    ]))
+    report["scan_metadata"] = {
+        **metadata, "status": coverage["status"], "partial": True,
+        "grade_reliable": False, "grade_reliability_reasons": gaps,
+    }
+    report["coverage"] = {
+        **coverage, "reasons": reasons, "grade_reliability": {**reliability, "reliable": False, "reasons": gaps},
+    }
 
 
 async def handle_rate_deferral_leases(

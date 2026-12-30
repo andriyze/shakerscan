@@ -14470,6 +14470,7 @@ async def process_exploit_batch_job(job_data: dict):
                 print(f"[asm {job_id[:8]}] save_findings error: {e}", flush=True)
         # The final transaction takes over from periodic renewals with a row lock.
         lease_task.cancel()
+        await asyncio.gather(lease_task, return_exceptions=True)
         inventory_gap = None
         lost_leases = 0
         if not error:
@@ -14559,8 +14560,10 @@ async def process_exploit_batch_job(job_data: dict):
                     if incomplete_n and not inventory_gap:
                         inventory_gap = "asm_endpoint_coverage_incomplete"
                     if finish_campaign_on_complete and not batch_cancelled:
+                        # Campaigns have no partial terminal state. Preserve the partial
+                        # report but fail a standalone campaign that lost ownership.
                         await asm_inventory.finish_campaign(
-                            conn, campaign_id, status='partial' if inventory_gap else 'completed',
+                            conn, campaign_id, status='failed' if lost_leases else 'completed',
                         )
             except Exception as e:
                 inventory_gap = "asm_inventory_stamp_failed"
@@ -14633,7 +14636,12 @@ async def process_exploit_batch_job(job_data: dict):
                 # from a shallow scan without opening the report.
                 assurance = (result.get("result") or {}).get("assurance_score")
                 coverage = dict(result.get("coverage") or {})
-                coverage["status"] = 'failed' if error else ('partial' if partial else coverage.get("status") or 'complete')
+                if error:
+                    coverage["status"] = "failed"
+                elif partial and coverage.get("status") not in {"failed", "cancelled"}:
+                    coverage["status"] = "partial"
+                else:
+                    coverage["status"] = coverage.get("status") or "complete"
                 await conn.execute(
                     """UPDATE scans SET status=$1, result=$2, score=$3, grade=$4, findings_count=$5,
                            completed_at=$6, duration_seconds=$7, progress=100, current_phase=$8,
@@ -14663,8 +14671,9 @@ async def process_exploit_batch_job(job_data: dict):
             flush=True,
         )
     finally:
-        lease_task.cancel()
-        await asyncio.gather(lease_task, return_exceptions=True)
+        if not lease_task.done():
+            lease_task.cancel()
+            await asyncio.gather(lease_task, return_exceptions=True)
         stop_heartbeat.set()
         hb.join(timeout=max(1.0, HEARTBEAT_INTERVAL_SECONDS / 2))
         # Release any endpoints still 'in_progress' (error/crash) back to 'untested' to retry later.
