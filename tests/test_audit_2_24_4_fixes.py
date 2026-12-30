@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import sys
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,9 @@ from typing import Any
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+CLIENT_SRC = str(REPO_ROOT / "client" / "src")
+if CLIENT_SRC not in sys.path:
+    sys.path.insert(0, CLIENT_SRC)
 
 
 def test_bulk_archive_confirm_ignores_mismatched_stale_preview():
