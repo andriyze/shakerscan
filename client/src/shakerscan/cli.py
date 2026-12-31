@@ -56,6 +56,8 @@ ENV_WORKSPACE = "SHAKERSCAN_WORKSPACE"
 ENV_TENANT = "SHAKERSCAN_TENANT"
 ENV_HUNT_ALLOW = "SHAKERSCAN_HUNT_ALLOW"
 ENV_PREAUTH = "SHAKERSCAN_PREAUTHORIZATION_ID"
+ENV_AGENT_ORIGIN = "SHAKERSCAN_AGENT_ORIGIN"
+ENV_OMP_SESSION = "SHAKERSCAN_OMP_SESSION"
 LAUNCH_BOUND_ENV = {key: "" for key in (ENV_HUNT_ALLOW, ENV_PREAUTH)}
 OSS_MCP_ENV = {key: "" for key in (ENV_TOKEN, ENV_TOKEN_FILE, ENV_WORKSPACE, ENV_TENANT)}
 ENV_ALLOW_REMOTE = "SHAKERSCAN_MCP_ALLOW_REMOTE_API"
@@ -370,6 +372,16 @@ def connection_environment(
     # explicit --token-file or SHAKERSCAN_API_TOKEN remains a deliberate override.
     effective_url = url or environ.get(ENV_URL) or saved.get("url") or ""
     bound = saved if saved.get("url") and same_origin(effective_url, saved["url"]) else None
+    # A launcher's inherited token file isn't an explicit credential for a
+    # different server. Pi may retain a user registration pinned before connect.
+    launch_origin = environ.get(ENV_AGENT_ORIGIN)
+    if (launch_origin and not token_file and (environ.get(ENV_TOKEN_FILE) or environ.get(ENV_TOKEN))
+            and not same_origin(effective_url, launch_origin)):
+        raise ClientError("The requested instance differs from this agent session. "
+                          "Refresh the MCP registration or use the selected connection.")
+    if (launch_origin and not token_file and environ.get(ENV_TOKEN_FILE)
+            and environ.get(ENV_TOKEN_FILE) == saved.get("token_file") and not bound):
+        raise ClientError("The connected instance changed. Restart the agent to use the new connection.")
     token = read_token(token_file, environ, bound)
     if token:
         overrides[ENV_TOKEN] = token
@@ -811,6 +823,7 @@ def prepare_workspace(
     state_directory: Path | None = None, start_context: str = "",
     remote_servers: Mapping[str, str] | None = None,
     agy_skills: bool = False,
+    omp_mcp: bool = False,
 ) -> list[str]:
     """Materialize the agent kit against the instance; return what was written.
 
@@ -847,7 +860,12 @@ def prepare_workspace(
     try:
         _workspace.refuse_links(workspace)
         state = {} if record_inside else _workspace.load_state(record, workspace, notes)
-        before = _workspace.fingerprint(_workspace.security_view(_workspace.quiet_configs(root)))
+        # Once a workspace has a native registration, refresh it on agent
+        # switches too. An unrelated .omp directory remains entirely untouched.
+        manage_omp = omp_mcp or state.get("managed_omp") is True
+        if manage_omp:
+            _workspace.refuse_omp_links(workspace)
+        before = _workspace.fingerprint(_workspace.security_view(_workspace.quiet_configs(root, omp_mcp=manage_omp)))
         if isinstance(state.get("security"), Mapping):
             changed = _workspace.changes(state["security"], before)
             if changed:
@@ -898,7 +916,13 @@ def prepare_workspace(
         existing_opencode = _workspace.read_config(root, "opencode.json", notes)
         claude_bridges = reconcile(existing_mcp, "mcpServers")
         opencode_bridges = reconcile(existing_opencode, "mcp")
-        kit_state["managed_bridges"] = sorted(claude_bridges.keys() | opencode_bridges.keys())
+        omp_bridges: dict[str, str] = {}
+        existing_omp: dict = {}
+        if manage_omp:
+            existing_omp = _workspace.read_config(root, ".omp/mcp.json", notes)
+            omp_bridges = reconcile(existing_omp, "mcpServers")
+            kit_state["managed_omp"] = True
+        kit_state["managed_bridges"] = sorted(claude_bridges.keys() | opencode_bridges.keys() | omp_bridges.keys())
         config, kept = _workspace.merge_mcp_json(existing_mcp, {
             "command": executable, "args": mcp_args, **({"env": env} if env else {}),
         }, {name: {"command": executable, "args": ["mcp", "--remote", endpoint], **({"env": dict(remote_ws_env)} if remote_ws_env else {})}
@@ -906,10 +930,10 @@ def prepare_workspace(
         _workspace.write_config(root, ".mcp.json", config)
         notes += filter(None, [_workspace.kept_note(".mcp.json", kept, "mcpServers.shakerscan")])
         written.append(".mcp.json")
-        # A running OpenCode service can predate the launcher's environment. Explicitly
-        # clear inherited Enterprise credentials for the OSS server process, clear stale
-        # workspace env vars when authenticated without a workspace override, and clear
-        # any stale Hunt launch bounds unless this launch granted them via --allow.
+        # A running OpenCode service can predate the launcher's
+        # environment. Explicitly clear inherited Enterprise credentials for the OSS server
+        # process, clear stale workspace env vars when authenticated without a workspace
+        # override, and clear any stale Hunt launch bounds unless this launch granted them via --allow.
         if not authenticated:
             env.update(OSS_MCP_ENV)
         elif "SHAKERSCAN_WORKSPACE" not in env:
@@ -923,6 +947,18 @@ def prepare_workspace(
             if authenticated and env.get("SHAKERSCAN_WORKSPACE")
             else ({"SHAKERSCAN_WORKSPACE": "", "SHAKERSCAN_TENANT": ""} if authenticated else dict(OSS_MCP_ENV))
         )
+        if manage_omp:
+            # Project-level .omp/mcp.json has highest precedence in OMP, preventing opencode.json
+            # or a user-level ~/.omp/agent/mcp.json entry from shadowing this launch's instance.
+            config, kept = _workspace.merge_mcp_json(existing_omp, {
+                "type": "stdio", "command": executable, "args": mcp_args,
+                "env": _omp_environment(url, env),
+            }, {name: {"type": "stdio", "command": executable, "args": ["mcp", "--remote", endpoint],
+                       "env": _omp_environment(url, opencode_remote_env)}
+                for name, endpoint in omp_bridges.items()})
+            _workspace.write_config(root, ".omp/mcp.json", config)
+            notes += filter(None, [_workspace.kept_note(".omp/mcp.json", kept, "mcpServers.shakerscan")])
+            written.append(".omp/mcp.json")
         config, kept = _workspace.merge_opencode_config(existing_opencode, {
             "type": "local", "command": [executable, *mcp_args], "enabled": True,
             **({"environment": env} if env else {}),
@@ -935,7 +971,7 @@ def prepare_workspace(
             "mcp.shakerscan and the ShakerScan bootstrap/Hunt skill instructions")])
         written.append("opencode.json")
         _retire_legacy_agent_guide(workspace)
-        after = _workspace.fingerprint(_workspace.security_view(_workspace.quiet_configs(root)))
+        after = _workspace.fingerprint(_workspace.security_view(_workspace.quiet_configs(root, omp_mcp=manage_omp)))
     except _workspace.WorkspaceError as exc:
         raise ClientError(str(exc)) from exc
     if not record_inside:
@@ -959,7 +995,8 @@ def pi_arguments(workspace: Path) -> list[str]:
     Pi reads AGENTS.md regardless of project trust, but its project-local settings/resources under
     ``.pi/`` or ``.agents/`` are trust-gated. The launcher uses ``--no-approve`` so those
     unrelated project resources are not admitted, while explicit ``--skill`` and
-    ``--prompt-template`` paths still load. Pi has no MCP client, so it reaches the instance
+    ``--prompt-template`` paths still load. For MCP tools in Pi, register user-scope MCP with
+    ``shakerscan mcp install pi`` (``~/.pi/agent/mcp.json``); Pi can also reach the instance
     through ``shakerscan api|scan|hunt``. The flat ``skills/*.md`` compatibility stubs and
     the ``skills/web/`` methodology catalog stay out of its skill index. Paths are relative to
     the workspace, which is where the agent starts.
@@ -974,11 +1011,55 @@ def pi_arguments(workspace: Path) -> list[str]:
 
 def omp_arguments(workspace: Path) -> list[str]:
     """OMP's launch flags: pass ShakerScan's canonical skills explicitly (excluding flat stubs
-    and the ``skills/web/`` methodology catalog). OMP reads AGENTS.md and .mcp.json from cwd."""
+    and the ``skills/web/`` methodology catalog). OMP reads AGENTS.md and .omp/mcp.json from cwd."""
     args: list[str] = []
     for skill in sorted((workspace / "skills").glob("*/SKILL.md")):
         args += ["--skill", skill.parent.relative_to(workspace).as_posix()]
     return args
+
+
+def _omp_environment(
+    url: str | None, settings: Mapping[str, str] | None = None, *, environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    # OMP drops empty env values before overlaying the daemon environment.
+    # A single nonempty record distinguishes an absent grant from an inherited one.
+    session = {ENV_URL: url} if url is not None else {"connection": "profile"}
+    # Separate client profiles can use different identities at the very same origin.
+    # Override the daemon's profile even when this launch uses the default directory.
+    env = {ENV_CONFIG_DIR: str(config_dir(environ).absolute())}
+    if settings is not None:  # Launch settings belong only to managed workspaces.
+        env["SHAKERSCAN_MCP_EXPLICIT_START"] = "1"
+        for key in (ENV_WORKSPACE, ENV_HUNT_ALLOW, ENV_PREAUTH):
+            if settings.get(key):
+                session[key] = settings[key]
+    env[ENV_OMP_SESSION] = json.dumps(session)
+    return env
+
+
+def _apply_omp_session(args: argparse.Namespace) -> None:
+    raw = os.environ.pop(ENV_OMP_SESSION, None)
+    if raw is None:
+        return
+    try:
+        session = json.loads(raw)
+        if not isinstance(session, dict) or not all(isinstance(v, str) for v in session.values()):
+            raise ValueError
+        url = None if session == {"connection": "profile"} else agent_origin(session[ENV_URL])
+    except (KeyError, ValueError) as exc:
+        raise ClientError("Invalid OMP registration. Refresh it with shakerscan omp.") from exc
+    if url and args.url and not same_origin(args.url, url):
+        raise ClientError("OMP registration points to another instance. Refresh it with shakerscan omp.")
+    for key in (*OSS_MCP_ENV, *LAUNCH_BOUND_ENV, ENV_URL, ENV_AGENT_ORIGIN, ENV_ALLOW_REMOTE):
+        os.environ.pop(key, None)
+    if not url:
+        # A permanent registration without --url follows future connections
+        # in the selected profile, just as a direct `shakerscan mcp` does.
+        return
+    # Enterprise credentials are read anew by apply_connection, only for this origin.
+    os.environ.update({ENV_URL: url, ENV_AGENT_ORIGIN: url, ENV_ALLOW_REMOTE: "true"})
+    for key in (ENV_WORKSPACE, ENV_HUNT_ALLOW, ENV_PREAUTH):
+        if session.get(key):
+            os.environ[key] = session[key]
 
 
 def agent_environment(
@@ -1003,6 +1084,10 @@ def agent_environment(
     env.pop(ENV_TENANT, None)
     env.pop(ENV_HUNT_ALLOW, None)
     env.pop(ENV_PREAUTH, None)
+    env.pop(ENV_OMP_SESSION, None)
+    env.pop(ENV_AGENT_ORIGIN, None)
+    if agent in ("pi", "omp"):
+        env[ENV_AGENT_ORIGIN] = url
     env.update(
         {
             "SHAKERSCAN_API_BASE": url,
@@ -1218,7 +1303,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     mcp_env = {**allowed, **({ENV_WORKSPACE: active_tenant} if active_tenant else {})}
     written = prepare_workspace(workspace, url, who, executable, authenticated=authenticated, mcp_env=mcp_env,
                                 notes=notes, start_context=start_context, remote_servers=remote,
-                                agy_skills=(agent == "agy"))
+                                agy_skills=(agent == "agy"), omp_mcp=(agent == "omp"))
     tenant_suffix = f" [workspace: {_shown(active_tenant)}]" if active_tenant else ""
     print(f"workspace: {workspace} ({', '.join(written)})\ninstance:  {url} ({who}){tenant_suffix}")
     if start_context:
@@ -1240,14 +1325,25 @@ def cmd_agent(args: argparse.Namespace) -> int:
     argv = [agent]
     if agent == "pi":
         argv += pi_arguments(workspace)
-        print("pi:        no MCP client; skills and slash commands passed explicitly, the instance via `shakerscan api|scan|hunt`")
+        print("pi:        skills and slash commands passed explicitly; for MCP tools run `shakerscan mcp install pi` (user scope), or use `shakerscan api|scan|hunt`")
     elif agent == "omp":
         argv += omp_arguments(workspace)
-        print("omp:       AGENTS.md, .mcp.json and canonical skills passed via --skill")
+        print("omp:       AGENTS.md, .omp/mcp.json and canonical skills passed via --skill")
     elif agent == "agy":
         print("agy:       AGENTS.md and .agents/skills/ prepared; global MCP lives in ~/.gemini/config/mcp_config.json, CLI via `shakerscan api|scan|hunt`")
     command = shlex.join(argv)
     if args.no_launch:
+        if agent in ("omp", "pi"):
+            # Give manual launches the same origin and clean environment. Use a
+            # subshell to avoid changing the caller's credentials or workspace.
+            clean = " ".join((*OSS_MCP_ENV, *LAUNCH_BOUND_ENV, ENV_OMP_SESSION, ENV_CONFIG_DIR))
+            settings = {ENV_URL: url, ENV_AGENT_ORIGIN: url, ENV_ALLOW_REMOTE: "true",
+                        "SHAKERSCAN_API_BASE": url, "SHAKERSCAN_UI_BASE": scan_ui_url(url), **mcp_env}
+            if os.environ.get(ENV_CONFIG_DIR):
+                settings[ENV_CONFIG_DIR] = str(config_dir().absolute())
+            exports = " ".join(f"{key}={shlex.quote(value)}" for key, value in settings.items())
+            print(f"launch:    cd {shlex.quote(str(workspace))} && (unset {clean} && export {exports} && {command})")
+            return 0
         bounds = "".join(f"{key}={shlex.quote(value)} " for key, value in allowed.items())
         ws_prefix = f"{ENV_WORKSPACE}={shlex.quote(active_tenant)} " if authenticated and active_tenant else ""
         if authenticated:
@@ -1647,6 +1743,11 @@ def _kit_headers(base_url, body):
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:
+    _apply_omp_session(args)
+    origin = os.environ.get(ENV_AGENT_ORIGIN)
+    if origin and args.url and not same_origin(args.url, origin):
+        raise ClientError("This MCP registration points to another instance. "
+                          "Refresh it with shakerscan mcp install for the selected connection.")
     if getattr(args, "remote", None):
         return mcp_remote(args)
     url = apply_default_connection(args)

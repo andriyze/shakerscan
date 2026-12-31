@@ -1305,7 +1305,7 @@ editing either input invalidates the preview and clears its confirmations.
 ### 11.6 Hunt
 
 Hunt is the canonical AI-driven investigation workflow for web, API, network, and device targets.
-The current Codex, Claude, OpenCode, or Pi session plans through `POST /hunts`, `/query`, and the
+The current Codex, Claude, OpenCode, Pi, OMP, or Antigravity session plans through `POST /hunts`, `/query`, and the
 server-returned capability manifest; ShakerScan alone executes actions. Active or credentialed
 capabilities require a live, target-bound approval that is revalidated per call. A target
 authorized once (`POST /targets/{id}/authorization`, standing, revocable) supplies that approval

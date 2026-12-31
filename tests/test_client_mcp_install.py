@@ -12,6 +12,7 @@ import os
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -35,6 +36,10 @@ def home(monkeypatch, tmp_path):
     monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
     monkeypatch.setenv("COPILOT_HOME", str(home / ".copilot"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.delenv("PI_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("PI_PROFILE", raising=False)
+    monkeypatch.delenv("OMP_PROFILE", raising=False)
     monkeypatch.setenv(cli.ENV_CONFIG_DIR, str(tmp_path / "shakerscan-config"))
     monkeypatch.setenv(cli.ENV_HOME, str(tmp_path / "no-engine"))
     for key in (cli.ENV_URL, cli.ENV_TOKEN, cli.ENV_TOKEN_FILE, cli.ENV_ALLOW_REMOTE, "SHAKERSCAN_API_TOKEN"):
@@ -179,6 +184,12 @@ HTTP = mi.Server(url="https://scanner.example.com/mcp", token_env="MY_TOKEN")
                       "startup_timeout_sec": 30, "tool_timeout_sec": 180}),
     ("codex", HTTP, {"url": HTTP.url, "bearer_token_env_var": "MY_TOKEN", "startup_timeout_sec": 30,
                      "tool_timeout_sec": 180}),
+    ("pi", STDIO, {"type": "stdio", "command": "/opt/bin/shakerscan", "args": ["mcp", "--url", "http://127.0.0.1:8080"],
+                   "timeout": 180}),
+    ("pi", HTTP, {"type": "http", "url": HTTP.url, "headers": {"Authorization": "Bearer ${MY_TOKEN}"},
+                  "timeout": 180}),
+    ("omp", STDIO, {"type": "stdio", "command": "/opt/bin/shakerscan", "args": ["mcp", "--url", "http://127.0.0.1:8080"]}),
+    ("omp", HTTP, {"type": "http", "url": HTTP.url, "headers": {"Authorization": "Bearer ${MY_TOKEN}"}}),
 ])
 def test_each_agent_gets_its_own_shape(form, server, expected):
     assert mi.entry(form, server) == expected
@@ -188,6 +199,8 @@ def test_each_agent_gets_its_own_shape(form, server, expected):
     ("opencode", ".config/opencode/opencode.json", ["mcp", "servers", "shakerscan"]),
     ("cursor", ".cursor/mcp.json", ["mcpServers", "shakerscan"]),
     ("vscode", ".copilot/mcp-config.json", ["mcpServers", "shakerscan"]),
+    ("pi", ".pi/agent/mcp.json", ["mcpServers", "shakerscan"]),
+    ("omp", ".omp/agent/mcp.json", ["mcpServers", "shakerscan"]),
 ])
 def test_user_scope_files(home, client, relative, path):
     target = mi.target(client, None, os.environ)
@@ -201,6 +214,7 @@ def test_user_scope_files(home, client, relative, path):
 @pytest.mark.parametrize("client, relative", [
     ("opencode", "opencode.json"), ("claude", ".mcp.json"), ("codex", ".codex/config.toml"),
     ("cursor", ".cursor/mcp.json"), ("vscode", ".vscode/mcp.json"),
+    ("pi", ".pi/mcp.json"), ("omp", ".omp/mcp.json"),
 ])
 def test_project_scope_files(tmp_path, client, relative):
     target = mi.target(client, tmp_path, {})
@@ -337,15 +351,20 @@ def test_install_every_agent_then_again_changes_nothing(tmp_path, home, client_e
                "--server-command", client_exe) == 0
     out = capsys.readouterr().out
     assert "checked:  http://127.0.0.1:8080 lists 31 tools" in out
-    assert out.count("check:    ") == 5
+    assert out.count("check:    ") == 7
     first = files(project)
-    assert {".mcp.json", "opencode.json", ".codex/config.toml", ".cursor/mcp.json", ".vscode/mcp.json"} <= set(first)
+    assert {
+        ".mcp.json", "opencode.json", ".codex/config.toml",
+        ".cursor/mcp.json", ".vscode/mcp.json", ".pi/mcp.json", ".omp/mcp.json",
+    } <= set(first)
     assert json.loads(first[".mcp.json"])["mcpServers"]["mine"] == {"command": "x"}
     assert json.loads(first[".mcp.json"])["other"] is True
     assert json.loads(first[".mcp.json"])["mcpServers"]["shakerscan"]["args"] == ["mcp", "--url", "http://127.0.0.1:8080"]
+    assert json.loads(first[".pi/mcp.json"])["mcpServers"]["shakerscan"]["timeout"] == 180
+    assert json.loads(first[".omp/mcp.json"])["mcpServers"]["shakerscan"]["type"] == "stdio"
     assert run("install", "all", "--project", str(project), "--url", "http://127.0.0.1:8080",
                "--server-command", client_exe) == 0
-    assert capsys.readouterr().out.count("unchanged:") == 5
+    assert capsys.readouterr().out.count("unchanged:") == 7
     assert files(project) == first  # no rewrite, no new backup
 
 
@@ -396,6 +415,8 @@ def test_http_endpoint_entry_names_the_variable_never_the_token(tmp_path, home, 
     everything = "".join(files(tmp_path).values())
     assert TOKEN not in everything and TOKEN not in capsys.readouterr().out
     assert "Bearer ${SHAKERSCAN_API_TOKEN}" in files(tmp_path)[".mcp.json"]
+    assert "Bearer ${SHAKERSCAN_API_TOKEN}" in files(tmp_path)[".pi/mcp.json"]
+    assert "Bearer ${SHAKERSCAN_API_TOKEN}" in files(tmp_path)[".omp/mcp.json"]
     assert "Bearer {env:SHAKERSCAN_API_TOKEN}" in files(tmp_path)["opencode.json"]
     assert 'bearer_token_env_var = "SHAKERSCAN_API_TOKEN"' in files(tmp_path)[".codex/config.toml"]
 
@@ -418,18 +439,76 @@ def test_http_token_can_come_from_the_saved_connection_of_that_origin(tmp_path, 
     assert probes == [("https://scanner.example.com/mcp", TOKEN)]
 
 
+def test_pi_pinned_registration_cannot_take_another_connections_token(home, client_exe, probes, monkeypatch, capsys):
+    first, second = "https://a.example.test", "https://b.example.test"
+    assert run("install", "pi", "--url", first, "--server-command", client_exe) == 0
+    installed = json.loads((home / ".pi/agent/mcp.json").read_text())["mcpServers"]["shakerscan"]
+    cli.save_profile(second, TOKEN)
+    env = cli.agent_environment(second, cli.profile()["token_file"], "pi")
+    monkeypatch.setattr(os, "environ", env)
+    monkeypatch.setattr(cli, "load", lambda name: pytest.fail("adapter started with a conflicting origin"))
+    assert cli.main(installed["args"]) == 2
+    assert "another instance" in capsys.readouterr().err
+    assert cli.ENV_TOKEN not in env
+    assert cli.connection_environment(second + ":443", None, None, env)[cli.ENV_TOKEN] == TOKEN
+    # A later connect can put a different token at the same path.
+    cli.save_profile(first, "rotated-token")
+    with pytest.raises(cli.ClientError, match="instance changed"):
+        cli.connection_environment(second, None, None, env)
+
+
+@pytest.mark.parametrize("use_profile", [True, False])
+def test_pi_user_http_uses_origin_bound_bridge_without_exporting_token(
+    tmp_path, home, client_exe, probes, capsys, monkeypatch, use_profile,
+):
+    from shakerscan import _mcp_bridge
+
+    origin = "https://scanner.example.test"
+    endpoint = origin + "/mcp"
+    extra = []
+    if use_profile:
+        cli.save_profile(origin, TOKEN, workspace="blue")
+    else:
+        token = tmp_path / "service token"
+        token.write_text(TOKEN)
+        extra = ["--token-file", str(token)]
+    path = home / ".pi/agent/mcp.json"
+    for _ in range(2):
+        assert run("install", "pi", "--http", endpoint, "--server-command", client_exe, *extra) == 0
+    assert TOKEN not in path.read_text() + capsys.readouterr().out
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert list(servers) == ["shakerscan"]
+    bridge = servers["shakerscan"]
+    assert bridge["timeout"] == 180 and bridge["command"] == client_exe
+    env = cli.agent_environment(origin, cli.profile().get("token_file"), "pi")
+    assert cli.ENV_TOKEN not in env
+    monkeypatch.setattr(os, "environ", env)
+    calls = []
+    monkeypatch.setattr(_mcp_bridge, "serve", lambda url, token, *a, **kw:
+                        calls.append((url, token, kw.get("workspace"))) or 0)
+    assert cli.main(bridge["args"]) == 0
+    assert calls == [(endpoint, TOKEN, "blue" if use_profile else None)]
+
+
+def test_pi_custom_http_variable_keeps_native_transport(home, monkeypatch, probes):
+    monkeypatch.setenv("MY_TOKEN", TOKEN)
+    assert run("install", "pi", "--http", HTTP.url, "--token-env", "MY_TOKEN") == 0
+    config = json.loads((home / ".pi/agent/mcp.json").read_text())
+    assert config["mcpServers"]["shakerscan"] == mi.entry("pi", HTTP)
+
+
 def test_uninstall_removes_only_the_entry(tmp_path, home, client_exe, probes, capsys, monkeypatch):
     monkeypatch.setattr(mi, "detected", lambda client, environ: True)
     (tmp_path / "opencode.json").write_text('{"mcp": {"servers": {"x": {"type": "local", "command": ["y"]}}}}')
     run("install", "all", "--project", str(tmp_path), "--url", "http://127.0.0.1:8080", "--server-command", client_exe)
     assert run("uninstall", "all", "--project", str(tmp_path)) == 0
     out = capsys.readouterr().out
-    assert out.count("removed from") == 5
+    assert out.count("removed from") == 7
     current = {k: v for k, v in files(tmp_path).items() if ".bak" not in k}
     assert "shakerscan" not in "".join(current.values())
     assert json.loads(current["opencode.json"])["mcp"]["servers"] == {"x": {"type": "local", "command": ["y"]}}
     assert run("uninstall", "all", "--project", str(tmp_path)) == 0
-    assert capsys.readouterr().out.count("not registered in") == 5
+    assert capsys.readouterr().out.count("not registered in") == 7
 
 
 def test_claude_user_scope_goes_through_claude_and_is_idempotent(tmp_path, home, client_exe, probes, monkeypatch, capsys):
@@ -465,6 +544,119 @@ def test_status_lists_each_agent_and_flags_a_missing_command(tmp_path, home, cap
     assert run("status", "--project", str(tmp_path)) == 0
     out = capsys.readouterr().out
     assert "command not found" in out and "unreadable" in out and out.count("not registered") >= 7
+
+
+@pytest.mark.parametrize("client", ["pi", "omp"])
+def test_status_reports_remote_alone_and_beside_stdio(client, home, project, client_exe, capsys):
+    path = project / f".{client}" / "mcp.json"
+    path.parent.mkdir()
+    entries = {mi.REMOTE_SERVER: mi.entry(client, HTTP)}
+    for local in (False, True):
+        if local:
+            entries[mi.SERVER] = {"command": client_exe, "args": ["mcp"]}
+        path.write_text(json.dumps({"mcpServers": entries}))
+        assert run("status", "--project", str(project)) == 0
+        out = capsys.readouterr().out
+        row = out.split(f"{client:<9}project ", 1)[1].split(str(path), 1)[0]
+        assert "not registered" not in row and mi.REMOTE_SERVER in row and HTTP.url in row
+        assert (client_exe in row) == local
+        assert "MY_TOKEN" not in row
+
+
+def test_omp_profile_install_status_uninstall_uses_home_not_project(home, project, client_exe, probes,
+                                                                  monkeypatch, capsys):
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PI_CONFIG_DIR", ".custom")
+    monkeypatch.setenv("PI_PROFILE", "legacy")
+    monkeypatch.setenv("OMP_PROFILE", " work-1 ")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(home / "default-override"))
+    monkeypatch.setattr(mi.shutil, "which", lambda name: None)
+    (project / ".custom").mkdir()
+    assert not mi.detected("omp", os.environ)
+    expected = home / ".custom" / "profiles" / "work-1" / "agent" / "mcp.json"
+    assert run("install", "omp", "--user", "--url", "http://127.0.0.1:8080", "--server-command", client_exe) == 0
+    assert mi.detected("omp", os.environ)
+    assert mi.SERVER in json.loads(expected.read_text())["mcpServers"]
+    capsys.readouterr()
+    assert run("status") == 0 and str(expected) in capsys.readouterr().out
+    assert run("uninstall", "omp", "--user") == 0
+    assert mi.SERVER not in json.loads(expected.read_text())["mcpServers"]
+    assert files(project) == {} and not (home / "default-override").exists()
+
+
+def test_omp_default_profile_and_agent_directory_precedence(home, project):
+    env = {"HOME": str(home), "PI_PROFILE": "work"}
+    profile = home / ".omp/profiles/work/agent"
+    assert mi.target("omp", None, env).path == profile / "mcp.json"
+    env.update(OMP_PROFILE="", PI_CODING_AGENT_DIR=str(profile))
+    assert mi.target("omp", None, env).path == home / ".omp/agent/mcp.json"
+    env.update(OMP_PROFILE="default", PI_CODING_AGENT_DIR=str(home / "custom"))
+    assert mi.target("omp", None, env).path == home / "custom/mcp.json"
+    assert mi.target("omp", project, env).path == project / ".omp/mcp.json"
+
+
+@pytest.mark.parametrize("mode", ["profile", "local", "explicit-token"])
+def test_omp_installed_stdio_ignores_stale_daemon_identity(mode, home, tmp_path, client_exe, probes, monkeypatch):
+    origin = "https://selected.example.test"
+    cli.save_profile(origin, TOKEN, workspace="selected")
+    args = []
+    if mode == "local":
+        origin = "http://127.0.0.1:8080"
+        args = ["--url", origin]
+    elif mode == "explicit-token":
+        token_file = tmp_path / "service-token"
+        token_file.write_text("fixture-explicit")
+        args = ["--url", origin, "--token-file", str(token_file)]
+    assert run("install", "omp", "--server-command", client_exe, *args) == 0
+    config = (home / ".omp/agent/mcp.json").read_text()
+    assert TOKEN not in config and "fixture-explicit" not in config
+    entry = json.loads(config)["mcpServers"][mi.SERVER]
+    assert "SHAKERSCAN_MCP_EXPLICIT_START" not in entry.get("env", {})
+    if mode == "profile":
+        # Reconnecting in the selected profile should still update bare stdio registrations.
+        origin = "https://new.example.test"
+        cli.save_profile(origin, TOKEN, workspace="selected")
+    daemon = {**os.environ, **dict.fromkeys((*cli.OSS_MCP_ENV, *cli.LAUNCH_BOUND_ENV), "stale"),
+              cli.ENV_URL: "https://old.example.test", cli.ENV_AGENT_ORIGIN: "https://old.example.test",
+              cli.ENV_CONFIG_DIR: str(tmp_path / "other-profile")}
+    cli.save_profile(origin, "fixture-other", daemon)
+    daemon.update({k: v for k, v in entry.get("env", {}).items() if v})
+    monkeypatch.setattr(os, "environ", daemon)
+    monkeypatch.setattr(cli, "load", lambda name: SimpleNamespace(main=lambda: 0))
+    assert cli.main(entry["args"]) == 0
+    assert daemon[cli.ENV_URL] == origin
+    assert set(daemon).isdisjoint(cli.LAUNCH_BOUND_ENV)
+    if mode == "local":
+        assert set(daemon).isdisjoint(cli.OSS_MCP_ENV)
+    else:
+        assert daemon[cli.ENV_TOKEN] == (TOKEN if mode == "profile" else "fixture-explicit")
+        assert daemon[cli.ENV_WORKSPACE] == "selected" and cli.ENV_TENANT not in daemon
+
+
+@pytest.mark.parametrize("settings", [
+    {"OMP_PROFILE": "../escape"}, {"PI_PROFILE": "con.txt"}, {"PI_PROFILE": "name."},
+    {"PI_CONFIG_DIR": "../outside"},
+])
+def test_omp_refuses_unsafe_user_paths_only(home, project, settings):
+    env = {"HOME": str(home), **settings}
+    with pytest.raises(mi.InstallError):
+        mi.target("omp", None, env)
+    assert mi.target("omp", project, env).path == project / ".omp/mcp.json"
+    assert mi.target("pi", None, env).path == home / ".pi/agent/mcp.json"
+
+
+def test_pi_and_omp_sharing_one_agent_dir_write_common_config_once(home, probes, client_exe, capsys, monkeypatch):
+    shared = home / "shared"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(shared))
+    monkeypatch.setattr(mi, "detected", lambda client, environ: client in {"pi", "omp"})
+    assert run("install", "all", "--user", "--url", "http://127.0.0.1:8080", "--server-command", client_exe) == 0
+    assert "Pi and OMP share" in capsys.readouterr().out
+    entry = json.loads((shared / "mcp.json").read_text())["mcpServers"][mi.SERVER]
+    assert "timeout" not in entry and cli.ENV_OMP_SESSION not in entry.get("env", {})
+    assert run("install", "omp", "--user", "--url", "http://127.0.0.1:8080", "--server-command", client_exe) == 0
+    assert json.loads((shared / "mcp.json").read_text())["mcpServers"][mi.SERVER] == entry
+    assert run("uninstall", "all", "--user") == 0
+    assert capsys.readouterr().out.count("removed from") == 1
 
 
 # --- the probes ---------------------------------------------------------------------------------

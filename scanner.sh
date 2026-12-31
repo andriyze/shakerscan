@@ -4469,8 +4469,8 @@ show_env_help() {
     echo "  cd \"$SCRIPT_DIR\""
     echo "  export SHAKERSCAN_API_BASE=\"$(api_probe_url)\""
     echo "  export SHAKERSCAN_UI_BASE=\"$(ui_base_url)\""
-    echo "  codex   # or claude, or opencode"
-    echo "Pi requires launcher-supplied skill/template flags; use the launcher for Pi."
+    echo "  codex   # or claude, opencode, omp, or agy"
+    echo "Pi and OMP require launcher-supplied skill flags; use the launcher for Pi/OMP."
 }
 
 # Pi reads AGENTS.md regardless of project trust. Its .pi/.agents project resources are
@@ -4489,6 +4489,96 @@ exec_pi_agent() {
         args+=(--prompt-template "$SCRIPT_DIR/.claude/commands")
     fi
     exec pi ${args[@]+"${args[@]}"}
+}
+
+use_omp_runtime() {
+    # OMP discards empty env overrides. Clear inherited settings here and again
+    # in the managed adapter, which may be spawned by an older shared daemon.
+    unset SHAKERSCAN_API_TOKEN SHAKERSCAN_API_TOKEN_FILE SHAKERSCAN_WORKSPACE SHAKERSCAN_TENANT
+    unset SHAKERSCAN_HUNT_ALLOW SHAKERSCAN_PREAUTHORIZATION_ID SHAKERSCAN_MCP_ALLOW_REMOTE_API
+    unset SHAKERSCAN_OMP_RUNTIME SHAKERSCAN_OMP_SESSION SHAKERSCAN_AGENT_ORIGIN
+    export SHAKERSCAN_API_URL="$(api_probe_url)"
+    export SHAKERSCAN_API_BASE="$SHAKERSCAN_API_URL"
+    export SHAKERSCAN_UI_BASE="$(ui_base_url)"
+    case "$(probe_access_host)" in
+        localhost|127.0.0.1|::1) ;;
+        *) export SHAKERSCAN_MCP_ALLOW_REMOTE_API=true ;;
+    esac
+}
+
+ensure_omp_mcp_config() {
+    # In a git checkout, avoid creating an untracked .omp/ directory unless the developer already
+    # has .omp/mcp.json; installed runtimes get .omp/mcp.json automatically so OMP loads MCP tools.
+    if [ -L "$SCRIPT_DIR/.omp" ] || [ -L "$SCRIPT_DIR/.omp/mcp.json" ]; then
+        echo "Error: refusing to launch OMP with a symlinked .omp/mcp.json" >&2
+        return 1
+    fi
+    if [ -e "$SCRIPT_DIR/.git" ] && [ ! -e "$SCRIPT_DIR/.omp/mcp.json" ]; then
+        echo "Note: in a git checkout, register MCP for OMP with 'shakerscan mcp install omp' (or use ./scanner.sh CLI)."
+        use_omp_runtime
+        return 0
+    fi
+    if ! python3 - "$SCRIPT_DIR" "$(probe_access_host)" "${SHAKERSCAN_API_PORT:-8080}" <<'PY'
+import json, os, secrets, stat, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+omp_dir = root / ".omp"
+wanted = {
+    "type": "stdio",
+    "command": str(root / "scanner.sh"),
+    "args": ["mcp"],
+    "env": {
+        "SHAKERSCAN_OMP_RUNTIME": "1",
+        "SHAKERSCAN_BIND_HOST": sys.argv[2],
+        "SHAKERSCAN_API_PORT": sys.argv[3],
+        "SHAKERSCAN_MCP_EXPLICIT_START": "1",
+    },
+}
+
+def refresh(directory):
+    try:
+        fd = os.open("mcp.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        cfg = {}
+    else:
+        with os.fdopen(fd, encoding="utf-8") as source:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("expected a regular file with no hard links")
+            cfg = json.load(source)
+    if not isinstance(cfg, dict) or not isinstance(cfg.setdefault("mcpServers", {}), dict):
+        raise ValueError("configuration and mcpServers must be JSON objects")
+    servers = cfg["mcpServers"]
+    if servers.get("shakerscan") == wanted:
+        return
+    servers["shakerscan"] = wanted
+    tmp = ".mcp.json.tmp." + secrets.token_hex(12)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as dest:
+            json.dump(cfg, dest, indent=2)
+            dest.write("\n")
+        os.replace(tmp, "mcp.json", src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        os.unlink(tmp, dir_fd=directory)
+        raise
+
+try:
+    omp_dir.mkdir(mode=0o700, exist_ok=True)
+    directory = os.open(omp_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        refresh(directory)
+    finally:
+        os.close(directory)
+except (OSError, ValueError) as exc:
+    raise SystemExit(f"Cannot refresh .omp/mcp.json: {exc}")
+PY
+    then
+        echo "Error: check .omp/mcp.json and its permissions before starting OMP." >&2
+        return 1
+    fi
+    use_omp_runtime
 }
 
 exec_omp_agent() {
@@ -4655,6 +4745,7 @@ start_agent() {
                         exec_pi_agent
                     fi
                     if [ "$agent" = "omp" ]; then
+                        ensure_omp_mcp_config || return 1
                         exec_omp_agent
                     fi
                     if [ "$agent" = "agy" ]; then
@@ -5083,6 +5174,9 @@ case $COMMAND in
             echo -e "${RED}Error: the MCP adapter is missing from this runtime.${NC}"
             echo "Re-run the ShakerScan installer to refresh runtime files."
             exit 1
+        fi
+        if [ "${SHAKERSCAN_OMP_RUNTIME:-}" = 1 ]; then
+            use_omp_runtime
         fi
         # Direct adapter invocation defaults to loopback. This wrapper has
         # already validated and loaded the install's access configuration, so

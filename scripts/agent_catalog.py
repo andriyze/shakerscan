@@ -93,7 +93,7 @@ AREAS = tuple(dict.fromkeys(area for _prefix, area in AREA_PREFIXES)) + ("other"
 CLI_COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("connect", "person", "save the instance every command uses (an Enterprise connect link, or an engine address)"),
     ("disconnect", "person", "forget the saved instance and its token"),
-    ("agent", "person", "start Claude Code, Codex, OpenCode or Pi in the ShakerScan agent workspace"),
+    ("agent", "person", "start Claude Code, Codex, OpenCode, Pi, OMP or Antigravity (agy) in the ShakerScan agent workspace"),
     ("catalog", "agent", "this catalog: tools, commands, REST routes, Hunt capabilities, person decisions"),
     ("api", "agent", "call any REST route: shakerscan api METHOD PATH [JSON]"),
     ("scan", "agent", "submit and follow Scans: scan TARGET [options]; scan status|coverage|result|sarif|gate|cancel SCAN_ID; "
