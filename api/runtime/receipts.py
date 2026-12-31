@@ -54,6 +54,11 @@ _NON_SECRET_HEADER_VALUES = {
 _COOKIE_METADATA_KEYS = frozenset({"set_cookie_metadata", "cookie_flags"})
 _COOKIE_METADATA_FIELDS = frozenset({"name", "secure", "httponly", "samesite"})
 _COOKIE_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$")
+_TLS_SIGNATURE_SCHEME_RE = re.compile(
+    r"^(?:(?:rsa_pkcs1|rsa_pss_rsae|rsa_pss_pss|dsa|ecdsa)_"
+    r"(?:secp(?:256|384|521)r1_)?sha(?:1|224|256|384|512)"
+    r"|Ed25519|Ed448|DSA|ML-DSA-(?:44|65|87)|SLH-DSA|0x[0-9a-f]{4})$"
+)
 _SAMESITE_VALUES = frozenset({"strict", "lax", "none"})
 
 
@@ -224,6 +229,13 @@ def key_is_sensitive(value: Any, *, item: Any = _UNSET) -> bool:
             return False
     # The name a session-cookie finding is about (never its value): a cookie-name token only.
     if joined == "cookie_name" and isinstance(item, str) and _COOKIE_NAME_RE.match(item):
+        return False
+    # TLS handshake / certificate signature scheme identifiers (never raw signature bytes or secrets).
+    if (
+        joined in {"handshake_signature", "certificate_signature"}
+        and isinstance(item, str)
+        and _TLS_SIGNATURE_SCHEME_RE.fullmatch(item)
+    ):
         return False
     describes = _describes_a_value(parts)
     # Only a bool. A descriptor name over a boolean is a statement about a secret --
