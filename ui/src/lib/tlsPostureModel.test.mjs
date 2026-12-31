@@ -170,3 +170,57 @@ test('algorithmChecks marks no_answer posture probes inconclusive instead of fal
   assert.equal(dh?.status, 'unknown')
   assert.match(dh?.summary || '', /not measured/i)
 })
+
+test('a preferred group is proposal evidence only and a draft cannot turn green', () => {
+  const summary = preferred_group => pqcStatusSummary({ post_quantum: {status: 'negotiated', preferred_group} })
+  assert.match(summary('MLKEM768').cardSubtext, /standalone/)
+  assert.doesNotMatch(summary('X25519MLKEM768').cardSubtext, /default/i)
+  assert.notEqual(summary('X25519Kyber768Draft00').tone, 'good')
+  assert.notEqual(summary(null).tone, 'good')
+  assert.equal(formatKeyAlgorithmLabel('MLDSAPublicKey'), 'ML-DSA')
+  assert.equal(formatKeyAlgorithmLabel('SLHDSAPublicKey'), 'SLH-DSA')
+})
+
+test('missing or deprecated signing identity cannot pass based on a digest or a hybrid offer', () => {
+  const key = certificate => algorithmChecks({
+    certificate, post_quantum: {status: 'negotiated', preferred_group: 'X25519MLKEM768'},
+  }).find(row => row.id === 'cert_crypto')
+  assert.equal(key({signature_hash: 'sha256'}).status, 'unknown')
+  assert.equal(key({key_algo: 'ECPublicKey', key_size: 256, signature_hash: 'sha384'}).status, 'unknown')
+  assert.equal(key({key_algo: 'Ed25519PublicKey'}).status, 'warn')
+  assert.equal(key({public_key_curve: 'secp256r1', signature_hash: 'sha256'}).status, 'warn')
+})
+
+test('migration rows retain a secondary endpoint and public CA deadline', () => {
+  const checks = algorithmChecks({
+    transition_endpoints: [{}, {origin: 'https://edge.example', crypto_transition: {entries: [
+      {role: 'ca', status: 'deprecated', algorithm: 'P-256', public_ca_review_by: '2027-03-15'},
+    ]}}],
+  })
+  const check = checks.find(row => row.id === 'transition_1')
+  assert.match(check.detail, /2027-03-15/)
+  assert.match(check.summary, /edge.example/)
+})
+
+test('a migration deadline keeps its advisory grade and the alternate leaf stays visible', () => {
+  const primary = {role: 'leaf', algorithm: 'P-256', status: 'disallowed', disallow_on: '2028-01-01'}
+  const alternate = {role: 'leaf', algorithm: 'Ed25519', status: 'disallowed', protocol: 'TLSv1.2'}
+  const checks = algorithmChecks({
+    certificate: {key_algo: 'ECPublicKey', public_key_curve: 'secp256r1', signature_hash: 'sha384', sha256: 'a'.repeat(64)},
+    crypto_transition: {entries: [primary, alternate]},
+    transition_endpoints: [
+      {status: 'failed'},
+      {certificate_sha256: 'a'.repeat(64), crypto_transition: {entries: [primary, alternate]}},
+    ],
+  })
+  assert.equal(checks.find(c => c.id === 'cert_crypto').status, 'warn')
+  const other = checks.find(c => c.id === 'transition_1')
+  assert.equal(other.status, 'warn')
+  assert.match(other.summary, /Ed25519/)
+  assert.doesNotMatch(other.summary, /P-256/)
+  for (const algorithm of ['DSA', 'dh_2048_224']) {
+    const entries = [{role: 'signature', algorithm, status: 'disallowed'}]
+    const rows = algorithmChecks({crypto_transition: {entries}})
+    assert.equal(rows.find(c => c.id === 'transition_0').status, 'fail')
+  }
+})

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Vendor tool: create a signing key, build and sign an intelligence bundle, verify one.
 
-The private key never belongs in this repository. ``keygen`` writes it (base64 of the 32 raw
-Ed25519 seed bytes, mode 0600) to a path you choose outside the checkout and prints the key id and
-public key to place in ``TRUSTED_BUNDLE_KEYS`` (scanner/scanner_tools/intel_bundle.py).
+The private key never belongs in this repository. ``keygen`` writes base64 ML-DSA-87 PKCS#8 DER
+(or a legacy Ed25519 seed) outside the checkout, mode 0600, and prints public pin information.
+For dual signing, use a file with the Ed25519 line first and the ML-DSA-87 line second.
 
     scripts/intel_bundle.py keygen --private-key ~/.shakerscan-vendor/intel-bundle.key
     scripts/generate_device_advisories.py --network-services ... --output /tmp/advisories.json
@@ -43,33 +43,44 @@ def _inside_checkout(path: Path) -> bool:
     return True
 
 
-def _read_private_key(path: str) -> bytes:
-    raw = base64.b64decode(Path(path).expanduser().read_text().strip(), validate=True)
-    if len(raw) != 32:
-        raise SystemExit("private key file must hold base64 of 32 raw Ed25519 seed bytes")
-    return raw
+def _read_private_keys(path: str) -> list[bytes]:
+    lines = Path(path).expanduser().read_text().strip().splitlines()
+    if len(lines) not in (1, 2):
+        raise SystemExit("expected one signing key or an Ed25519 and ML-DSA-87 pair")
+    try:
+        return [base64.b64decode(line, validate=True) for line in lines]
+    except ValueError:
+        raise SystemExit("invalid base64 signing key") from None
 
 
 def keygen(args: argparse.Namespace) -> int:
     from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     path = Path(args.private_key).expanduser()
     if _inside_checkout(path):
         raise SystemExit("refusing to write a private key inside the source checkout")
-    key = Ed25519PrivateKey.generate()
-    seed = key.private_bytes(
-        encoding=serialization.Encoding.Raw, format=serialization.PrivateFormat.Raw,
+    if args.algorithm == "ml-dsa-87":
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
+
+        key = MLDSA87PrivateKey.generate()
+        encoding, form = serialization.Encoding.DER, serialization.PrivateFormat.PKCS8
+    else:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        key = Ed25519PrivateKey.generate()
+        encoding, form = serialization.Encoding.Raw, serialization.PrivateFormat.Raw
+    private = key.private_bytes(
+        encoding=encoding, format=form,
         encryption_algorithm=serialization.NoEncryption(),
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w") as handle:
-        handle.write(base64.b64encode(seed).decode() + "\n")
-    public = intel_bundle.public_key_for(seed)
+        handle.write(base64.b64encode(private).decode() + "\n")
+    public = intel_bundle.public_key_for(private)
     key_id = intel_bundle.key_id_for(public)
     print(json.dumps({
-        "private_key_file": str(path), "key_id": key_id,
+        "private_key_file": str(path), "key_id": key_id, "algorithm": args.algorithm,
         "public_key": base64.b64encode(public).decode(),
         "trusted_bundle_keys_entry": f'"{key_id}": "{base64.b64encode(public).decode()}"',
     }, indent=2))
@@ -91,24 +102,34 @@ def build(args: argparse.Namespace) -> int:
     loaded = device_advisories._load_pinned_snapshot(args.snapshot, digest)
     if loaded.get("status") != "available" or not loaded.get("record_count"):
         raise SystemExit(f"snapshot is not loadable by the engine: {loaded.get('status')}")
-    seed = _read_private_key(args.private_key)
-    public = intel_bundle.public_key_for(seed)
+    private, *additional = _read_private_keys(args.private_key)
+    try:
+        public = intel_bundle.public_key_for(private)
+        cosigner = intel_bundle.public_key_for(additional[0]) if additional else None
+    except (ValueError, TypeError):
+        raise SystemExit("invalid signing key") from None
     key_id = intel_bundle.key_id_for(public)
+    keys = {key_id: public}
     manifest = intel_bundle.build_manifest(
         snapshot, key_id=key_id, bundle_version=args.bundle_version,
         generated_at=loaded.get("generated_at") or None, record_count=loaded.get("record_count"),
-        source=args.source,
+        source=args.source, mldsa=len(public) == intel_bundle.MLDSA_PUBLIC_BYTES,
     )
+    if cosigner is not None:
+        if len(public) != 32 or len(cosigner) != intel_bundle.MLDSA_PUBLIC_BYTES:
+            raise SystemExit("expected Ed25519 first and ML-DSA-87 second")
+        keys[intel_bundle.key_id_for(cosigner)] = cosigner
+        manifest = intel_bundle.cosign_manifest(additional[0], manifest)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=False)
     (out / intel_bundle.SNAPSHOT_NAME).write_bytes(snapshot)
     (out / intel_bundle.MANIFEST_NAME).write_bytes(manifest)
-    (out / intel_bundle.SIGNATURE_NAME).write_bytes(intel_bundle.sign_manifest(seed, manifest))
-    verified = intel_bundle.verify_bundle(str(out), keys={key_id: public})
+    (out / intel_bundle.SIGNATURE_NAME).write_bytes(intel_bundle.sign_manifest(private, manifest))
+    verified = intel_bundle.verify_bundle(str(out), keys=keys)
     if args.archive:
         _archive(out, Path(args.archive))
     print(json.dumps({**{k: verified[k] for k in ("bundle_version", "generated_at", "key_id",
-                                                     "snapshot_sha256", "record_count")},
+                                                     "snapshot_sha256", "record_count", "signature_algorithm")},
                       "directory": str(out), "archive": args.archive}, indent=2))
     return 0
 
@@ -149,7 +170,7 @@ def verify(args: argparse.Namespace) -> int:
             print(json.dumps({"status": "refused", "reason": f"snapshot_{loaded.get('status')}"}))
             return 2
     print(json.dumps({k: result[k] for k in ("status", "bundle_version", "generated_at", "key_id",
-                                             "snapshot_sha256")}, indent=2))
+                                             "snapshot_sha256", "signature_algorithm")}, indent=2))
     return 0
 
 
@@ -158,6 +179,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     generate = commands.add_parser("keygen", help="create the vendor signing key (outside the checkout)")
     generate.add_argument("--private-key", required=True)
+    generate.add_argument("--algorithm", choices=("ml-dsa-87", "ed25519"), default="ml-dsa-87",
+                          help="use ed25519 only for legacy readers")
     make = commands.add_parser("build", help="build and sign a bundle from a generated snapshot")
     make.add_argument("--snapshot", required=True, help="output of scripts/generate_device_advisories.py")
     make.add_argument("--private-key", required=True)

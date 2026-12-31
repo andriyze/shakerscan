@@ -820,7 +820,9 @@ def ike_main_mode_request(initiator_cookie: bytes) -> bytes:
     return header + sa
 
 
-def parse_ike_reply(data: bytes, initiator_cookie: bytes) -> dict[str, Any] | None:
+def parse_ike_reply(
+    data: bytes, initiator_cookie: bytes, *, offered_groups: tuple[int, ...] | None = None,
+) -> dict[str, Any] | None:
     data = data or b""
     if data.startswith(b"\x00\x00\x00\x00"):  # NAT-T non-ESP marker
         data = data[4:]
@@ -830,8 +832,24 @@ def parse_ike_reply(data: bytes, initiator_cookie: bytes) -> dict[str, Any] | No
     major = version >> 4
     if major not in {1, 2}:
         return None
-    response = "proposal_accepted" if next_payload == 1 else "notification" if next_payload in {11, 41} else "other"
-    return {"protocol": "ike", "details": {"ike_version": major, "exchange_type": exchange, "response": response}}
+    try:
+        from .service_crypto import ike_transition
+    except ImportError:  # flat scanner runtime
+        from service_crypto import ike_transition
+
+    # The existing Main Mode request contains just group 14. A decoded
+    # response claiming another selection cannot establish mutual support.
+    if offered_groups is None:
+        offered_groups = (14,) if major == 1 else ()
+    metadata = ike_transition(data, offered_groups)
+    response = "notification" if next_payload in {11, 41} else "other"
+    if metadata.get("dh_group_accepted"):
+        response = "proposal_accepted"
+    elif metadata.get("dh_group_evidence") == "unconfirmed_selection":
+        response = "proposal_selection"
+    return {"protocol": "ike", "details": {
+        "ike_version": major, "exchange_type": exchange, "response": response, **metadata,
+    }}
 
 
 def openvpn_reset(session_id: bytes) -> bytes:

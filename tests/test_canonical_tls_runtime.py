@@ -634,6 +634,9 @@ def test_dropped_handshakes_are_not_repeated_past_the_pairs_handshake_allowance(
     """Both pinned handshakes dropped and the default negotiation completing: TLS 1.2, TLS 1.3,
     the default negotiation and the trust check use the pair's four handshakes, so neither drop is
     repeated (a fifth and sixth connection would overrun what the Scan reserved)."""
+    monkeypatch.setattr(tls_capability, "capture_handshake", lambda context: {
+        "handshake_group": "X25519", "handshake_signature": "rsa_pss_rsae_sha256",
+    })
     library_handshakes = 0
 
     async def fake_open_connection(**kwargs):
@@ -659,3 +662,15 @@ def test_dropped_handshakes_are_not_repeated_past_the_pairs_handshake_allowance(
     tls12_row = next(row for row in rows if row["protocol"] == "TLSv1.2")
     assert "TLSv1.2" in result["observation"]["supported_protocols"]
     assert tls12_row["supported"] is not False
+    # Only the default negotiation succeeded. Its identifiers must reach the
+    # transition inventory even when the extended group probe was skipped.
+    observation = result["observation"]
+    fallback = next(p for p in observation["protocol_attempts"] if p["protocol"] == "default_negotiation")
+    assert fallback["handshake_group"] == "X25519"
+    assert fallback["handshake_signature"] == "rsa_pss_rsae_sha256"
+    assert observation["post_quantum"]["status"] == "not_measured"
+    assert {(e["role"], e["observed"], e["protocol"]) for e in observation["crypto_transition"]["entries"]
+            if "observed" in e} == {
+        ("exchange", "X25519", "TLSv1.2"),
+        ("signature", "rsa_pss_rsae_sha256", "TLSv1.2"),
+    }

@@ -19,6 +19,7 @@ import time
 import urllib.parse
 from typing import Any, Callable, Mapping
 
+from .crypto_inventory import document_inventory, jose
 from capabilities.http import WorkerPrivateHTTPResponse, execute_bound_http_request
 from runtime.models import TargetBinding
 
@@ -159,7 +160,9 @@ def analyze_javascript_bytes(body: bytes, *, truncated: bool = False) -> dict[st
             marker = collector.marker(token)
             if marker.startswith("[withheld:"):
                 reference = {"withheld_ref": collector.reference(int(marker[10:-1])), "marker": marker}
+        transition = jose(header, "jwt")
         jwt_observations.append({
+            **({"crypto_transition": transition} if transition else {}),
             **reference,
             "token_sha256": digest,
             "offset": match.start(),
@@ -231,6 +234,7 @@ def analyze_javascript_bytes(body: bytes, *, truncated: bool = False) -> dict[st
         "request_shapes": shapes,
         "corporate_surface_leads": corporate_surface_hints(text),
         "jwt_observations": jwt_observations,
+        **({"crypto_inventory": entries[:100]} if not truncated and (entries := document_inventory(body)) else {}),
         "supabase_origins": supabase_origins,
         "source_maps": source_maps,
         "client_sink_signals": sinks,
@@ -907,6 +911,9 @@ async def inspect_target_artifact(
         ],
         "secret_values_visible": False,
     }
+    if not offset and not observation["window_truncated"] and (entries := document_inventory(body)):
+        observation["crypto_inventory"] = entries[:100]
+        observation["crypto_inventory_truncated"] = len(entries) > 100
     withheld = active_withheld_values()
     if withheld is not None:
         # References, masked previews and keyed fingerprints for the markers in the sample; the

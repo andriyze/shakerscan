@@ -169,9 +169,9 @@ export default function TlsConfigurationSection({ tls, targetUrl }: { tls: any; 
       : counts.warn > 0
       ? { tone: 'warn' as const, label: 'Modernization Advised' }
       : checks.length > 0 && counts.pass > 0 && counts.unknown === 0
-      ? { tone: 'good' as const, label: 'Strong & Quantum-Ready' }
+      ? { tone: 'good' as const, label: 'Measured Checks Passed' }
       : checks.length > 0 && counts.pass > 0
-      ? { tone: 'good' as const, label: 'Checked Algorithms Strong' }
+      ? { tone: 'neutral' as const, label: 'Partial Coverage' }
       : null
 
   const breakdownParts = [
@@ -403,16 +403,37 @@ export default function TlsConfigurationSection({ tls, targetUrl }: { tls: any; 
         </div>
       )}
 
+      {Array.isArray(tls.transition_endpoints) && tls.transition_endpoints.length > 0 && (
+        <details className="mb-6 text-xs text-gray-300">
+          <summary className="cursor-pointer">NIST transition inventory · {tls.transition_endpoints.length} of {tls.transition_endpoint_count} endpoints</summary>
+          {tls.transition_endpoints.map((endpoint: any, i: number) => (
+            <div key={i} className="mt-2 rounded bg-gray-900/70 p-3 break-all">
+              <strong>{endpoint.origin} · {endpoint.pinned_address}</strong>
+              <div>Key exchange probe {endpoint.pqc_status || 'unmeasured'} · Handshake signature {endpoint.handshake_signature || 'unmeasured'}</div>
+              <div>Authentication {endpoint.crypto_transition?.authentication?.replaceAll('_', ' ') || 'unmeasured'} · Local verified path {endpoint.crypto_transition?.verified_path_observed ? 'observed' : 'unmeasured'}</div>
+              {endpoint.crypto_transition?.entries?.map((entry: any, j: number) => (
+                <div key={j}>
+                  {entry.role} {entry.path} {entry.protocol} · {entry.algorithm} · {entry.status}
+                  {entry.deprecate_on && ` · Deprecation ${entry.deprecate_on}`}
+                  {entry.disallow_on && ` · New use disallowed ${entry.disallow_on}`}
+                  {entry.public_ca_review_by && ` · Check public CA path by ${entry.public_ca_review_by}`}
+                </div>
+              ))}
+            </div>
+          ))}
+        </details>
+      )}
+
       {Array.isArray(tls.protocol_attempts) && tls.protocol_attempts.some((p: any) => p.supported && p.cipher) && (
         <div className="mb-6">
           <h3 className="text-sm font-semibold text-gray-300 mb-2">Negotiated Handshakes</h3>
           <div className="space-y-1.5">
             {tls.protocol_attempts
-              .filter((p: any) => p.supported && p.cipher && p.protocol !== 'default_negotiation')
+              .filter((p: any) => p.supported && p.cipher && (p.protocol !== 'default_negotiation' || p.negotiated_protocol))
               .map((p: any, i: number) => {
                 const isTls13 = String(p.negotiated_protocol || p.protocol || '').includes('1.3')
-                const kexGroup = isTls13 ? (pqc.preferredGroup || tls.key_exchange_group) : null
-                const isPqcKex = Boolean(kexGroup && (kexGroup.includes('MLKEM') || kexGroup.includes('Kyber')))
+                const kexGroup = p.handshake_group
+                const isPqcKex = isTls13 && /^(X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024|MLKEM(512|768|1024))$/.test(kexGroup)
                 return (
                   <div key={i} className="flex flex-wrap items-center gap-2 rounded bg-gray-900/70 px-3 py-2 text-xs">
                     <span className={`font-mono font-semibold ${isTls13 ? 'text-emerald-300' : 'text-gray-300'}`}>
@@ -424,6 +445,7 @@ export default function TlsConfigurationSection({ tls, targetUrl }: { tls: any; 
                         {`${p.cipher_bits}-bit`}
                       </span>
                     )}
+                    {p.handshake_signature && <span className="font-mono text-gray-300">{p.handshake_signature}</span>}
                     {kexGroup && (
                       <span className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${
                         isPqcKex ? 'bg-emerald-900/60 text-emerald-200' : 'bg-gray-800 text-gray-300'

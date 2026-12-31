@@ -384,7 +384,7 @@ CHAIN_TEMPLATES = {
             ),
         ],
         "remediation": [
-            "Use strong signing algorithms (RS256, ES256)",
+            "Pin an interim signature algorithm (ES384 or RS256 with RSA 3072+) and plan migration to ML-DSA",
             "Use strong, random secrets for symmetric algorithms",
             "Always validate algorithm in code, not from token",
             "Set and validate token expiration",

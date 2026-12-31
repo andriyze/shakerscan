@@ -14,6 +14,11 @@ const PROTOCOL_RANK = {
   'TLSv1.3': 5,
 }
 
+// A migration deadline affects policy enforcement. The weak-algorithm
+// indicator is reserved for legacy algorithms and actual weak keys.
+const legacyDisallowed = new Set(['DSA', 'dh_1024_160', 'dh_2048_224', 'dh_2048_256'])
+const isLegacyFailure = entry => entry?.status === 'disallowed' && legacyDisallowed.has(entry.algorithm)
+
 const CHECK_STATUS_ORDER = {
   fail: 0,
   warn: 1,
@@ -44,7 +49,9 @@ export function formatKeyAlgorithmLabel(keyAlgo, keySize) {
   const raw = String(keyAlgo || '').trim()
   const lower = raw.toLowerCase()
   let label = raw
-  if (lower.includes('ed25519')) label = 'Ed25519'
+  if (/ml-?dsa/.test(lower)) label = 'ML-DSA'
+  else if (/slh-?dsa/.test(lower)) label = 'SLH-DSA'
+  else if (lower.includes('ed25519')) label = 'Ed25519'
   else if (lower.includes('ed448')) label = 'Ed448'
   else if (lower.includes('ecdsa') || lower.includes('elliptic') || lower.startsWith('ecpublic') || lower === 'ec') label = 'ECDSA'
   else if (lower.includes('rsa')) label = 'RSA'
@@ -200,7 +207,11 @@ export function pqcStatusSummary(tls) {
   const preferredGroup = pqc?.preferred_group || tls?.key_exchange_group || null
   const supportedGroups = Array.isArray(pqc?.pqc_groups_supported) ? pqc.pqc_groups_supported : []
   const draftGroups = Array.isArray(pqc?.draft_pqc_groups_supported) ? pqc.draft_pqc_groups_supported : []
-  const status = String(pqc?.status || (tls?.tls_13_supported === false ? 'tls13_required' : 'not_measured'))
+  const selected = preferredGroup || supportedGroups[0]
+  const hybrid = ['X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024'].includes(selected)
+  const standalone = /^MLKEM(512|768|1024)$/.test(selected)
+  const status = pqc?.status === 'negotiated' && !hybrid && !standalone
+    ? 'inconclusive' : String(pqc?.status || (tls?.tls_13_supported === false ? 'tls13_required' : 'not_measured'))
   const standard = pqc?.standard || 'NIST FIPS 203 / RFC 10024'
 
   if (status === 'negotiated') {
@@ -208,12 +219,12 @@ export function pqcStatusSummary(tls) {
     return {
       status,
       tone: 'good',
-      label: `Quantum-Safe Ready (${group})`,
+      label: `${hybrid ? "Hybrid" : "Standalone"} selected (${group})`,
       headline: 'Ready',
       groupTag: group,
       shortLabel: group,
-      cardSubtext: `Uses ${standard} hybrid key exchange by default.`,
-      detail: 'Protects TLS 1.3 sessions against future quantum decryption ("harvest now, decrypt later").',
+      cardSubtext: `Probe selected ${hybrid ? 'hybrid' : 'standalone'} ${group}.`,
+      detail: 'The server selected this group in a test offer. See completed handshakes and certificate authentication separately.',
       action: null,
       preferredGroup,
       supportedGroups,
@@ -230,8 +241,8 @@ export function pqcStatusSummary(tls) {
       headline: 'Supported, Not Default',
       groupTag: group,
       shortLabel: `${preferredGroup || 'Classical'} (supports ${group})`,
-      cardSubtext: `Supports ${group}, but defaults to classical ${preferredGroup || 'ECDHE'}.`,
-      detail: `Server supports ${group} (${standard}) when forced, but prefers classical ${preferredGroup || 'ECDHE'} for normal clients.`,
+      cardSubtext: `Supports ${group}. Initial probe selected ${preferredGroup || 'ECDHE'}.`,
+      detail: `Server supports ${group} (${standard}) on a separate offer. The initial probe selected ${preferredGroup || 'ECDHE'}.`,
       action: `Move ${group} ahead of classical groups in your TLS 1.3 key-exchange order (e.g., ssl_ecdh_curve / Groups).`,
       preferredGroup,
       supportedGroups,
@@ -595,8 +606,9 @@ export function algorithmChecks(tls) {
       id: 'dh_params',
       label: 'Diffie-Hellman Key Strength',
       standard: 'RFC 7919',
-      status: 'pass',
-      summary: `Strong finite-field DHE parameters (${dhBits}-bit)`,
+      status: tls.crypto_transition?.entries?.some(e => /^(ffdhe|modp_)/.test(e.algorithm))
+        && !tls.crypto_transition.entries.some(e => /^(dh_|unidentified_dh)/.test(e.algorithm)) ? 'pass' : 'unknown',
+      summary: `Finite-field DH (${dhBits}-bit). Size alone cannot identify the group.`,
       detail: undefined,
       action: null,
       loggedInFindings: false,
@@ -658,23 +670,55 @@ export function algorithmChecks(tls) {
           weakSig ? `Weak signature hash (${hashDesc || 'MD5/SHA-1'})` : '',
         ].filter(Boolean).join(' · '),
         detail: 'Small public keys (<2048-bit RSA / <224-bit ECDSA) and MD5/SHA-1 certificate signatures can be forged or factored.',
-        action: 'Reissue the certificate with RSA 2048+ or ECDSA P-256+ and SHA-256 or stronger.',
+        action: 'Reissue the certificate with RSA 2048+ or ECDSA P-384 and SHA-256 or stronger.',
         loggedInFindings: true,
         ciphers: [],
       })
-    } else if (hasKey || hashDesc) {
+    } else {
+      const leaf = tls.crypto_transition?.entries?.find(entry => entry.role === 'leaf')
+      const oldKey = String(cert.key_algo || cert.public_key_type || '')
+      const migrate = ['deprecated', 'disallowed', 'accelerate'].includes(leaf?.status)
+        || /ed25519|^_?dsa/i.test(oldKey) || /^(secp256r1|prime256v1|secp224r1|secp256k1)$/i.test(cert.public_key_curve || '')
+      const known = ['interim', 'pqc_signature'].includes(leaf?.status)
+        || (/rsa/i.test(oldKey) && cert.key_size >= 2048)
+      const signed = Boolean(hashDesc || cert.signature_algorithm || cert.sig_algo)
+      const key = leaf?.algorithm && leaf.algorithm !== 'unknown' ? leaf.algorithm : hasKey ? keyDesc : 'Key unknown'
       rows.push({
         id: 'cert_crypto',
         label: 'Certificate Key & Signature',
         standard: 'X.509',
-        status: 'pass',
-        summary: [hasKey ? keyDesc : '', hashDesc ? `${hashDesc} signature` : ''].filter(Boolean).join(' · '),
-        detail: 'Strong classical certificate (public CA migration to NIST FIPS 204 ML-DSA certificates is tracked separately from key exchange).',
-        action: null,
+        status: isLegacyFailure(leaf) || /^_?dsa/i.test(oldKey) ? 'fail' : migrate ? 'warn' : known && signed ? 'pass' : 'unknown',
+        summary: [key, hashDesc ? `${hashDesc} signature` : '', leaf?.status, leaf?.disallow_on].filter(Boolean).join(' · '),
+        detail: 'Key and issuer signature are evaluated separately from TLS key exchange.',
+        action: migrate ? 'Plan signing key rollover. Prefer ML-DSA where supported or P-384 as an interim option.' : null,
         loggedInFindings: false,
         ciphers: [],
       })
     }
+  }
+
+  const endpoints = Array.isArray(tls.transition_endpoints) ? tls.transition_endpoints : [tls]
+  for (const [index, endpoint] of endpoints.entries()) {
+    const entries = endpoint?.crypto_transition?.entries
+    if (!Array.isArray(entries)) continue
+    // The main certificate row covers only the selected leaf. The first
+    // address may have failed and other protocol versions can use other keys.
+    const coveredLeaf = cert && (endpoint === tls || (
+      endpoint.certificate_sha256 && endpoint.certificate_sha256 === cert.sha256
+    )) ? entries.find(e => e.role === 'leaf') : null
+    const affected = entries.filter(e => e !== coveredLeaf && ['accelerate', 'deprecated', 'disallowed'].includes(e.status))
+    if (!affected.length) continue
+    rows.push({
+      id: `transition_${index}`,
+      label: 'Cryptography transition',
+      standard: 'USG · NIST',
+      status: affected.some(isLegacyFailure) ? 'fail' : 'warn',
+      summary: [endpoint.origin, endpoint.pinned_address, ...affected.map(e => [e.protocol, e.role, e.algorithm, `(${e.status})`].filter(Boolean).join(' '))].filter(Boolean).join(' · '),
+      detail: affected.map(e => e.public_ca_review_by ? `Review public CA path by ${e.public_ca_review_by}. Local trust alone is inconclusive.`
+        : e.disallow_on ? `${e.algorithm} new use disallowed from ${e.disallow_on}.` : `Accelerate migration from standalone ${e.algorithm}.`).join(' '),
+      action: 'Review certificate paths and prefer standardized ML-KEM hybrids for key exchange.',
+      loggedInFindings: true, ciphers: [],
+    })
   }
 
   // 8. Quantum-Safe Key Exchange (FIPS 203 / RFC 10024) — Advisory when missing/blocked so real classical flaws stay first
@@ -687,7 +731,7 @@ export function algorithmChecks(tls) {
     standard: 'NIST FIPS 203 · RFC 10024',
     status: pqc.tone === 'good' ? 'pass' : pqc.tone === 'bad' ? 'fail' : pqc.tone === 'warn' ? 'warn' : 'unknown',
     summary: pqc.status === 'negotiated'
-      ? `Negotiates ${pqc.preferredGroup || pqc.supportedGroups[0] || 'ML-KEM hybrid'} by default`
+      ? `Probe selected ${pqc.groupTag}`
       : pqc.status === 'not_supported'
       ? `Server selected classical ${pqc.preferredGroup || 'ECDHE'}; no ML-KEM hybrid group accepted`
       : pqc.label,

@@ -16,6 +16,8 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 import urllib.parse
 
+from .crypto_inventory import document_inventory
+
 import action_scope
 import agent_tools
 from http_experiment import (
@@ -1161,6 +1163,13 @@ async def execute_bound_http_request(
         ][:50],
         elapsed_ms=round((time.perf_counter() - started) * 1_000),
     )
+    # Only classify complete JSON already present in this response. No discovery fetches.
+    if (response.status_code == 200 and not body_truncated and len(body) <= 1_048_576
+            and "json" in str(response.headers.get("content-type", "")).lower()):
+        inventory_rows = document_inventory(body)
+        if inventory_rows:
+            summary["crypto_inventory"] = inventory_rows[:100]
+            summary["crypto_inventory_truncated"] = len(inventory_rows) > 100
     if stealth_http.is_waf_challenge_response(int(response.status_code), response.headers, body):
         summary["waf_challenge"] = True
     # Security posture headers are recorded on every response rather than being selected by the

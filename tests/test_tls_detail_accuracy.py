@@ -261,8 +261,10 @@ def test_a_weak_leaf_from_a_trusted_ca_is_reported_once(tmp_path, monkeypatch):
     observation = _weak_leaf_inspection(tmp_path, monkeypatch, issuer_trusted=True)
     assert observation["certificate_chain_trust"] == "trusted"
     findings = _findings(observation)
-    assert [finding["title"] for finding in findings] == ["TLS certificate uses a weak public key"]
-    weak = build_finding_detail(findings[0])
+    # A separate transition advisory may accompany a classical TLS key exchange.
+    certificate_findings = [row for row in findings if not row["evidence"]["check"].startswith("tls_transition_exchange_")]
+    assert [finding["title"] for finding in certificate_findings] == ["TLS certificate uses a weak public key"]
+    weak = build_finding_detail(certificate_findings[0])
     assert any("the chain reaches a trusted root" in line for line in weak["context"])
 
 
@@ -350,8 +352,10 @@ def test_a_weak_intermediate_key_on_a_real_connection_is_named(tmp_path, monkeyp
     chain = observation["certificate_chain_details"]
     assert [link["weak_public_key"] for link in chain] == [False, True]
     findings = _findings(observation)
-    assert [finding["title"] for finding in findings] == ["TLS certificate chain is not trusted"]
-    brief = build_finding_detail(findings[0])
+    # A separate transition advisory may accompany a classical TLS key exchange.
+    certificate_findings = [row for row in findings if not row["evidence"]["check"].startswith("tls_transition_exchange_")]
+    assert [finding["title"] for finding in certificate_findings] == ["TLS certificate chain is not trusted"]
+    brief = build_finding_detail(certificate_findings[0])
     assert "CN=Fixture Intermediate uses a 1024-bit RSA key." in brief["fix"]
 
 

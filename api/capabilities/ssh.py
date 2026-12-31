@@ -6,7 +6,7 @@ import math
 import re
 import threading
 import time
-from typing import Any, Mapping
+from typing import Mapping
 
 from hunt.capability_executor import CapabilityAdapterResult
 from runtime.credential_store import PostgresCredentialProfileStore
@@ -161,6 +161,7 @@ class SshExecutionAdapter:
                 'authentication_succeeded':success,'authentication_method':result.get('authentication_method'),
                 'authentication_error':result.get('authentication_error'),
                 'negotiated_algorithms':result.get('negotiated_algorithms') or {},
+                'crypto_transition':result.get('crypto_transition') or {},
                 'commands_executed':False,'connection_closed':True}
             observations.append(observation)
             status, errors = ('success',()) if success else ('failed',(result.get('authentication_error') or 'ssh_connection_failed',))

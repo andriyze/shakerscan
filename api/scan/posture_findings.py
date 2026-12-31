@@ -12,6 +12,13 @@ Presence checks the baseline does NOT turn into findings, with the reasoning, li
 
 from __future__ import annotations
 
+try:
+    from capabilities.crypto_inventory import dns_inventory
+    from capabilities.crypto_transition import observation_date
+except ModuleNotFoundError:
+    from ..capabilities.crypto_inventory import dns_inventory
+    from ..capabilities.crypto_transition import observation_date
+
 import re
 import urllib.parse
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -540,6 +547,17 @@ def dns_posture_findings(
             verification_reason="Recorded DNS answers for the target's own names",
         ))
 
+    for entry in dns_inventory(records, today=observation_date(observation)):
+        role, algorithm = entry["role"], entry["algorithm"]
+        if role in failed or entry["status"] not in {"deprecated", "disallowed"}:
+            continue
+        protocol = "DKIM" if role.startswith("dkim_") else "DNSSEC"
+        add(f"{role}_transition_{algorithm.lower().replace('-', '_')}",
+            f"{protocol} cryptography transition — {algorithm} ({role})",
+            "high" if algorithm == "DSA" else "info",
+            "A published algorithm needs migration review. Publication alone cannot prove signing or chain validation.",
+            cwe="CWE-327", query_name=names.get(role), crypto_transition=entry,
+            expected="Stage a signing key rollover, verify receivers, then retire the old key.")
     sends_mail_context = bool(mx) or is_apex
     if "host_txt" not in failed:
         spf = _spf_records(txt)

@@ -44,10 +44,20 @@ export async function dnssecPublishedKeys(check: Check, zone: string, budget: Bu
   if (!/^[a-z0-9.-]{1,253}$/.test(zone)) return;
   const [ds, keys] = await Promise.all([query(zone, 'DS', budget, fetcher), query(zone, 'DNSKEY', budget, fetcher)]);
   const evidence = check.evidence ?? (check.evidence = {});
+  const transition = new Set<number>();
+  const algorithms = (records: { algorithm?: number }[]) => {
+    const ids = new Set<string>();
+    for (const { algorithm } of records) {
+      if (algorithm === undefined) continue;
+      if (algorithm === 13 || algorithm === 15) transition.add(algorithm);
+      ids.add(String(algorithm));
+    }
+    return [...ids].slice(0, 16);
+  };
   if (ds.state === 'ok' && ds.rcode === 0) {
     const records = ds.records.filter(record => record.section === 'answer' && record.name === zone && record.type === WIRE_TYPES.DS);
     evidence.parent_ds_count = records.length;
-    evidence.ds_algorithms = [...new Set(records.map(record => String(record.algorithm)).filter(value => value !== 'undefined'))].slice(0, 16);
+    evidence.ds_algorithms = algorithms(records);
     // The validator cannot prove an insecure delegation; an authoritative empty DS answer
     // at the parent is settled evidence that the zone is unsigned, not a transient failure.
     if (!records.length && evidence.local_validation === 'unavailable' && evidence.validation_reason === 'validator_unavailable') {
@@ -59,6 +69,12 @@ export async function dnssecPublishedKeys(check: Check, zone: string, budget: Bu
   if (keys.state === 'ok' && keys.rcode === 0) {
     const records = keys.records.filter(record => record.section === 'answer' && record.name === zone && record.type === WIRE_TYPES.DNSKEY);
     evidence.dnskey_count = records.length;
-    evidence.dnskey_algorithms = [...new Set(records.map(record => String(record.algorithm)).filter(value => value !== 'undefined'))].slice(0, 16);
+    evidence.dnskey_algorithms = algorithms(records);
+  }
+  if (transition.size) {
+    const ids = [...transition].sort();
+    evidence.transition_algorithms = ids.map(String);
+    const names = ids.map(id => id === 13 ? '13 (ECDSA P-256)' : '15 (Ed25519)');
+    check.detail += ` Plan DNSSEC migration for published algorithms ${names.join(' and ')}.`;
   }
 }

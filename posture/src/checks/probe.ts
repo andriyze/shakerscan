@@ -9,12 +9,12 @@ import { normalizeTarget } from '../target.ts';
 import { parseHead, redirectKind, type Head } from '../http.ts';
 import type { Check } from '../types.ts';
 import { CORS_PROBE_ORIGIN, corsCheck, headerCheck } from './policy.ts';
+import { HYBRID_GROUPS, certificateConcerns, groupKind, type CertificateKey } from './transition.ts';
 
-export interface CertificateFact {
+export interface CertificateFact extends CertificateKey {
   ip_address_match?: boolean; valid_from?: string; valid_to?: string; issuer?: string; subject?: string;
   san_names?: string[]; fingerprint256?: string; alpn?: string;
-  public_key_type?: string; public_key_bits?: number; public_key_curve?: string; signature_algorithm?: string;
-  chain?: Array<{ subject?: string; issuer?: string; valid_to?: string; fingerprint256?: string }>;
+  chain?: Array<CertificateKey & { subject?: string; issuer?: string; valid_to?: string; fingerprint256?: string }>;
 }
 export interface TLSInfo {
   protocol?: string; cipher?: string; keyExchangeGroup?: string; certificateDaysRemaining?: number;
@@ -41,13 +41,13 @@ export type TlsProbeMode = 'default' | 'tls12' | 'tls13' | 'hybrid' | 'tls10' | 
 // The key-exchange group is negotiated separately from the cipher suite, so a hybrid
 // post-quantum handshake still reports an ordinary TLS 1.3 cipher name. Every HTTPS/TLS probe
 // states its group list, because a TLS library's own default differs between runtimes and
-// some never offer a hybrid group: hybrid groups first (X25519MLKEM768 plus FIPS-compatible
-// SecP256r1MLKEM768 when the runtime supports it), then classical groups, with key shares ('*')
-// for the first two so neither choice costs a HelloRetryRequest.
+// some never offer a hybrid group. Include supported RFC 10024 groups and
+// classical fallbacks. Key shares ('*') for the first hybrid and X25519
+// let the server choose either without a HelloRetryRequest.
 export const HYBRID_GROUP = 'X25519MLKEM768';
-export const HYBRID_GROUPS = ['X25519MLKEM768', 'SecP256r1MLKEM768'] as const;
+export { HYBRID_GROUPS };
 export const OFFERED_GROUPS = `*${HYBRID_GROUP}:*X25519:P-256:P-384:P-521`;
-export const isHybridGroup = (group: string | undefined): boolean => /MLKEM|KYBER/i.test(group ?? '');
+export const isHybridGroup = (group: string | undefined): boolean => groupKind(group ?? '') === 'rfc10024_hybrid';
 
 let cachedHybridGroups: string[] | undefined;
 let cachedOfferedGroups: string | null | undefined;
@@ -174,6 +174,25 @@ export const MAX_CERT_DAYS = 36500;
 export const clampCertificateDays = (days: number): number =>
   Math.max(-MAX_CERT_DAYS, Math.min(MAX_CERT_DAYS, days));
 
+function certificateKey(x509: X509Certificate): CertificateKey {
+  const facts: CertificateKey = { signature_algorithm: printable(x509.signatureAlgorithm, 100) };
+  try {
+    const key = x509.publicKey;
+    facts.public_key_type = printable(key.asymmetricKeyType, 32);
+    const details = key.asymmetricKeyDetails;
+    if (details && 'modulusLength' in details && Number.isSafeInteger(details.modulusLength)) {
+      facts.public_key_bits = details.modulusLength;
+    }
+    if (details && 'namedCurve' in details) facts.public_key_curve = printable(details.namedCurve, 64);
+    if (facts.public_key_type === 'ec' || facts.public_key_curve) {
+      facts.public_key_bits = ecKeyBits(facts.public_key_curve, key) ?? facts.public_key_bits;
+    }
+    if (facts.public_key_type === 'ed25519') facts.public_key_bits = 256;
+    if (facts.public_key_type === 'ed448') facts.public_key_bits = 456;
+  } catch { /* An unreadable key is reported as unknown without losing other chain facts. */ }
+  return facts;
+}
+
 function extractTlsInfo(socket: TLSSocket, identityMatched?: boolean): TLSInfo {
   const info: TLSInfo = { certificateVerified: socket.authorized };
   if (!socket.authorized && socket.authorizationError) {
@@ -197,19 +216,10 @@ function extractTlsInfo(socket: TLSSocket, identityMatched?: boolean): TLSInfo {
     }
     const san = (cert.subjectaltname ?? '').split(', ').filter(value => value.startsWith('DNS:'))
       .map(value => value.slice(4)).filter(value => printable(value, 253)).slice(0, 12);
-    let keyType: string | undefined, keyBits: number | undefined, keyCurve: string | undefined, signatureAlgorithm: string | undefined;
+    let leaf: CertificateKey = {};
     let chain: CertificateFact['chain'];
     try {
-      const leaf = new X509Certificate(cert.raw);
-      const key = leaf.publicKey;
-      keyType = printable(key.asymmetricKeyType, 32);
-      const details = key.asymmetricKeyDetails;
-      if (details && 'modulusLength' in details && Number.isSafeInteger(details.modulusLength)) keyBits = details.modulusLength;
-      if (details && 'namedCurve' in details) keyCurve = printable(details.namedCurve, 64);
-      if (keyType === 'ec' || keyCurve) keyBits = ecKeyBits(keyCurve, key) ?? keyBits;
-      if (keyType === 'ed25519') keyBits = 256;
-      if (keyType === 'ed448') keyBits = 456;
-      signatureAlgorithm = printable(leaf.signatureAlgorithm, 100);
+      leaf = certificateKey(new X509Certificate(cert.raw));
       chain = [];
       let current = socket.getPeerCertificate(true);
       const seen = new Set<string>();
@@ -217,7 +227,8 @@ function extractTlsInfo(socket: TLSSocket, identityMatched?: boolean): TLSInfo {
         const x509 = new X509Certificate(current.raw);
         if (seen.has(x509.fingerprint256)) break;
         seen.add(x509.fingerprint256);
-        chain.push({ subject: printable(current.subject?.CN), issuer: printable(current.issuer?.CN),
+        chain.push({ ...(depth ? certificateKey(x509) : leaf),
+          subject: printable(current.subject?.CN), issuer: printable(current.issuer?.CN),
           valid_to: printable(current.valid_to, 64), fingerprint256: printable(x509.fingerprint256, 95) });
         if (!current.issuerCertificate || current.issuerCertificate === current) break;
         current = current.issuerCertificate;
@@ -228,8 +239,7 @@ function extractTlsInfo(socket: TLSSocket, identityMatched?: boolean): TLSInfo {
       valid_from: printable(cert.valid_from, 64), valid_to: printable(cert.valid_to, 64),
       issuer: printable(cert.issuer?.O ?? cert.issuer?.CN), subject: printable(cert.subject?.CN),
       san_names: san, fingerprint256: printable(cert.fingerprint256, 95),
-      alpn: printable(socket.alpnProtocol, 32), public_key_type: keyType, public_key_bits: keyBits,
-      public_key_curve: keyCurve, signature_algorithm: signatureAlgorithm, chain
+      alpn: printable(socket.alpnProtocol, 32), ...leaf, chain
     };
   }
   return info;
@@ -465,6 +475,9 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
   const legacyProtocols = legacySamples
     .filter(([, version, result]) => result.status === 'fulfilled' && result.value?.protocol === version)
     .map(([, version]) => version);
+  const keyReview = [...new Set(facts.flatMap(sample => certificateConcerns(sample.certificate)))];
+  const weakKeyReview = keyReview.some(item => /:(?:DSA|small-RSA)$/.test(item));
+  const keyDetail = keyReview.length ? ` Review certificate keys and signatures (${keyReview.join(', ')}).` : '';
 
   if (firstTls || otherTls) {
     const primaryInfo = firstTls ?? otherTls!;
@@ -473,10 +486,10 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
     const expiry = [firstTls?.certificateDaysRemaining !== undefined ? `${primary} ${firstTls.certificateDaysRemaining}` : undefined,
       otherTls?.certificateDaysRemaining !== undefined ? `${alternate} ${otherTls.certificateDaysRemaining}` : undefined].filter((x): x is string => Boolean(x));
     const ipMismatch = isIP(host) !== 0 && primaryInfo.certificate?.ip_address_match === false;
-    checks[1] = { ...checks[1]!, status: ipMismatch || (primaryInfo.certificateDaysRemaining !== undefined && primaryInfo.certificateDaysRemaining < 30) ? 'warn' : 'pass',
-      detail: `${isIP(host) ? ipMismatch ? 'Certificate chain trust and validity passed; the certificate does not list this IP address.' : 'Certificate trust, validity and IP address identity passed.' : 'Certificate trust, validity and hostname verification passed.'}${primaryInfo.certificateDaysRemaining !== undefined ? ` Certificate expires in ${primaryInfo.certificateDaysRemaining} days.` : ''}`,
+    checks[1] = { ...checks[1]!, status: ipMismatch || weakKeyReview || (primaryInfo.certificateDaysRemaining !== undefined && primaryInfo.certificateDaysRemaining < 30) ? 'warn' : 'pass',
+      detail: `${isIP(host) ? ipMismatch ? 'Certificate chain trust and validity passed; the certificate does not list this IP address.' : 'Certificate trust, validity and IP address identity passed.' : 'Certificate trust, validity and hostname verification passed.'}${primaryInfo.certificateDaysRemaining !== undefined ? ` Certificate expires in ${primaryInfo.certificateDaysRemaining} days.` : ''}${keyDetail}`,
       evidence: { ...(primaryInfo.certificateDaysRemaining === undefined ? {} : { certificate_days_remaining: primaryInfo.certificateDaysRemaining }),
-        verified_addresses: verified, certificate_expiry_by_address: expiry } };
+        verified_addresses: verified, certificate_expiry_by_address: expiry, certificate_key_review: keyReview } };
 
     const samples = [[primary, firstTls], [primary, tls12.status === 'fulfilled' ? tls12.value : undefined],
       [primary, tls13.status === 'fulfilled' ? tls13.value : undefined], [alternate, otherTls],
@@ -516,28 +529,34 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
       }
     }
     const postQuantum = postQuantumKeyExchange(groups, offered, hybridOnly);
+    const kinds = groups.map(groupKind);
+    const draftGroup = kinds.includes('draft_kyber');
+    const needsReview = kinds.some(kind => kind !== 'rfc10024_hybrid' && kind !== 'unknown') ||
+      postQuantum === 'not_supported' || postQuantum === 'supported_not_preferred';
     const hybridNames = supportedHybridGroups().join(' or ') || HYBRID_GROUP;
     const keyExchange = !groups.length ? '' : ` Key exchange used ${groups.join(' and ')}${postQuantum === 'negotiated' ? ', a hybrid post-quantum group' :
       postQuantum === 'mixed' ? '; only some sampled addresses chose a hybrid post-quantum group' :
-      postQuantum === 'supported_not_preferred' ? `; ${hybridNames} was accepted only when offered alone` :
+      postQuantum === 'supported_not_preferred' ? `; ${hybridOnly} was accepted in the hybrid-only probe` :
       postQuantum === 'not_supported' ? `; a handshake offering only ${hybridNames} was refused` :
       postQuantum === 'inconclusive' ? '; hybrid post-quantum support could not be determined' : '; hybrid post-quantum support was not measured'}.`;
     const legacyDetail = legacyProtocols.length ? ` Legacy protocol ${legacyProtocols.join(' and ')} was accepted.` : '';
-    checks[2] = { ...checks[2]!, status: ciphers.length ? weak ? 'warn' : 'pass' : 'unknown',
-      detail: ciphers.length ? `${weak ? 'A legacy protocol or cipher was negotiated in a bounded TLS handshake; this is not a full support inventory.' : 'Modern ciphers were negotiated in bounded TLS handshakes; this is not a full support inventory.'}${keyExchange}${legacyDetail}` : checks[2]!.detail,
+    const transitionDetail = needsReview ? ' Review the sampled key exchange for migration to RFC 10024 hybrids.' : '';
+    checks[2] = { ...checks[2]!, status: weak || draftGroup ? 'warn' : ciphers.length ? 'pass' : 'unknown',
+      detail: `${ciphers.length ? weak ? 'A legacy protocol or cipher was negotiated.' : 'Modern ciphers were negotiated in bounded TLS handshakes.' : 'Cipher details were unavailable.'}${keyExchange}${legacyDetail}${transitionDetail}`,
       evidence: { negotiated_ciphers: ciphers, address_ciphers: addressCiphers,
         negotiated_protocols: negotiatedProtocols, address_protocol_probes: addressProtocols,
-        negotiated_groups: groups, address_groups: addressGroups, post_quantum_key_exchange: postQuantum,
+        negotiated_groups: groups, address_groups: addressGroups, key_exchange_kinds: kinds, post_quantum_key_exchange: postQuantum,
+        ...(isHybridGroup(hybridOnly) ? { hybrid_probe_group: hybridOnly! } : {}),
         ...(legacyProbed ? { legacy_protocols: legacyProtocols, legacy_protocols_probed: true } : {}) } };
   } else if (unverifiedPrimary) {
     // Certificate verification failed, but an unverified TLS-only handshake exposed the certificate
     // so broken keys, weak signatures, expiry or trust errors can be described explicitly.
     const errText = unverifiedPrimary.authorizationError;
     checks[1] = { ...checks[1]!, status: 'fail',
-      detail: `TLS certificate verification failed${errText ? ` (${errText})` : ''}; no HTTP request was sent over the unverified connection.`,
+      detail: `TLS certificate verification failed${errText ? ` (${errText})` : ''}. No HTTP request was sent over the unverified connection.${keyDetail}`,
       evidence: {
         ...(unverifiedPrimary.certificateDaysRemaining === undefined ? {} : { certificate_days_remaining: unverifiedPrimary.certificateDaysRemaining }),
-        verified_addresses: [],
+        verified_addresses: [], certificate_key_review: keyReview,
         certificate_expiry_by_address: unverifiedPrimary.certificateDaysRemaining !== undefined ? [`${primary} ${unverifiedPrimary.certificateDaysRemaining}`] : [],
         ...(errText ? { certificate_error: errText } : {})
       } };
@@ -553,6 +572,7 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
           address_protocol_probes: legacySamples.map(([ip, version, result]) =>
             `${ip} ${version} ${result.status === 'fulfilled' && result.value?.protocol === version ? 'negotiated' : 'not_observed'}`),
           negotiated_groups: unverifiedPrimary.keyExchangeGroup ? [unverifiedPrimary.keyExchangeGroup] : [],
+          key_exchange_kinds: unverifiedPrimary.keyExchangeGroup ? [groupKind(unverifiedPrimary.keyExchangeGroup)] : [],
           address_groups: unverifiedPrimary.keyExchangeGroup ? [`${primary} ${unverifiedPrimary.keyExchangeGroup}`] : [],
           post_quantum_key_exchange: unverifiedPrimary.keyExchangeGroup && isHybridGroup(unverifiedPrimary.keyExchangeGroup) ? 'negotiated' : 'not_measured',
           ...(legacyProbed ? { legacy_protocols: legacyProtocols, legacy_protocols_probed: true } : {})

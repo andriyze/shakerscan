@@ -31,8 +31,9 @@ from runtime.models import ScanPolicy, TargetBinding
 from runtime.nuclei_index import ensure_nuclei_template_index
 from runtime import target_friction
 from runtime.sealed_inputs import (
+    LeasePrivateKeys,
     SealedInputError,
-    generate_sealed_input_keypair,
+    generate_lease_keys,
     open_private_input,
 )
 from scan.action_adapter import DatabaseNeutralScanActionDispatcher
@@ -893,7 +894,7 @@ def _open_broker_private_scan_inputs(
     *,
     plan: ScanActionPlan,
     worker_id: str,
-    private_input_key: str | None,
+    private_input_key: str | LeasePrivateKeys | None,
 ) -> BrokerPrivateScanInputs | None:
     envelope = lease.get("private_scan_inputs")
     if envelope is None:
@@ -922,7 +923,7 @@ def _open_broker_private_scan_inputs(
 
 async def execute_lease(
     state: dict[str, Any], lease: dict[str, Any],
-    *, private_input_key: str | None = None,
+    *, private_input_key: str | LeasePrivateKeys | None = None,
 ) -> None:
     job = lease.get("job") if isinstance(lease.get("job"), dict) else {}
     if job.get("_broker_result_id"):
@@ -1070,9 +1071,7 @@ async def run_forever(state: dict[str, Any], worker_id: str) -> None:
     backoff = 5
     while True:
         try:
-            private_input_key, private_input_public_key = (
-                generate_sealed_input_keypair()
-            )
+            private_input_key, public_keys = generate_lease_keys()
             lease = await asyncio.to_thread(
                 api_request,
                 state,
@@ -1081,7 +1080,7 @@ async def run_forever(state: dict[str, Any], worker_id: str) -> None:
                 {
                     "worker_id": worker_id,
                     "wait_seconds": 20,
-                    "private_input_public_key": private_input_public_key,
+                    **public_keys,
                 },
                 allow_empty=True,
                 timeout=40,
@@ -1137,7 +1136,7 @@ def main() -> int:
     # not spend its action wall on the whole-bundle cold start.
     ensure_nuclei_template_index()
     if args.once:
-        private_input_key, private_input_public_key = generate_sealed_input_keypair()
+        private_input_key, public_keys = generate_lease_keys()
         lease = api_request(
             state,
             "POST",
@@ -1145,7 +1144,7 @@ def main() -> int:
             {
                 "worker_id": worker_id,
                 "wait_seconds": 0,
-                "private_input_public_key": private_input_public_key,
+                **public_keys,
             },
             allow_empty=True,
         )

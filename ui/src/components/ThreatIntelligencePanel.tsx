@@ -265,7 +265,7 @@ export default function ThreatIntelligencePanel() {
             </div>
             <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-400">
               Each CVE can have several advisory records for different products or versions. Zero Wire covers a curated subset.
-              Click <span className="font-medium text-gray-200">Sync latest bundle</span> to pull and Ed25519-verify the latest signed release from GitHub on demand, or upload a <span className="font-mono text-gray-300">.tar.gz</span> bundle manually for air-gapped hosts — nothing fetches automatically in the background.
+              Click <span className="font-medium text-gray-200">Sync latest bundle</span> to download and verify the latest signed release from GitHub, or upload a <span className="font-mono text-gray-300">.tar.gz</span> bundle manually for air-gapped hosts. Downloads run only on demand.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

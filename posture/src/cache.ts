@@ -1,5 +1,6 @@
 import type { Observation } from './types.ts';
-export const CACHE_PREFIX = 'check:v1:posture-r4:';
+import { groupKind } from './checks/transition.ts';
+export const CACHE_PREFIX = 'check:v1:posture-r5:';
 const IDS = ['dns.addresses', 'dns.nameservers', 'dns.dnssec', 'dns.caa', 'mail.mx', 'mail.spf', 'mail.dmarc', 'mail.dkim'];
 const WEB_IDS = ['http.response', 'tls.handshake', 'http.headers', 'http.redirect'];
 const AWS_WEB_IDS = ['http.response', 'tls.handshake', 'tls.ciphers', 'http.headers', 'http.cors', 'http.redirect'];
@@ -9,9 +10,16 @@ function evidenceSafe(id: string, value: unknown): boolean {
   if (value === undefined) return true;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const evidence = value as Record<string, unknown>;
-  if (id === 'tls.ciphers') return keysOnly(evidence, ['negotiated_ciphers', 'address_ciphers', 'negotiated_protocols', 'address_protocol_probes', 'negotiated_groups', 'address_groups', 'post_quantum_key_exchange', 'legacy_protocols', 'legacy_protocols_probed']) &&
+  if (id === 'tls.ciphers') return keysOnly(evidence, ['negotiated_ciphers', 'address_ciphers', 'negotiated_protocols', 'address_protocol_probes', 'negotiated_groups', 'address_groups', 'post_quantum_key_exchange', 'legacy_protocols', 'legacy_protocols_probed', 'key_exchange_kinds', 'hybrid_probe_group']) &&
     Object.entries(evidence).every(([key, v]) => key === 'post_quantum_key_exchange' ?
       ['negotiated', 'mixed', 'supported_not_preferred', 'not_supported', 'inconclusive', 'not_measured'].includes(v as string) :
+      key === 'hybrid_probe_group' ? safeText(v, 40) && groupKind(v) === 'rfc10024_hybrid' :
+      key === 'key_exchange_kinds' ? Array.isArray(v) && v.length <= 2 &&
+        Array.isArray(evidence.negotiated_groups) && v.length === evidence.negotiated_groups.length &&
+        v.every((kind, index) => {
+          const group = (evidence.negotiated_groups as unknown[])[index];
+          return typeof group === 'string' && kind === groupKind(group);
+        }) :
       key === 'legacy_protocols_probed' ? typeof v === 'boolean' :
       Array.isArray(v) && v.length <= (key === 'address_ciphers' || key === 'address_protocol_probes' ? 6 : key === 'negotiated_protocols' ? 4 : key === 'negotiated_groups' || key === 'address_groups' || key === 'legacy_protocols' ? 2 : 6) &&
       v.every(x => typeof x === 'string' && (key === 'address_ciphers' ?
@@ -22,7 +30,9 @@ function evidenceSafe(id: string, value: unknown): boolean {
                 /^[A-Za-z0-9_-]{1,40}$/.test(x) : key === 'address_groups' ?
                   /^(?:\d{1,3}\.){3}\d{1,3} [A-Za-z0-9_-]{1,40}$/.test(x) :
                   /^(?:\d{1,3}\.){3}\d{1,3} TLSv1(?:\.[123])? (?:negotiated|not_observed)$/.test(x))));
-  if (id === 'tls.handshake') return keysOnly(evidence, ['certificate_days_remaining', 'verified_addresses', 'certificate_expiry_by_address', 'certificate_error']) && Object.entries(evidence).every(([key, v]) => {
+  if (id === 'tls.handshake') return keysOnly(evidence, ['certificate_days_remaining', 'verified_addresses', 'certificate_expiry_by_address', 'certificate_error', 'certificate_key_review']) && Object.entries(evidence).every(([key, v]) => {
+    if (key === 'certificate_key_review') return Array.isArray(v) && v.length <= 9 && v.every(x =>
+      typeof x === 'string' && /^(?:(?:leaf|issuer):(?:P-224|P-256|secp256k1|[BK]-(?:233|283)|Ed25519|DSA|small-RSA|unknown)|issuer-signature:Ed25519)$/.test(x));
     if (key === 'certificate_days_remaining') return Number.isInteger(v) && Number(v) >= -36500 && Number(v) <= 36500;
     if (key === 'certificate_error') return safeText(v, 120);
     if (key === 'verified_addresses') return Array.isArray(v) && v.length <= 2 && v.every(x => typeof x === 'string' && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(x));
@@ -68,10 +78,12 @@ function evidenceSafe(id: string, value: unknown): boolean {
     return Array.isArray(v) && v.length <= 16 && v.every(x => safeText(x, 580));
   });
   const numeric = id === 'dns.addresses' ? ['a_count', 'aaaa_count'] : id === 'mail.spf' ? ['record_count', 'lookup_terms_in_record', 'referenced_lookup_terms', 'missing_or_multiple_records'] : id === 'mail.dmarc' ? ['record_count', 'rua_count', 'ruf_count'] : id === 'mail.mx' ? ['count', 'sampled_targets'] : id === 'dns.dnssec' ? ['validation_queries'] : ['count'];
-  const allowed = [...numeric, ...(id === 'dns.dnssec' ? ['validated_queries', 'local_validation', 'validation_reason', 'parent_ds_count', 'dnskey_count', 'ds_algorithms', 'dnskey_algorithms'] : []), ...(id === 'dns.nameservers' ? ['names', 'zone', 'checked_names', 'sampled_names', 'untested_names', 'responding_names', 'unresponsive_names', 'parent_names', 'parent_sampled_names', 'parent_untested_names', 'delegation_names', 'delegation_matches', 'soa_serials'] : []),
+  const allowed = [...numeric, ...(id === 'dns.dnssec' ? ['validated_queries', 'local_validation', 'validation_reason', 'parent_ds_count', 'dnskey_count', 'ds_algorithms', 'dnskey_algorithms', 'transition_algorithms'] : []), ...(id === 'dns.nameservers' ? ['names', 'zone', 'checked_names', 'sampled_names', 'untested_names', 'responding_names', 'unresponsive_names', 'parent_names', 'parent_sampled_names', 'parent_untested_names', 'delegation_names', 'delegation_matches', 'soa_serials'] : []),
     ...(id === 'mail.mx' ? ['null_mx', 'implicit_mx_fallback_applies', 'targets', 'resolved_targets', 'unresolved_targets'] : []), ...(id === 'mail.spf' ? ['all_qualifier', 'recursive_evaluation', 'checked_domains', 'expansion_complete', 'cycles'] : []), ...(id === 'mail.dmarc' ? ['effective_policy_evaluated', 'declared_policy', 'subdomain_policy', 'nonexistent_policy', 'dkim_alignment', 'spf_alignment', 'test_mode', 'checked_names', 'policy_domain', 'inherited', 'applied_policy', 'policy_tag', 'no_applicable_policy'] : []),
-    ...(id === 'mail.dkim' ? ['selector', 'key_type', 'key_bits'] : [])];
+    ...(id === 'mail.dkim' ? ['selector', 'key_type', 'key_bits', 'transition_algorithm'] : [])];
   return keysOnly(evidence, allowed) && Object.entries(evidence).every(([key, v]) => {
+    if (key === 'transition_algorithm') return v === 'Ed25519' && evidence.key_type === 'ed25519' && evidence.key_bits === 256;
+    if (key === 'transition_algorithms') return Array.isArray(v) && v.length <= 2 && v.every(x => x === '13' || x === '15');
     if (numeric.includes(key)) return Number.isInteger(v) && (v as number) >= 0 && (v as number) <=
       // A DMARC record may list any number of report URIs; one DNS reply (65535 bytes) bounds it.
       (key === 'referenced_lookup_terms' ? 40960 : key === 'lookup_terms_in_record' ? 4096 : key === 'rua_count' || key === 'ruf_count' ? 65535 : 128);

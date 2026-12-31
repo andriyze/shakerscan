@@ -24,8 +24,10 @@ except ImportError:  # pragma: no cover - flat scanner runtime
 
 try:
     from .device_shell import validate_shell_plan
+    from .service_crypto import ssh_advisories, ssh_transition
 except ImportError:  # pragma: no cover - flat scanner runtime
     from device_shell import validate_shell_plan
+    from service_crypto import ssh_advisories, ssh_transition
 
 # Paramiko - optional import for SSH scanning
 try:
@@ -283,6 +285,39 @@ def _execute_ssh_shell_plan(transport: Any, raw_plan: dict[str, Any]) -> dict[st
     }
 
 
+def _kex_name(transport: Any) -> str | None:
+    """Read the selected KEX only. Preferred algorithms are local configuration."""
+    engine = getattr(transport, "kex_engine", None)
+    for name in (getattr(transport, "negotiated_kex", None), getattr(transport, "kex_name", None),
+                 getattr(engine, "name", None)):
+        if isinstance(name, str) and 0 < len(name) <= 100 and name.isascii() and name.isprintable():
+            return name
+    # Paramiko's Curve25519 engine has no name. An unambiguous mapping from
+    # the actual engine class is evidence, whereas a list of aliases is not.
+    registry = getattr(transport, "_kex_info", None)
+    if engine is not None and isinstance(registry, dict):
+        matches = [name for name, cls in registry.items() if cls is type(engine)]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def _observed_transport(sock: Any) -> Any:
+    base = paramiko.Transport
+    if not isinstance(base, type) or not hasattr(base, "_parse_kex_init"):
+        return base(sock)
+
+    # Paramiko 5.1 clears kex_engine before connect() returns. Observe its
+    # choice synchronously, without changing preferences or issuing a retry.
+    class ObservedTransport(base):
+        def _parse_kex_init(self, *args: Any, **kwargs: Any) -> Any:
+            result = super()._parse_kex_init(*args, **kwargs)
+            self.observed_kex = _kex_name(self)
+            return result
+
+    return ObservedTransport(sock)
+
+
 def classify_negotiated_ssh_algorithms(
     negotiated: dict[str, Any],
     *,
@@ -342,6 +377,7 @@ async def ssh_auth_methods(
         "host_key": None,
         "pinned_host_key_fingerprint": expected_host_key_fingerprint,
         "negotiated_algorithms": {},
+        "crypto_transition": {},
         "weak_algorithms": [],
         "weak_algorithm_severity": None,
         "port": port,
@@ -390,7 +426,7 @@ async def ssh_auth_methods(
             # forcing the caller to guess an address family.
             sock = socket.create_connection((host, port), timeout=timeout)
 
-            transport = paramiko.Transport(sock)
+            transport = _observed_transport(sock)
             transport.banner_timeout = timeout
             transport.handshake_timeout = timeout
             transport.auth_timeout = timeout
@@ -426,6 +462,9 @@ async def ssh_auth_methods(
                 "mac_out": transport.local_mac,
                 "host_key": key_type,
             }
+            selected_kex = getattr(transport, "observed_kex", None) or _kex_name(transport)
+            if selected_kex:
+                negotiated["kex"] = selected_kex
             check_result["negotiated_algorithms"] = negotiated
             weak, weak_severity = classify_negotiated_ssh_algorithms(
                 negotiated,
@@ -511,7 +550,7 @@ async def ssh_auth_methods(
                         )
                     if check_result["authentication_succeeded"] and shell_plan:
                         check_result["shell_execution"] = _execute_ssh_shell_plan(transport, shell_plan)
-                except paramiko.BadAuthenticationType as e:
+                except paramiko.BadAuthenticationType:
                     check_result["authentication_error"] = "authentication_method_rejected"
                 except paramiko.AuthenticationException:
                     check_result["authentication_error"] = "authentication_rejected"
@@ -562,6 +601,11 @@ async def ssh_auth_methods(
     result["host_key"] = check_result.get("host_key")
     result["pinned_host_key_fingerprint"] = check_result.get("pinned_host_key_fingerprint")
     result["negotiated_algorithms"] = check_result.get("negotiated_algorithms", {})
+    result["crypto_transition"] = (
+        ssh_transition(result["negotiated_algorithms"])
+        if result["negotiated_algorithms"]
+        else {}
+    )
     result["weak_algorithms"] = check_result.get("weak_algorithms", [])
     result["weak_algorithm_severity"] = check_result.get("weak_algorithm_severity")
     result["authentication_attempted"] = bool(check_result.get("authentication_attempted"))
@@ -664,8 +708,7 @@ async def full_ssh_scan(
     """
     Perform a full SSH security scan.
 
-    Currently wraps ssh_auth_methods but can be extended with additional checks
-    like weak algorithm detection, key size analysis, etc.
+    Report migration separately from legacy algorithm policy violations.
 
     Args:
         host: Target hostname or IP
@@ -675,7 +718,7 @@ async def full_ssh_scan(
     Returns:
         Complete SSH scan results
     """
-    return await ssh_auth_methods(
+    result = await ssh_auth_methods(
         host,
         port,
         timeout,
@@ -684,3 +727,5 @@ async def full_ssh_scan(
         expected_host_key_fingerprint=expected_host_key_fingerprint,
         shell_plan=shell_plan,
     )
+    result["findings"].extend(ssh_advisories(host, port, result))
+    return result

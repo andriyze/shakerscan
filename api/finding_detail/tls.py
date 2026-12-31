@@ -121,7 +121,7 @@ def _strength_fix(failure: str, code: int | None, cert: Mapping[str, Any], chain
             f"{text(link.get('subject'))} uses a {link.get('public_key_bits')}-bit {text(link.get('public_key_type')).removesuffix('PublicKey')} key."
             for link in _weak_links(chain, "weak_public_key")[:2]
         ] or ["An issuing CA certificate (one the server sent, or the root it chains to) has a key below the verifier's minimum (RSA 2048 bits, EC 224 bits)."]
-        return named + ["Install your CA's current intermediates; for a private CA, reissue its certificates with RSA 2048+ or EC P-256 keys and re-sign the server certificate."]
+        return named + ["Install your CA's current intermediates; for a private CA, reissue its certificates with RSA 2048+ or EC P-384 keys and re-sign the server certificate."]
     if text(cert.get("signature_hash")).lower() in {"md5", "sha1"}:
         return [
             f"The server certificate is signed with {text(cert.get('signature_hash')).upper()}.",
@@ -180,7 +180,25 @@ def build(finding: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, 
         "verify": verify,
     }
     days = integer(cert.get("days_remaining"))
-    if check == "tls_certificate_hostname_mismatch":
+    if check.startswith("tls_transition_"):
+        entry = record(evidence.get("crypto_transition"))
+        role, algorithm = text(entry.get("role")), text(entry.get("algorithm"))
+        out["class_label"] = "Cryptography transition"
+        out["summary"] = f"{origin or host} — {role} uses {algorithm}. Review new use under the USG and NIST migration guidance."
+        out["observed"] = where + facts(
+            fact("Role", role), fact("Algorithm", algorithm), fact("New use", entry.get("status")),
+            fact("Disallow from", entry.get("disallow_on")), fact("Path", entry.get("path")),
+            fact("CA SHA-256", entry.get("sha256"), mono=True),
+        )
+        out["expected"] = ["Check key exchange, signing and the complete certificate path independently."]
+        if role in {"selection", "server_offer", "exchange"}:
+            out["fix"] = ["Prefer TLS 1.3 with X25519MLKEM768 or SecP384r1MLKEM1024. Test clients before retiring older groups.",
+                          "For temporary compatibility use P-384 or RFC 7919 FFDHE ≥2048. Validate the group on a completed connection."]
+        else:
+            out["fix"] = ["Replace affected signing keys and reissue the chain. Use ML-DSA where supported, or P-384 or RSA 3072 as interim options."]
+            if entry.get("public_ca_review_by"):
+                out["fix"].append("Check the actual public trust path with the CA before March 15, 2027. Local trust alone cannot establish browser impact.")
+    elif check == "tls_certificate_hostname_mismatch":
         ip_requested = evidence.get("requested_host_kind") == "ip"
         out["summary"] = (
             f"{origin or host} presented a certificate for {covered}, which does not include "
@@ -385,9 +403,9 @@ def build(finding: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, 
             out["fix"] = [f"Reissue the certificate for {covered} with a SHA-256 signature and install it with its current intermediates."]
         else:
             out["summary"] = f"The certificate served at {origin or host} uses a {cert.get('public_key_bits')}-bit {text(cert.get('public_key_type')).removesuffix('PublicKey') or 'public'} key."
-            out["expected"] = ["RSA 2048 bits or more, or an EC P-256 key."]
+            out["expected"] = ["RSA 2048 bits or more, or an EC P-384 key."]
             out["fix"] = [
-                "Generate a NEW key (renewing with the same key keeps it weak), e.g. openssl req -new -newkey rsa:3072 -nodes -keyout server.key -out server.csr, or an EC P-256 key.",
+                "Generate a NEW key (renewing with the same key keeps it weak), e.g. openssl req -new -newkey rsa:3072 -nodes -keyout server.key -out server.csr, or an EC P-384 key.",
                 "Have the CSR signed, install the new certificate and key, and reload the terminator.",
             ]
     elif check == "tls_no_forward_secrecy":
@@ -484,9 +502,9 @@ def build(finding: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, 
         ]
         out["fix"] = [
             "Upgrade the TLS terminator to a stack supporting RFC 10024 ML-KEM hybrids (OpenSSL 3.5+, BoringSSL, AWS-LC, Go 1.24+, Cloudflare, Caddy/Envoy).",
-            "nginx (OpenSSL 3.5+): ssl_protocols TLSv1.2 TLSv1.3; ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;",
-            "Apache httpd (OpenSSL 3.5+): SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:P-256:P-384",
-            "HAProxy (OpenSSL 3.5+): ssl-default-bind-curves X25519MLKEM768:X25519:P-256:P-384",
+            "nginx (OpenSSL 3.5+): ssl_protocols TLSv1.2 TLSv1.3; ssl_ecdh_curve X25519MLKEM768:SecP384r1MLKEM1024:secp384r1;",
+            "Apache httpd (OpenSSL 3.5+): SSLOpenSSLConfCmd Groups X25519MLKEM768:SecP384r1MLKEM1024:P-384",
+            "HAProxy (OpenSSL 3.5+): ssl-default-bind-curves X25519MLKEM768:SecP384r1MLKEM1024:P-384",
         ]
         out["reproduce"] = command(_s_client(address, host, port, " -tls1_3 -groups X25519MLKEM768:X25519") + " 2>&1 | grep -E 'Negotiated TLS1.3 group|Server Temp Key|Protocol|Cipher'",
                                    note="Requires OpenSSL 3.5+ locally; ShakerScan probes X25519MLKEM768 directly on the wire without requiring OpenSSL 3.5.")
