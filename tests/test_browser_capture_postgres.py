@@ -389,6 +389,51 @@ def test_a_device_save_never_relabels_or_reuses_a_capture(monkeypatch):
     run(monkeypatch, body)
 
 
+def test_discard_failed_start_requires_owner_and_releases_only_unused_names(monkeypatch):
+    async def body(conn, target):
+        identity = {"value": "alice@example.test"}
+        monkeypatch.setattr(capture_router, "operator_identity", lambda _request: identity["value"])
+        create = CaptureCreate(target_id=str(target), name="Retry")
+        discard = CaptureClose(discard_empty=True)
+        cid = (await capture_router.create_browser_capture(create, http_request=object()))["id"]
+        identity["value"] = "someone-else@example.test"
+        status, error = await detail(capture_router.close_browser_capture(cid, discard, http_request=object()))
+        assert status == 403 and error["error"] == "capture_owner_mismatch"
+        identity["value"] = "alice@example.test"
+        result = await capture_router.close_browser_capture(cid, discard, http_request=object())
+        assert result["status"] == "discarded"
+        assert not await conn.fetchval("SELECT 1 FROM request_collections WHERE id=$1", uuid.UUID(cid))
+        retry = (await capture_router.create_browser_capture(create))["id"]
+        assert retry != cid
+        # Even an acknowledged heartbeat can be a live recorder. Do not retire or close it.
+        await capture_router.append_capture_batch(retry, CaptureBatch(seq=1))
+        status, error = await detail(capture_router.close_browser_capture(retry, discard))
+        assert status == 409 and error["error"] == "capture_in_use"
+        await capture_router.append_capture_batch(retry, CaptureBatch.model_validate(
+            {"seq": 2, "flows": [flow("https://app.example.test/a")]}))
+        assert (await detail(capture_router.close_browser_capture(retry, discard)))[0] == 409
+        assert (await capture_router.close_browser_capture(retry))["capture"]["flow_count"] == 1
+    run(monkeypatch, body)
+
+
+def test_discard_preserves_empty_closed_captures_and_saved_environments(monkeypatch):
+    async def body(conn, target):
+        discard = CaptureClose(discard_empty=True)
+        cid = (await capture_router.create_browser_capture(CaptureCreate(target_id=str(target))))["id"]
+        await capture_router.close_browser_capture(cid)
+        assert (await detail(capture_router.close_browser_capture(cid, discard)))[0] == 409
+        assert (await capture_router.close_browser_capture(cid))["status"] == "already_closed"
+        other = (await capture_router.create_browser_capture(
+            CaptureCreate(target_id=str(target), name="With environment")))["id"]
+        await conn.execute(
+            """INSERT INTO request_collection_environments (collection_id,name,encrypted_payload,payload_sha256)
+               VALUES ($1,'Saved',$2,$3)""", uuid.UUID(other), capture_store._encrypt({}), "a" * 64)
+        assert (await detail(capture_router.close_browser_capture(other, discard)))[0] == 409
+        assert await conn.fetchval("SELECT 1 FROM request_collection_environments WHERE collection_id=$1",
+                                   uuid.UUID(other))
+    run(monkeypatch, body)
+
+
 def test_deactivating_an_open_capture_assembles_its_batches(monkeypatch):
     async def body(conn, target):
         capture_id = (await capture_router.create_browser_capture(CaptureCreate(target_id=str(target))))["id"]

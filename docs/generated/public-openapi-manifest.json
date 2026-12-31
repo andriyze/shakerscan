@@ -62,7 +62,7 @@
     "CampaignActionLinkRequest": "38c2784e4d2458c9257889d4316b5bab7dec9dbdabf05bd1e22bf85cee2304ed",
     "CampaignRequest": "d93684ab216e4304f708123ee41f543627384361a55b28a9b5e3c5f33a876591",
     "CaptureBatch": "5029587cf794e00937f586e19ccb0243e854614003d4489c578f1672c3732696",
-    "CaptureClose": "0f6153093539403d06230d1d10407d916ecbc444ac95561bcd2aea0b6dbb3a6f",
+    "CaptureClose": "82cf8661821b579071251d5b036bcff2a9640a3d90ebcda7d1a74457e5ed048c",
     "CaptureCreate": "f76be3b28082d575714bc1c71e3ad63e204f4072b540b920580cee90d69c4fde",
     "CaptureDropCounts": "de86ddcf1a7cc567b1c8140e91d922703b7bcc3a4cdcf68d7224252836587f3b",
     "CaptureFlow": "c7531fadd8b2686f6d2a0712d25dda22014b74340a4ab492979642fb4172970a",
@@ -206,7 +206,7 @@
     "ValidationRequest": "cb81c65a5c80da74a19c6bd92e9c6a68f5cdb22fafeb94270481d463450f893e",
     "WorkerScaleRequest": "52e7ac017dfa1d92efa8e4071026b9bf24c0cf2a17f5d9e742349df3f08f6c62"
   },
-  "contract_sha256": "ee5e6d03d182a882e789e6ce36531bf9b5a00732e98c66a05db65e16e92e3798",
+  "contract_sha256": "74fa814a3f34224247bac97e063bd624d0ddd6b47aeb0b7cfd24db86161fafaf",
   "openapi": "3.1.0",
   "operation_count": 445,
   "operations": {

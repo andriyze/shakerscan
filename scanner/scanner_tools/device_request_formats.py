@@ -59,6 +59,9 @@ CAPTURE_LOG_SCHEMA = "browser-capture/v1"
 # A capture request whose recorded path carries a credential (a session id, a reset, magic-login
 # or invitation token, a one-time code): the path is the credential, so it is not replayed.
 CAPTURED_PATH_CREDENTIAL_WITHHELD = "captured_path_credential_withheld"
+# A browser capture stream (WebSocket upgrade or Server-Sent Events) that cannot be replayed
+# meaningfully as a plain HTTP request/response (SSE streams stall until timeout).
+CAPTURED_NON_REPLAYABLE_STREAM = "captured_non_replayable_stream"
 
 
 class RequestImportError(ValueError):
@@ -892,6 +895,14 @@ def strip_captured_credentials(requests: list[dict[str, Any]]) -> list[dict[str,
         if path_withheld:
             url = redact_captured_url(url, pieces)
             template = redact_captured_url(template, pieces) if template else template
+        error = (
+            CAPTURED_PATH_CREDENTIAL_WITHHELD if path_withheld
+            else (
+                CAPTURED_NON_REPLAYABLE_STREAM
+                if request.get("_non_replayable_stream") and not request.get("error")
+                else request.get("error")
+            )
+        )
         stripped.append({
             **request,
             "body": body,
@@ -905,7 +916,7 @@ def strip_captured_credentials(requests: list[dict[str, Any]]) -> list[dict[str,
                 *(f"query:{name}" for name in query_withheld),
                 *(f"body:{name}" for name in body_fields),
             ],
-            "error": CAPTURED_PATH_CREDENTIAL_WITHHELD if path_withheld else request.get("error"),
+            "error": error,
             "url": url,
             "url_template": template,
             "headers": dict(headers),
@@ -1014,6 +1025,16 @@ def _resolve_har(document: Any, *, max_requests: int = MAX_REQUESTS) -> list[dic
         if len(body) > MAX_BODY_BYTES:
             body, body_error = b"", "request_body_exceeds_512_kib"
         has_sensitive = bool(cookies) or any(_SENSITIVE_NAME_RE.search(key) for key in headers)
+        response_obj = entry.get("response") if isinstance(entry.get("response"), dict) else {}
+        resp_content = response_obj.get("content") if isinstance(response_obj.get("content"), dict) else {}
+        resource_type = str(entry.get("_resourceType") or "").strip().lower()
+        resp_status = response_obj.get("status")
+        resp_mime = str(resp_content.get("mimeType") or "").strip().lower()
+        non_replayable_stream = method == "GET" and (
+            resource_type in {"websocket", "eventsource"}
+            or resp_status == 101
+            or resp_mime.partition(";")[0].strip() == "text/event-stream"
+        )
         result.append({
             "id": _request_id("har", index, method, url),
             "name": str(entry.get("pageref") or f"Captured request {index + 1}")[:300],
@@ -1030,6 +1051,7 @@ def _resolve_har(document: Any, *, max_requests: int = MAX_REQUESTS) -> list[dic
             "has_sensitive_material": has_sensitive,
             "unresolved_variables": [],
             "error": body_error,
+            "_non_replayable_stream": non_replayable_stream,
         })
     return result
 

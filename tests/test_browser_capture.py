@@ -794,3 +794,139 @@ def test_two_concurrent_closes_never_assemble_at_once(monkeypatch):
         assert isinstance(refused, store.AssemblyBusy) and refused.status_code == 503
         assert refused.headers["Retry-After"] == str(store.ASSEMBLY_RETRY_AFTER_SECONDS)
         assert refused.detail["error"] == "capture_assembly_busy"
+
+
+def test_multipart_capture_normalizes_body_mode_and_extracts_only_field_names():
+    import base64
+    from scanner.scanner_tools.request_collections import index_appended_har_entries
+
+    raw_mp = (
+        b"------WebKitFormBoundaryRand123\r\n"
+        b'Content-Disposition: form-data; name="username"\r\n\r\nalice\r\n'
+        b"------WebKitFormBoundaryRand123\r\n"
+        b'Content-Disposition: form-data; name="password"\r\n\r\nhunter2\r\n'
+        b"------WebKitFormBoundaryRand123\r\n"
+        b'Content-Disposition: form-data; name="avatar"; filename="photo.bin"\r\n'
+        b"Content-Type: application/octet-stream\r\n\r\n\x00\x01\xff\xfe\r\n"
+        b"------WebKitFormBoundaryRand123--\r\n"
+    )
+    flow = CaptureFlow.model_validate({
+        "method": "POST",
+        "url": "https://app.example.test/api/upload",
+        "resource_type": "fetch",
+        "status": 200,
+        "request_headers": [
+            {"name": "Content-Type", "value": "multipart/form-data; boundary=----WebKitFormBoundaryRand123"},
+        ],
+        "request_body": base64.b64encode(raw_mp).decode("ascii"),
+        "request_body_encoding": "base64",
+    })
+    entry, _ = har_entry(flow)
+    (row,) = index_appended_har_entries([entry], start_index=0)
+    assert row["body_mode"] == "multipart/form-data"
+    assert row["content_type"] == "multipart/form-data"
+    assert row["body_field_names"] == ["username", "password", "avatar"]
+    assert "WebKitFormBoundary" not in json.dumps(row)
+    assert "hunter2" not in json.dumps(row)
+
+
+@pytest.mark.parametrize(("content_type", "expected"), [
+    ('multipart/form-data; boundary="CaseSensitive"', ["attachment", "display name"]),
+    ("multipart/form-data; boundary=casesensitive", []),
+    ("multipart/form-data", []),
+])
+def test_multipart_index_never_reads_field_names_from_uploaded_content(content_type, expected):
+    body = (
+        '--CaseSensitive\r\n'
+        'Content-Disposition: form-data; filename="private.eml"; name="attachment"\r\n'
+        'Content-Type: message/rfc822\r\n\r\n'
+        'Content-Disposition: form-data; name="private-message"\r\n\r\n'
+        '--CaseSensitive-suffix\r\nContent-Disposition: form-data; name="private-nested"\r\n\r\n'
+        'name="private-value"\r\n'
+        '--CaseSensitive\r\ncontent-disposition: form-data; NAME="display name"\r\n\r\nAlice\r\n'
+        '--CaseSensitive--\r\n'
+        'Content-Disposition: form-data; name="private-epilogue"\r\n\r\n'
+    )
+    entry, _ = har_entry(CaptureFlow(
+        method="POST", url="https://app.example.test/upload",
+        request_headers=[{"name": "Content-Type", "value": content_type}], request_body=body,
+    ))
+    (row,) = index_appended_har_entries([entry], start_index=0)
+    assert row["body_field_names"] == expected
+    assert "private" not in json.dumps(row)
+
+
+def test_multipart_index_does_not_guess_field_names_from_malformed_parts():
+    entry, _ = har_entry(CaptureFlow(
+        method="POST", url="https://app.example.test/upload",
+        request_headers=[{"name": "Content-Type", "value": "multipart/form-data; boundary=x"}],
+        request_body='--x\r\nContent-Type: text/plain\r\n\r\nname="private-value"\r\n--x--\r\n',
+    ))
+    (row,) = index_appended_har_entries([entry], start_index=0)
+    assert row["body_field_names"] == []
+
+
+@pytest.mark.parametrize("boundary_in_header", [True, False])
+def test_multipart_index_accepts_boundary_in_http_header_or_har_mime_type(boundary_in_header):
+    media = "multipart/form-data"
+    full = media + "; boundary=Outer"
+    entry = {"request": {
+        "method": "POST", "url": "https://app.example.test/upload",
+        "headers": [{"name": "Content-Type", "value": full if boundary_in_header else media}],
+        "postData": {
+            "mimeType": media if boundary_in_header else full,
+            "text": '--Outer\r\nContent-Disposition: form-data; name="caption"\r\n\r\nprivate\r\n--Outer--\r\n',
+        },
+    }}
+    (row,) = index_appended_har_entries([entry], start_index=0)
+    assert row["body_field_names"] == ["caption"]
+    assert row["body_mode"] == row["content_type"] == media
+
+
+def test_websocket_and_sse_capture_streams_are_marked_non_replayable():
+    from scanner.scanner_tools.device_request_formats import (
+        CAPTURED_NON_REPLAYABLE_STREAM,
+        resolve_imported_requests,
+    )
+    from scanner.scanner_tools.request_collections import (
+        RequestSelector,
+        index_appended_har_entries,
+        select_requests,
+    )
+
+    ws_entry, _ = har_entry(CaptureFlow.model_validate({
+        "method": "GET", "url": "wss://app.example.test/ws/chat",
+        "resource_type": "websocket", "status": 101,
+    }))
+    sse_entry, _ = har_entry(CaptureFlow.model_validate({
+        "method": "GET", "url": "https://app.example.test/api/events",
+        "resource_type": "eventsource", "status": 200, "response_mime_type": "text/event-stream",
+    }))
+    post_sse_entry, _ = har_entry(CaptureFlow.model_validate({
+        "method": "POST", "url": "https://app.example.test/api/chat",
+        "resource_type": "fetch", "status": 200, "response_mime_type": "text/event-stream",
+        "request_headers": [{"name": "Content-Type", "value": "application/json"}],
+        "request_body": '{"prompt":"hi"}',
+    }))
+    normal_entry, _ = har_entry(CaptureFlow.model_validate({
+        "method": "GET", "url": "https://app.example.test/api/items",
+        "resource_type": "fetch", "status": 200,
+    }))
+
+    entries = [ws_entry, sse_entry, post_sse_entry, normal_entry]
+    rows = index_appended_har_entries(entries, start_index=0)
+    assert [r["supported"] for r in rows] == [False, False, True, True]
+
+    payload = _capture_payload(entries)
+    resolved = resolve_imported_requests(payload)
+    assert [r["error"] for r in resolved] == [
+        CAPTURED_NON_REPLAYABLE_STREAM,
+        CAPTURED_NON_REPLAYABLE_STREAM,
+        None,
+        None,
+    ]
+    selected = select_requests(payload, RequestSelector(safe_methods_only=False))
+    assert [r["url"] for r in selected] == [
+        "https://app.example.test/api/chat",
+        "https://app.example.test/api/items",
+    ]

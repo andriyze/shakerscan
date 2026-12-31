@@ -36,13 +36,16 @@ which command downloads the browser if that is still needed.
 ## Record
 
 ```bash
-shakerscan record <target> [--name NAME] [--start-url URL] [--include-assets] [--json]
+shakerscan record <target> [--name NAME] [--start-url URL] [--include-assets] [--ignore-https-errors] [--json]
 ```
 
 - `<target>` is a target id, or a URL whose origin names exactly one target (several targets on
   one origin: pass the id).
-- A Chromium window opens with a fresh in-memory profile (no profile directory and no disk cache:
-  nothing of the session is written to disk), at `--start-url` or the target's URL.
+- Chromium opens with a fresh in-memory profile. An explicit `--start-url` takes precedence.
+  If you supply a target URL with a path, query, or fragment, the browser opens that link.
+  Otherwise it opens the target's saved URL. The lookup uses only the origin.
+- For a staging site with a self-signed certificate, `--ignore-https-errors` applies to the
+  recorded browser session. The client's connection to the ShakerScan API still verifies TLS.
 - Close the browser or press Ctrl-C to finish: the client uploads what is left, closes the capture
   and prints a summary: requests uploaded, endpoints, what was dropped and why, the capture id, and
   the commands to scan or Hunt with it (or, if the close did not go through, the command that
@@ -57,14 +60,21 @@ The command exits successfully only after upload and confirmed closure. If closi
 it exits nonzero and prints a recovery command. In JSON, look for `complete: false`,
 `state: "open"` and `next.close`. The uploaded batches remain on the server.
 
+If the browser fails to start or the first page fails to load before any traffic is recorded,
+the client asks the server to discard the unused capture so you can reuse its name. Only the
+operator who opened it can request this cleanup. Once a batch arrives or you save an environment,
+the server preserves the capture. Ordinary deactivation retains the collection's history.
+
 ## What is captured
 
-- Every request the page makes to the capture's **allowed origins**: the target's exact origin
-  (scheme, host and port). Requests to other origins, including other subdomains, are counted and
-  never sent.
+- The recorder follows page, popup, and worker requests to the target's exact origin
+  (scheme, host and port). It counts requests to other origins locally and lists the most
+  frequent ones in `flows.dropped_out_of_scope_origins` when present.
 - Method, URL, request and response headers, status, timing, request bodies (at most 256 KiB),
   response bodies (at most 1 MiB; scripts at most 256 KiB), each with a truncation flag.
 - WebSockets: the handshake, and at most 50 frames per socket as 4 KiB previews.
+- When Chromium releases a response body before it can be read, the request stays in the
+  capture. The summary counts missed bodies in `flows.response_bodies_missed`.
 - Images, fonts, media and stylesheets are dropped unless `--include-assets`. Scripts are kept.
 
 The client uploads in batches (every 2 seconds, every 50 requests, or before a batch body would
@@ -119,12 +129,15 @@ once it is **closed**: while it records, a selection, a Scan or a Hunt naming it
 - **Scan:** `shakerscan scan <target-url> --collection-selection <capture-id>` seeds the Scan with
   the capture's safe requests as known endpoints. Save a selection with a replay policy to replay
   requests.
-- **Hunt:** `shakerscan hunt start --target-id <target-id> --collection-id <capture-id>` makes it
+- **Hunt:** `shakerscan hunt start --target-id <target-id> --target-kind web --collection-id <capture-id>` makes it
   available to `collections.*`.
 
 The library labels it **Browser capture**, with Recording or Closed and its counts.
 
 ## Limitations
+
+- WebSocket upgrades and GET event streams stay visible in the index. HTTP replay skips them
+  while keeping other selected requests, including POST requests with streaming responses.
 
 - **Captured credentials are not promoted.** Cookies, authorization headers and passwords you
   typed stay only in the encrypted document. They never become a credential profile or an

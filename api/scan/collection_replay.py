@@ -36,8 +36,7 @@ class ScanCollectionReplayContractError(ValueError):
 
 
 class ScanCollectionReplayWithheld(ScanCollectionReplayContractError):
-    """Every request a manifest names is a capture request that replay withholds (its recorded
-    path carries a credential): nothing is sent, and the action is skipped, not failed."""
+    """The manifest contains only credential paths or streams withheld from HTTP replay."""
 
 
 def validate_scan_replay_request_manifest(
@@ -91,8 +90,8 @@ def narrow_replay_plan_to_request_manifest(
     independently sealable for a broker lease.
 
     ``payload`` is the decrypted collection the plan was resolved from. A capture
-    indexed before path credentials were withheld can list such a request as
-    supported, so its manifest names it; the plan never contains it. That request
+    indexed before credential paths or streams were withheld can list such a request as
+    supported, so its manifest names it. The plan never contains it. That request
     is left out instead of failing the child, and when it leaves nothing,
     ``ScanCollectionReplayWithheld`` says so. Any other missing reference still
     fails closed.
@@ -122,8 +121,8 @@ def narrow_replay_plan_to_request_manifest(
     kept = [request_id for request_id in expected_ids if request_id not in withheld]
     if not kept:
         raise ScanCollectionReplayWithheld(
-            "every request of this replay is a capture request whose recorded path carries "
-            "a credential; none is replayed"
+            "all capture requests have credential paths or open a WebSocket or event stream, "
+            "so none is replayed"
         )
     narrowed = ReplayPlan(
         requests=tuple(

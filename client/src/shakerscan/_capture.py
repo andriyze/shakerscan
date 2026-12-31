@@ -179,6 +179,7 @@ class CdpFlowRecorder:
         self.extra_request_headers: dict[str, list[dict[str, str]]] = {}
         self.extra_response_headers: dict[str, list[dict[str, str]]] = {}
         self.dropped_unfinished = 0
+        self.response_bodies_missed = 0
 
     def _track(self, item: _Pending) -> None:
         self.pending[item.request_id] = item
@@ -206,14 +207,22 @@ class CdpFlowRecorder:
             actions.append(("flow", self._flow(previous)))
         request = params.get("request") if isinstance(params.get("request"), Mapping) else {}
         post_data = request.get("postData")
+        if post_data == "" and request.get("hasPostData"):
+            # Chromium may emit empty string postData when the real payload (e.g. binary FormData)
+            # must be retrieved via Network.getRequestPostData.
+            post_data = None
         entries = request.get("postDataEntries")
         post_base64 = False
         if post_data is None and isinstance(entries, list) and entries:
-            joined = b"".join(
-                base64.b64decode(str(entry.get("bytes") or ""))
-                for entry in entries if isinstance(entry, Mapping)
-            )
-            post_data, post_base64 = base64.b64encode(joined).decode("ascii"), True
+            try:
+                joined = b"".join(
+                    base64.b64decode(str(entry.get("bytes") or ""))
+                    for entry in entries if isinstance(entry, Mapping)
+                )
+            except ValueError:
+                joined = b""
+            if joined:
+                post_data, post_base64 = base64.b64encode(joined).decode("ascii"), True
         url = str(request.get("url") or "") + str(request.get("urlFragment") or "")
         self._track(_Pending(
             request_id=request_id,
@@ -225,7 +234,7 @@ class CdpFlowRecorder:
             request_headers=self.extra_request_headers.pop(request_id, None) or _headers(request.get("headers")),
             post_data=post_data,
             post_data_base64=post_base64,
-            needs_post_data=bool(request.get("hasPostData")) and post_data is None,
+            needs_post_data=bool(request.get("hasPostData")) and not post_data,
         ))
         return actions
 
@@ -277,14 +286,32 @@ class CdpFlowRecorder:
             item.finished = float(params["timestamp"])
         return [("flow", self._flow(item))]
 
+    def peek(self, request_id: str) -> dict[str, Any] | None:
+        """Scope/asset metadata for a pending request without removing it (avoids fetching bodies
+        for out-of-scope or asset flows)."""
+        item = self.pending.get(request_id)
+        if item is None:
+            return None
+        return {
+            "url": item.url,
+            "method": item.method,
+            "resource_type": item.resource_type,
+            "response_mime_type": item.mime_type,
+            "status": item.status,
+        }
+
     def complete(self, request_id: str, *, body: str | None = None, base64_encoded: bool = False,
-                 post_data: str | None = None) -> dict[str, Any] | None:
+                 post_data: str | None = None, post_data_base64: bool = False,
+                 body_missed: bool = False) -> dict[str, Any] | None:
         """The flow for a finished request, with the bodies the caller fetched (or None)."""
         item = self.pending.pop(request_id, None)
         if item is None:
             return None
-        if post_data is not None and item.post_data is None:
+        if post_data is not None and not item.post_data:
             item.post_data = post_data
+            item.post_data_base64 = bool(post_data_base64)
+        if body_missed and _expects_response_body(item.method, item.status):
+            self.response_bodies_missed += 1
         return self._flow(item, body=body, base64_encoded=base64_encoded)
 
     def _apply_response(self, item: _Pending, response: Mapping[str, Any]) -> None:
@@ -360,11 +387,16 @@ class CdpFlowRecorder:
     # --- Flows ----------------------------------------------------------------------------------
 
     def drain(self) -> list[dict[str, Any]]:
-        """At the end of a recording: every request that got a response and every open WebSocket,
-        without bodies (the page is gone); requests with no response are counted, not sent."""
+        """At the end of a recording: every request that got a response, every open WebSocket,
+        and every unload beacon/keepalive mutation already dispatched on the wire; other pending
+        requests with no response are counted, not sent."""
         flows = []
         for item in list(self.pending.values()):
-            if item.websocket or item.status is not None:
+            keep_unload = (
+                item.resource_type in {"ping", "beacon"}
+                or (item.post_data is not None and item.method not in {"GET", "HEAD", "OPTIONS"})
+            )
+            if item.websocket or item.status is not None or keep_unload:
                 flows.append(self._flow(item))
             else:
                 self.dropped_unfinished += 1
@@ -406,6 +438,73 @@ class CdpFlowRecorder:
         if item.frames:
             flow["websocket_frames"] = item.frames
         return flow
+
+
+def _expects_response_body(method: str, status: int | None) -> bool:
+    if str(method or "").upper() == "HEAD":
+        return False
+    if status is None or status in {204, 205, 304} or 100 <= status < 200 or 300 <= status < 400:
+        return False
+    return True
+
+
+def flow_from_playwright(
+    *,
+    method: str,
+    url: str,
+    resource_type: str = "other",
+    request_headers: Mapping[str, Any] | None = None,
+    response_headers: Mapping[str, Any] | None = None,
+    status: int | None = None,
+    status_text: str | None = None,
+    request_body: bytes | str | None = None,
+    response_body: bytes | str | None = None,
+    started_at: str | None = None,
+    duration_ms: float | None = None,
+    limits: Mapping[str, int] | None = None,
+) -> dict[str, Any]:
+    """Build a normalized capture flow from a Playwright context request/response (used for
+    pre-attach popup navigations and Service Worker traffic that arrive before page CDP attaches)."""
+    effective = effective_limits(limits)
+    norm_type = "".join(ch for ch in str(resource_type or "other").lower() if ch.isalpha() or ch in "_-")[:40] or "other"
+    req_headers = _headers(request_headers)
+    resp_headers = _headers(response_headers)
+    mime_type = None
+    for row in resp_headers:
+        if row["name"].lower() == "content-type":
+            mime_type = row["value"].split(";", 1)[0].strip()[:200] or None
+            break
+    flow: dict[str, Any] = {
+        "method": str(method or "GET").upper(),
+        "url": str(url or "").split("#", 1)[0],
+        "resource_type": norm_type,
+        "request_headers": req_headers,
+        "response_headers": resp_headers,
+    }
+    if started_at:
+        flow["started_at"] = started_at
+    if duration_ms is not None and duration_ms >= 0:
+        flow["duration_ms"] = round(float(duration_ms), 3)
+    if status is not None:
+        flow["status"] = int(status)
+        flow["status_text"] = str(status_text or "")[:200]
+    if mime_type:
+        flow["response_mime_type"] = mime_type
+    if request_body is not None:
+        text, encoding, truncated = cap_body(
+            request_body, base64_encoded=False, cap=effective["max_request_body_bytes"],
+        )
+        flow.update(request_body=text, request_body_truncated=truncated)
+        if encoding:
+            flow["request_body_encoding"] = encoding
+    if response_body is not None:
+        script = norm_type == "script" or "javascript" in str(mime_type or "").lower()
+        cap = effective["max_script_body_bytes" if script else "max_response_body_bytes"]
+        text, encoding, truncated = cap_body(response_body, base64_encoded=False, cap=cap)
+        flow.update(response_body=text, response_body_truncated=truncated)
+        if encoding:
+            flow["response_body_encoding"] = encoding
+    return flow
 
 
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
@@ -670,6 +769,7 @@ __all__ = [
     "encode_json",
     "encoded_size",
     "endpoint_key",
+    "flow_from_playwright",
     "is_asset",
     "origin_of",
     "valid_text",
