@@ -824,7 +824,8 @@ def test_agent_pi_is_handed_the_kit_skills_and_commands(monkeypatch, tmp_path, c
     skills = sorted(path.parent.name for path in (workspace / "skills").glob("*/SKILL.md"))
     assert {"shakerscan", "hunt"} <= set(skills)
     flags = " ".join(f"--skill skills/{name}" for name in skills)
-    assert f"launch:    cd {workspace} && pi --no-approve {flags} --prompt-template .claude/commands\n" in out
+    assert f"launch:    cd {workspace} && (unset " in out
+    assert f"&& pi --no-approve {flags} --prompt-template .claude/commands)\n" in out
     assert "skills/web" not in out and "scanner-skill" not in out
     assert "shakerscan mcp install pi" in out
     assert (workspace / "AGENTS.md").read_text(encoding="utf-8").startswith("# Connected ShakerScan instance")

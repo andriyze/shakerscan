@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -122,7 +124,7 @@ start_agent pi
 
 
 def test_pi_launcher_names_the_canonical_skills_and_commands(tmp_path):
-    """Pi has no MCP client and loads project resources only behind a trust prompt: the
+    """Pi loads project resources only behind a trust prompt: the
     launcher names exactly the skill directories and the slash commands, never the flat
     compatibility stubs or the skills/web methodology catalog."""
     runtime = SCANNER_SH.parent
@@ -143,8 +145,6 @@ def test_pi_launcher_starts_without_a_kit(tmp_path):
 
 def test_omp_launcher_writes_runtime_omp_mcp_config_and_passes_skills(tmp_path):
     """Installed runtimes (no .git) write .omp/mcp.json beside skills so OMP loads MCP tools."""
-    import json
-
     functions = SCANNER_SH.read_text(encoding="utf-8").rsplit("# Parse arguments", 1)[0]
     runtime = tmp_path / "runtime"
     (runtime / "skills" / "hunt").mkdir(parents=True)
@@ -153,6 +153,7 @@ def test_omp_launcher_writes_runtime_omp_mcp_config_and_passes_skills(tmp_path):
     (runtime / ".omp" / "mcp.json").write_text(
         json.dumps({"mcpServers": {"custom": {"command": "custom-mcp"}}}), encoding="utf-8",
     )
+    (runtime / ".omp" / "mcp.json").chmod(0o600)
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
     capture = tmp_path / "omp-argv"
@@ -164,6 +165,7 @@ def test_omp_launcher_writes_runtime_omp_mcp_config_and_passes_skills(tmp_path):
     fake_agent.chmod(0o755)
     command = functions + f"""
 SCRIPT_DIR="{runtime}"
+umask 022
 start_agent omp
 """
     result = subprocess.run(
@@ -180,11 +182,83 @@ start_agent omp
         str(runtime), "omp", "--skill", str(runtime / "skills" / "hunt"),
     ]
     omp_cfg = json.loads((runtime / ".omp" / "mcp.json").read_text(encoding="utf-8"))
+    assert (runtime / ".omp" / "mcp.json").stat().st_mode & 0o777 == 0o600
     assert omp_cfg["mcpServers"]["custom"] == {"command": "custom-mcp"}
     assert omp_cfg["mcpServers"]["shakerscan"]["type"] == "stdio"
     assert omp_cfg["mcpServers"]["shakerscan"]["command"] == str(runtime / "scanner.sh")
     assert omp_cfg["mcpServers"]["shakerscan"]["args"] == ["mcp"]
     assert omp_cfg["mcpServers"]["shakerscan"]["env"]["SHAKERSCAN_MCP_EXPLICIT_START"] == "1"
+
+
+def test_installed_omp_clears_stale_launch_state_in_agent_and_daemon(tmp_path):
+    """Run the generated command under a stale daemon environment, with no network adapter."""
+    launcher = tmp_path / "scanner.sh"
+    shutil.copyfile(SCANNER_SH, launcher)
+    launcher.chmod(0o755)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(SCANNER_SH.parent / "scripts/upgrade_safety.sh", scripts / "upgrade_safety.sh")
+    keys = ("API_TOKEN", "API_TOKEN_FILE", "WORKSPACE", "TENANT", "HUNT_ALLOW", "PREAUTHORIZATION_ID")
+    stale = {f"SHAKERSCAN_{key}": "stale" for key in keys}
+    adapter = scripts / "shakerscan_mcp.py"
+    adapter.write_text(
+        "import json, os\n"
+        f"print(json.dumps([os.environ['SHAKERSCAN_API_URL'], sorted(set(os.environ) & {set(stale)!r})]))\n",
+        encoding="utf-8",
+    )
+    agent = tmp_path / "omp"
+    agent.write_text('#!/bin/sh\nexec python3 scripts/shakerscan_mcp.py > agent.json\n', encoding="utf-8")
+    agent.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}", "HOME": str(tmp_path), **stale,
+        "SHAKERSCAN_API_URL": "https://old.example.test", "SHAKERSCAN_API_PORT": "8181",
+        "SHAKERSCAN_BIND_HOST": "100.100.100.100", "SCANNER_LOCAL_BUILD": "1",
+    }
+    subprocess.run([str(launcher), "omp"], env=env, check=True, timeout=10)
+    expected = ["http://100.100.100.100:8181", []]
+    assert json.loads((tmp_path / "agent.json").read_text()) == expected
+    entry = json.loads((tmp_path / ".omp/mcp.json").read_text())["mcpServers"]["shakerscan"]
+    # OMP drops empty values before overlaying config on its own inherited environment.
+    daemon = {**env, "SHAKERSCAN_BIND_HOST": "127.0.0.1", "SHAKERSCAN_API_PORT": "7777"}
+    daemon.update({key: value for key, value in entry["env"].items() if value})
+    result = subprocess.check_output([entry["command"], *entry["args"]], env=daemon, timeout=10)
+    assert json.loads(result) == expected
+    direct = subprocess.check_output([str(launcher), "mcp"], env=env, timeout=10)
+    assert json.loads(direct) == [env["SHAKERSCAN_API_URL"], sorted(stale)]
+
+
+def test_omp_refuses_stale_config_and_preserves_unmanaged_checkout(tmp_path):
+    functions = SCANNER_SH.read_text(encoding="utf-8").rsplit("# Parse arguments", 1)[0]
+    agent = tmp_path / "omp"
+    agent.write_text("#!/bin/sh\ntouch launched\n", encoding="utf-8")
+    agent.chmod(0o755)
+    command = functions + f'\nSCRIPT_DIR="{tmp_path}"\nstart_agent omp\n'
+
+    def start():
+        return subprocess.run(
+            ["bash", "-s"], input=command, text=True, capture_output=True, timeout=10,
+            env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        )
+
+    config = tmp_path / ".omp/mcp.json"
+    config.parent.mkdir()
+    for invalid in ("{", '{"mcpServers": []}'):
+        config.write_text(invalid)
+        result = start()
+        assert result.returncode and ".omp/mcp.json" in result.stderr
+        assert config.read_text() == invalid and not (tmp_path / "launched").exists()
+    config.unlink()
+    original = tmp_path / "original"
+    original.write_text("{}")
+    for link in (os.symlink, os.link):
+        link(original, config)
+        assert start().returncode and not (tmp_path / "launched").exists()
+        assert original.read_text() == "{}"
+        config.unlink()
+    config.parent.rmdir()
+    (tmp_path / ".git").mkdir()
+    assert start().returncode == 0
+    assert (tmp_path / "launched").exists() and not config.parent.exists()
 
 
 def test_wrapper_subcommand_help_is_non_mutating_and_informative():

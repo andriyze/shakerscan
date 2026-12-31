@@ -634,6 +634,7 @@ class Target:
     path: Path | None  # None: Claude Code's user scope, written by its own CLI
     form: str  # opencode | claude | cursor | copilot | vscode | codex | claude-cli
     project: Path | None = None  # project scope: the directory the person named
+    shared_with_pi: bool = False
 
 
 def _home(environ: Mapping[str, str]) -> Path:
@@ -650,6 +651,31 @@ def _first_existing(directory: Path, names: Sequence[str]) -> Path:
 def claude_user_file(environ: Mapping[str, str]) -> Path:
     base = environ.get("CLAUDE_CONFIG_DIR")
     return Path(base) / ".claude.json" if base else _home(environ) / ".claude.json"
+
+
+def _omp_root(environ: Mapping[str, str]) -> Path:
+    # OMP joins PI_CONFIG_DIR to the home directory even with a leading slash.
+    directory = Path(environ.get("PI_CONFIG_DIR") or ".omp")
+    if ".." in directory.parts:
+        raise InstallError("PI_CONFIG_DIR must stay under the home directory")
+    return _home(environ) / directory.relative_to(directory.anchor)
+
+
+def _omp_agent_dir(environ: Mapping[str, str]) -> Path:
+    """Match OMP's profile and agent-directory precedence in packages/utils/src/dirs.ts."""
+    root = _omp_root(environ)
+    legacy = environ.get("PI_PROFILE", "").strip()
+    profile = environ.get("OMP_PROFILE", legacy).strip()
+    if profile and profile != "default":
+        if (not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", profile) or profile.endswith(".")
+                or re.fullmatch(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", profile)):
+            raise InstallError("invalid OMP profile name in OMP_PROFILE or PI_PROFILE")
+        return root / "profiles" / profile / "agent"
+    # An explicit default may have inherited the parent profile's derived path.
+    override = environ.get("PI_CODING_AGENT_DIR")
+    if override and not (legacy and legacy != "default" and override == str(root / "profiles" / legacy / "agent")):
+        return Path(os.path.abspath(override))
+    return root / "agent"
 
 
 def target(client: str, project: Path | None, environ: Mapping[str, str]) -> Target:
@@ -681,24 +707,24 @@ def target(client: str, project: Path | None, environ: Mapping[str, str]) -> Tar
     if client == "omp":
         if project is not None:
             return Target(client, scope, project / ".omp" / "mcp.json", "omp", project)
-        base = Path(environ.get("PI_CONFIG_DIR") or home / ".omp") / "agent"
-        return Target(client, scope, base / "mcp.json", "omp")
+        return Target(client, scope, _omp_agent_dir(environ) / "mcp.json", "omp")
     raise InstallError(f"unknown client {client!r}")
 
 
 def detected(client: str, environ: Mapping[str, str]) -> bool:
     """Whether the agent looks installed here (its command, or its configuration directory)."""
+    if client == "omp":
+        return bool(shutil.which("omp") or _omp_root(environ).exists() or _omp_agent_dir(environ).exists())
     home = _home(environ)
     commands = {"opencode": ("opencode",), "claude": ("claude",), "codex": ("codex",),
                 "cursor": ("cursor-agent", "cursor"), "vscode": ("code",),
-                "pi": ("pi",), "omp": ("omp",)}[client]
+                "pi": ("pi",)}[client]
     places = {"opencode": [Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / "opencode"],
               "claude": [claude_user_file(environ)],
               "codex": [Path(environ.get("CODEX_HOME") or home / ".codex")],
               "cursor": [home / ".cursor"],
               "vscode": [Path(environ.get("COPILOT_HOME") or home / ".copilot")],
-              "pi": [Path(environ.get("PI_CODING_AGENT_DIR") or home / ".pi" / "agent")],
-              "omp": [Path(environ.get("PI_CONFIG_DIR") or home / ".omp")]}[client]
+              "pi": [Path(environ.get("PI_CODING_AGENT_DIR") or home / ".pi" / "agent")]}[client]
     return any(shutil.which(name) for name in commands) or any(place.exists() for place in places)
 
 
@@ -743,7 +769,11 @@ def _local(value: Any) -> bool:
     """Whether an existing entry runs a local command (stdio) rather than an HTTP endpoint."""
     if isinstance(value, str):  # a Codex table read as text (Python 3.10, no tomllib)
         return bool(re.search(r"(?m)^\s*command\s*=", value)) and not re.search(r"(?m)^\s*url\s*=", value)
-    return isinstance(value, Mapping) and bool(value.get("command")) and not value.get("url")
+    if not isinstance(value, Mapping) or not value.get("command") or value.get("url"):
+        return False
+    # A remote endpoint bridged over stdio still occupies the HTTP slot.
+    args = value.get("args")
+    return not (isinstance(args, list) and args[:2] == ["mcp", "--remote"])
 
 
 def entry_name(server: Server, existing: Callable[[str], Any]) -> str:
@@ -873,7 +903,7 @@ def _refuse_file(path: Path, exc: Exception) -> InstallError:
 
 def plan_install(target_: Target, server: Server, major: Callable[[], int | None] = _opencode_major,
                  environ: Mapping[str, str] | None = None, *, name: str | None = None,
-                 after: Plan | None = None) -> Plan:
+                 after: Plan | None = None, bridge: Server | None = None) -> Plan:
     """The change that registers ``server`` (as ``name``, else the usual name) in one agent's file.
     ``after``: a plan for the same file this one builds on (two servers, one write)."""
     environ = os.environ if environ is None else environ
@@ -912,7 +942,7 @@ def plan_install(target_: Target, server: Server, major: Callable[[], int | None
         plan.name = chosen or entry_name(server, lambda name: jsonc_get(text, _json_path(target_.form, legacy, name))
                                          if filled else None)
         path = _json_path(target_.form, legacy, plan.name)
-        plan.wanted = entry(target_.form, server, legacy=legacy)
+        plan.wanted = entry(target_.form, bridge or server, legacy=legacy)
         if target_.form == "opencode" and not server.http:
             from . import cli
             opencode_env = plan.wanted.setdefault("environment", {})
@@ -1426,7 +1456,18 @@ def _targets(args: argparse.Namespace, environ: Mapping[str, str], notes: list[s
         if args.client == "all" and client == "claude" and project is None and not shutil.which("claude"):
             notes.append(f"{client:<9}skipped (its user scope is written with the `claude` command, not on PATH)")
             continue
-        chosen.append(target(client, project, environ))
+        item = target(client, project, environ)
+        # PI_CODING_AGENT_DIR can make Pi and OMP share a file. Write it once with
+        # their common schema: Pi's timeout in seconds would mean milliseconds to OMP.
+        if client == "omp" and project is None:
+            for previous in chosen:
+                if previous.client == "pi" and os.path.abspath(previous.path) == os.path.abspath(item.path):
+                    chosen.remove(previous)
+                    item = Target(item.client, item.scope, item.path, item.form, shared_with_pi=True)
+                    notes.append("note:     Pi and OMP share mcp.json. Using each agent's default timeout. "
+                                 "Set OMP_PROFILE to use separate files.")
+                    break
+        chosen.append(item)
     if not chosen:
         raise InstallError("no supported agent was found on this machine; name one: " + ", ".join(CLIENTS))
     return chosen
@@ -1452,6 +1493,26 @@ def _entries(args: argparse.Namespace, environ: Mapping[str, str]) -> tuple[list
     return entries, found["token"], notes
 
 
+def _pi_http_bridge(item: Target, server: Server, args: argparse.Namespace) -> Server | None:
+    """Use the existing HTTPS bridge for Pi's default user registration.
+
+    The managed launcher keeps the token in its file. Pi expands header variables
+    in its own process, where the raw token deliberately isn't available. Keep
+    native HTTP for explicitly named variables and trusted project registrations.
+    """
+    if not (server.http and server.token_env == DEFAULT_TOKEN_ENV and item.scope == "user"
+            and (item.client == "pi" or item.shared_with_pi)):
+        return None
+    parts = urllib.parse.urlsplit(server.url)
+    argv = ["mcp", "--remote", server.url, "--url", f"{parts.scheme}://{parts.netloc}"]
+    if args.token_file:
+        path = Path(args.token_file).expanduser().absolute()
+        if not path.is_file():
+            raise InstallError(f"--token-file {path}: no such file")
+        argv.extend(("--token-file", str(path)))
+    return Server(command=server_command(args.server_command), args=tuple(argv))
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     environ = os.environ
     notes: list[str] = []
@@ -1460,10 +1521,17 @@ def cmd_install(args: argparse.Namespace) -> int:
     # Every file is read and checked first, then each server, and only then is anything written. Two
     # servers in one file are one write: each plan builds on the one before it.
     plans: list[list[Plan]] = []
+    native_http = False
     for item in targets:
         chain: list[Plan] = []
         for name, server, _reached in entries:
-            chain.append(plan_install(item, server, name=name, after=chain[-1] if chain and item.path else None))
+            bridge = _pi_http_bridge(item, server, args)
+            if bridge:
+                notes.append("pi:       using the ShakerScan HTTPS bridge so the token can stay in its file")
+            elif server.http:
+                native_http = True
+            chain.append(plan_install(item, server, name=name, after=chain[-1] if chain and item.path else None,
+                                      bridge=bridge))
         plans.append(chain)
     for _name, server, reached in entries:
         count = probe_http(server.url, token or "") if server.http else probe_stdio(server)
@@ -1487,7 +1555,7 @@ def cmd_install(args: argparse.Namespace) -> int:
                      f"with `shakerscan pi` (--no-approve) — then {check}")
         print(f"check:    {target_.client}: {check}")
     http = [server for _name, server, _reached in entries if server.http]
-    if http and not (environ.get(http[0].token_env) or "").strip():
+    if native_http and http and not (environ.get(http[0].token_env) or "").strip():
         print(f"note:     {http[0].token_env} is not set in this shell; the agent reads the token from it when it "
               "connects, so set it in the environment the agent starts from")
     return 0
@@ -1530,33 +1598,41 @@ def _summary(form: str, value: Any) -> str:
     return f"registered: {' '.join(parts)}{missing}"
 
 
+def _registration_status(item: Target, environ: Mapping[str, str]) -> str:
+    text = read_text(item.path)[0] if item.path else None
+    entries = []
+    for name in NAMES:
+        if item.form == "claude-cli":
+            value = claude_user_entry(environ, name)
+        elif not text or not text.strip():
+            break
+        elif item.form == "codex":
+            value = toml_get(text, name)
+        else:
+            value = jsonc_get(text, _json_path(item.form, name=name))
+            if value is None and item.form == "opencode":
+                value = jsonc_get(text, _json_path(item.form, True, name))
+        if value is not None:
+            label = f"{name} " if name != SERVER else ""
+            entries.append(label + _summary(item.form, value))
+    return ("\n" + " " * 17).join(entries) or "not registered"
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     environ = os.environ
     project = Path(args.project).expanduser().absolute() if args.project else Path.cwd()
     for client in CLIENTS:
         for scope_project in (None, project):
-            item = target(client, scope_project, environ)
-            where = str(item.path) if item.path else f"user scope ({claude_user_file(environ)})"
+            scope = "project" if scope_project else "user"
+            where = ""
             try:
-                if item.form == "claude-cli":
-                    value = claude_user_entry(environ)
-                else:
-                    assert item.path is not None
-                    text, _ = read_text(item.path)
-                    if item.form == "codex":
-                        value = toml_get(text or "") if text else None
-                    elif not text or not text.strip():
-                        value = None
-                    else:
-                        value = None
-                        paths = ([_json_path("opencode"), _json_path("opencode", True)]
-                                 if item.form == "opencode" else [_json_path(item.form)])
-                        for path in paths:
-                            value = value or jsonc_get(text, path)
-                state = _summary(item.form, value) if value is not None else "not registered"
+                item = target(client, scope_project, environ)
+                location = str(item.path) if item.path else f"user scope ({claude_user_file(environ)})"
+                where = f"\n{' ' * 17}{location}"
+                state = _registration_status(item, environ)
             except (InstallError, JsoncError) as exc:
                 state = f"unreadable: {exc}"
-            print(f"{client:<9}{item.scope:<8}{state}\n{' ' * 17}{where}")
+            print(f"{client:<9}{scope:<8}{state}{where}")
     return 0
 
 

@@ -46,9 +46,9 @@ _DEFAULT_OPENCODE_INSTRUCTIONS = (OPENCODE_BOOTSTRAP_INSTRUCTION, LEGACY_HUNT_SK
 _MANAGED_OPENCODE_INSTRUCTIONS = frozenset(_DEFAULT_OPENCODE_INSTRUCTIONS)
 OPENCODE_SCHEMA = "https://opencode.ai/config.json"
 STATE_SCHEMA = "shakerscan-workspace/v1"
-# Every path the client writes in a workspace; none of them may be a link, and nothing under the
-# directories among them may be one either.
-WRITTEN_PATHS = ("skills", ".claude", "AGENTS.md", ".mcp.json", "opencode.json", ".omp")
+# Paths written for every agent. OMP's native configuration is checked separately when managed.
+WRITTEN_PATHS = ("skills", ".claude", "AGENTS.md", ".mcp.json", "opencode.json")
+OMP_CONFIG = ".omp/mcp.json"
 SCANNED_DIRECTORIES = (".claude", "skills")
 _SECRET_PATH = re.compile(r"(api[_-]?key|token|secret|passw|authorization|credential|cookie)", re.IGNORECASE)
 _DISPLAY_CHARS = 200
@@ -248,13 +248,6 @@ def refuse_links(workspace: Path) -> None:
             continue
         if name in {".mcp.json", "opencode.json", "AGENTS.md"} and path.is_dir():
             directories.append(name)
-        elif name == ".omp":
-            if path.is_dir():
-                omp_mcp = path / "mcp.json"
-                if omp_mcp.exists() or omp_mcp.is_symlink():
-                    check(omp_mcp)
-                    if not omp_mcp.is_symlink() and omp_mcp.is_dir():
-                        directories.append(".omp/mcp.json")
         elif name in SCANNED_DIRECTORIES and path.is_dir():
             for root, folders, files in os.walk(path, followlinks=False):
                 for entry in [*folders, *files]:
@@ -270,6 +263,22 @@ def refuse_links(workspace: Path) -> None:
             f"{workspace}: {', '.join(directories)} should be a file but is a directory. Move it away and "
             "run `shakerscan agent` again; nothing was written."
         )
+
+
+def refuse_omp_links(workspace: Path) -> None:
+    """Check only the native paths we own, before reading or rewriting an OMP configuration."""
+    config = workspace / OMP_CONFIG
+    for path in (config.parent, config):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
+            raise WorkspaceError(f"Cannot prepare OMP with a symbolic or hard link at {path}")
+        if path == config.parent and not stat.S_ISDIR(info.st_mode):
+            raise WorkspaceError(f"Cannot prepare OMP: {path} must be a directory")
+        if path == config and not stat.S_ISREG(info.st_mode):
+            raise WorkspaceError(f"Cannot prepare OMP: {path} must be a plain file")
 
 
 # --- reading and writing JSON (and OpenCode's JSONC) -------------------------------------------
@@ -357,7 +366,9 @@ def read_config(root: Root, relative: str, notes: list[str]) -> dict:
 
 
 def write_config(root: Root, relative: str, config: Mapping) -> None:
-    root.write(relative, (json.dumps(config, indent=2) + "\n").encode("utf-8"))
+    # The native file can contain credentials for other servers. Set the private mode before rename.
+    mode = 0o600 if relative == OMP_CONFIG else 0o644
+    root.write(relative, (json.dumps(config, indent=2) + "\n").encode("utf-8"), mode)
 
 
 # --- the client's record of a workspace (outside it) -------------------------------------------
@@ -1027,7 +1038,7 @@ def security_view(configs: Mapping[str, Mapping]) -> dict[str, Any]:
     servers = opencode.get("mcp") if isinstance(opencode.get("mcp"), Mapping) else {}
     claude_servers = (configs.get(".mcp.json") or {}).get("mcpServers")
     claude_servers = claude_servers if isinstance(claude_servers, Mapping) else {}
-    omp_servers = (configs.get(".omp/mcp.json") or {}).get("mcpServers")
+    omp_servers = (configs.get(OMP_CONFIG) or {}).get("mcpServers")
     omp_servers = omp_servers if isinstance(omp_servers, Mapping) else {}
     view: dict[str, Any] = {
         "opencode.json": {
@@ -1038,7 +1049,7 @@ def security_view(configs: Mapping[str, Mapping]) -> dict[str, Any]:
             if isinstance(instructions, list) else instructions,
         },
         ".mcp.json": {"mcpServers": {name: value for name, value in claude_servers.items() if name != "shakerscan"}},
-        ".omp/mcp.json": {"mcpServers": {name: value for name, value in omp_servers.items() if name != "shakerscan"}},
+        OMP_CONFIG: {"mcpServers": {name: value for name, value in omp_servers.items() if name != "shakerscan"}},
     }
     for label in (".claude/settings.json", ".claude/settings.local.json"):
         settings = configs.get(label) or {}
@@ -1073,7 +1084,10 @@ def fingerprint(view: Mapping[str, Any]) -> dict[str, list[str]]:
     prints = {}
     for path, value in flat.items():
         encoded = json.dumps(value, sort_keys=True)
-        shown = "(hidden)" if _SECRET_PATH.search(path) else encoded[:_DISPLAY_CHARS]
+        # An OMP server can put credentials in any argument, URL, custom header or environment
+        # variable. Keep the changed setting's path and digest, never its display value.
+        hidden = path.startswith(OMP_CONFIG + ".") or _SECRET_PATH.search(path)
+        shown = "(hidden)" if hidden else encoded[:_DISPLAY_CHARS]
         prints[path] = [hashlib.sha256(encoded.encode("utf-8")).hexdigest(), shown]
     return prints
 
@@ -1091,13 +1105,14 @@ def changes(before: Mapping[str, Sequence[str]], now: Mapping[str, Sequence[str]
     return lines
 
 
-CONFIGS = ("opencode.json", ".mcp.json", ".omp/mcp.json", ".claude/settings.json", ".claude/settings.local.json")
+CONFIGS = ("opencode.json", ".mcp.json", ".claude/settings.json", ".claude/settings.local.json")
 
 
-def quiet_configs(root: Root) -> dict[str, dict]:
+def quiet_configs(root: Root, *, omp_mcp: bool = False) -> dict[str, dict]:
     """The configs as they are, for a fingerprint; nothing moved, nothing noted."""
     configs = {}
-    for relative in CONFIGS:
+    paths = (*CONFIGS, OMP_CONFIG) if omp_mcp else CONFIGS
+    for relative in paths:
         try:
             raw = root.read(relative)
             value, _ = _parse(raw.decode("utf-8")) if raw is not None else ({}, False)
