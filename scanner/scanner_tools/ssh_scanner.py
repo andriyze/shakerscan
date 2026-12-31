@@ -601,7 +601,11 @@ async def ssh_auth_methods(
     result["host_key"] = check_result.get("host_key")
     result["pinned_host_key_fingerprint"] = check_result.get("pinned_host_key_fingerprint")
     result["negotiated_algorithms"] = check_result.get("negotiated_algorithms", {})
-    result["crypto_transition"] = ssh_transition(result["negotiated_algorithms"])
+    result["crypto_transition"] = (
+        ssh_transition(result["negotiated_algorithms"])
+        if result["negotiated_algorithms"]
+        else {}
+    )
     result["weak_algorithms"] = check_result.get("weak_algorithms", [])
     result["weak_algorithm_severity"] = check_result.get("weak_algorithm_severity")
     result["authentication_attempted"] = bool(check_result.get("authentication_attempted"))

@@ -221,3 +221,55 @@ def test_application_crypto_inventory_in_report():
     records = {"web": [{"kind": "http_observation", "response": {"crypto_inventory": entries}}]}
     reported = _posture_sections(records)["crypto_inventory"]
     assert reported[0]["algorithm"] == "P-256" and reported[1]["status"] == "review"
+
+
+def test_migration_advisories_are_info_do_not_penalize_risk_score_and_slugify_rsa():
+    from scanner.risk_scoring import risk
+
+    obs = _observation(
+        certificate_public_key_type="ECPublicKey",
+        certificate_public_key_curve="secp256r1",
+        certificate_public_key_bits=256,
+        handshake_group="X25519",
+        certificate_verified_chain_details=[
+            {"is_ca": False, "public_key_curve": "secp256r1", "sha256": "a" * 64},
+            {"is_ca": True, "public_key_curve": "secp256r1", "sha256": "b" * 64},
+        ],
+        crypto_observed_on="2028-01-01",
+    )
+    findings = _findings(obs)
+    assert findings
+    assert all(f["severity"] == "info" for f in findings)
+    score = risk(findings)
+    assert score["score"] == 100 and score["grade"] == "A"
+
+    # DNSSEC/DKIM migration algorithms stay info even past 2028-01-01; DSA stays high.
+    dns_rows = dns_posture_findings(
+        {
+            "canonical_host": "example.com",
+            "crypto_observed_on": "2028-01-01",
+            "records": {
+                "host_dnskey": [{"algorithm": 13}, {"algorithm": 15}],
+                "root_ds": [{"algorithm": 3}],
+                "dkim_k1": ["v=DKIM1; k=ed25519; p=abc"],
+            },
+        },
+        make=lambda **row: row,
+    )
+    by_check = {row["evidence"]["check"]: row["severity"] for row in dns_rows}
+    assert by_check == {
+        "host_dnskey_transition_p_256": "info",
+        "host_dnskey_transition_ed25519": "info",
+        "root_ds_transition_dsa": "high",
+        "dkim_k1_transition_ed25519": "info",
+    }
+
+    # Future RSA >=2048 deprecation produces a valid ASCII machine check ID.
+    rsa_report = inventory(
+        {"certificate_public_key_type": "RSAPublicKey", "certificate_public_key_bits": 2048},
+        today="2029-01-01",
+    )
+    rsa_issues = issues(rsa_report)
+    assert list(rsa_issues) == ["tls_transition_leaf_rsa_2048_plus"]
+    assert rsa_issues["tls_transition_leaf_rsa_2048_plus"][1] == "info"
+

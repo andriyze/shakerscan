@@ -143,6 +143,21 @@ def test_mixed_broker_versions_and_strict_mlkem_policy(monkeypatch):
         open_private_input(envelope, recipient_private_key=keys, authority=AUTHORITY)
     with pytest.raises(SealedInputError, match="required"):
         seal_private_input({"v": 1}, recipient_public_key=legacy, authority=AUTHORITY)
+    # Non-strict broker without ML-KEM support falls back to X25519 instead of HTTP 422.
+    import sys
+
+    monkeypatch.delenv("SHAKERSCAN_BROKER_REQUIRE_MLKEM", raising=False)
+    for mod in (sealed_inputs, sys.modules.get("runtime.sealed_inputs")):
+        if mod is not None:
+            monkeypatch.setattr(mod, "MLKEM1024PublicKey", None)
+    fallback_request = BrokerLeaseRequest(worker_id="worker", **fields)
+    assert fallback_request.private_input_mlkem1024_public_key is None
+    assert fallback_request.private_input_recipient == legacy
+    with pytest.raises(ValueError):
+        BrokerLeaseRequest(worker_id="worker", **{**fields, "private_input_mlkem1024_public_key": "!" * 2092})
+    monkeypatch.setenv("SHAKERSCAN_BROKER_REQUIRE_MLKEM", "1")
+    with pytest.raises(ValueError, match="unavailable"):
+        BrokerLeaseRequest(worker_id="worker", **fields)
     monkeypatch.setattr(sealed_inputs, "MLKEM1024PrivateKey", None)
     with pytest.raises(SealedInputError, match="unavailable"):
         generate_lease_keys()

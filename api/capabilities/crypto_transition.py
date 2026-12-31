@@ -7,6 +7,7 @@ a certificate's issuer signature, or a record protection cipher.
 from __future__ import annotations
 
 from datetime import date
+import re
 from typing import Mapping
 
 from .tls_metadata import GROUPS
@@ -26,6 +27,7 @@ _CURVES = {
 }
 _PQC = {name: kind for name, kind in GROUPS.values() if kind.startswith("pqc_")}
 _DH = {"dh_1024_160", "dh_2048_224", "dh_2048_256"}
+_LEGACY_DISALLOWED = _DH | {"DSA"}
 _SAFE = {prefix + size for prefix in ("ffdhe", "modp_") for size in ("2048", "3072", "4096", "6144", "8192")}
 _MIGRATE = {"Ed25519", "P-224", "P-256", "B-233", "B-283", "K-233", "K-283"}
 _INTERIM = {"P-384", "P-521", "Ed448", "RSA ≥2048"} | _SAFE
@@ -38,6 +40,13 @@ _OIDS = {
     **{_PREFIX + str(i): f"ML-DSA-{level}" for i, level in enumerate((44, 65, 87), 17)},
     **{_PREFIX + str(i): "SLH-DSA" for i in range(20, 32)},
 }
+
+
+def _check_slug(algorithm: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", algorithm.lower()).strip("_")
+    if "≥" in algorithm or ">=" in algorithm:
+        slug = f"{slug}_plus"
+    return slug or "unknown"
 
 
 def key_name(key: Mapping) -> str:
@@ -209,12 +218,13 @@ def issues(report: Mapping) -> dict:
             "selection": "key exchange probe selection",
         }[role]
         family = "exchange" if role in ("server_offer", "selection") else role
-        check = f"tls_transition_{family}_{alg.lower().replace('-', '_')}"
+        check = f"tls_transition_{family}_{_check_slug(alg)}"
+        severity = "high" if alg in _LEGACY_DISALLOWED else "info"
         results.setdefault(
             check,
             (
                 f"TLS cryptography transition — {alg} {label}",
-                "high" if status == "disallowed" else "medium" if role == "ca" else "low",
+                severity,
                 entry,
             ),
         )

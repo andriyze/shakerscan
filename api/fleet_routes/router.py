@@ -2311,7 +2311,14 @@ class BrokerLeaseRequest(BaseModel):
     @field_validator("private_input_mlkem1024_public_key")
     @classmethod
     def _validate_private_input_mlkem1024_public_key(cls, value):
-        return validate_sealed_input_public_key(value, mlkem=True) if value is not None else None
+        if value is None:
+            return None
+        try:
+            return validate_sealed_input_public_key(value, mlkem=True)
+        except SealedInputError as exc:
+            if not require_mlkem() and "unavailable" in str(exc):
+                return None
+            raise ValueError(str(exc)) from exc
 
     @field_validator("private_input_public_key")
     @classmethod

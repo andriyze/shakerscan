@@ -554,7 +554,7 @@ def dns_posture_findings(
         protocol = "DKIM" if role.startswith("dkim_") else "DNSSEC"
         add(f"{role}_transition_{algorithm.lower().replace('-', '_')}",
             f"{protocol} cryptography transition — {algorithm} ({role})",
-            "high" if entry["status"] == "disallowed" else "low",
+            "high" if algorithm == "DSA" else "info",
             "A published algorithm needs migration review. Publication alone cannot prove signing or chain validation.",
             cwe="CWE-327", query_name=names.get(role), crypto_transition=entry,
             expected="Stage a signing key rollover, verify receivers, then retire the old key.")

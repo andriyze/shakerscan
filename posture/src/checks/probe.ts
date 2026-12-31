@@ -476,6 +476,7 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
     .filter(([, version, result]) => result.status === 'fulfilled' && result.value?.protocol === version)
     .map(([, version]) => version);
   const keyReview = [...new Set(facts.flatMap(sample => certificateConcerns(sample.certificate)))];
+  const weakKeyReview = keyReview.some(item => /:(?:DSA|small-RSA)$/.test(item));
   const keyDetail = keyReview.length ? ` Review certificate keys and signatures (${keyReview.join(', ')}).` : '';
 
   if (firstTls || otherTls) {
@@ -485,7 +486,7 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
     const expiry = [firstTls?.certificateDaysRemaining !== undefined ? `${primary} ${firstTls.certificateDaysRemaining}` : undefined,
       otherTls?.certificateDaysRemaining !== undefined ? `${alternate} ${otherTls.certificateDaysRemaining}` : undefined].filter((x): x is string => Boolean(x));
     const ipMismatch = isIP(host) !== 0 && primaryInfo.certificate?.ip_address_match === false;
-    checks[1] = { ...checks[1]!, status: ipMismatch || keyReview.length || (primaryInfo.certificateDaysRemaining !== undefined && primaryInfo.certificateDaysRemaining < 30) ? 'warn' : 'pass',
+    checks[1] = { ...checks[1]!, status: ipMismatch || weakKeyReview || (primaryInfo.certificateDaysRemaining !== undefined && primaryInfo.certificateDaysRemaining < 30) ? 'warn' : 'pass',
       detail: `${isIP(host) ? ipMismatch ? 'Certificate chain trust and validity passed; the certificate does not list this IP address.' : 'Certificate trust, validity and IP address identity passed.' : 'Certificate trust, validity and hostname verification passed.'}${primaryInfo.certificateDaysRemaining !== undefined ? ` Certificate expires in ${primaryInfo.certificateDaysRemaining} days.` : ''}${keyDetail}`,
       evidence: { ...(primaryInfo.certificateDaysRemaining === undefined ? {} : { certificate_days_remaining: primaryInfo.certificateDaysRemaining }),
         verified_addresses: verified, certificate_expiry_by_address: expiry, certificate_key_review: keyReview } };
@@ -529,6 +530,7 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
     }
     const postQuantum = postQuantumKeyExchange(groups, offered, hybridOnly);
     const kinds = groups.map(groupKind);
+    const draftGroup = kinds.includes('draft_kyber');
     const needsReview = kinds.some(kind => kind !== 'rfc10024_hybrid' && kind !== 'unknown') ||
       postQuantum === 'not_supported' || postQuantum === 'supported_not_preferred';
     const hybridNames = supportedHybridGroups().join(' or ') || HYBRID_GROUP;
@@ -539,7 +541,7 @@ export async function webChecks(host: string, addresses: string[], budget: Budge
       postQuantum === 'inconclusive' ? '; hybrid post-quantum support could not be determined' : '; hybrid post-quantum support was not measured'}.`;
     const legacyDetail = legacyProtocols.length ? ` Legacy protocol ${legacyProtocols.join(' and ')} was accepted.` : '';
     const transitionDetail = needsReview ? ' Review the sampled key exchange for migration to RFC 10024 hybrids.' : '';
-    checks[2] = { ...checks[2]!, status: weak || needsReview ? 'warn' : ciphers.length && postQuantum === 'negotiated' ? 'pass' : 'unknown',
+    checks[2] = { ...checks[2]!, status: weak || draftGroup ? 'warn' : ciphers.length ? 'pass' : 'unknown',
       detail: `${ciphers.length ? weak ? 'A legacy protocol or cipher was negotiated.' : 'Modern ciphers were negotiated in bounded TLS handshakes.' : 'Cipher details were unavailable.'}${keyExchange}${legacyDetail}${transitionDetail}`,
       evidence: { negotiated_ciphers: ciphers, address_ciphers: addressCiphers,
         negotiated_protocols: negotiatedProtocols, address_protocol_probes: addressProtocols,

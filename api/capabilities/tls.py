@@ -331,7 +331,7 @@ async def inspect_tls_origin(
                     pass
 
     protocol_results: list[dict[str, Any]] = []
-    successful: list[tuple[dict[str, Any], bytes]] = []
+    successful: list[tuple[dict[str, Any], bytes, dict[str, Any] | None]] = []
     route_gap: dict[str, Any] | None = None
 
     # Pinned-version rows that ended with the peer dropping the connection mid-handshake, by
@@ -399,8 +399,9 @@ async def inspect_tls_origin(
                     row["repeat_error_type"] = type(exc).__name__
             else:
                 del dropped_rows[index]
-                protocol_results[index] = {**accepted_row(label, snapshot), "accepted_on_repeat": True}
-                successful.append((snapshot, certificate))
+                repeated_row = {**accepted_row(label, snapshot), "accepted_on_repeat": True}
+                protocol_results[index] = repeated_row
+                successful.append((snapshot, certificate, repeated_row))
                 legacy_only = False
 
     def record_failure(label: str, exc: BaseException) -> None:
@@ -434,8 +435,9 @@ async def inspect_tls_origin(
         except (OSError, ssl.SSLError, asyncio.TimeoutError) as exc:
             record_failure(label, exc)
         else:
-            protocol_results.append(accepted_row(label, snapshot))
-            successful.append((snapshot, certificate))
+            row = accepted_row(label, snapshot)
+            protocol_results.append(row)
+            successful.append((snapshot, certificate, row))
     # Before the legacy probes, so a TLS 1.3 handshake accepted on the repeat is still probed for
     # its key exchange. The trust handshake that follows is held back.
     await repeat_dropped_rows(held_back=1)
@@ -453,15 +455,16 @@ async def inspect_tls_origin(
             record_failure("default_negotiation", exc)
         else:
             cipher = snapshot.get("cipher")
-            protocol_results.append({
+            fallback_row = {
                 "protocol": "default_negotiation",
                 "supported": True,
                 "negotiated_protocol": snapshot.get("protocol"),
                 "cipher": cipher[0] if cipher else None,
                 "cipher_bits": cipher[2] if cipher else None,
                 "alpn_protocol": snapshot.get("alpn_protocol"),
-            })
-            successful.append((snapshot, certificate))
+            }
+            protocol_results.append(fallback_row)
+            successful.append((snapshot, certificate, fallback_row))
 
     # Legacy protocols and weak suites the worker's own TLS library cannot offer, probed with raw
     # ClientHello messages (capabilities/tls_legacy_probe.py). A server that accepts only such
@@ -499,7 +502,7 @@ async def inspect_tls_origin(
                 "alpn_protocol": None,
                 "certificate_chain": chain,
                 "certificate_chain_captured": True,
-            }, chain[0]))
+            }, chain[0], None))
             legacy_only = True
 
     # A peer that completed any TLS handshake (modern, default, or legacy) and closed or reset a
@@ -528,7 +531,7 @@ async def inspect_tls_origin(
         attempts += int(post_quantum.get("probe_connections") or 0)
     if successful:
         accepted_protocols = {
-            str(snap.get("protocol") or "") for snap, _ in successful if snap.get("protocol")
+            str(snap.get("protocol") or "") for snap, _, _ in successful if snap.get("protocol")
         }
         drops_confirmed = any(index in repeated_rows for index in dropped_rows)
         for index, refusal in dropped_rows.items():
@@ -633,9 +636,9 @@ async def inspect_tls_origin(
 
     # Prefer the highest negotiated protocol (TLSv1.3 over TLSv1.2) so a modern server
     # supporting both reports TLSv1.3 as its headline protocol instead of TLSv1.2.
-    snapshot, certificate = max(
+    snapshot, certificate, _primary_row = max(
         successful,
-        key=lambda pair: _PROTOCOL_PREFERENCE.get(str(pair[0].get("protocol") or ""), 0),
+        key=lambda item: _PROTOCOL_PREFERENCE.get(str(item[0].get("protocol") or ""), 0),
     )
     cipher = snapshot.get("cipher")
     certificate_details = _certificate_details(
@@ -648,15 +651,13 @@ async def inspect_tls_origin(
     if trusted_leaf == certificate and captured and path and path[0] == certificate:
         certificate_details["certificate_verified_chain_details"] = _chain_details(path)
     # A server may select another leaf by protocol version or signature scheme.
-    for other, other_der in successful:
-        if not other_der or other_der == certificate:
+    for _other, other_der, row in successful:
+        if row is None or not other_der or other_der == certificate:
             continue
         details = _chain_details((other_der,))
         if details:
-            for row in protocol_results:
-                if row.get("supported") and row.get("negotiated_protocol") == other.get("protocol"):
-                    row["certificate_key"] = {k: v for k, v in details[0].items() if k.startswith("public_key_")}
-                    row["certificate_sha256"] = details[0].get("sha256")
+            row["certificate_key"] = {k: v for k, v in details[0].items() if k.startswith("public_key_")}
+            row["certificate_sha256"] = details[0].get("sha256")
     supported_protocols: list[str] = []
     for proto_name in (
         *(str(name) for name in legacy.get("legacy_protocols_supported") or ()),

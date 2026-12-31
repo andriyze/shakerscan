@@ -145,7 +145,9 @@ def validate_sealed_input_public_key(value: Any, *, mlkem: bool = False) -> str:
         raise SealedInputError("ML-KEM-1024 is unavailable")
     try:
         key_class.from_public_bytes(raw)
-    except (ValueError, UnsupportedAlgorithm) as exc:
+    except UnsupportedAlgorithm as exc:
+        raise SealedInputError("ML-KEM-1024 is unavailable" if mlkem else "sealed input public key is invalid") from exc
+    except ValueError as exc:
         raise SealedInputError("sealed input public key is invalid") from exc
     return _b64encode(raw)
 

@@ -74,7 +74,6 @@ export async function dnssecPublishedKeys(check: Check, zone: string, budget: Bu
   if (transition.size) {
     const ids = [...transition].sort();
     evidence.transition_algorithms = ids.map(String);
-    if (check.status !== 'fail') check.status = 'warn';
     const names = ids.map(id => id === 13 ? '13 (ECDSA P-256)' : '15 (Ed25519)');
     check.detail += ` Plan DNSSEC migration for published algorithms ${names.join(' and ')}.`;
   }

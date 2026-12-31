@@ -319,7 +319,7 @@ test('a classical default handshake is followed by one hybrid-only handshake', a
   const refused = await run({ '8.8.8.8': 'X25519' }, 'alert');
   assert.equal(refused.evidence.post_quantum_key_exchange, 'not_supported');
   assert.deepEqual(refused.hybridCalls, ['8.8.8.8 hybrid']);
-  assert.equal(refused.status, 'warn', 'a modern cipher cannot establish hybrid key exchange');
+  assert.equal(refused.status, 'pass', 'a classical key exchange is an observation, not a failed check');
   assert.match(refused.detail, /offering only X25519MLKEM768(?: or SecP256r1MLKEM768)?(?: or SecP384r1MLKEM1024)? was refused/);
   assert.equal((await run({ '8.8.8.8': 'X25519' }, 'accept')).evidence.post_quantum_key_exchange, 'supported_not_preferred');
   assert.equal((await run({ '8.8.8.8': 'X25519' }, 'timeout')).evidence.post_quantum_key_exchange, 'inconclusive');

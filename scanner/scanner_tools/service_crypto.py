@@ -27,7 +27,9 @@ _SSH_KEYS = {
 _SSH_KEX = {
     "curve25519-sha256": "X25519", "curve25519-sha256@libssh.org": "X25519",
     "ecdh-sha2-nistp256": "P-256", "ecdh-sha2-nistp384": "P-384", "ecdh-sha2-nistp521": "P-521",
-    "diffie-hellman-group14-sha256": "modp_2048", "diffie-hellman-group16-sha512": "modp_4096",
+    "diffie-hellman-group14-sha256": "modp_2048", "diffie-hellman-group15-sha512": "modp_3072",
+    "diffie-hellman-group16-sha512": "modp_4096", "diffie-hellman-group17-sha512": "modp_6144",
+    "diffie-hellman-group18-sha512": "modp_8192",
 }
 _SSH_HYBRIDS = {
     "mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384",
@@ -66,7 +68,7 @@ def ssh_advisories(host: str, port: int, result: dict[str, Any]) -> list[dict[st
         )
         advisories.append({
             "title": f"SSH {role} migration — {entry['algorithm']}",
-            "severity": "medium" if entry["status"] == "disallowed" else "low",
+            "severity": "info",
             "description": (
                 f"The SSH session on {host}:{port} used {entry['observed']} for {role}. "
                 f"Transition status under {entry['basis']} is {entry['status']}. "
@@ -85,6 +87,7 @@ def ssh_advisories(host: str, port: int, result: dict[str, Any]) -> list[dict[st
 _IKE_GROUPS = {
     14: "modp_2048", 15: "modp_3072", 16: "modp_4096", 17: "modp_6144", 18: "modp_8192",
     19: "P-256", 20: "P-384", 21: "P-521", 22: "dh_1024_160", 23: "dh_2048_224", 24: "dh_2048_256",
+    31: "X25519",
 }
 
 

@@ -124,6 +124,7 @@ def test_ssh_observes_first_negotiation_before_paramiko_discards_engine(monkeypa
     assert result["weak_algorithms"] == []
     assert result["weak_algorithm_severity"] is None
     assert [f["evidence"]["crypto_transition"]["algorithm"] for f in result["findings"]] == ["Ed25519", "X25519"]
+    assert all(f["severity"] == "info" for f in result["findings"])
     assert all(f["recommendation"] == f["evidence"]["recommendation"] for f in result["findings"])
 
 
@@ -134,6 +135,7 @@ def test_ssh_result_contract_has_algorithm_evidence_when_dependency_is_absent_or
     result = asyncio.run(ssh_scanner.ssh_auth_methods("127.0.0.1", port=1, timeout=1))
     assert "host_key" in result
     assert "negotiated_algorithms" in result
+    assert result["crypto_transition"] == {}
     assert "weak_algorithms" in result
     assert "authentication_attempted" in result
     assert "auth_methods_complete" in result

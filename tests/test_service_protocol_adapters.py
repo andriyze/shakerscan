@@ -363,6 +363,16 @@ def test_ikev2_selection_needs_consistent_ke_and_response_direction():
     assert row["details"]["dh_group_evidence"] == "accepted"
     for bad in (header[:19] + b"\x08" + header[20:] + payload, header + sa + ke[:5] + b"\x16" + ke[6:] + nonce):
         assert "dh_group" not in sp.parse_ike_reply(bad, cookie, offered_groups=(19,))["details"]
+    x25519_transforms = b"".join(struct.pack(">BBHBBH", 0 if t == 4 else 3, 0, 8, t, 0, v)
+                                 for t, v in ((1, 12), (2, 5), (3, 12), (4, 31)))
+    x25519_proposal = struct.pack(">BBHBBBB", 0, 0, 8 + len(x25519_transforms), 1, 1, 0, 4) + x25519_transforms
+    x25519_sa = struct.pack(">BBH", 34, 0, 4 + len(x25519_proposal)) + x25519_proposal
+    x25519_ke = struct.pack(">BBHHH", 40, 0, 40, 31, 0) + bytes(32)
+    x25519_payload = x25519_sa + x25519_ke + nonce
+    x25519_header = cookie + b"R" * 8 + struct.pack(">BBBBII", 33, 0x20, 34, 0x20, 0, 28 + len(x25519_payload))
+    x25519_details = sp.parse_ike_reply(x25519_header + x25519_payload, cookie, offered_groups=(31,))["details"]
+    assert x25519_details["dh_group_name"] == "X25519"
+    assert x25519_details["dh_group_status"] == "accelerate"
 
 
 def test_ike_and_openvpn_replies_must_echo_our_identifiers():
