@@ -40,8 +40,8 @@ SHAKERSCAN_MCP_ALLOW_REMOTE_API=true \
 SHAKERSCAN_API_TOKEN=<service token> ./scanner.sh mcp
 ```
 
-Example client configuration (per-client setup for OpenCode, Claude Code, Codex, Cursor and VS Code,
-local or on another host, is in [Connect your agent to ShakerScan MCP](agent-mcp-setup.md)):
+For local or remote setup with OpenCode, Claude Code, Codex, Cursor, VS Code, Pi, or OMP, see
+[Connect your agent to ShakerScan MCP](agent-mcp-setup.md). A local configuration can look like this.
 
 ```json
 {

@@ -57,12 +57,13 @@ stops instead of waiting for a long-running scan.
 
 Scan Detail shows progress, current phase, logs, partial-result warnings, coverage, separate Risk
 and Assurance scores, findings, proof state, deployment decision, **Download SARIF** / JSON / PDF
-exports, and the final report. From CI/CD or a terminal, export SARIF 2.1.0 or evaluate the
-fail-closed release gate directly:
+exports, and the final report. Set `SCAN_ID` to the finished Scan's ID in your terminal or CI
+environment to export SARIF 2.1.0 and evaluate the
+[release gate](docs/client.md#scan-reports-and-release-gates).
 
 ```bash
-shakerscan scan sarif <scan-id> -o shakerscan.sarif
-shakerscan scan gate <scan-id>   # exits 0 (allow), 1 (block), or 2 (needs_review / incomplete)
+shakerscan scan sarif "$SCAN_ID" -o shakerscan.sarif
+shakerscan scan gate "$SCAN_ID"   # Only exit 0 passes the gate.
 ```
 
 The **Thorough** budget increases ceilings but does not grant active authority. Confirm authorization

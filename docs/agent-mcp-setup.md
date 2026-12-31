@@ -1,16 +1,16 @@
 # Connect your agent to ShakerScan MCP
 
-**Status:** maintained setup guide for the open-source engine. `shakerscan mcp install` ships in the
-client 0.15.0 and later; the file formats were checked against OpenCode 2.4, Claude Code 2.1, Codex CLI
-0.171, the Cursor CLI and each editor's documentation in November 2026.
+**Status:** maintained setup guide for the open-source engine. The client introduced
+`shakerscan mcp install` in 0.15.0. Run `shakerscan mcp install --help` to see which agents
+your installed version supports.
 
 This page registers the ShakerScan MCP server in your coding agent once, permanently, so every
 session you open has the ShakerScan tools: list targets and findings, read evidence, and drive
 target-bound Hunts. What the tools do and the rules they enforce are in [MCP](mcp.md).
 
-`shakerscan agent opencode` (or `claude`, `codex`) is the other way in: it prepares a dedicated
-agent workspace and starts the agent there for one session. How the two differ is at the
-[end of this page](#how-this-differs-from-shakerscan-agent); you can use both.
+`shakerscan agent <name>` prepares a dedicated workspace and starts the agent there for one
+session. You can use both approaches. See the
+[comparison](#how-this-differs-from-shakerscan-agent) below.
 
 ## Register it with one command
 
@@ -25,9 +25,9 @@ shakerscan mcp status                                            # where it is r
 shakerscan mcp uninstall cursor
 ```
 
-The agent is `opencode`, `claude`, `codex`, `cursor`, `vscode`, or `all` (every one found on this
-machine). By default the entry is for every project of your user; `--project DIR` writes it into
-one project instead, and `--dry-run` shows what would change without writing anything.
+Choose `opencode`, `claude`, `codex`, `cursor`, `vscode`, `pi`, `omp`, or `all` for detected clients.
+By default the entry applies to all your projects. Use `--project DIR` for one project or
+`--dry-run` to preview the changes.
 
 | Agent | `--user` (default) | `--project DIR` |
 |---|---|---|
@@ -36,15 +36,20 @@ one project instead, and `--dry-run` shows what would change without writing any
 | Codex CLI | `~/.codex/config.toml` | `DIR/.codex/config.toml` |
 | Cursor | `~/.cursor/mcp.json` | `DIR/.cursor/mcp.json` |
 | VS Code (Copilot) | `~/.copilot/mcp-config.json` | `DIR/.vscode/mcp.json` |
+| Pi | `~/.pi/agent/mcp.json` | `DIR/.pi/mcp.json` |
+| Oh My Pi (OMP) | `~/.omp/agent/mcp.json` | `DIR/.omp/mcp.json` |
+
+Pi and OMP use the paths above with their default settings. See [Pi and OMP](#pi-and-omp)
+for project trust and profile settings.
 
 What the command does, and refuses:
 
-- **It checks first.** It starts the exact command the entry will run, once, and it must list the
-  engine's tools (`checked: … lists N tools`). It refuses when no engine is configured (the server
+- **It checks first.** It runs the local server command or contacts the HTTPS endpoint to check
+  the tool list (`checked: … lists N tools`). It refuses when no engine is configured (the server
   would offer only the public check), when the engine cannot be reached, and when the URL is plain
   `http://` on another host unless you pass `--lan` (see [Security](#security-the-open-source-engine-has-no-login)).
   Nothing is written when a check fails.
-- **It changes only the `shakerscan` entry.** Everything else in the file stays as it was,
+- **It changes only ShakerScan entries.** Everything else in the file stays as it was,
   comments, trailing commas and other MCP servers included, and the file is backed up beside
   itself (`.shakerscan-<name>-<id>.bak`) before it changes. Running it again changes nothing.
   A file that is not valid JSON, JSONC or TOML, a symbolic or hard link, or an entry written in a
@@ -59,7 +64,7 @@ For an MCP endpoint that requires a bearer token (an authenticating deployment c
 register the endpoint instead of this client: `shakerscan mcp install claude --http
 https://scanner.example.com --token-env SHAKERSCAN_API_TOKEN`. The endpoint's own URL works, and so
 does the deployment's address, whose discovery document (`/.well-known/shakerscan`, fetched without
-credentials) names what to register. The entry names the environment variable, never its value, so
+credentials) names what to register. A native HTTP entry names the environment variable, never its value, so
 set it in the environment the agent starts from; the check before writing uses the variable,
 `--token-file`, or the saved connection of that host.
 
@@ -81,9 +86,9 @@ deployment) only the server the document lists is registered, as before. Next to
 `shakerscan` entry, the HTTP entry is named `shakerscan-enterprise`, so both stay available;
 `mcp uninstall` removes both.
 
-`shakerscan agent` does the same for its workspace when the saved connection is an Enterprise
-deployment: `.mcp.json`, `opencode.json` and Codex get `shakerscan` (the engine's) and each of the
-deployment's own servers, registered as `shakerscan mcp --remote <endpoint>`. That bridge relays the
+For a saved Enterprise connection, `shakerscan agent` registers the engine and the deployment's
+own servers in `.mcp.json`, `opencode.json`, managed `.omp/mcp.json` files, and Codex when selected.
+The deployment's servers use `shakerscan mcp --remote <endpoint>`. That bridge relays the
 deployment's server over stdio with the connection's token from its file, so no agent configuration
 and no agent environment ever holds the token. An open-source engine publishes no discovery
 document, so its workspace has the one server.
@@ -307,6 +312,22 @@ for a new setup.
 Check: **MCP: List Servers** in the Command Palette shows `shakerscan` running; in Copilot Chat's
 agent mode its tools appear in the tools picker.
 
+## Pi and OMP
+
+- **Pi** uses `PI_CODING_AGENT_DIR` when set. Run `shakerscan mcp install pi` at user scope for
+  `shakerscan pi`, which starts Pi with `--no-approve`. A project registration requires Pi to
+  trust that project. Check the registration with `pi mcp list` or `/mcp` in Pi.
+- **OMP** uses `PI_CONFIG_DIR` for its configuration root under your home directory and
+  `OMP_PROFILE` (falling back to `PI_PROFILE`) for a profile. A named, non-default profile uses
+  `profiles/<name>/agent/mcp.json` under that root. Run `shakerscan mcp install omp` for permanent
+  registration. The `shakerscan omp` launcher manages the workspace's `.omp/mcp.json`, which takes
+  precedence over user settings. Check with `/mcp list` in OMP.
+
+If `PI_CODING_AGENT_DIR` points both clients at the same file, `shakerscan mcp install all`
+writes one entry and leaves each client on its default timeout. For user-scope Pi registrations
+with `--http` and the default token variable, ShakerScan uses its HTTPS bridge so a saved token
+can stay in its file.
+
 ## Any other MCP client
 
 Any client that starts a stdio server needs only the command and its arguments. Most accept this
@@ -325,8 +346,7 @@ shape:
 
 The server reads these optional environment variables: `SHAKERSCAN_API_URL` (instead of `--url`;
 a non-loopback address then also needs `SHAKERSCAN_MCP_ALLOW_REMOTE_API=true`),
-`SHAKERSCAN_MCP_CALL_SECONDS` and `SHAKERSCAN_MCP_ACTION_WAIT_SECONDS` (see [MCP](mcp.md)). Pi has
-no MCP client; use `shakerscan agent pi`, which gives it the ShakerScan skills and commands instead.
+`SHAKERSCAN_MCP_CALL_SECONDS` and `SHAKERSCAN_MCP_ACTION_WAIT_SECONDS` (see [MCP](mcp.md)).
 
 For a ShakerScan Enterprise instance, run `shakerscan connect` with the link the console gives you
 and register `shakerscan mcp` with no `--url`: the saved connection carries the address and the
@@ -390,7 +410,7 @@ ShakerScan Enterprise enforces person decisions on the server.
 | Your own projects and settings | unchanged; ShakerScan sits next to your other MCP servers | the client merges its own entries into the workspace's configuration and reports what else changed between launches |
 | Launch bounds | none: bounds the agent proposes become one permission request you approve | `--allow budget.raise:2x` and similar pre-authorize requests inside the bounds you set |
 | Kept up to date | the tools come from the engine's live contracts on every start | the guide and skills are refreshed on every launch |
-| Agents | any MCP client (`shakerscan mcp install` writes five of them) | Codex, Claude Code, OpenCode and Pi |
+| Agents | Any MCP client. The installer supports the seven clients listed above. | Codex, Claude Code, OpenCode, Pi, OMP, and Antigravity (`agy`) |
 
 Register the server permanently when you want the ShakerScan tools beside your own code and
 agents; start `shakerscan agent` for a security session in which the agent should follow the

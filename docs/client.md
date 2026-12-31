@@ -198,7 +198,7 @@ pipx install shakerscan                           # or: uv tool install shakersc
 shakerscan connect http://192.168.1.50:8080       # saves the address; runs doctor
 shakerscan doctor                                 # engine: reachable (healthy), mcp: N tools
 shakerscan api GET /findings
-shakerscan agent opencode                         # or claude, codex, pi: the full agent workspace
+shakerscan agent opencode                         # or claude, codex, pi, omp, agy
 ```
 
 A plain-http address is always saved without a token (a bearer token is never sent over http);
@@ -320,7 +320,7 @@ directory, where `AGENTS.md`, the skills and the `.claude` commands (`/scan`,
 the connected instance:
 
 ```bash
-shakerscan agent claude        # or codex, opencode, pi; omitted => codex, claude, opencode, then pi
+shakerscan agent claude        # auto-detection order without a name is codex, claude, opencode, pi, omp, agy
 shakerscan agent opencode --url http://192.168.1.50:8080   # an open-source engine on a trusted LAN
 ```
 
@@ -337,18 +337,23 @@ prepends a note naming the connected instance, the kit's release and client vers
 rules of a remote session (no local engine, use `shakerscan api`/`scan`/`hunt` and the MCP
 tools, refusals name what is missing),
 registers the MCP server for that workspace (`.mcp.json` for Claude Code, `opencode.json` for
-OpenCode, `codex mcp add` for Codex), exports the connection with the token left in its file,
-and starts the agent there. Pi has no MCP client: it is started with `--no-approve`, `--skill`
-for each kit skill, and `--prompt-template .claude/commands`. That keeps trust-gated project
-settings/extensions out of the launch without a trust prompt while still loading AGENTS.md and
-the explicitly named ShakerScan resources. Pi reaches the instance through `shakerscan api`,
-`scan` and `hunt`. `--no-launch` prepares the workspace and prints a shell-safe command to
+OpenCode, `codex mcp add` for Codex, and `.omp/mcp.json` for OMP), exports the connection with the
+token left in its file, and starts the agent there.
+
+Pi starts with `--no-approve`, `--skill` for each kit skill, and `--prompt-template .claude/commands`.
+It loads AGENTS.md and those resources without prompting for project trust. For MCP tools in
+`shakerscan pi`, run `shakerscan mcp install pi` at user scope. The `shakerscan api`, `scan`, and
+`hunt` commands also work without MCP registration. Antigravity (`agy`) loads skills from
+`.agents/skills/` and manages its MCP configuration globally.
+
+`--no-launch` prepares the workspace and prints a shell-safe command to
 start it; with no supported agent on the PATH it says so instead of naming one. OpenCode
 workspaces also load `skills/hunt/SKILL.md` as instructions (`opencode.json`), so the permission,
 budget and view rules are in every session that drives a Hunt. Running `shakerscan agent` again
 on an existing workspace merges these files instead of rewriting them: the client updates only
 its own parts (`mcp.shakerscan` and the Hunt skill instruction in `opencode.json`,
-`mcpServers.shakerscan` in `.mcp.json`, the kit's hooks in `.claude/settings.json`) and keeps
+`mcpServers.shakerscan` in `.mcp.json` and managed `.omp/mcp.json` files, the kit's hooks in
+`.claude/settings.json`) and keeps
 everything else, such as an OpenCode `permission` block with a bash deny-list, Claude Code
 `permissions`, other MCP servers and `.claude/settings.local.json`; each `kept:` line says what
 was kept, hook command lines included. Because an agent can write these files too, each launch
@@ -451,9 +456,9 @@ Any MCP client that spawns a stdio server:
 ```
 
 `shakerscan mcp install <agent>` writes this entry for you (`opencode`, `claude`, `codex`,
-`cursor`, `vscode` or `all`; `--project DIR` for one project, `mcp status`, `mcp uninstall`), after
-checking that the command lists the instance's tools, and never writes a token. The command, the
-manual entries for each agent and the security notes are in
+`cursor`, `vscode`, `pi`, `omp`, or `all` for detected clients). It checks that the command lists
+the instance's tools and never writes a token. Use `--project DIR` for one project, `mcp status`
+to check registrations, or `mcp uninstall <agent>` to remove one. See
 [Connect your agent to ShakerScan MCP](agent-mcp-setup.md).
 
 The tools, their trust levels, and the fail-closed rules are those of the runtime adapter, in
@@ -889,19 +894,25 @@ none or it does not cover the request: authorize the target once (New Scan, or
 `POST /arsenal/approvals`, passed as `--approval-receipt`; an instance may reserve creating one
 to administrators. `--active-testing` off a terminal also needs `--confirm-active`.
 
+## Scan reports and release gates
+
 Follow-up scan commands include `status`, `coverage`, `result`, `sarif`, `gate`, `list`, and
-`cancel`:
+`cancel`.
 
 - `shakerscan scan sarif <scan-id> [-o FILE] [--json]` downloads the Scan's SARIF 2.1.0 report
   (`GET /scans/{id}/sarif`), with sensitive cookie and header values redacted.
 - `shakerscan scan gate <scan-id> [--allow-review] [--json]` evaluates the Scan's fail-closed
-  release gate (`GET /scans/{id}/deployment-decision`) for CI/CD pipelines:
-  - exit `0`: `allow` on a complete, unblocked Scan with no missing required evidence (or
-    `needs_review`/`needs_approval` when `--allow-review` is explicitly passed on a complete Scan
-    with zero blockers);
-  - exit `1`: `block`, or any blocking finding present;
-  - exit `2`: `needs_review`/`needs_approval` (without `--allow-review`), incomplete or failed
-    execution, missing required evidence, or an unknown/malformed decision payload.
+  release gate (`GET /scans/{id}/deployment-decision`). CI should proceed only on exit `0`.
+
+| Exit | Default behavior |
+|---|---|
+| `0` | The decision is `allow` on a complete, unblocked Scan with all required evidence. |
+| `1` | The decision is `block` or the response reports blocking findings. A request error can also return `1`. |
+| `2` | The decision requires review or approval, the run or required evidence is incomplete, or the decision is unknown or malformed. |
+
+`--allow-review` also accepts `needs_review` and `needs_approval` on a complete Scan with no
+blockers, even when other policy evidence is missing. The flag never waives incomplete execution
+or truncated active-finding history.
 
 ## Versioning and release
 

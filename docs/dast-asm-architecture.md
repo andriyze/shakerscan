@@ -152,10 +152,10 @@ Completed Scans expose two machine-consumable release outputs:
   scanning and security dashboards.
 - **Deployment decision (`GET /scans/{id}/deployment-decision`, `shakerscan scan gate`):** evaluates
   product-separated policy profiles fail-closed against active findings and execution completeness.
-  Incomplete runs, truncated active-finding history, or missing required evidence never produce an
-  automatic `allow` (exit `0` only on `allow`, exit `1` on `block`/blockers, exit `2` on
-  `needs_review`/`needs_approval` or incomplete/unknown state unless `--allow-review` waives an
-  explicit review on a complete, unblocked run).
+  By default, the gate passes only a complete, unblocked Scan with an explicit `allow` and all
+  required evidence. The optional `--allow-review` flag can waive review or approval when other
+  policy evidence is missing. Incomplete execution and truncated active-finding history always
+  prevent a pass. See [CLI exit codes](client.md#scan-reports-and-release-gates).
 
 ## Cancellation, failure, and stale builds
 

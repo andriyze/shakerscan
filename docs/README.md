@@ -47,7 +47,7 @@ belong in Git history or immutable release notes rather than the active document
 
 - [Client](client.md) — remote CLI (`shakerscan`), `scan sarif`, `scan gate`, agent launchers, and terminal approvals.
 - [MCP](mcp.md) — 44-tool MCP adapter, trust boundaries, SEP-3415 resumable event streaming, and `2026-07-28` negotiation.
-- [Connect your agent to ShakerScan MCP](agent-mcp-setup.md) — permanent MCP setup for OpenCode, Claude Code, Codex, Cursor, and VS Code.
+- [Connect your agent to ShakerScan MCP](agent-mcp-setup.md) — permanent MCP setup for OpenCode, Claude Code, Codex, Cursor, VS Code, Pi, and OMP.
 - [Browser capture (`shakerscan record`)](browser-capture.md) — capture real browser sessions via CDP without a proxy or root CA.
 - [LAN access](lan-access.md) — control an OSS engine from another host on a trusted network.
 - [Clean reinstall](clean-reinstall.md) — reset and clean local installations safely.

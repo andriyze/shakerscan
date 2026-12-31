@@ -34,9 +34,9 @@ shakerscan scan https://app.example.test
 # Authorized active testing
 shakerscan scan https://app.example.test --budget-profile thorough --active-testing --confirm-active
 
-# Export SARIF 2.1.0 and evaluate a fail-closed CI/CD release gate
-shakerscan scan sarif <scan-id> -o shakerscan.sarif
-shakerscan scan gate <scan-id>
+# Set SCAN_ID to the ID of a finished Scan before exporting or checking the release gate.
+shakerscan scan sarif "$SCAN_ID" -o shakerscan.sarif
+shakerscan scan gate "$SCAN_ID"
 ```
 
 ## Use an AI agent
@@ -51,9 +51,10 @@ shakerscan opencode          # shorthand for `shakerscan agent opencode`
 shakerscan claude            # or: codex, pi, omp, agy
 ```
 
-Both `shakerscan <agent>` and `shakerscan agent <agent>` are supported, and `shakerscan mcp install`
-permanently registers ShakerScan's MCP server (including SEP-3415 resumable event streaming). Agents
-drive Hunt, inspect findings, and reuse saved credentials and request collections under the same
+Both `shakerscan <agent>` and `shakerscan agent <agent>` are supported. For permanent MCP
+registration, use the [ShakerScan client](https://github.com/andriyze/shakerscan/blob/main/docs/agent-mcp-setup.md)
+and run `shakerscan mcp install <client>`. The MCP server supports SEP-3415 resumable event streaming.
+Agents drive Hunt, inspect findings, and reuse saved credentials and request collections under the same
 server-side authorization, scope, budget, evidence, and proof controls as the UI and CLI.
 
 ## Capabilities
@@ -69,8 +70,9 @@ server-side authorization, scope, budget, evidence, and proof controls as the UI
   `http.batch`, multi-step HTTP/browser workflows, standing target authorization, saved target
   instructions, learned knowledge, **Saved Hunt actions**, and **Live SSH** streaming.
 - **Exposure & Coverage** — service and listener inventory with CVE candidates, CISA KEV, EPSS,
-  opt-in Cloudflare Zero Wire briefings, daily signed offline threat-intel bundles
-  (`./scanner.sh intel install <url>`), Gungnir CT monitoring, and Continuous ASM coverage.
+  opt-in Cloudflare Zero Wire briefings, Gungnir CT monitoring, and Continuous ASM coverage.
+  To install a daily signed intelligence bundle, enable external bundle updates under **Settings →
+  Threat intelligence**, then run `shakerscan intel install <archive, directory or HTTPS URL>` on the engine host.
 - **Connected Devices** — isolated device plane for host/device targets with all-port discovery,
   service policies, health circuit breakers, and dedicated scanning capacity (`shakerscan devices stop|start`).
 - **AI Gate (Preview)** — probe packs for chat, RAG, agent, browser widget, and MCP surfaces with
