@@ -272,3 +272,56 @@ def test_migration_advisories_are_info_do_not_penalize_risk_score_and_slugify_rs
     rsa_issues = issues(rsa_report)
     assert list(rsa_issues) == ["tls_transition_leaf_rsa_2048_plus"]
     assert rsa_issues["tls_transition_leaf_rsa_2048_plus"][1] == "info"
+
+
+def test_receipt_redaction_preserves_tls_signature_schemes_and_masks_arbitrary_values():
+    from api.runtime.receipts import redact_receipt_value
+
+    for scheme in (
+        "rsa_pkcs1_sha256",
+        "rsa_pss_rsae_sha256",
+        "rsa_pss_pss_sha384",
+        "ecdsa_secp256r1_sha256",
+        "ecdsa_sha256",
+        "dsa_sha256",
+        "Ed25519",
+        "Ed448",
+        "DSA",
+        "ML-DSA-44",
+        "ML-DSA-65",
+        "ML-DSA-87",
+        "SLH-DSA",
+        "0x0403",
+    ):
+        assert redact_receipt_value({"handshake_signature": scheme}) == {"handshake_signature": scheme}
+        assert redact_receipt_value({"certificate_signature": scheme}) == {"certificate_signature": scheme}
+
+    # Arbitrary or raw signature / token values under the same keys remain masked.
+    for raw in ("deadbeef" * 8, "MEUCIQDx1234567890==", "sk_live_secret_value", "arbitrary text"):
+        assert redact_receipt_value({"handshake_signature": raw}) == {"handshake_signature": "***"}
+        assert redact_receipt_value({"certificate_signature": raw}) == {"certificate_signature": "***"}
+
+    # Full observation -> receipt redaction -> finalizer projection keeps authentication accurate.
+    obs = _observation(
+        certificate_public_key_type="ECPublicKey",
+        certificate_public_key_curve="secp256r1",
+        certificate_public_key_bits=256,
+        handshake_group="X25519",
+        handshake_signature="ecdsa_secp256r1_sha256",
+        protocol_attempts=[
+            {
+                "protocol": "TLSv1.3",
+                "supported": True,
+                "negotiated_protocol": "TLSv1.3",
+                "handshake_group": "X25519",
+                "handshake_signature": "ecdsa_secp256r1_sha256",
+            }
+        ],
+    )
+    redacted = redact_receipt_value(obs)
+    assert redacted["handshake_signature"] == "ecdsa_secp256r1_sha256"
+    tls_section = _posture_sections({"baseline.tls": [redacted]})["tls"]
+    assert tls_section["handshake_signature"] == "ecdsa_secp256r1_sha256"
+    assert tls_section["crypto_transition"]["authentication"] == "classical_signature_observed"
+    assert all(e.get("algorithm") != "***" for e in tls_section["crypto_transition"]["entries"])
+
