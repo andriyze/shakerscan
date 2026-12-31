@@ -89,13 +89,13 @@ def shape_tls(tls: Mapping[str, Any]) -> dict[str, Any] | None:
     tls = _record(tls)
     certificate = _record(tls.get("certificate"))
     endpoints = _listing(tls.get("endpoints"), 10)
-    if not certificate and not endpoints:
+    if not certificate and not endpoints and not tls.get("crypto_transition"):
         return None
     inventory = _record(tls.get("crypto_inventory"))
     testssl = _record(tls.get("testssl"))
     sslyze = _record(tls.get("sslyze"))
     protocols = (
-        _listing(inventory.get("protocols"))
+        _listing(tls.get("supported_protocols")) or _listing(inventory.get("protocols"))
         or _listing(sslyze.get("protocols"))
         or _listing(testssl.get("protocols"))
         or sorted(_record(tls.get("cipher_suites")).keys())
@@ -115,7 +115,8 @@ def shape_tls(tls: Mapping[str, Any]) -> dict[str, Any] | None:
             "issuer": _text(certificate.get("issuer") or certificate.get("issuer_cn")),
             "not_before": _text(certificate.get("not_before")),
             "not_after": _text(certificate.get("not_after") or certificate.get("expires")),
-            "key_algorithm": _text(certificate.get("public_key_algorithm") or certificate.get("key_type"), 40),
+            "key_algorithm": _text(certificate.get("key_algo") or certificate.get("public_key_type") or certificate.get("public_key_algorithm") or certificate.get("key_type"), 40),
+            "key_curve": _text(certificate.get("public_key_curve"), 40),
             "key_bits": certificate.get("public_key_bits") or certificate.get("key_bits"),
             "signature_algorithm": _text(certificate.get("signature_algorithm"), 60),
             "san_count": len(_listing(certificate.get("subject_alt_names") or certificate.get("san"), 500)),
@@ -124,6 +125,14 @@ def shape_tls(tls: Mapping[str, Any]) -> dict[str, Any] | None:
         } if certificate else None,
         "protocols": [_text(item, 40) for item in protocols],
         "cipher_suites": cipher_suites,
+        "key_exchange_group": _text(tls.get("key_exchange_group"), 60),
+        "handshake_group": _text(tls.get("handshake_group"), 60),
+        "handshake_signature": _text(tls.get("handshake_signature"), 60),
+        "pqc_status": _text(_record(tls.get("post_quantum")).get("status"), 40),
+        "transition_entries": [
+            {k: _text(row.get(k), 64) for k in ("role", "algorithm", "status", "disallow_on", "public_ca_review_by")}
+            for row in _listing(_record(tls.get("crypto_transition")).get("entries"), 40) if isinstance(row, Mapping)
+        ],
         "weak": [item for item in weak if item],
         "ocsp_stapled": _record(tls.get("ocsp")).get("stapled"),
         "grade": _text(testssl.get("grade") or inventory.get("grade"), 10),

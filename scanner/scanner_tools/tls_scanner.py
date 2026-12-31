@@ -154,8 +154,6 @@ def build_crypto_inventory(tls: dict[str, Any], host: str | None = None, port: i
         if value
     }
 
-    lower_ciphers = " ".join(cipher_names).lower()
-    lower_algorithms = " ".join([*cert_key_algorithms, *cert_signature_algorithms]).lower()
     legacy_versions = sorted(v for v in versions if v in {"ssl_2_0", "ssl_3_0", "tls_1_0", "tls_1_1"})
     weak_cipher_markers = ("rc4", "3des", "des-cbc", "null", "anon", "export", "md5")
     weak_ciphers = sorted(name for name in cipher_names if any(marker in name.lower() for marker in weak_cipher_markers))
@@ -177,11 +175,15 @@ def build_crypto_inventory(tls: dict[str, Any], host: str | None = None, port: i
     weak_keys = sorted(
         algorithm
         for algorithm in cert_key_algorithms
-        if any(marker in algorithm.lower() for marker in ("rsa 1024", "dsa", "512"))
+        if re.search(r"(?i)^(?:_?dsa|rsa[ -]?(?:512|1024)\b)", algorithm)
     )
-    has_hybrid_or_pqc = any(
-        marker in lower_ciphers or marker in lower_algorithms
-        for marker in ("kyber", "ml-kem", "x25519mlkem", "pqc", "post-quantum", "hybrid")
+    # Keep the historical marker for consumers of synthetic cipher labels.
+    # Only the captured handshake group can substantiate a completed exchange.
+    groups = {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024",
+              "MLKEM512", "MLKEM768", "MLKEM1024"}
+    confirmed = tls.get("handshake_group") in groups
+    has_hybrid_or_pqc = confirmed or any(
+        part in groups for name in cipher_names for part in name.split("_")
     )
     has_tls13 = "tls_1_3" in versions or bool((tls.get("testssl") or {}).get("supports_tls13"))
     days_remaining = cert.get("days_remaining")
@@ -244,6 +246,9 @@ def build_crypto_inventory(tls: dict[str, Any], host: str | None = None, port: i
         },
         "pqc_readiness": {
             "status": pqc_status,
+            "completed_pqc_exchange": confirmed if tls.get("handshake_group") else None,
+            "authentication": (tls.get("crypto_transition") or {}).get("authentication", "unmeasured"),
+            "basis": "handshake" if confirmed else "label_only" if has_hybrid_or_pqc else "unmeasured",
             "hybrid_or_pqc_observed": has_hybrid_or_pqc,
             "blockers": pqc_blockers,
             "recommendations": [

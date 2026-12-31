@@ -81,7 +81,7 @@ def test_shipped_trusted_bundle_keys_are_valid_and_accepted():
     accepted = intel_bundle.accepted_signers("")
     for key_id, encoded in intel_bundle.TRUSTED_BUNDLE_KEYS.items():
         raw = base64.b64decode(encoded, validate=True)
-        assert len(raw) == 32
+        assert len(raw) in (32, intel_bundle.MLDSA_PUBLIC_BYTES)
         assert intel_bundle.key_id_for(raw) == key_id
         assert accepted.get(key_id) == raw
 
@@ -241,10 +241,11 @@ def test_traversal_member_names_are_refused(vendor, tmp_path):
     assert refused.value.reason == "unexpected_archive_member"
 
 
-def test_vendor_tool_keygen_build_verify_round_trip(tmp_path):
+@pytest.mark.parametrize("options, expected", [([], "ML-DSA-87"), (["--algorithm", "ed25519"], "Ed25519")])
+def test_vendor_tool_keygen_build_verify_round_trip(tmp_path, options, expected):
     env = {**os.environ, "PYTHONPATH": REPO_ROOT}
     key = tmp_path / "vendor" / "intel.key"
-    out = subprocess.run([sys.executable, "scripts/intel_bundle.py", "keygen", "--private-key", str(key)],
+    out = subprocess.run([sys.executable, "scripts/intel_bundle.py", "keygen", "--private-key", str(key), *options],
                          cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=True)
     generated = json.loads(out.stdout)
     assert oct(key.stat().st_mode & 0o777) == "0o600"
@@ -262,6 +263,7 @@ def test_vendor_tool_keygen_build_verify_round_trip(tmp_path):
                               cwd=REPO_ROOT, env=env, capture_output=True, text=True)
     assert verified.returncode == 0, verified.stdout + verified.stderr
     assert json.loads(verified.stdout)["bundle_version"] == 2026102001
+    assert json.loads(verified.stdout)["signature_algorithm"] == expected
     refused = subprocess.run([sys.executable, "scripts/intel_bundle.py", "verify", "--bundle",
                               str(tmp_path / "bundle")], cwd=REPO_ROOT,
                              env={**env, intel_bundle.TRUSTED_KEYS_ENV: ""}, capture_output=True, text=True)
@@ -273,6 +275,52 @@ def test_vendor_tool_keygen_build_verify_round_trip(tmp_path):
                             str(tmp_path / "bundle.tar.gz"), "--trusted-key", f"{other_id}={other_pub}"],
                            cwd=REPO_ROOT, env=env, capture_output=True, text=True)
     assert wrong.returncode == 2 and json.loads(wrong.stdout)["reason"] == "untrusted_key"
+    manifest = tmp_path / "bundle" / intel_bundle.MANIFEST_NAME
+    manifest.write_bytes(manifest.read_bytes().replace(b"2026102001", b"2026102002"))
+    with pytest.raises(intel_bundle.BundleError, match="bad_signature"):
+        intel_bundle.verify_bundle(str(manifest.parent), keys=intel_bundle.accepted_signers(trusted))
+
+
+def test_dual_publication_preserves_legacy_reader_and_requires_both_pins(tmp_path, monkeypatch, capsys):
+    from scripts import intel_bundle as tool
+
+    legacy = _seed()
+    public = intel_bundle.public_key_for(legacy)
+    pins = {intel_bundle.key_id_for(public): public}
+    key = tmp_path / "key"
+    assert tool.main(["keygen", "--private-key", str(key)]) == 0
+    new = json.loads(capsys.readouterr().out)
+    key.write_text(base64.b64encode(legacy).decode() + "\n" + key.read_text())
+    directory = tmp_path / "dual"
+    snapshot = tmp_path / "input"
+    snapshot.write_bytes(_snapshot())
+    monkeypatch.setenv(intel_bundle.REQUIRE_MLDSA_ENV, "1")
+    assert tool.main(["build", "--snapshot", str(snapshot), "--private-key", str(key),
+                      "--bundle-version", "42", "--out", str(directory)]) == 0
+    manifest = directory / intel_bundle.MANIFEST_NAME
+    signature = directory / intel_bundle.SIGNATURE_NAME
+    assert json.loads(manifest.read_bytes())["schema"] == intel_bundle.BUNDLE_SCHEMA
+    Ed25519PrivateKey.from_private_bytes(legacy).public_key().verify(
+        base64.b64decode(signature.read_bytes()), manifest.read_bytes(),
+    )
+    with pytest.raises(intel_bundle.BundleError, match="untrusted_key"):
+        intel_bundle.verify_bundle(str(directory), keys=pins)
+    pins[new["key_id"]] = base64.b64decode(new["public_key"])
+    result = intel_bundle.verify_bundle(str(directory), keys=pins)
+    assert result["signature_algorithm"] == "Ed25519+ML-DSA-87"
+    with pytest.raises(intel_bundle.BundleError, match="version_rollback"):
+        intel_bundle.verify_bundle(str(directory), keys=pins, minimum_version=43)
+    # Even a valid replacement outer signature cannot authenticate a changed
+    # version, nor permit a legacy-only bundle under the strict reader policy.
+    changed = json.loads(manifest.read_bytes())
+    changed["bundle_version"] = 43
+    for expected in ("bad_signature", "malformed_manifest", "mldsa_required"):
+        raw = intel_bundle._manifest_bytes(changed)
+        manifest.write_bytes(raw)
+        signature.write_bytes(intel_bundle.sign_manifest(legacy, raw))
+        with pytest.raises(intel_bundle.BundleError, match=expected):
+            intel_bundle.verify_bundle(str(directory), keys=pins)
+        changed.pop("ml_dsa_87_signature" if expected == "bad_signature" else "ml_dsa_87_key_id", None)
 
 
 def test_vendor_tool_refuses_a_private_key_inside_the_checkout():

@@ -29,9 +29,10 @@ export async function dkimCheck(host: string, selector: string, budget: Budget, 
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length > 4096) return { ...base, status: 'warn', detail: 'The DKIM public key is not valid bounded base64.', evidence: { selector, key_type: keyType } };
   const key = Buffer.from(encoded, 'base64');
   if (key.toString('base64') !== encoded) return { ...base, status: 'warn', detail: 'The DKIM public key is not canonical base64.', evidence: { selector, key_type: keyType } };
-  if (keyType === 'ed25519') return { ...base, status: key.length === 32 ? 'pass' : 'warn',
-    detail: key.length === 32 ? 'A well-formed Ed25519 DKIM key is published; message signatures were not verified.' : 'The Ed25519 DKIM key is not 32 bytes.',
-    evidence: { selector, key_type: keyType, key_bits: key.length * 8 } };
+  if (keyType === 'ed25519') return { ...base, status: 'warn',
+    detail: key.length === 32 ? 'Plan migration of the published Ed25519 DKIM key. Message signatures were not verified.' : 'The Ed25519 DKIM key is not 32 bytes.',
+    evidence: { selector, key_type: keyType, key_bits: key.length * 8,
+      ...(key.length === 32 ? { transition_algorithm: 'Ed25519' } : {}) } };
   if (keyType !== 'rsa') return { ...base, detail: 'The DKIM key type is not supported by this check.', evidence: { selector, key_type: keyType } };
   try {
     let parsed;

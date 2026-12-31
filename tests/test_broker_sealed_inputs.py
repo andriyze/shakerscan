@@ -5,7 +5,10 @@ import copy
 import pytest
 
 from api.runtime.sealed_inputs import (
+    MLKEM_INPUT_SCHEMA,
+    SEALED_INPUT_SCHEMA,
     SealedInputError,
+    generate_lease_keys,
     generate_sealed_input_keypair,
     open_private_input,
     seal_private_input,
@@ -88,3 +91,58 @@ def test_private_input_keys_and_envelope_shape_fail_closed():
             recipient_private_key=private_key,
             authority=AUTHORITY,
         )
+
+
+def test_lease_prefers_mlkem_and_rejects_wrong_key_authority_or_tampering(monkeypatch):
+    from api.fleet_routes.router import BrokerLeaseRequest
+
+    monkeypatch.delenv("SHAKERSCAN_BROKER_REQUIRE_MLKEM", raising=False)
+    keys, fields = generate_lease_keys()
+    other, _ = generate_lease_keys()
+    request = BrokerLeaseRequest(worker_id="worker", **fields)
+    assert request.private_input_recipient == fields["private_input_mlkem1024_public_key"]
+    payload = {"secret": "worker-only-canary"}
+    envelope = seal_private_input(payload, recipient_public_key=request.private_input_recipient, authority=AUTHORITY)
+    assert envelope["schema_version"] == MLKEM_INPUT_SCHEMA
+    assert "worker-only-canary" not in str(envelope)
+    assert open_private_input(envelope, recipient_private_key=keys, authority=AUTHORITY) == payload
+    with pytest.raises(SealedInputError, match="authentication failed"):
+        open_private_input(envelope, recipient_private_key=other, authority=AUTHORITY)
+    with pytest.raises(SealedInputError, match="authority"):
+        open_private_input(envelope, recipient_private_key=keys, authority={**AUTHORITY, "lease_id": "other"})
+    for field in ("kem_ciphertext", "ciphertext", "nonce", "salt"):
+        raw = envelope[field]
+        changed = {**envelope, field: ("B" if raw[0] == "A" else "A") + raw[1:]}
+        with pytest.raises(SealedInputError, match="authentication failed"):
+            open_private_input(changed, recipient_private_key=keys, authority=AUTHORITY)
+    with pytest.raises(SealedInputError, match="shape"):
+        open_private_input({**envelope, "schema_version": SEALED_INPUT_SCHEMA},
+                           recipient_private_key=keys, authority=AUTHORITY)
+    with pytest.raises(ValueError):
+        BrokerLeaseRequest(worker_id="worker", **{**fields, "private_input_mlkem1024_public_key": "!" * 2092})
+
+
+def test_mixed_broker_versions_and_strict_mlkem_policy(monkeypatch):
+    from api.fleet_routes.router import BrokerLeaseRequest
+    from api.runtime import sealed_inputs
+
+    monkeypatch.delenv("SHAKERSCAN_BROKER_REQUIRE_MLKEM", raising=False)
+    keys, fields = generate_lease_keys()
+    legacy = fields["private_input_public_key"]
+    v1_worker = BrokerLeaseRequest(worker_id="worker", private_input_public_key=legacy)
+    assert v1_worker.private_input_recipient == legacy
+    # An older broker ignores v2 and encrypts only to the original field.
+    envelope = seal_private_input({"v": 1}, recipient_public_key=legacy, authority=AUTHORITY)
+    assert envelope["schema_version"] == SEALED_INPUT_SCHEMA
+    assert open_private_input(envelope, recipient_private_key=keys, authority=AUTHORITY) == {"v": 1}
+    monkeypatch.setenv("SHAKERSCAN_BROKER_REQUIRE_MLKEM", "1")
+    assert v1_worker.private_input_recipient is None
+    _, strict = generate_lease_keys()
+    assert set(strict) == {"private_input_mlkem1024_public_key"}
+    with pytest.raises(SealedInputError):
+        open_private_input(envelope, recipient_private_key=keys, authority=AUTHORITY)
+    with pytest.raises(SealedInputError, match="required"):
+        seal_private_input({"v": 1}, recipient_public_key=legacy, authority=AUTHORITY)
+    monkeypatch.setattr(sealed_inputs, "MLKEM1024PrivateKey", None)
+    with pytest.raises(SealedInputError, match="unavailable"):
+        generate_lease_keys()

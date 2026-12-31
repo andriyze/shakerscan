@@ -170,3 +170,34 @@ test('algorithmChecks marks no_answer posture probes inconclusive instead of fal
   assert.equal(dh?.status, 'unknown')
   assert.match(dh?.summary || '', /not measured/i)
 })
+
+test('a preferred group is proposal evidence only and a draft cannot turn green', () => {
+  const summary = preferred_group => pqcStatusSummary({ post_quantum: {status: 'negotiated', preferred_group} })
+  assert.match(summary('MLKEM768').cardSubtext, /standalone/)
+  assert.doesNotMatch(summary('X25519MLKEM768').cardSubtext, /default/i)
+  assert.notEqual(summary('X25519Kyber768Draft00').tone, 'good')
+  assert.notEqual(summary(null).tone, 'good')
+  assert.equal(formatKeyAlgorithmLabel('MLDSAPublicKey'), 'ML-DSA')
+  assert.equal(formatKeyAlgorithmLabel('SLHDSAPublicKey'), 'SLH-DSA')
+})
+
+test('missing or deprecated signing identity cannot pass based on a digest or a hybrid offer', () => {
+  const key = certificate => algorithmChecks({
+    certificate, post_quantum: {status: 'negotiated', preferred_group: 'X25519MLKEM768'},
+  }).find(row => row.id === 'cert_crypto')
+  assert.equal(key({signature_hash: 'sha256'}).status, 'unknown')
+  assert.equal(key({key_algo: 'ECPublicKey', key_size: 256, signature_hash: 'sha384'}).status, 'unknown')
+  assert.equal(key({key_algo: 'Ed25519PublicKey'}).status, 'warn')
+  assert.equal(key({public_key_curve: 'secp256r1', signature_hash: 'sha256'}).status, 'warn')
+})
+
+test('migration rows retain a secondary endpoint and public CA deadline', () => {
+  const checks = algorithmChecks({
+    transition_endpoints: [{}, {origin: 'https://edge.example', crypto_transition: {entries: [
+      {role: 'ca', status: 'deprecated', algorithm: 'P-256', public_ca_review_by: '2027-03-15'},
+    ]}}],
+  })
+  const check = checks.find(row => row.id === 'transition_1')
+  assert.match(check.detail, /2027-03-15/)
+  assert.match(check.summary, /edge.example/)
+})

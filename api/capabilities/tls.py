@@ -13,6 +13,9 @@ import time
 from typing import Any, Mapping
 import urllib.parse
 
+from .crypto_transition import inventory
+from .tls_metadata import capture_handshake
+
 try:
     from cryptography import x509
     from cryptography.exceptions import UnsupportedAlgorithm
@@ -286,6 +289,7 @@ async def inspect_tls_origin(
         nonlocal attempts, handshakes
         attempts += 1
         handshakes += 1
+        identifiers = capture_handshake(context)
         writer: asyncio.StreamWriter | None = None
         try:
             _reader, writer = await asyncio.wait_for(
@@ -307,6 +311,11 @@ async def inspect_tls_origin(
             # connection is live; a closed object has returned None in production
             # and was then misclassified as a verified legacy protocol.
             return {
+                **identifiers,
+                "verified_path": (
+                    _certificate_chain(tls_object, certificate, verified=True)
+                    if context.verify_mode == ssl.CERT_REQUIRED else ((), False)
+                ),
                 "protocol": tls_object.version(),
                 "cipher": tls_object.cipher(),
                 "alpn_protocol": tls_object.selected_alpn_protocol(),
@@ -353,6 +362,7 @@ async def inspect_tls_origin(
         cipher = snapshot.get("cipher")
         return {
             "protocol": label,
+            **{k: snapshot[k] for k in ("handshake_signature", "handshake_group") if k in snapshot},
             "supported": True,
             "negotiated_protocol": snapshot.get("protocol"),
             "cipher": cipher[0] if cipher else None,
@@ -531,6 +541,7 @@ async def inspect_tls_origin(
                 row["supported"] = False
                 row["refusal"] = refusal
 
+    trusted_snapshot, trusted_leaf = {}, None
     trust = "not_evaluated"
     trust_error_type: str | None = None
     trust_error: dict[str, Any] = {}
@@ -543,7 +554,7 @@ async def inspect_tls_origin(
         verified_context.verify_mode = ssl.CERT_REQUIRED
         verified_context.set_alpn_protocols(["h2", "http/1.1"])
         try:
-            await handshake(verified_context)
+            trusted_snapshot, trusted_leaf = await handshake(verified_context)
         except ssl.SSLCertVerificationError as exc:
             trust = "untrusted"
             trust_error_type = type(exc).__name__
@@ -633,6 +644,19 @@ async def inspect_tls_origin(
         chain_certificates=tuple(snapshot.get("certificate_chain") or ()),
         chain_captured=snapshot.get("certificate_chain_captured") is True,
     )
+    path, captured = trusted_snapshot.get("verified_path", ((), False))
+    if trusted_leaf == certificate and captured and path and path[0] == certificate:
+        certificate_details["certificate_verified_chain_details"] = _chain_details(path)
+    # A server may select another leaf by protocol version or signature scheme.
+    for other, other_der in successful:
+        if not other_der or other_der == certificate:
+            continue
+        details = _chain_details((other_der,))
+        if details:
+            for row in protocol_results:
+                if row.get("supported") and row.get("negotiated_protocol") == other.get("protocol"):
+                    row["certificate_key"] = {k: v for k, v in details[0].items() if k.startswith("public_key_")}
+                    row["certificate_sha256"] = details[0].get("sha256")
     supported_protocols: list[str] = []
     for proto_name in (
         *(str(name) for name in legacy.get("legacy_protocols_supported") or ()),
@@ -718,6 +742,7 @@ async def inspect_tls_origin(
         "cbc_ciphers_supported": cbc_ciphers,
         "dh_param_bits": dh_param_bits,
         "weak_dh_params": bool(legacy.get("weak_dh_params")),
+        **{k: snapshot[k] for k in ("handshake_signature", "handshake_group") if k in snapshot},
         "key_exchange_group": pqc_summary.get("preferred_group"),
         "post_quantum": pqc_summary,
         **({"examined_by": "raw_client_hello"} if legacy_only else {}),
@@ -734,6 +759,8 @@ async def inspect_tls_origin(
         **trust_error,
         **certificate_details,
     }
+    observation["crypto_observed_on"] = datetime.now(timezone.utc).date().isoformat()
+    observation["crypto_transition"] = inventory(observation)
     return {
         "ok": True,
         "status": "success",
@@ -745,7 +772,7 @@ async def inspect_tls_origin(
     }
 
 
-def _peer_chain_loader(tls_object: Any) -> Any:
+def _peer_chain_loader(tls_object: Any, *, verified: bool = False) -> Any:
     """The connection's ``get_unverified_chain``, or None when this runtime cannot read the chain.
 
     It is public on ``SSLObject`` from Python 3.13. Python 3.10-3.12 (the worker image runs 3.12)
@@ -753,20 +780,20 @@ def _peer_chain_loader(tls_object: Any) -> Any:
     recorded as the leaf alone, so a server sending its full chain read as ``leaf_only``.
     """
     for owner in (tls_object, getattr(tls_object, "_sslobj", None)):
-        loader = getattr(owner, "get_unverified_chain", None)
+        loader = getattr(owner, "get_verified_chain" if verified else "get_unverified_chain", None)
         if callable(loader):
             return loader
     return None
 
 
-def _certificate_chain(tls_object: Any, leaf: bytes) -> tuple[tuple[bytes, ...], bool]:
+def _certificate_chain(tls_object: Any, leaf: bytes, *, verified: bool = False) -> tuple[tuple[bytes, ...], bool]:
     """The certificates the peer sent (leaf first) and whether they were read from the connection.
 
     False means only the leaf is known: the observation then does not claim how many certificates
     the server sent.
     """
     certificates: list[bytes] = []
-    loader = _peer_chain_loader(tls_object)
+    loader = _peer_chain_loader(tls_object, verified=verified)
     chain: Any = None
     if loader is not None:
         try:
@@ -791,7 +818,7 @@ def _certificate_chain(tls_object: Any, leaf: bytes) -> tuple[tuple[bytes, ...],
             if isinstance(raw, bytes) and raw and raw not in certificates:
                 certificates.append(raw)
     captured = bool(certificates)
-    if leaf and leaf not in certificates:
+    if leaf and leaf not in certificates and not verified:
         certificates.insert(0, leaf)
     return tuple(certificates), captured
 
@@ -907,7 +934,7 @@ def _chain_details(certificates: tuple[bytes, ...]) -> list[dict[str, Any]]:
             # weak (codes 67/68 do not say which one).
             strength = _key_and_signature(parsed.public_key(), parsed)
         except (TypeError, ValueError, UnsupportedAlgorithm):
-            strength = {}
+            strength = {"public_key_oid": getattr(getattr(parsed, "public_key_algorithm_oid", None), "dotted_string", None)}
         details.append({
             "subject": parsed.subject.rfc4514_string()[:400],
             "subject_cn": _name_attribute(parsed.subject, x509.NameOID.COMMON_NAME),
@@ -933,11 +960,15 @@ def _signature_hash(parsed: Any) -> str | None:
 
 def _key_and_signature(public_key: Any, parsed: Any) -> dict[str, Any]:
     """Public key type and size, signature digest, and whether either is below what verifiers accept."""
-    key_type = type(public_key).__name__
+    key_type = type(public_key).__name__ if public_key is not None else "unknown"
+    curve = getattr(getattr(public_key, "curve", None), "name", None)
+    oid = getattr(getattr(parsed, "public_key_algorithm_oid", None), "dotted_string", None)
     bits = getattr(public_key, "key_size", None)
     signature_hash = _signature_hash(parsed)
     return {
         "public_key_type": key_type,
+        "public_key_oid": oid,
+        "public_key_curve": curve,
         "public_key_bits": bits,
         "signature_hash": signature_hash,
         "weak_signature": signature_hash in {"md5", "sha1"},
@@ -945,7 +976,7 @@ def _key_and_signature(public_key: Any, parsed: Any) -> dict[str, Any]:
             bits
             and (
                 ("RSA" in key_type.upper() and int(bits) < 2_048)
-                or ("ELLIPTIC" in key_type.upper() and int(bits) < 224)
+                or ((curve or "ELLIPTIC" in key_type.upper()) and int(bits) < 224)
             )
         ),
     }
@@ -1018,7 +1049,7 @@ def _certificate_details(
     try:
         strength = _key_and_signature(parsed.public_key(), parsed)
     except (TypeError, ValueError, UnsupportedAlgorithm):  # as _chain_details guards it
-        strength = {}
+        strength = {"public_key_oid": getattr(getattr(parsed, "public_key_algorithm_oid", None), "dotted_string", None)}
     return {
         "certificate_parse_status": parse_status,
         "certificate_subject": parsed.subject.rfc4514_string(),

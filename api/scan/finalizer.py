@@ -512,6 +512,8 @@ try:
         SECRET_MATERIAL_CLASSES,
         is_sensitive_exposure_class,
     )
+    from capabilities.crypto_inventory import dns_inventory
+    from capabilities.crypto_transition import inventory, issues as transition_issues, observation_date
     from capabilities.graphql_probe import GRAPHQL_PROOF_CONTRACTS
 except ModuleNotFoundError:
     from ..capabilities.exposure_probe import (
@@ -519,6 +521,8 @@ except ModuleNotFoundError:
         SECRET_MATERIAL_CLASSES,
         is_sensitive_exposure_class,
     )
+    from ..capabilities.crypto_inventory import dns_inventory
+    from ..capabilities.crypto_transition import inventory, issues as transition_issues, observation_date
     from ..capabilities.graphql_probe import GRAPHQL_PROOF_CONTRACTS
 
 try:
@@ -2107,7 +2111,11 @@ def _findings_for_action(
             pqc_status = str(pqc_info.get("status") or "")
             # Each issue names its check: several share a CWE, and the finding identity
             # keeps them apart only by the check.
+            transition = inventory(item)
+            migration = transition_issues(transition)
             tls_issues = (
+                *((True, title, severity, "CWE-327", check)
+                  for check, (title, severity, _) in migration.items()),
                 (item.get("certificate_expired") is True,
                  "TLS certificate is expired", "high", "CWE-295", "tls_certificate_expired"),
                 (item.get("certificate_not_yet_valid") is True,
@@ -2162,6 +2170,8 @@ def _findings_for_action(
                         "cipher": item.get("cipher"),
                         "certificate_sha256": item.get("certificate_sha256"),
                         **tls_finding_evidence(item, observations, check=check),
+                        **({"crypto_transition": {**migration[check][2], "policy": transition["policy"],
+                                                  "as_of": transition["as_of"]}} if check in migration else {}),
                         "canonical_capability": "tls.inspect",
                         "capability_receipt": receipt,
                     },
@@ -2720,10 +2730,12 @@ def _dns_section(row: Mapping[str, Any]) -> dict[str, Any]:
         section["spf"] = spf
     if answered("dmarc"):
         section["dmarc"] = {"record": str(answered("dmarc")[0])}
+    section["crypto_transition"] = [entry for entry in dns_inventory(records, today=observation_date(row)) if entry["role"] not in failed]
     if "host_dnskey" in failed:
         section["dnssec"] = {"status": "timeout"}
     elif "host_dnskey" in records:
-        section["dnssec"] = {"status": "secure" if answered("host_dnskey") else "unsigned"}
+        section["dnssec"] = {"status": "secure" if answered("host_dnskey") else "unsigned",
+                             "dnskey_present": bool(answered("host_dnskey")), "validation": "unmeasured"}
     for key, query in (("mta_sts", "mta_sts"), ("tls_rpt", "tls_rpt")):
         if query in failed:
             continue
@@ -2768,6 +2780,8 @@ def _posture_sections(
     """
     http_section: dict[str, Any] = {}
     tls_section: dict[str, Any] = {}
+    tls_endpoints = []
+    application_crypto = []
     unexamined_tls: list[dict[str, Any]] = []
     dns_section: dict[str, Any] = {}
     technologies: list[dict[str, Any]] = []
@@ -2789,6 +2803,15 @@ def _posture_sections(
             if not isinstance(row, Mapping):
                 continue
             kind = str(row.get("kind") or "")
+            if kind == "http_observation" and isinstance(row.get("response"), Mapping):
+                for entry in (row["response"].get("crypto_inventory") or [])[:100]:
+                    if isinstance(entry, Mapping) and len(application_crypto) < 100:
+                        public = {k: entry[k] for k in (
+                            "role", "algorithm", "status", "deprecate_on", "disallow_on", "basis_of_observation",
+                            "component", "component_index", "action",
+                        ) if k in entry}
+                        if public and public not in application_crypto:
+                            application_crypto.append(public)
             if kind == "http_observation" and str(action_id) == "baseline.http":
                 request = row.get("request") if isinstance(row.get("request"), Mapping) else {}
                 response = row.get("response") if isinstance(row.get("response"), Mapping) else {}
@@ -2887,8 +2910,14 @@ def _posture_sections(
                         "no_pfs_ciphers_supported", "cbc_cipher_supported",
                         "cbc_ciphers_supported", "dh_param_bits", "weak_dh_params",
                         "key_exchange_group", "post_quantum", "legacy_probes_skipped",
+                        "handshake_group", "handshake_signature",
                     ) if row.get(key) is not None
                 }
+                candidate["crypto_transition"] = inventory(row)
+                tls_endpoints.append({k: candidate.get(k, row.get(k)) for k in (
+                    "origin", "pinned_address", "status", "protocol", "handshake_group", "handshake_signature",
+                    "key_exchange_group", "crypto_transition", "certificate_sha256",
+                )} | {"pqc_status": row["post_quantum"].get("status") if isinstance(row.get("post_quantum"), Mapping) else None})
                 certificate = _certificate_section(row)
                 if certificate:
                     candidate["certificate"] = certificate
@@ -2954,11 +2983,16 @@ def _posture_sections(
                         })
 
     sections: dict[str, Any] = {}
+    if application_crypto:
+        sections["crypto_inventory"] = application_crypto
     if http_section:
         sections["http"] = http_section
     if unexamined_tls:
         tls_section["unexamined_addresses"] = unexamined_tls[:64]
     if tls_section:
+        if tls_endpoints:
+            tls_section["transition_endpoints"] = tls_endpoints[:64]
+            tls_section["transition_endpoint_count"] = len(tls_endpoints)
         sections["tls"] = tls_section
     if dns_section:
         sections["dns"] = dns_section

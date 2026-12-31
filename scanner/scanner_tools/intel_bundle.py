@@ -5,7 +5,8 @@ A bundle is a directory with three regular files:
 * ``device_advisories.json`` -- a snapshot in the format the built-in one uses;
 * ``manifest.json`` -- what the bundle is: schema, signing key id, a monotonic
   ``bundle_version``, ``generated_at`` and the snapshot's SHA-256 and size;
-* ``manifest.sig`` -- a base64 Ed25519 signature over the exact manifest bytes.
+* ``manifest.sig`` -- a base64 signature over the exact manifest bytes
+  (ML-DSA-87 for v2, Ed25519 for v1 with an optional ML-DSA-87 co-signature).
 
 The engine trusts a bundle only when the signature verifies under a vendor key it
 already knows (``TRUSTED_BUNDLE_KEYS`` in this file, or keys an operator pins with
@@ -29,18 +30,22 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 BUNDLE_SCHEMA = "shakerscan-intel-bundle/v1"
+MLDSA_BUNDLE_SCHEMA = "shakerscan-intel-bundle/v2"
+MLDSA_PUBLIC_BYTES = 2592
+MLDSA_SIGNATURE_BYTES = 4627
 MANIFEST_NAME = "manifest.json"
 SIGNATURE_NAME = "manifest.sig"
 SNAPSHOT_NAME = "device_advisories.json"
 MAX_MANIFEST_BYTES = 64 * 1024
-MAX_SIGNATURE_BYTES = 1024
+MAX_SIGNATURE_BYTES = 8 * 1024
 BUNDLE_DIR_ENV = "SHAKERSCAN_INTEL_BUNDLE_DIR"
 TRUSTED_KEYS_ENV = "SHAKERSCAN_INTEL_TRUSTED_KEYS"
+REQUIRE_MLDSA_ENV = "SHAKERSCAN_INTEL_REQUIRE_MLDSA"
 _KEY_ID = re.compile(r"^[0-9a-f]{16}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
-# Vendor Ed25519 public keys trusted for intelligence bundles: key id -> raw public key (base64).
-# The key id is the first 16 hex characters of SHA-256 over the 32 raw public-key bytes.
+# Vendor public keys trusted for intelligence bundles: key id -> raw public key (base64).
+# The key id is the first 16 hex characters of SHA-256 over the raw public-key bytes.
 # Bundles signed by any key here (or operator-pinned via ``SHAKERSCAN_INTEL_TRUSTED_KEYS``) verify
 # automatically; unknown keys still fail closed with ``untrusted_key``.
 TRUSTED_BUNDLE_KEYS: dict[str, str] = {
@@ -72,7 +77,7 @@ def _decode_key(value: str) -> bytes:
         raw = base64.b64decode(str(value).strip(), validate=True)
     except (binascii.Error, ValueError) as exc:
         raise BundleError("malformed_trusted_key") from exc
-    if len(raw) != 32:
+    if len(raw) not in (32, MLDSA_PUBLIC_BYTES):
         raise BundleError("malformed_trusted_key")
     return raw
 
@@ -135,7 +140,7 @@ def parse_manifest(raw: bytes) -> dict[str, Any]:
         manifest = json.loads(raw.decode("utf-8"))
     except (UnicodeError, ValueError) as exc:
         raise BundleError("malformed_manifest") from exc
-    if not isinstance(manifest, dict) or manifest.get("schema") != BUNDLE_SCHEMA:
+    if not isinstance(manifest, dict) or manifest.get("schema") not in (BUNDLE_SCHEMA, MLDSA_BUNDLE_SCHEMA):
         raise BundleError("unsupported_schema")
     snapshot = manifest.get("snapshot")
     version = manifest.get("bundle_version")
@@ -149,7 +154,8 @@ def parse_manifest(raw: bytes) -> dict[str, Any]:
         or isinstance(version, bool)
         or not isinstance(version, int)
         or version < 1
-        or not _KEY_ID.fullmatch(str(manifest.get("key_id") or ""))
+        or not isinstance(manifest.get("key_id"), str)
+        or not _KEY_ID.fullmatch(manifest["key_id"])
         or _timestamp(manifest.get("generated_at")) is None
     ):
         raise BundleError("malformed_manifest")
@@ -158,17 +164,66 @@ def parse_manifest(raw: bytes) -> dict[str, Any]:
 
 def verify_signature(public_key: bytes, payload: bytes, signature: bytes) -> bool:
     try:
-        from cryptography.exceptions import InvalidSignature
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    except ModuleNotFoundError as exc:  # pragma: no cover - the runtime image ships it
+        from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+        if len(public_key) == MLDSA_PUBLIC_BYTES:
+            from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PublicKey as Verifier
+        else:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey as Verifier
+    except ImportError as exc:  # pragma: no cover - the runtime image ships it
         raise BundleError("verifier_unavailable") from exc
     try:
-        Ed25519PublicKey.from_public_bytes(public_key).verify(signature, payload)
-    except InvalidSignature:
+        Verifier.from_public_bytes(public_key).verify(signature, payload)
+    except (InvalidSignature, ValueError):
         return False
-    except ValueError:
-        return False
+    except UnsupportedAlgorithm as exc:
+        raise BundleError("verifier_unavailable") from exc
     return True
+
+
+def _manifest_bytes(manifest: Mapping[str, Any]) -> bytes:
+    return (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _check_signature(
+    available: Mapping[str, bytes], key_id: str, encoded: bytes | str, payload: bytes, *, mldsa: bool,
+) -> None:
+    try:
+        signature = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise BundleError("malformed_signature") from exc
+    if len(signature) != (MLDSA_SIGNATURE_BYTES if mldsa else 64):
+        raise BundleError("malformed_signature")
+    public_key = available.get(key_id)
+    if public_key is None or len(public_key) != (MLDSA_PUBLIC_BYTES if mldsa else 32):
+        raise BundleError("untrusted_key")
+    if key_id_for(public_key) != key_id or not verify_signature(public_key, payload, signature):
+        raise BundleError("bad_signature")
+
+
+def _verify_signatures(
+    manifest: dict[str, Any], raw: bytes, signature: bytes, available: Mapping[str, bytes],
+) -> str:
+    mldsa = manifest["schema"] == MLDSA_BUNDLE_SCHEMA
+    _check_signature(available, manifest["key_id"], signature.strip(), raw, mldsa=mldsa)
+    if "ml_dsa_87_key_id" in manifest or "ml_dsa_87_signature" in manifest:
+        # A v1 reader verifies the whole file with Ed25519. An upgraded reader
+        # also authenticates the canonical manifest, including both signer IDs,
+        # with the independently pinned ML-DSA key. Never ignore a bad extension.
+        unsigned = dict(manifest)
+        second = unsigned.pop("ml_dsa_87_signature", None)
+        second_id = unsigned.get("ml_dsa_87_key_id")
+        if (
+            mldsa or not isinstance(second, str) or not isinstance(second_id, str)
+            or not _KEY_ID.fullmatch(second_id) or _manifest_bytes(manifest) != raw
+        ):
+            raise BundleError("malformed_manifest")
+        _check_signature(available, second_id, second, _manifest_bytes(unsigned), mldsa=True)
+        return "Ed25519+ML-DSA-87"
+    if not mldsa and os.getenv(REQUIRE_MLDSA_ENV, "").strip().lower() not in (
+        "", "0", "false", "no", "off",
+    ):
+        raise BundleError("mldsa_required")
+    return "ML-DSA-87" if mldsa else "Ed25519"
 
 
 def verify_bundle(
@@ -188,18 +243,9 @@ def verify_bundle(
     except BundleError as exc:
         raise BundleError("unsigned" if exc.reason == "absent" else exc.reason) from exc
     manifest = parse_manifest(manifest_raw)
-    try:
-        signature = base64.b64decode(signature_raw.strip(), validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise BundleError("malformed_signature") from exc
-    if len(signature) != 64:
-        raise BundleError("malformed_signature")
-    available = dict(accepted_signers() if keys is None else keys)
-    public_key = available.get(manifest["key_id"])
-    if public_key is None:
-        raise BundleError("untrusted_key")
-    if not verify_signature(public_key, manifest_raw, signature):
-        raise BundleError("bad_signature")
+    algorithm = _verify_signatures(
+        manifest, manifest_raw, signature_raw, accepted_signers() if keys is None else keys,
+    )
     generated = _timestamp(manifest["generated_at"])
     floor = _timestamp(not_older_than) if not_older_than else None
     if floor is not None and generated is not None and generated < floor:
@@ -225,6 +271,7 @@ def verify_bundle(
         "bundle_version": manifest["bundle_version"],
         "generated_at": manifest["generated_at"],
         "key_id": manifest["key_id"],
+        "signature_algorithm": algorithm,
         "record_count": manifest["snapshot"].get("record_count"),
     }
 
@@ -341,13 +388,13 @@ async def sync_high_water_from_database(conn: Any, directory: str | None = None)
 
 def build_manifest(snapshot_bytes: bytes, *, key_id: str, bundle_version: int,
                    generated_at: str | None = None, record_count: int | None = None,
-                   source: str | None = None) -> bytes:
+                   source: str | None = None, mldsa: bool = False) -> bytes:
     if not _KEY_ID.fullmatch(key_id):
         raise BundleError("malformed_key_id")
     if isinstance(bundle_version, bool) or not isinstance(bundle_version, int) or bundle_version < 1:
         raise BundleError("malformed_manifest")
     manifest: dict[str, Any] = {
-        "schema": BUNDLE_SCHEMA,
+        "schema": MLDSA_BUNDLE_SCHEMA if mldsa else BUNDLE_SCHEMA,
         "key_id": key_id,
         "bundle_version": bundle_version,
         "generated_at": generated_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -361,22 +408,50 @@ def build_manifest(snapshot_bytes: bytes, *, key_id: str, bundle_version: int,
         manifest["snapshot"]["record_count"] = int(record_count)
     if source:
         manifest["source"] = str(source)[:300]
-    parse_manifest(json.dumps(manifest).encode())
-    return (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    raw = _manifest_bytes(manifest)
+    parse_manifest(raw)
+    return raw
+
+
+def _signing_key(raw: bytes):
+    # Both algorithms have 32-byte seeds. Only legacy Ed25519 keys are raw.
+    # Use a typed PKCS#8 container for new keys to prevent seed confusion.
+    if len(raw) == 32:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        return Ed25519PrivateKey.from_private_bytes(raw)
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
+    from cryptography.hazmat.primitives.serialization import load_der_private_key
+
+    key = load_der_private_key(raw, password=None)
+    if not isinstance(key, MLDSA87PrivateKey):
+        raise BundleError("unsupported_signing_key")
+    return key
+
+
+def cosign_manifest(ml_dsa_key: bytes, manifest_bytes: bytes) -> bytes:
+    """Add an ML-DSA-87 signature before signing the complete v1 file with Ed25519."""
+    manifest = parse_manifest(manifest_bytes)
+    public = public_key_for(ml_dsa_key)
+    if (
+        manifest["schema"] != BUNDLE_SCHEMA or len(public) != MLDSA_PUBLIC_BYTES
+        or "ml_dsa_87_key_id" in manifest or "ml_dsa_87_signature" in manifest
+    ):
+        raise BundleError("invalid_cosigner")
+    manifest["ml_dsa_87_key_id"] = key_id_for(public)
+    signature = sign_manifest(ml_dsa_key, _manifest_bytes(manifest))
+    manifest["ml_dsa_87_signature"] = signature.strip().decode("ascii")
+    return _manifest_bytes(manifest)
 
 
 def sign_manifest(private_key_raw: bytes, manifest_bytes: bytes) -> bytes:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    key = Ed25519PrivateKey.from_private_bytes(bytes(private_key_raw))
+    key = _signing_key(private_key_raw)
     return base64.b64encode(key.sign(manifest_bytes)) + b"\n"
 
 
 def public_key_for(private_key_raw: bytes) -> bytes:
     from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    key = Ed25519PrivateKey.from_private_bytes(bytes(private_key_raw))
+    key = _signing_key(private_key_raw)
     return key.public_key().public_bytes(
         encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw,
     )

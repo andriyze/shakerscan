@@ -18,6 +18,8 @@ import struct
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
+from .tls_metadata import GROUPS
+
 try:
     from capabilities.tls_legacy_probe import _extension, _sni_host
 except ModuleNotFoundError:  # package import in host-side tests
@@ -33,31 +35,6 @@ TLS13_CIPHERS: Mapping[int, tuple[str, int]] = {
     0x1301: ("TLS_AES_128_GCM_SHA256", 128),
     0x1302: ("TLS_AES_256_GCM_SHA384", 256),
     0x1303: ("TLS_CHACHA20_POLY1305_SHA256", 256),
-}
-
-# IANA TLS Supported Groups -> (canonical name, category).
-# Categories:
-# - pqc_hybrid: NIST FIPS 203 ML-KEM + classical ECDHE hybrid (RFC 10024)
-# - pqc_standalone: pure NIST FIPS 203 ML-KEM
-# - pqc_draft: deprecated pre-FIPS Kyber draft hybrid (upgrade to RFC 10024 ML-KEM)
-# - classical: classical ECDHE / FFDHE only (vulnerable to HNDL / CRQC)
-GROUPS: Mapping[int, tuple[str, str]] = {
-    0x11EC: ("X25519MLKEM768", "pqc_hybrid"),
-    0x11EB: ("SecP256r1MLKEM768", "pqc_hybrid"),
-    0x11ED: ("SecP384r1MLKEM1024", "pqc_hybrid"),
-    0x0201: ("MLKEM768", "pqc_standalone"),
-    0x0202: ("MLKEM1024", "pqc_standalone"),
-    0x0200: ("MLKEM512", "pqc_standalone"),
-    0x6399: ("X25519Kyber768Draft00", "pqc_draft"),
-    0x639A: ("SecP256r1Kyber768Draft00", "pqc_draft"),
-    0x001D: ("X25519", "classical"),
-    0x0017: ("secp256r1", "classical"),
-    0x0018: ("secp384r1", "classical"),
-    0x0019: ("secp521r1", "classical"),
-    0x001E: ("X448", "classical"),
-    0x0100: ("ffdhe2048", "classical"),
-    0x0101: ("ffdhe3072", "classical"),
-    0x0102: ("ffdhe4096", "classical"),
 }
 
 STANDARD_PQC_GROUPS: tuple[int, ...] = (0x11EC, 0x11EB, 0x11ED, 0x0201, 0x0202, 0x0200)

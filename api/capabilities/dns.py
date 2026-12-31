@@ -7,11 +7,13 @@ import base64
 import ipaddress
 import os
 import time
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 from runtime.models import TargetBinding
 from scope.psl import registrable_domain, spans_public_suffix
 
+from .crypto_inventory import dns_inventory
 
 _QUERY_PLAN = (
     ("host_a", "host", "A"),
@@ -414,8 +416,11 @@ async def inspect_dns_posture(
             str(parsed_address)
         )
     elapsed = max(1, int(time.perf_counter() - started + 0.999))
+    observed_on = datetime.now(timezone.utc).date().isoformat()
     observation = {
         "kind": "dns_posture",
+        "crypto_observed_on": observed_on,
+        "crypto_transition": dns_inventory(records, today=observed_on),
         "canonical_host": target.canonical_host,
         "bound_addresses": {"A": bound_ipv4[:50], "AAAA": bound_ipv6[:50]},
         "query_names": {

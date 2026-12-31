@@ -443,6 +443,40 @@ enumeration; DNSSEC validation; zone-transfer attempts; virtual-host enumeration
 OCSP stapling, cipher-suite enumeration, and TLS version detection — using `sslyze`, `testssl.sh`, and
 `nmap` in combination.
 
+**Cryptography transitions in Scan and Hunt.** The canonical TLS inspector records the
+certificate key and curve, presented issuers, a matching local verification path when available,
+and public handshake identifiers where the runtime exposes them. The report keeps the primary
+TLS fields and adds `tls.transition_endpoints` for up to 64 addresses, with the full endpoint
+count. The existing `post_quantum` and `key_exchange_group` fields describe the separate offer
+probe. Only `handshake_group` and `handshake_signature` describe a completed handshake. A hybrid
+key exchange says nothing about the authentication key. ML-DSA and SLH-DSA key or certificate
+identifiers are inventoried separately. No extra network attempts are made. Omitted, unsupported,
+partial and unrecognized observations cannot prove absence. The inspector matches both public
+DH parameters against named RFC 7919, 3526 and 5114 groups. Nonmatching parameters remain
+unidentified regardless of size.
+
+The USG-NIST-2026-12-30 profile reports new-use migration dates from
+[NIST](https://csrc.nist.gov/projects/crypto-transitions/timelines) and separately flags
+standalone prime-field curves for accelerated migration under the
+[joint statement](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4687735/usg-follow-up-joint-statement-on-post-quantum-cryptography/).
+It distinguishes RFC 10024 hybrids, standalone ML-KEM and obsolete drafts. Dates refer to new use
+under the indicated policy. They are not findings of a practical break. A P-256 CA requires
+review of the public trust path before March 15, 2027. Local trust and the presence of a
+P-256 leaf cannot establish public browser impact.
+
+SSH and IKE classifications depend on observed session and responder metadata. A suggested
+IKE group or a group outside the original offer remains unconfirmed. DNSKEY, DS and DKIM
+identifiers describe published records. DNSKEY presence alone does not validate DNSSEC.
+Existing JavaScript analysis records declared JWT algorithms. Generic EdDSA requires a matching
+key to identify the curve. Complete JSON responses can contribute public JWKS, OIDC and
+software component identifiers to `crypto_inventory`. This never follows a discovered URL.
+From a source checkout you can also run
+`python -m api.capabilities.crypto_inventory < inventory.json` on a local JWKS, OIDC,
+CycloneDX or SPDX JSON file. The offline reader accepts up to 16 MiB and examines up to 512 keys,
+64 advertised signing algorithms and 25,000 top-level components. Named BLS, BN254, KZG
+and pairing-related libraries are review leads only. Unlisted and private dependencies remain
+unassessed. Verify actual use with the application owner before planning a migration.
+
 **HTTP fingerprinting**: server/framework detection, security-header analysis (HSTS, CSP, X-Frame-
 Options, Referrer-Policy, COOP/CORP), and HTTP/2 / HTTP/3 detection. CSP is graded with parsed
 directives.
@@ -794,6 +828,15 @@ workers receive lease-scoped sealed private inputs and have no PostgreSQL/Redis 
 are decrypted only by the executing child after target, profile version, approval, capability, and
 lease validation. Redelivery reuses terminal actions; duplicate completion is fenced by lease and
 result digests.
+
+Upgraded workers advertise one-use ML-KEM-1024 and X25519 public keys over the authenticated
+lease connection. The broker prefers ML-KEM-1024 (v2). Both versions derive a lease-bound key
+with HKDF-SHA-256 and authenticate the authority with ChaCha20-Poly1305. The X25519 v1 path
+keeps older workers and brokers compatible. Invalid v2 keys or envelopes fail closed.
+After upgrading both sides, set `SHAKERSCAN_BROKER_REQUIRE_MLKEM=1` on the API and every
+broker worker and recreate them. For fleet workers, export the setting in the launch
+environment or include it in the node-specific Compose environment file. Workers then omit the legacy key and refuse v1 responses.
+Private jobs without an eligible recipient follow the existing retry and placement policy.
 
 Placement and partition choices remain policy data:
 
@@ -2091,8 +2134,8 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 390 | Python sources + Compose manifests |
-| Internal compatibility scanner modules | 109 | `scanner/scanner_tools/` |
+| Runtime environment keys | 392 | Python sources + Compose manifests |
+| Internal compatibility scanner modules | 110 | `scanner/scanner_tools/` |
 | UI pages | 38 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
 | Canonical slash commands | 14 | `.claude/commands/` |
@@ -2956,6 +2999,7 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_BROKER_MAX_ACTIVE_SCANS` | `api/fleet_routes/router.py` |
 | `SHAKERSCAN_BROKER_MAX_ARTIFACT_BYTES` | `api/fleet_routes/router.py` |
 | `SHAKERSCAN_BROKER_MAX_RESULT_BYTES` | `api/fleet_routes/router.py` |
+| `SHAKERSCAN_BROKER_REQUIRE_MLKEM` | `api/runtime/sealed_inputs.py`, `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_BUILD_NETWORK` | `docker-compose.yml` |
 | `SHAKERSCAN_CALIBRATION_IMPORT_ROOT` | `scripts/device_posture_calibration.py` |
 | `SHAKERSCAN_CANCEL_FILE` | `scanner/scanner_tools/cancellation.py`, `scanner/scanner_tools/common.py`, `scanner/scanner_tools/discovery.py` |
@@ -3010,7 +3054,8 @@ Only key names and declaring sources are documented; secret values are never rea
 | `SHAKERSCAN_HUNT_PLANNER_GRANT_FILE` | `api/hunt/planner_gateway.py` |
 | `SHAKERSCAN_INSTALL_KIND` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SHAKERSCAN_INTEL_BUNDLE_DIR` | `scanner/scanner_tools/intel_bundle.py` |
-| `SHAKERSCAN_INTEL_TRUSTED_KEYS` | `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/intel_bundle.py` |
+| `SHAKERSCAN_INTEL_REQUIRE_MLDSA` | `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.yml` |
+| `SHAKERSCAN_INTEL_TRUSTED_KEYS` | `docker-compose.broker-worker.yml`, `docker-compose.release.yml`, `docker-compose.yml`, `scanner/scanner_tools/intel_bundle.py` |
 | `SHAKERSCAN_KATANA_MAX_RATE` | `api/agent_tools.py` |
 | `SHAKERSCAN_KIT_KEY_FILE` | `api/hunt/kit_identity.py` |
 | `SHAKERSCAN_MAX_ACTIVE_SCANS` | `api/api.py`, `api/worker.py` |
@@ -3177,7 +3222,7 @@ Implementation modules below are inventory only. The immutable action graph and 
 capability registry define execution authority; module presence does not advertise a public
 Scan feature or a second orchestration engine.
 
-`access_control_checks.py`, `active_checks.py`, `active_enrichment_policy.py`, `active_prioritization.py`, `adaptive_throttle.py`, `address_classes.py`, `ai_classifier.py`, `api_auth.py`, `api_security.py`, `approval_checks.py`, `asn_discovery.py`, `attack_chains.py`, `attempt_telemetry.py`, `auth_session.py`, `authz_replay_routing.py`, `benchmark_summary.py`, `bola_comparison.py`, `bounded_exec.py`, `browser_profile.py`, `build_fingerprint.py`, `cancellation.py`, `cdn_edges.py`, `client_side.py`, `common.py`, `completion_status.py`, `copy_commands.py`, `corporate_identity.py`, `credential_check.py`, `credential_redirects.py`, `ct_monitor.py`, `data_exposure.py`, `deduplication_engine.py`, `destination_guard.py`, `device_advisories.py`, `device_application.py`, `device_control_plane.py`, `device_evidence.py`, `device_postman.py`, `device_posture.py`, `device_probe.py`, `device_protocols.py`, `device_reachability.py`, `device_request_formats.py`, `device_safety.py`, `device_scan_scope.py`, `device_service_identity.py`, `device_shell.py`, `device_web.py`, `discovered_names.py`, `discovery.py`, `discovery_policy.py`, `domain_intel.py`, `exposure_markers.py`, `finding_validator.py`, `form_login.py`, `frontend_http.py`, `graphql_schema_recovery.py`, `grpc_discovery.py`, `gungnir.py`, `har_discovery.py`, `hash_routes.py`, `health_check.py`, `host_names.py`, `http_archive_capture.py`, `http_scanner.py`, `infrastructure_checks.py`, `intel_bundle.py`, `ip_reputation.py`, `log_text.py`, `network_services.py`, `nmap.py`, `nuclei.py`, `oauth_auth.py`, `process_memory.py`, `proof_of_exploit.py`, `registrable.py`, `remediation_kb.py`, `remediation_kb_devices.py`, `remediation_kb_findings.py`, `remediation_kb_tls.py`, `report_gating.py`, `request_collections.py`, `request_meter.py`, `request_replay.py`, `sarif_output.py`, `scan_delta.py`, `service_identity.py`, `service_protocols.py`, `shell_words.py`, `signal_types.py`, `smtp_scanner.py`, `ssh_scanner.py`, `subdomain_discovery.py`, `subfinder.py`, `subfinder_providers.py`, `surface_hints.py`, `tls_scanner.py`, `tool_wire_log.py`, `traffic_attribution.py`, `unsafe_actions.py`, `url_redaction.py`, `v2_fingerprint_hardening.py`, `v2_request_replay_hardening.py`, `vendor_risk.py`, `verification_engine.py`, `verification_phase.py`, `web_identity.py`, `webhook_checks.py`, `xss_evidence.py`
+`access_control_checks.py`, `active_checks.py`, `active_enrichment_policy.py`, `active_prioritization.py`, `adaptive_throttle.py`, `address_classes.py`, `ai_classifier.py`, `api_auth.py`, `api_security.py`, `approval_checks.py`, `asn_discovery.py`, `attack_chains.py`, `attempt_telemetry.py`, `auth_session.py`, `authz_replay_routing.py`, `benchmark_summary.py`, `bola_comparison.py`, `bounded_exec.py`, `browser_profile.py`, `build_fingerprint.py`, `cancellation.py`, `cdn_edges.py`, `client_side.py`, `common.py`, `completion_status.py`, `copy_commands.py`, `corporate_identity.py`, `credential_check.py`, `credential_redirects.py`, `ct_monitor.py`, `data_exposure.py`, `deduplication_engine.py`, `destination_guard.py`, `device_advisories.py`, `device_application.py`, `device_control_plane.py`, `device_evidence.py`, `device_postman.py`, `device_posture.py`, `device_probe.py`, `device_protocols.py`, `device_reachability.py`, `device_request_formats.py`, `device_safety.py`, `device_scan_scope.py`, `device_service_identity.py`, `device_shell.py`, `device_web.py`, `discovered_names.py`, `discovery.py`, `discovery_policy.py`, `domain_intel.py`, `exposure_markers.py`, `finding_validator.py`, `form_login.py`, `frontend_http.py`, `graphql_schema_recovery.py`, `grpc_discovery.py`, `gungnir.py`, `har_discovery.py`, `hash_routes.py`, `health_check.py`, `host_names.py`, `http_archive_capture.py`, `http_scanner.py`, `infrastructure_checks.py`, `intel_bundle.py`, `ip_reputation.py`, `log_text.py`, `network_services.py`, `nmap.py`, `nuclei.py`, `oauth_auth.py`, `process_memory.py`, `proof_of_exploit.py`, `registrable.py`, `remediation_kb.py`, `remediation_kb_devices.py`, `remediation_kb_findings.py`, `remediation_kb_tls.py`, `report_gating.py`, `request_collections.py`, `request_meter.py`, `request_replay.py`, `sarif_output.py`, `scan_delta.py`, `service_crypto.py`, `service_identity.py`, `service_protocols.py`, `shell_words.py`, `signal_types.py`, `smtp_scanner.py`, `ssh_scanner.py`, `subdomain_discovery.py`, `subfinder.py`, `subfinder_providers.py`, `surface_hints.py`, `tls_scanner.py`, `tool_wire_log.py`, `traffic_attribution.py`, `unsafe_actions.py`, `url_redaction.py`, `v2_fingerprint_hardening.py`, `v2_request_replay_hardening.py`, `vendor_risk.py`, `verification_engine.py`, `verification_phase.py`, `web_identity.py`, `webhook_checks.py`, `xss_evidence.py`
 
 ### Durable Storage Inventory
 

@@ -535,7 +535,7 @@ async def _require_external_bundle_updates_enabled(pool) -> None:
 
 @router.post("/exposure/intel/install")
 async def exposure_intel_install(request: Request):
-    """Verify and activate an uploaded Ed25519-signed offline intelligence bundle (.tar.gz).
+    """Verify and activate an uploaded signed offline intelligence bundle (.tar.gz).
 
     Disabled by default: requires explicit operator opt-in (``intel_external_bundle_updates``).
     Signature, SHA-256, freshness, and monotonic high-water rollback checks are enforced before
@@ -585,7 +585,7 @@ async def exposure_intel_sync(request: Request):
     Disabled by default: requires explicit operator opt-in (``intel_external_bundle_updates``).
     Only runs when explicitly invoked by a person (never automatically in the background). Downloads
     strictly from the hardcoded GitHub Releases ``intel-latest`` URL and runs the downloaded archive
-    through the same Ed25519 signature, SHA-256, freshness, and rollback-floor checks as manual upload.
+    through the same signature, SHA-256, freshness, and rollback-floor checks as manual upload.
     """
     pool = getattr(request.app.state, "db_pool", None)
     if pool is None:

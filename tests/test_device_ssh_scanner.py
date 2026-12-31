@@ -83,6 +83,50 @@ def test_ssh_algorithm_classification_calibrates_sha1_but_blocks_stronger_legacy
     assert "host_key:ssh-rsa-1024" in weak
 
 
+def test_ssh_migration_uses_observed_algorithms_independently():
+    report = ssh_scanner.ssh_transition(
+        {"host_key": "ecdsa-sha2-nistp256", "kex": "mlkem768x25519-sha256"}, today="2026-12-30",
+    )
+    key, exchange = report["entries"]
+    assert (key["algorithm"], key["status"], key["disallow_on"]) == ("P-256", "deprecated", "2028-01-01")
+    assert exchange["status"] == "pqc_hybrid"
+    for kex, expected in (("ecdh-sha2-nistp256", "deprecated"), ("curve25519-sha256", "accelerate"),
+                          ("sntrup761x25519-sha512@openssh.com", "pqc_hybrid"),
+                          ("unknown-curve25519-extension", "unclassified")):
+        report = ssh_scanner.ssh_transition({"kex": kex}, today="2026-12-30")
+        assert report["entries"][0]["status"] == expected
+    assert ssh_scanner.ssh_transition({"host_key": "ssh-ed25519"})["key_exchange"] == "unmeasured"
+    assert ssh_scanner._kex_name(SimpleNamespace(preferred_kex=["curve25519-sha256"])) is None
+
+
+def test_ssh_observes_first_negotiation_before_paramiko_discards_engine(monkeypatch):
+    fake = _fake_paramiko(offered=["publickey"])
+
+    class Engine:
+        pass
+
+    class Transport(fake.Transport):
+        _kex_info = {"curve25519-sha256@libssh.org": Engine}
+
+        def _parse_kex_init(self):
+            self.kex_engine = Engine()
+
+        def connect(self):
+            self._parse_kex_init()
+            self.kex_engine = None
+
+    fake.Transport = Transport
+    monkeypatch.setattr(ssh_scanner, "paramiko", fake, raising=False)
+    monkeypatch.setattr(ssh_scanner, "HAS_PARAMIKO", True)
+    monkeypatch.setattr(ssh_scanner.socket, "create_connection", lambda *_args, **_kwargs: object())
+    result = asyncio.run(ssh_scanner.full_ssh_scan("192.0.2.10"))
+    assert result["negotiated_algorithms"]["kex"] == "curve25519-sha256@libssh.org"
+    assert result["weak_algorithms"] == []
+    assert result["weak_algorithm_severity"] is None
+    assert [f["evidence"]["crypto_transition"]["algorithm"] for f in result["findings"]] == ["Ed25519", "X25519"]
+    assert all(f["recommendation"] == f["evidence"]["recommendation"] for f in result["findings"])
+
+
 def test_ssh_result_contract_has_algorithm_evidence_when_dependency_is_absent_or_connection_fails():
     # The shape is stable even on a host without Paramiko or a listening SSH server.
     import asyncio

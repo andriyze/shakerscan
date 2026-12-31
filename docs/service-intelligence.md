@@ -147,8 +147,8 @@ python3 scripts/zero_wire_intel.py --feed zero-wire.rss \
 
 Newer data can arrive without a new image as a signed bundle installed under `results/intel`
 (`SHAKERSCAN_INTEL_BUNDLE_DIR` inside the containers): `device_advisories.json`, a `manifest.json`
-naming its SHA-256, size, `generated_at` and a monotonic `bundle_version`, and `manifest.sig`, an
-Ed25519 signature over the manifest. The loader uses the bundle only when the signature verifies
+naming its SHA-256, size, `generated_at` and a monotonic `bundle_version`, and `manifest.sig`, a
+signature over the manifest. The loader uses the bundle only when each signature verifies
 under a key the engine trusts (the vendor keys in `scanner/scanner_tools/intel_bundle.py`, or keys an
 operator pins with `SHAKERSCAN_INTEL_TRUSTED_KEYS=<key id>=<base64 public key>`), the snapshot
 matches the signed digest, and the bundle is not older than the snapshot built into the image.
@@ -172,6 +172,29 @@ seconds. It is the only outbound request the API makes for intelligence; an air-
 the upload or `./scanner.sh intel install` instead.
 Bundles are built and signed with `scripts/intel_bundle.py` (`keygen`, `build`, `verify`); the
 private key never belongs in a checkout.
+
+#### Migrating bundle signing
+
+`keygen` defaults to ML-DSA-87. The new private key file contains base64 PKCS#8 DER.
+Existing base64 Ed25519 seeds still produce v1 bundles. To generate a legacy key explicitly,
+pass `--algorithm ed25519`. Use the project's pinned cryptography runtime for signing and verification.
+
+1. Distribute the new public pin through a trusted channel before changing publishers. Add it to
+   `SHAKERSCAN_INTEL_TRUSTED_KEYS` and to the publisher's `INTEL_BUNDLE_TRUSTED_KEY`.
+   Separate pins with commas. Keep the old pin so the publisher can verify the previous release.
+2. For mixed fleets, supply both key files as a single two-line signing secret, Ed25519 first
+   and ML-DSA-87 second. Older readers verify the v1 Ed25519 signature over the entire manifest.
+   Upgraded readers require both pins and both valid signatures. The embedded ML-DSA-87 signature
+   covers the sorted compact JSON manifest with both signer IDs and a trailing newline, omitting
+   only the embedded signature field.
+3. Once upgraded readers have the new pin and a verified dual or v2 bundle, set
+   `SHAKERSCAN_INTEL_REQUIRE_MLDSA=1` and recreate services to refuse Ed25519-only bundles.
+   Without this setting, a legacy-only bundle remains acceptable under a trusted legacy pin.
+4. Once all readers have upgraded, use the ML-DSA-87 key alone to emit v2. Older readers cannot
+   load v2 and will fall back to built-in intelligence. Retire the legacy publishing key only
+   after checking the release and recovery procedures.
+
+#### Publishing
 
 **What works today.** The engine ships with the project's trusted vendor public key pinned in
 `TRUSTED_BUNDLE_KEYS` (`scanner/scanner_tools/intel_bundle.py`, key id `3c9089636c61e88c`), so
@@ -281,14 +304,14 @@ Additional threat-intelligence routes:
 - `GET /exposure/briefings` — lists curated Zero Wire briefings from the loaded intelligence snapshot.
 - `GET /exposure/intel/status` — reports the active snapshot source (`builtin` vs. installed offline
   bundle), version, generation timestamp, SHA-256, signing key ID, record count, and opt-in flags.
-- `POST /exposure/intel/install` — hot-installs an Ed25519-signed offline threat-intelligence bundle
+- `POST /exposure/intel/install` — hot-installs a signed offline threat-intelligence bundle
   (`.tar.gz`) without restarting the stack or contacting external services. Disabled by default until
   the operator explicitly enables `intel_external_bundle_updates`. Official bundles signed by the
   pinned vendor key (`3c9089636c61e88c`) verify out of the box; custom bundles require pinning their
   public key via `SHAKERSCAN_INTEL_TRUSTED_KEYS` (see Signed intelligence bundles above).
 - `POST /exposure/intel/sync` — on-demand operator action (person-only, disabled by default until
   `intel_external_bundle_updates` is enabled) that downloads `shakerscan-intel-latest.tar.gz` from
-  GitHub Releases and verifies it through the same Ed25519 signature, SHA-256, freshness, and
+  GitHub Releases and verifies it through the same signature, SHA-256, freshness, and
   high-water checks.
 
 `scan_id` keeps only the listeners that Scan observed, on the Scan's own target (404 for an unknown

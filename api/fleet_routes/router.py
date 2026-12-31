@@ -61,7 +61,7 @@ try:
     from runtime.receipts import CapabilityReceipt
     from runtime.request_collection_store import RequestCollectionContractError, RequestCollectionSelection, request_collection_selection_digest
     from runtime.scan_credentials import ScanCredentialError, bind_resolved_scan_credential, scan_credential_resolution_capability
-    from runtime.sealed_inputs import SealedInputError, seal_private_input, validate_sealed_input_public_key
+    from runtime.sealed_inputs import SealedInputError, require_mlkem, seal_private_input, validate_sealed_input_public_key
     from scan.action_plan import ScanActionPlan, ScanActionPlanCompiler, ScanActionPlanError, credential_profile_action_refs, request_collection_action_refs, interactive_auth_input_action_ids
     from scan.action_store import PostgresScanActionStore
     from scan.action_authority_guard import scan_action_authority_reason
@@ -119,7 +119,7 @@ except ModuleNotFoundError:  # package import in host-side tests
     from ..runtime.receipts import CapabilityReceipt
     from ..runtime.request_collection_store import RequestCollectionContractError, RequestCollectionSelection, request_collection_selection_digest
     from ..runtime.scan_credentials import ScanCredentialError, bind_resolved_scan_credential, scan_credential_resolution_capability
-    from ..runtime.sealed_inputs import SealedInputError, seal_private_input, validate_sealed_input_public_key
+    from ..runtime.sealed_inputs import SealedInputError, require_mlkem, seal_private_input, validate_sealed_input_public_key
     from ..scan.action_plan import ScanActionPlan, ScanActionPlanCompiler, ScanActionPlanError, credential_profile_action_refs, request_collection_action_refs, interactive_auth_input_action_ids
     from ..scan.action_store import PostgresScanActionStore
     from ..scan.action_authority_guard import scan_action_authority_reason
@@ -846,7 +846,7 @@ async def lease_broker_job(node_id: str, body: BrokerLeaseRequest, request: Requ
             and (_broker_action_plan_requires_local_private_inputs(broker_candidate_plan)
                  or _broker_job_has_private_inputs(canonical_materialized))
         )
-        if broker_requires_private_inputs and not body.private_input_public_key:
+        if broker_requires_private_inputs and not body.private_input_recipient:
             # A missing sealed-input key is not permission to change the node.
             local_payload = private_input_retry_payload(queued_payload)
             enqueue_job(
@@ -1045,7 +1045,7 @@ async def lease_broker_job(node_id: str, body: BrokerLeaseRequest, request: Requ
             if (
                 broker_candidate_plan is None
                 or action_worker_id is None
-                or not body.private_input_public_key
+                or not body.private_input_recipient
             ):
                 raise HTTPException(
                     status_code=409,
@@ -1071,7 +1071,7 @@ async def lease_broker_job(node_id: str, body: BrokerLeaseRequest, request: Requ
             try:
                 private_scan_inputs = seal_private_input(
                     private_payload,
-                    recipient_public_key=body.private_input_public_key,
+                    recipient_public_key=body.private_input_recipient,
                     authority=authority,
                 )
             except SealedInputError as exc:
@@ -2298,6 +2298,20 @@ class BrokerLeaseRequest(BaseModel):
     private_input_public_key: Optional[str] = Field(
         default=None, min_length=44, max_length=44,
     )
+    private_input_mlkem1024_public_key: Optional[str] = Field(
+        default=None, min_length=2092, max_length=2092,
+    )
+
+    @property
+    def private_input_recipient(self) -> Optional[str]:
+        if self.private_input_mlkem1024_public_key or require_mlkem():
+            return self.private_input_mlkem1024_public_key
+        return self.private_input_public_key
+
+    @field_validator("private_input_mlkem1024_public_key")
+    @classmethod
+    def _validate_private_input_mlkem1024_public_key(cls, value):
+        return validate_sealed_input_public_key(value, mlkem=True) if value is not None else None
 
     @field_validator("private_input_public_key")
     @classmethod

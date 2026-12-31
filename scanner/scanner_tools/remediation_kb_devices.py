@@ -63,7 +63,7 @@ DEVICE_REMEDIATIONS: dict[str, dict[str, Any]] = {
         "business_impact": "Legacy algorithms weaken the confidentiality and integrity of management sessions and keep downgrade paths open.",
         "remediation_steps": [
             "Restrict Ciphers, MACs and KexAlgorithms in sshd_config to modern choices; remove CBC, 3DES, arcfour, hmac-md5 and hmac-sha1",
-            "Replace RSA host keys under 2048 bits and DSA host keys with an Ed25519 (or RSA 3072+) host key",
+            "Replace RSA host keys under 2048 bits and DSA host keys with a P-384 or RSA 3072+ host key pending post-quantum support",
             "Update the device's SSH firmware if the vendor build cannot be configured",
             "Check the result with ssh-audit or by listing the server's offered algorithms",
         ],
@@ -71,9 +71,9 @@ DEVICE_REMEDIATIONS: dict[str, dict[str, Any]] = {
             "sshd_config": (
                 "Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes128-ctr\n"
                 "MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com\n"
-                "KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org\n"
-                "HostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256\n"
-                "HostKey /etc/ssh/ssh_host_ed25519_key"
+                "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp384\n"
+                "HostKeyAlgorithms ecdsa-sha2-nistp384,rsa-sha2-512,rsa-sha2-256\n"
+                "HostKey /etc/ssh/ssh_host_ecdsa_key"
             ),
         },
         "documentation_links": [

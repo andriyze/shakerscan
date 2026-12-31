@@ -28,6 +28,8 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
+from .tls_metadata import server_exchange
+
 # Wire versions.
 SSL3 = 0x0300
 TLS10 = 0x0301
@@ -175,6 +177,7 @@ class ServerFlight:
     certificates: list[bytes] = field(default_factory=list)
     dh_param_bits: int | None = None
     complete: bool = False
+    identifiers: dict[str, str] = field(default_factory=dict)
 
 
 def parse_server_flight(data: bytes, *, offered_version: int, offered_suites: Sequence[int]) -> ServerFlight:
@@ -241,6 +244,11 @@ def _consume_handshake(buffer: bytearray, flight: ServerFlight, offered_version:
             flight.certificates = _certificates(body)
         elif kind == _SERVER_KEY_EXCHANGE and flight.outcome == "accepted" and flight.suite in _DHE_SUITES:
             flight.dh_param_bits = _dh_param_bits(body)
+            flight.identifiers = server_exchange(body, dhe=True, tls12=flight.version == TLS12)
+        elif kind == _SERVER_KEY_EXCHANGE and flight.outcome == "accepted" and (
+            SUITES.get(flight.suite, ("",))[0].startswith("ECDHE-")
+        ):
+            flight.identifiers = server_exchange(body, dhe=False, tls12=flight.version == TLS12)
         elif kind == _SERVER_HELLO_DONE:
             flight.complete = True
             return True
@@ -324,6 +332,7 @@ def _row(flight: ServerFlight) -> dict[str, Any]:
         row.update({
             "negotiated_protocol": VERSION_NAMES.get(flight.version or 0),
             "cipher": name, "cipher_bits": bits,
+            **flight.identifiers,
             **({"weakness": weakness} if weakness else {}),
             **({"dh_param_bits": flight.dh_param_bits} if flight.dh_param_bits is not None else {}),
         })

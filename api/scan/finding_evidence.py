@@ -51,6 +51,7 @@ def _certificate(item: Mapping[str, Any]) -> dict[str, Any]:
         "dns_name_count": item.get("certificate_dns_name_count", len(names)),
         "ip_addresses": [str(name) for name in item.get("certificate_ip_addresses") or ()][:_MAX_SANS],
         "self_signed": item.get("certificate_self_signed"),
+        "public_key_curve": _text(item.get("certificate_public_key_curve"), 60),
         "public_key_type": _text(item.get("certificate_public_key_type"), 60),
         "public_key_bits": item.get("certificate_public_key_bits"),
         "signature_hash": _text(item.get("certificate_signature_hash"), 30),

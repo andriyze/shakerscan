@@ -5,6 +5,10 @@
 const HASHES = { md5: 'MD5', sha1: 'SHA-1', sha224: 'SHA-224', sha256: 'SHA-256', sha384: 'SHA-384', sha512: 'SHA-512' }
 
 const OIDS = {
+  '2.16.840.1.101.3.4.3.17': ['ML-DSA-44', null],
+  '2.16.840.1.101.3.4.3.18': ['ML-DSA-65', null],
+  '2.16.840.1.101.3.4.3.19': ['ML-DSA-87', null],
+  ...Object.fromEntries(Array.from({length: 12}, (_, i) => [`2.16.840.1.101.3.4.3.${20+i}`, ['SLH-DSA', null]])),
   '1.2.840.113549.1.1.4': ['RSA', 'md5'],
   '1.2.840.113549.1.1.5': ['RSA', 'sha1'],
   '1.2.840.113549.1.1.11': ['RSA', 'sha256'],
@@ -29,6 +33,8 @@ function hashOf(text) {
 
 function familyOf(text) {
   const lower = text.toLowerCase()
+  if (/ml-?dsa/.test(lower)) return 'ML-DSA'
+  if (/slh-?dsa/.test(lower)) return 'SLH-DSA'
   if (lower.includes('ed25519')) return 'Ed25519'
   if (lower.includes('ed448')) return 'Ed448'
   if (lower.includes('pss')) return 'RSA-PSS'

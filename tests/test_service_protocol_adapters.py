@@ -316,6 +316,55 @@ def test_dns_version_bind_reply():
     assert sp.parse_dns_reply(reply, 0x9999) is None
 
 
+@pytest.mark.parametrize("group,name", [(19, "P-256"), (22, "dh_1024_160"),
+                                         (23, "dh_2048_224"), (24, "dh_2048_256")])
+def test_ike_transition_requires_a_selected_and_offered_group(group, name):
+    cookie = b"12345678"
+    original = sp.ike_main_mode_request(cookie)
+    assert not sp.parse_ike_reply(original, cookie)["details"].get("dh_group_accepted")
+    reply = cookie + b"R" * 8 + original[16:].replace(b"\x80\x04\x00\x0e", struct.pack(">HH", 0x8004, group))
+    # An out-of-offer selection is evidence of a group, never mutual acceptance.
+    observed = sp.parse_ike_reply(reply, cookie)["details"]
+    assert observed["dh_group_name"] == name
+    assert observed["dh_group_evidence"] == "unconfirmed_selection"
+    assert not observed["dh_group_accepted"] and "crypto_transition" not in observed
+    accepted = sp.parse_ike_reply(reply, cookie, offered_groups=(group,))
+    details = sp.public_row(accepted)["details"]
+    assert details["dh_group_accepted"] and details["dh_group"] == group
+    assert details["response"] == "proposal_accepted"
+    assert details["dh_group_disallow_on"] == ("2028-01-01" if group == 19 else "2026-12-30")
+    if group != 19:
+        assert details["crypto_transition"] == "replace_immediately"
+    for bad in (reply[:-1], reply[:30] + b"\xff\xff" + reply[32:], reply[:19] + b"\x01" + reply[20:]):
+        assert "dh_group" not in sp.parse_ike_reply(bad, cookie, offered_groups=(group,))["details"]
+
+
+def test_ikev2_invalid_ke_is_only_a_suggestion():
+    cookie = b"12345678"
+    notify = struct.pack(">BBHBBHH", 0, 0, 10, 0, 0, 17, 23)
+    header = cookie + bytes(8) + struct.pack(">BBBBII", 41, 0x20, 34, 0x20, 0, 28 + len(notify))
+    details = sp.parse_ike_reply(header + notify, cookie, offered_groups=(23,))["details"]
+    assert details["response"] == "notification" and details["dh_group"] == 23
+    assert details["dh_group_evidence"] == "suggested"
+    assert not details["dh_group_accepted"] and "crypto_transition" not in details
+
+
+def test_ikev2_selection_needs_consistent_ke_and_response_direction():
+    cookie = b"12345678"
+    transforms = b"".join(struct.pack(">BBHBBH", 0 if t == 4 else 3, 0, 8, t, 0, v)
+                          for t, v in ((1, 12), (2, 5), (3, 12), (4, 19)))
+    proposal = struct.pack(">BBHBBBB", 0, 0, 8 + len(transforms), 1, 1, 0, 4) + transforms
+    sa = struct.pack(">BBH", 34, 0, 4 + len(proposal)) + proposal
+    ke = struct.pack(">BBHHH", 40, 0, 72, 19, 0) + bytes(64)
+    nonce = struct.pack(">BBH", 0, 0, 20) + bytes(16)
+    payload = sa + ke + nonce
+    header = cookie + b"R" * 8 + struct.pack(">BBBBII", 33, 0x20, 34, 0x20, 0, 28 + len(payload))
+    row = sp.parse_ike_reply(header + payload, cookie, offered_groups=(19,))
+    assert row["details"]["dh_group_evidence"] == "accepted"
+    for bad in (header[:19] + b"\x08" + header[20:] + payload, header + sa + ke[:5] + b"\x16" + ke[6:] + nonce):
+        assert "dh_group" not in sp.parse_ike_reply(bad, cookie, offered_groups=(19,))["details"]
+
+
 def test_ike_and_openvpn_replies_must_echo_our_identifiers():
     cookie = b"12345678"
     reply = cookie + b"R" * 8 + bytes([11, 0x10, 2, 0]) + b"\x00" * 8

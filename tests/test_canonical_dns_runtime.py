@@ -621,7 +621,10 @@ def test_queries_the_deadline_cut_off_are_named_and_never_read_as_absent_records
     findings = dns_posture_findings(
         {**observation, "canonical_host": "example.com"}, make=lambda **kw: made.append(kw) or kw,
     )
-    assert findings == []
+    # Both P-256 records did answer. No findings are allowed for the timed-out queries.
+    assert sorted(row["evidence"]["check"] for row in findings) == [
+        "host_dnskey_transition_p_256", "root_ds_transition_p_256",
+    ]
 
 
 def test_an_nxdomain_answer_is_recorded_as_answered_empty():
