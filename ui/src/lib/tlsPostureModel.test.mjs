@@ -201,3 +201,26 @@ test('migration rows retain a secondary endpoint and public CA deadline', () => 
   assert.match(check.detail, /2027-03-15/)
   assert.match(check.summary, /edge.example/)
 })
+
+test('a migration deadline keeps its advisory grade and the alternate leaf stays visible', () => {
+  const primary = {role: 'leaf', algorithm: 'P-256', status: 'disallowed', disallow_on: '2028-01-01'}
+  const alternate = {role: 'leaf', algorithm: 'Ed25519', status: 'disallowed', protocol: 'TLSv1.2'}
+  const checks = algorithmChecks({
+    certificate: {key_algo: 'ECPublicKey', public_key_curve: 'secp256r1', signature_hash: 'sha384', sha256: 'a'.repeat(64)},
+    crypto_transition: {entries: [primary, alternate]},
+    transition_endpoints: [
+      {status: 'failed'},
+      {certificate_sha256: 'a'.repeat(64), crypto_transition: {entries: [primary, alternate]}},
+    ],
+  })
+  assert.equal(checks.find(c => c.id === 'cert_crypto').status, 'warn')
+  const other = checks.find(c => c.id === 'transition_1')
+  assert.equal(other.status, 'warn')
+  assert.match(other.summary, /Ed25519/)
+  assert.doesNotMatch(other.summary, /P-256/)
+  for (const algorithm of ['DSA', 'dh_2048_224']) {
+    const entries = [{role: 'signature', algorithm, status: 'disallowed'}]
+    const rows = algorithmChecks({crypto_transition: {entries}})
+    assert.equal(rows.find(c => c.id === 'transition_0').status, 'fail')
+  }
+})

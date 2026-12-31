@@ -272,4 +272,3 @@ def test_migration_advisories_are_info_do_not_penalize_risk_score_and_slugify_rs
     rsa_issues = issues(rsa_report)
     assert list(rsa_issues) == ["tls_transition_leaf_rsa_2048_plus"]
     assert rsa_issues["tls_transition_leaf_rsa_2048_plus"][1] == "info"
-

@@ -14,6 +14,11 @@ const PROTOCOL_RANK = {
   'TLSv1.3': 5,
 }
 
+// A migration deadline affects policy enforcement. The weak-algorithm
+// indicator is reserved for legacy algorithms and actual weak keys.
+const legacyDisallowed = new Set(['DSA', 'dh_1024_160', 'dh_2048_224', 'dh_2048_256'])
+const isLegacyFailure = entry => entry?.status === 'disallowed' && legacyDisallowed.has(entry.algorithm)
+
 const CHECK_STATUS_ORDER = {
   fail: 0,
   warn: 1,
@@ -682,7 +687,7 @@ export function algorithmChecks(tls) {
         id: 'cert_crypto',
         label: 'Certificate Key & Signature',
         standard: 'X.509',
-        status: leaf?.status === 'disallowed' ? 'fail' : migrate ? 'warn' : known && signed ? 'pass' : 'unknown',
+        status: isLegacyFailure(leaf) || /^_?dsa/i.test(oldKey) ? 'fail' : migrate ? 'warn' : known && signed ? 'pass' : 'unknown',
         summary: [key, hashDesc ? `${hashDesc} signature` : '', leaf?.status, leaf?.disallow_on].filter(Boolean).join(' · '),
         detail: 'Key and issuer signature are evaluated separately from TLS key exchange.',
         action: migrate ? 'Plan signing key rollover. Prefer ML-DSA where supported or P-384 as an interim option.' : null,
@@ -696,14 +701,19 @@ export function algorithmChecks(tls) {
   for (const [index, endpoint] of endpoints.entries()) {
     const entries = endpoint?.crypto_transition?.entries
     if (!Array.isArray(entries)) continue
-    const affected = entries.filter(e => (index || e.role !== 'leaf') && ['accelerate', 'deprecated', 'disallowed'].includes(e.status))
+    // The main certificate row covers only the selected leaf. The first
+    // address may have failed and other protocol versions can use other keys.
+    const coveredLeaf = cert && (endpoint === tls || (
+      endpoint.certificate_sha256 && endpoint.certificate_sha256 === cert.sha256
+    )) ? entries.find(e => e.role === 'leaf') : null
+    const affected = entries.filter(e => e !== coveredLeaf && ['accelerate', 'deprecated', 'disallowed'].includes(e.status))
     if (!affected.length) continue
     rows.push({
       id: `transition_${index}`,
       label: 'Cryptography transition',
       standard: 'USG · NIST',
-      status: affected.some(e => e.status === 'disallowed') ? 'fail' : 'warn',
-      summary: [endpoint.origin, endpoint.pinned_address, ...affected.map(e => `${e.role} ${e.algorithm} (${e.status})`)].filter(Boolean).join(' · '),
+      status: affected.some(isLegacyFailure) ? 'fail' : 'warn',
+      summary: [endpoint.origin, endpoint.pinned_address, ...affected.map(e => [e.protocol, e.role, e.algorithm, `(${e.status})`].filter(Boolean).join(' '))].filter(Boolean).join(' · '),
       detail: affected.map(e => e.public_ca_review_by ? `Review public CA path by ${e.public_ca_review_by}. Local trust alone is inconclusive.`
         : e.disallow_on ? `${e.algorithm} new use disallowed from ${e.disallow_on}.` : `Accelerate migration from standalone ${e.algorithm}.`).join(' '),
       action: 'Review certificate paths and prefer standardized ML-KEM hybrids for key exchange.',

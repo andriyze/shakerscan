@@ -429,7 +429,7 @@ export default function TlsConfigurationSection({ tls, targetUrl }: { tls: any; 
           <h3 className="text-sm font-semibold text-gray-300 mb-2">Negotiated Handshakes</h3>
           <div className="space-y-1.5">
             {tls.protocol_attempts
-              .filter((p: any) => p.supported && p.cipher && p.protocol !== 'default_negotiation')
+              .filter((p: any) => p.supported && p.cipher && (p.protocol !== 'default_negotiation' || p.negotiated_protocol))
               .map((p: any, i: number) => {
                 const isTls13 = String(p.negotiated_protocol || p.protocol || '').includes('1.3')
                 const kexGroup = p.handshake_group

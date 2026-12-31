@@ -454,15 +454,7 @@ async def inspect_tls_origin(
         except (OSError, ssl.SSLError, asyncio.TimeoutError) as exc:
             record_failure("default_negotiation", exc)
         else:
-            cipher = snapshot.get("cipher")
-            fallback_row = {
-                "protocol": "default_negotiation",
-                "supported": True,
-                "negotiated_protocol": snapshot.get("protocol"),
-                "cipher": cipher[0] if cipher else None,
-                "cipher_bits": cipher[2] if cipher else None,
-                "alpn_protocol": snapshot.get("alpn_protocol"),
-            }
+            fallback_row = accepted_row("default_negotiation", snapshot)
             protocol_results.append(fallback_row)
             successful.append((snapshot, certificate, fallback_row))
 
