@@ -141,6 +141,52 @@ def test_pi_launcher_starts_without_a_kit(tmp_path):
     assert _start_fake_pi(tmp_path, runtime) == [str(runtime), "pi", "--no-approve"]
 
 
+def test_omp_launcher_writes_runtime_omp_mcp_config_and_passes_skills(tmp_path):
+    """Installed runtimes (no .git) write .omp/mcp.json beside skills so OMP loads MCP tools."""
+    import json
+
+    functions = SCANNER_SH.read_text(encoding="utf-8").rsplit("# Parse arguments", 1)[0]
+    runtime = tmp_path / "runtime"
+    (runtime / "skills" / "hunt").mkdir(parents=True)
+    (runtime / "skills" / "hunt" / "SKILL.md").write_text("---\nname: hunt\ndescription: Hunt\n---\n", encoding="utf-8")
+    (runtime / ".omp").mkdir(parents=True)
+    (runtime / ".omp" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"custom": {"command": "custom-mcp"}}}), encoding="utf-8",
+    )
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    capture = tmp_path / "omp-argv"
+    fake_agent = fake_bin / "omp"
+    fake_agent.write_text(
+        '#!/bin/sh\n{ pwd; printf "%s\\n" "$SHAKERSCAN_AGENT_NAME"; for a in "$@"; do printf "%s\\n" "$a"; done; } > "$CAPTURE"\n',
+        encoding="utf-8",
+    )
+    fake_agent.chmod(0o755)
+    command = functions + f"""
+SCRIPT_DIR="{runtime}"
+start_agent omp
+"""
+    result = subprocess.run(
+        ["bash", "-s"],
+        input=command,
+        env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "CAPTURE": str(capture)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert capture.read_text(encoding="utf-8").splitlines() == [
+        str(runtime), "omp", "--skill", str(runtime / "skills" / "hunt"),
+    ]
+    omp_cfg = json.loads((runtime / ".omp" / "mcp.json").read_text(encoding="utf-8"))
+    assert omp_cfg["mcpServers"]["custom"] == {"command": "custom-mcp"}
+    assert omp_cfg["mcpServers"]["shakerscan"]["type"] == "stdio"
+    assert omp_cfg["mcpServers"]["shakerscan"]["command"] == str(runtime / "scanner.sh")
+    assert omp_cfg["mcpServers"]["shakerscan"]["args"] == ["mcp"]
+    assert omp_cfg["mcpServers"]["shakerscan"]["env"]["SHAKERSCAN_MCP_EXPLICIT_START"] == "1"
+
+
 def test_wrapper_subcommand_help_is_non_mutating_and_informative():
     for command, expected in (
         ("mcp", "read-only Arsenal inspection and target-bound Hunt V2"),

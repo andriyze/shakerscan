@@ -826,7 +826,7 @@ def test_agent_pi_is_handed_the_kit_skills_and_commands(monkeypatch, tmp_path, c
     flags = " ".join(f"--skill skills/{name}" for name in skills)
     assert f"launch:    cd {workspace} && pi --no-approve {flags} --prompt-template .claude/commands\n" in out
     assert "skills/web" not in out and "scanner-skill" not in out
-    assert "pi:        no MCP client" in out
+    assert "shakerscan mcp install pi" in out
     assert (workspace / "AGENTS.md").read_text(encoding="utf-8").startswith("# Connected ShakerScan instance")
 
     launched: dict[str, object] = {}

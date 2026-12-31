@@ -811,6 +811,7 @@ def prepare_workspace(
     state_directory: Path | None = None, start_context: str = "",
     remote_servers: Mapping[str, str] | None = None,
     agy_skills: bool = False,
+    omp_mcp: bool = False,
 ) -> list[str]:
     """Materialize the agent kit against the instance; return what was written.
 
@@ -898,7 +899,12 @@ def prepare_workspace(
         existing_opencode = _workspace.read_config(root, "opencode.json", notes)
         claude_bridges = reconcile(existing_mcp, "mcpServers")
         opencode_bridges = reconcile(existing_opencode, "mcp")
-        kit_state["managed_bridges"] = sorted(claude_bridges.keys() | opencode_bridges.keys())
+        omp_bridges: dict[str, str] = {}
+        existing_omp: dict = {}
+        if omp_mcp:
+            existing_omp = _workspace.read_config(root, ".omp/mcp.json", notes)
+            omp_bridges = reconcile(existing_omp, "mcpServers")
+        kit_state["managed_bridges"] = sorted(claude_bridges.keys() | opencode_bridges.keys() | omp_bridges.keys())
         config, kept = _workspace.merge_mcp_json(existing_mcp, {
             "command": executable, "args": mcp_args, **({"env": env} if env else {}),
         }, {name: {"command": executable, "args": ["mcp", "--remote", endpoint], **({"env": dict(remote_ws_env)} if remote_ws_env else {})}
@@ -906,10 +912,10 @@ def prepare_workspace(
         _workspace.write_config(root, ".mcp.json", config)
         notes += filter(None, [_workspace.kept_note(".mcp.json", kept, "mcpServers.shakerscan")])
         written.append(".mcp.json")
-        # A running OpenCode service can predate the launcher's environment. Explicitly
-        # clear inherited Enterprise credentials for the OSS server process, clear stale
-        # workspace env vars when authenticated without a workspace override, and clear
-        # any stale Hunt launch bounds unless this launch granted them via --allow.
+        # A running OpenCode service (or OMP's shared MCP daemon) can predate the launcher's
+        # environment. Explicitly clear inherited Enterprise credentials for the OSS server
+        # process, clear stale workspace env vars when authenticated without a workspace
+        # override, and clear any stale Hunt launch bounds unless this launch granted them via --allow.
         if not authenticated:
             env.update(OSS_MCP_ENV)
         elif "SHAKERSCAN_WORKSPACE" not in env:
@@ -923,6 +929,17 @@ def prepare_workspace(
             if authenticated and env.get("SHAKERSCAN_WORKSPACE")
             else ({"SHAKERSCAN_WORKSPACE": "", "SHAKERSCAN_TENANT": ""} if authenticated else dict(OSS_MCP_ENV))
         )
+        if omp_mcp:
+            # Project-level .omp/mcp.json has highest precedence in OMP, preventing opencode.json
+            # or a user-level ~/.omp/agent/mcp.json entry from shadowing this launch's instance.
+            config, kept = _workspace.merge_mcp_json(existing_omp, {
+                "type": "stdio", "command": executable, "args": mcp_args, "env": dict(env),
+            }, {name: {"type": "stdio", "command": executable, "args": ["mcp", "--remote", endpoint],
+                       "env": dict(opencode_remote_env)}
+                for name, endpoint in omp_bridges.items()})
+            _workspace.write_config(root, ".omp/mcp.json", config)
+            notes += filter(None, [_workspace.kept_note(".omp/mcp.json", kept, "mcpServers.shakerscan")])
+            written.append(".omp/mcp.json")
         config, kept = _workspace.merge_opencode_config(existing_opencode, {
             "type": "local", "command": [executable, *mcp_args], "enabled": True,
             **({"environment": env} if env else {}),
@@ -959,7 +976,8 @@ def pi_arguments(workspace: Path) -> list[str]:
     Pi reads AGENTS.md regardless of project trust, but its project-local settings/resources under
     ``.pi/`` or ``.agents/`` are trust-gated. The launcher uses ``--no-approve`` so those
     unrelated project resources are not admitted, while explicit ``--skill`` and
-    ``--prompt-template`` paths still load. Pi has no MCP client, so it reaches the instance
+    ``--prompt-template`` paths still load. For MCP tools in Pi, register user-scope MCP with
+    ``shakerscan mcp install pi`` (``~/.pi/agent/mcp.json``); Pi can also reach the instance
     through ``shakerscan api|scan|hunt``. The flat ``skills/*.md`` compatibility stubs and
     the ``skills/web/`` methodology catalog stay out of its skill index. Paths are relative to
     the workspace, which is where the agent starts.
@@ -974,7 +992,7 @@ def pi_arguments(workspace: Path) -> list[str]:
 
 def omp_arguments(workspace: Path) -> list[str]:
     """OMP's launch flags: pass ShakerScan's canonical skills explicitly (excluding flat stubs
-    and the ``skills/web/`` methodology catalog). OMP reads AGENTS.md and .mcp.json from cwd."""
+    and the ``skills/web/`` methodology catalog). OMP reads AGENTS.md and .omp/mcp.json from cwd."""
     args: list[str] = []
     for skill in sorted((workspace / "skills").glob("*/SKILL.md")):
         args += ["--skill", skill.parent.relative_to(workspace).as_posix()]
@@ -1218,7 +1236,7 @@ def cmd_agent(args: argparse.Namespace) -> int:
     mcp_env = {**allowed, **({ENV_WORKSPACE: active_tenant} if active_tenant else {})}
     written = prepare_workspace(workspace, url, who, executable, authenticated=authenticated, mcp_env=mcp_env,
                                 notes=notes, start_context=start_context, remote_servers=remote,
-                                agy_skills=(agent == "agy"))
+                                agy_skills=(agent == "agy"), omp_mcp=(agent == "omp"))
     tenant_suffix = f" [workspace: {_shown(active_tenant)}]" if active_tenant else ""
     print(f"workspace: {workspace} ({', '.join(written)})\ninstance:  {url} ({who}){tenant_suffix}")
     if start_context:
@@ -1240,10 +1258,10 @@ def cmd_agent(args: argparse.Namespace) -> int:
     argv = [agent]
     if agent == "pi":
         argv += pi_arguments(workspace)
-        print("pi:        no MCP client; skills and slash commands passed explicitly, the instance via `shakerscan api|scan|hunt`")
+        print("pi:        skills and slash commands passed explicitly; for MCP tools run `shakerscan mcp install pi` (user scope), or use `shakerscan api|scan|hunt`")
     elif agent == "omp":
         argv += omp_arguments(workspace)
-        print("omp:       AGENTS.md, .mcp.json and canonical skills passed via --skill")
+        print("omp:       AGENTS.md, .omp/mcp.json and canonical skills passed via --skill")
     elif agent == "agy":
         print("agy:       AGENTS.md and .agents/skills/ prepared; global MCP lives in ~/.gemini/config/mcp_config.json, CLI via `shakerscan api|scan|hunt`")
     command = shlex.join(argv)

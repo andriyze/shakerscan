@@ -35,6 +35,8 @@ def home(monkeypatch, tmp_path):
     monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
     monkeypatch.setenv("COPILOT_HOME", str(home / ".copilot"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.delenv("PI_CONFIG_DIR", raising=False)
     monkeypatch.setenv(cli.ENV_CONFIG_DIR, str(tmp_path / "shakerscan-config"))
     monkeypatch.setenv(cli.ENV_HOME, str(tmp_path / "no-engine"))
     for key in (cli.ENV_URL, cli.ENV_TOKEN, cli.ENV_TOKEN_FILE, cli.ENV_ALLOW_REMOTE, "SHAKERSCAN_API_TOKEN"):
@@ -179,6 +181,12 @@ HTTP = mi.Server(url="https://scanner.example.com/mcp", token_env="MY_TOKEN")
                       "startup_timeout_sec": 30, "tool_timeout_sec": 180}),
     ("codex", HTTP, {"url": HTTP.url, "bearer_token_env_var": "MY_TOKEN", "startup_timeout_sec": 30,
                      "tool_timeout_sec": 180}),
+    ("pi", STDIO, {"type": "stdio", "command": "/opt/bin/shakerscan", "args": ["mcp", "--url", "http://127.0.0.1:8080"],
+                   "timeout": 180}),
+    ("pi", HTTP, {"type": "http", "url": HTTP.url, "headers": {"Authorization": "Bearer ${MY_TOKEN}"},
+                  "timeout": 180}),
+    ("omp", STDIO, {"type": "stdio", "command": "/opt/bin/shakerscan", "args": ["mcp", "--url", "http://127.0.0.1:8080"]}),
+    ("omp", HTTP, {"type": "http", "url": HTTP.url, "headers": {"Authorization": "Bearer ${MY_TOKEN}"}}),
 ])
 def test_each_agent_gets_its_own_shape(form, server, expected):
     assert mi.entry(form, server) == expected
@@ -188,6 +196,8 @@ def test_each_agent_gets_its_own_shape(form, server, expected):
     ("opencode", ".config/opencode/opencode.json", ["mcp", "servers", "shakerscan"]),
     ("cursor", ".cursor/mcp.json", ["mcpServers", "shakerscan"]),
     ("vscode", ".copilot/mcp-config.json", ["mcpServers", "shakerscan"]),
+    ("pi", ".pi/agent/mcp.json", ["mcpServers", "shakerscan"]),
+    ("omp", ".omp/agent/mcp.json", ["mcpServers", "shakerscan"]),
 ])
 def test_user_scope_files(home, client, relative, path):
     target = mi.target(client, None, os.environ)
@@ -201,6 +211,7 @@ def test_user_scope_files(home, client, relative, path):
 @pytest.mark.parametrize("client, relative", [
     ("opencode", "opencode.json"), ("claude", ".mcp.json"), ("codex", ".codex/config.toml"),
     ("cursor", ".cursor/mcp.json"), ("vscode", ".vscode/mcp.json"),
+    ("pi", ".pi/mcp.json"), ("omp", ".omp/mcp.json"),
 ])
 def test_project_scope_files(tmp_path, client, relative):
     target = mi.target(client, tmp_path, {})
@@ -337,15 +348,20 @@ def test_install_every_agent_then_again_changes_nothing(tmp_path, home, client_e
                "--server-command", client_exe) == 0
     out = capsys.readouterr().out
     assert "checked:  http://127.0.0.1:8080 lists 31 tools" in out
-    assert out.count("check:    ") == 5
+    assert out.count("check:    ") == 7
     first = files(project)
-    assert {".mcp.json", "opencode.json", ".codex/config.toml", ".cursor/mcp.json", ".vscode/mcp.json"} <= set(first)
+    assert {
+        ".mcp.json", "opencode.json", ".codex/config.toml",
+        ".cursor/mcp.json", ".vscode/mcp.json", ".pi/mcp.json", ".omp/mcp.json",
+    } <= set(first)
     assert json.loads(first[".mcp.json"])["mcpServers"]["mine"] == {"command": "x"}
     assert json.loads(first[".mcp.json"])["other"] is True
     assert json.loads(first[".mcp.json"])["mcpServers"]["shakerscan"]["args"] == ["mcp", "--url", "http://127.0.0.1:8080"]
+    assert json.loads(first[".pi/mcp.json"])["mcpServers"]["shakerscan"]["timeout"] == 180
+    assert json.loads(first[".omp/mcp.json"])["mcpServers"]["shakerscan"]["type"] == "stdio"
     assert run("install", "all", "--project", str(project), "--url", "http://127.0.0.1:8080",
                "--server-command", client_exe) == 0
-    assert capsys.readouterr().out.count("unchanged:") == 5
+    assert capsys.readouterr().out.count("unchanged:") == 7
     assert files(project) == first  # no rewrite, no new backup
 
 
@@ -396,6 +412,8 @@ def test_http_endpoint_entry_names_the_variable_never_the_token(tmp_path, home, 
     everything = "".join(files(tmp_path).values())
     assert TOKEN not in everything and TOKEN not in capsys.readouterr().out
     assert "Bearer ${SHAKERSCAN_API_TOKEN}" in files(tmp_path)[".mcp.json"]
+    assert "Bearer ${SHAKERSCAN_API_TOKEN}" in files(tmp_path)[".pi/mcp.json"]
+    assert "Bearer ${SHAKERSCAN_API_TOKEN}" in files(tmp_path)[".omp/mcp.json"]
     assert "Bearer {env:SHAKERSCAN_API_TOKEN}" in files(tmp_path)["opencode.json"]
     assert 'bearer_token_env_var = "SHAKERSCAN_API_TOKEN"' in files(tmp_path)[".codex/config.toml"]
 
@@ -424,12 +442,12 @@ def test_uninstall_removes_only_the_entry(tmp_path, home, client_exe, probes, ca
     run("install", "all", "--project", str(tmp_path), "--url", "http://127.0.0.1:8080", "--server-command", client_exe)
     assert run("uninstall", "all", "--project", str(tmp_path)) == 0
     out = capsys.readouterr().out
-    assert out.count("removed from") == 5
+    assert out.count("removed from") == 7
     current = {k: v for k, v in files(tmp_path).items() if ".bak" not in k}
     assert "shakerscan" not in "".join(current.values())
     assert json.loads(current["opencode.json"])["mcp"]["servers"] == {"x": {"type": "local", "command": ["y"]}}
     assert run("uninstall", "all", "--project", str(tmp_path)) == 0
-    assert capsys.readouterr().out.count("not registered in") == 5
+    assert capsys.readouterr().out.count("not registered in") == 7
 
 
 def test_claude_user_scope_goes_through_claude_and_is_idempotent(tmp_path, home, client_exe, probes, monkeypatch, capsys):

@@ -336,10 +336,17 @@ def test_agent_shortcuts_omp_agy_and_launch_bound_cleanup(monkeypatch, tmp_path,
     # Direct shortcut `shakerscan opencode` works identically to `shakerscan agent opencode`.
     assert cli.main(["opencode", "--workspace", str(ws), "--no-launch"]) == 0
     assert "&& opencode" in capsys.readouterr().out
-    # `shakerscan omp` passes canonical skills via --skill.
+    # `shakerscan omp` writes native .omp/mcp.json (highest OMP precedence) and passes canonical skills via --skill.
+    (ws / ".omp").mkdir(parents=True, exist_ok=True)
+    (ws / ".omp" / "mcp.json").write_text('{"mcpServers": {"other": {"command": "other-mcp"}}}\n', encoding="utf-8")
     assert cli.main(["omp", "--workspace", str(ws), "--no-launch"]) == 0
     omp_out = capsys.readouterr().out
-    assert "&& omp " in omp_out and "--skill skills/hunt" in omp_out
+    assert "&& omp " in omp_out and "--skill skills/hunt" in omp_out and ".omp/mcp.json" in omp_out
+    omp_cfg = json.loads((ws / ".omp" / "mcp.json").read_text(encoding="utf-8"))
+    assert omp_cfg["mcpServers"]["other"] == {"command": "other-mcp"}
+    assert omp_cfg["mcpServers"]["shakerscan"]["type"] == "stdio"
+    assert omp_cfg["mcpServers"]["shakerscan"]["args"] == ["mcp"]
+    assert omp_cfg["mcpServers"]["shakerscan"]["env"]["SHAKERSCAN_MCP_EXPLICIT_START"] == "1"
     # `shakerscan agy` preserves pre-existing user-owned skills under .agents/skills/.
     custom = ws / ".agents" / "skills" / "hunt" / "SKILL.md"
     custom.parent.mkdir(parents=True, exist_ok=True)

@@ -4469,8 +4469,8 @@ show_env_help() {
     echo "  cd \"$SCRIPT_DIR\""
     echo "  export SHAKERSCAN_API_BASE=\"$(api_probe_url)\""
     echo "  export SHAKERSCAN_UI_BASE=\"$(ui_base_url)\""
-    echo "  codex   # or claude, or opencode"
-    echo "Pi requires launcher-supplied skill/template flags; use the launcher for Pi."
+    echo "  codex   # or claude, opencode, omp, or agy"
+    echo "Pi and OMP require launcher-supplied skill flags; use the launcher for Pi/OMP."
 }
 
 # Pi reads AGENTS.md regardless of project trust. Its .pi/.agents project resources are
@@ -4489,6 +4489,64 @@ exec_pi_agent() {
         args+=(--prompt-template "$SCRIPT_DIR/.claude/commands")
     fi
     exec pi ${args[@]+"${args[@]}"}
+}
+
+ensure_omp_mcp_config() {
+    # In a git checkout, avoid creating an untracked .omp/ directory unless the developer already
+    # has .omp/mcp.json; installed runtimes get .omp/mcp.json automatically so OMP loads MCP tools.
+    if [ -e "$SCRIPT_DIR/.git" ] && [ ! -f "$SCRIPT_DIR/.omp/mcp.json" ]; then
+        echo "Note: in a git checkout, register MCP for OMP with 'shakerscan mcp install omp' (or use ./scanner.sh CLI)."
+        return 0
+    fi
+    if [ -L "$SCRIPT_DIR/.omp" ] || [ -L "$SCRIPT_DIR/.omp/mcp.json" ]; then
+        echo -e "${YELLOW}Warning: refusing to write through symlinked .omp/mcp.json${NC}" >&2
+        return 0
+    fi
+    mkdir -p "$SCRIPT_DIR/.omp"
+    python3 - "$SCRIPT_DIR" <<'PY' || true
+import json, os, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+omp_dir = root / ".omp"
+path = omp_dir / "mcp.json"
+if omp_dir.is_symlink() or path.is_symlink():
+    raise SystemExit(0)
+cfg = {}
+if path.exists():
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise SystemExit(0)
+    if not isinstance(loaded, dict):
+        raise SystemExit(0)
+    cfg = loaded
+servers = cfg.get("mcpServers")
+if servers is None:
+    servers = {}
+elif not isinstance(servers, dict):
+    raise SystemExit(0)
+wanted = {
+    "type": "stdio",
+    "command": str(root / "scanner.sh"),
+    "args": ["mcp"],
+    "env": {
+        "SHAKERSCAN_API_TOKEN": "",
+        "SHAKERSCAN_API_TOKEN_FILE": "",
+        "SHAKERSCAN_WORKSPACE": "",
+        "SHAKERSCAN_TENANT": "",
+        "SHAKERSCAN_HUNT_ALLOW": "",
+        "SHAKERSCAN_PREAUTHORIZATION_ID": "",
+        "SHAKERSCAN_MCP_EXPLICIT_START": "1",
+    },
+}
+if servers.get("shakerscan") == wanted:
+    raise SystemExit(0)
+cfg["mcpServers"] = {**servers, "shakerscan": wanted}
+tmp = omp_dir / f".mcp.json.tmp.{os.getpid()}"
+tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+os.replace(tmp, path)
+PY
 }
 
 exec_omp_agent() {
@@ -4655,6 +4713,7 @@ start_agent() {
                         exec_pi_agent
                     fi
                     if [ "$agent" = "omp" ]; then
+                        ensure_omp_mcp_config
                         exec_omp_agent
                     fi
                     if [ "$agent" = "agy" ]; then

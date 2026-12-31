@@ -50,11 +50,12 @@ REMOTE_SERVER = "shakerscan-enterprise"
 NAMES = (SERVER, REMOTE_SERVER)
 DISCOVERY_PATH = "/.well-known/shakerscan"
 DISCOVERY_FORMAT = "shakerscan-discovery/v1"
-CLIENTS = ("opencode", "claude", "codex", "cursor", "vscode")
+CLIENTS = ("opencode", "claude", "codex", "cursor", "vscode", "pi", "omp")
 DEFAULT_TOKEN_ENV = "SHAKERSCAN_API_TOKEN"
 CODEX_STARTUP_SECONDS = 30
 # A Hunt action can hold a call open for up to the adapter's action wait (120 s by default).
 CODEX_TOOL_SECONDS = 180
+PI_TIMEOUT_SECONDS = 180
 PROTOCOL_VERSION = "2025-06-18"
 PROBE_SECONDS = 90.0
 # The most one HTTP answer may hold. A longer one is refused as such, never cut and parsed.
@@ -66,6 +67,8 @@ _CHECKS = {
     "codex": "codex mcp list",
     "cursor": "cursor-agent mcp list-tools shakerscan (or Cursor Settings > MCP)",
     "vscode": "MCP: List Servers in the VS Code Command Palette",
+    "pi": "pi mcp list (or /mcp inside Pi)",
+    "omp": "start `omp` and type /mcp list",
 }
 
 
@@ -670,6 +673,16 @@ def target(client: str, project: Path | None, environ: Mapping[str, str]) -> Tar
             return Target(client, scope, project / ".vscode" / "mcp.json", "vscode", project)
         base = Path(environ.get("COPILOT_HOME") or home / ".copilot")
         return Target(client, scope, base / "mcp-config.json", "copilot")
+    if client == "pi":
+        if project is not None:
+            return Target(client, scope, project / ".pi" / "mcp.json", "pi", project)
+        base = Path(environ.get("PI_CODING_AGENT_DIR") or home / ".pi" / "agent")
+        return Target(client, scope, base / "mcp.json", "pi")
+    if client == "omp":
+        if project is not None:
+            return Target(client, scope, project / ".omp" / "mcp.json", "omp", project)
+        base = Path(environ.get("PI_CONFIG_DIR") or home / ".omp") / "agent"
+        return Target(client, scope, base / "mcp.json", "omp")
     raise InstallError(f"unknown client {client!r}")
 
 
@@ -677,12 +690,15 @@ def detected(client: str, environ: Mapping[str, str]) -> bool:
     """Whether the agent looks installed here (its command, or its configuration directory)."""
     home = _home(environ)
     commands = {"opencode": ("opencode",), "claude": ("claude",), "codex": ("codex",),
-                "cursor": ("cursor-agent", "cursor"), "vscode": ("code",)}[client]
+                "cursor": ("cursor-agent", "cursor"), "vscode": ("code",),
+                "pi": ("pi",), "omp": ("omp",)}[client]
     places = {"opencode": [Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / "opencode"],
               "claude": [claude_user_file(environ)],
               "codex": [Path(environ.get("CODEX_HOME") or home / ".codex")],
               "cursor": [home / ".cursor"],
-              "vscode": [Path(environ.get("COPILOT_HOME") or home / ".copilot")]}[client]
+              "vscode": [Path(environ.get("COPILOT_HOME") or home / ".copilot")],
+              "pi": [Path(environ.get("PI_CODING_AGENT_DIR") or home / ".pi" / "agent")],
+              "omp": [Path(environ.get("PI_CONFIG_DIR") or home / ".omp")]}[client]
     return any(shutil.which(name) for name in commands) or any(place.exists() for place in places)
 
 
@@ -700,7 +716,8 @@ def entry(form: str, server: Server, *, legacy: bool = False) -> dict[str, Any]:
                 else {"command": server.command, "args": list(server.args)})
         return {**head, "startup_timeout_sec": CODEX_STARTUP_SECONDS, "tool_timeout_sec": CODEX_TOOL_SECONDS}
     reference = {"claude": "${%s}", "claude-cli": "${%s}", "copilot": "${%s}",
-                 "cursor": "${env:%s}", "vscode": "${env:%s}"}[form] % variable
+                 "cursor": "${env:%s}", "vscode": "${env:%s}",
+                 "pi": "${%s}", "omp": "${%s}"}[form] % variable
     if server.http:
         value = {"type": "http", "url": server.url, "headers": {"Authorization": f"Bearer {reference}"}}
         if form == "cursor":
@@ -709,13 +726,17 @@ def entry(form: str, server: Server, *, legacy: bool = False) -> dict[str, Any]:
         value = {"type": "stdio", "command": server.command, "args": list(server.args)}
     if form == "copilot":
         value["tools"] = ["*"]
+    elif form == "pi":
+        # Pi defaults to a 60s per-request MCP timeout; Hunt actions can wait up to 120s.
+        value["timeout"] = PI_TIMEOUT_SECONDS
     return value
 
 
 def _json_path(form: str, legacy: bool = False, name: str = SERVER) -> list[str]:
     return {"opencode": ["mcp", name] if legacy else ["mcp", "servers", name],
             "claude": ["mcpServers", name], "cursor": ["mcpServers", name],
-            "copilot": ["mcpServers", name], "vscode": ["servers", name]}[form]
+            "copilot": ["mcpServers", name], "vscode": ["servers", name],
+            "pi": ["mcpServers", name], "omp": ["mcpServers", name]}[form]
 
 
 def _local(value: Any) -> bool:
@@ -1461,6 +1482,9 @@ def cmd_install(args: argparse.Namespace) -> int:
         check = _CHECKS[target_.client]
         if target_.client == "claude" and target_.scope == "project":
             check = f"run `claude` in {target_.path.parent} once to approve the project's server, then {check}"
+        elif target_.client == "pi" and target_.scope == "project":
+            check = (f"trust {target_.path.parent.parent} in Pi (/trust) — or use --user when launching "
+                     f"with `shakerscan pi` (--no-approve) — then {check}")
         print(f"check:    {target_.client}: {check}")
     http = [server for _name, server, _reached in entries if server.http]
     if http and not (environ.get(http[0].token_env) or "").strip():
