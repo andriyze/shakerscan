@@ -4496,7 +4496,7 @@ use_omp_runtime() {
     # in the managed adapter, which may be spawned by an older shared daemon.
     unset SHAKERSCAN_API_TOKEN SHAKERSCAN_API_TOKEN_FILE SHAKERSCAN_WORKSPACE SHAKERSCAN_TENANT
     unset SHAKERSCAN_HUNT_ALLOW SHAKERSCAN_PREAUTHORIZATION_ID SHAKERSCAN_MCP_ALLOW_REMOTE_API
-    unset SHAKERSCAN_OMP_RUNTIME
+    unset SHAKERSCAN_OMP_RUNTIME SHAKERSCAN_OMP_SESSION SHAKERSCAN_AGENT_ORIGIN
     export SHAKERSCAN_API_URL="$(api_probe_url)"
     export SHAKERSCAN_API_BASE="$SHAKERSCAN_API_URL"
     export SHAKERSCAN_UI_BASE="$(ui_base_url)"
@@ -4515,6 +4515,7 @@ ensure_omp_mcp_config() {
     fi
     if [ -e "$SCRIPT_DIR/.git" ] && [ ! -e "$SCRIPT_DIR/.omp/mcp.json" ]; then
         echo "Note: in a git checkout, register MCP for OMP with 'shakerscan mcp install omp' (or use ./scanner.sh CLI)."
+        use_omp_runtime
         return 0
     fi
     if ! python3 - "$SCRIPT_DIR" "$(probe_access_host)" "${SHAKERSCAN_API_PORT:-8080}" <<'PY'

@@ -198,7 +198,8 @@ def test_installed_omp_clears_stale_launch_state_in_agent_and_daemon(tmp_path):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     shutil.copyfile(SCANNER_SH.parent / "scripts/upgrade_safety.sh", scripts / "upgrade_safety.sh")
-    keys = ("API_TOKEN", "API_TOKEN_FILE", "WORKSPACE", "TENANT", "HUNT_ALLOW", "PREAUTHORIZATION_ID")
+    keys = ("API_TOKEN", "API_TOKEN_FILE", "WORKSPACE", "TENANT", "HUNT_ALLOW", "PREAUTHORIZATION_ID",
+            "OMP_SESSION", "AGENT_ORIGIN")
     stale = {f"SHAKERSCAN_{key}": "stale" for key in keys}
     adapter = scripts / "shakerscan_mcp.py"
     adapter.write_text(
@@ -214,8 +215,13 @@ def test_installed_omp_clears_stale_launch_state_in_agent_and_daemon(tmp_path):
         "SHAKERSCAN_API_URL": "https://old.example.test", "SHAKERSCAN_API_PORT": "8181",
         "SHAKERSCAN_BIND_HOST": "100.100.100.100", "SCANNER_LOCAL_BUILD": "1",
     }
-    subprocess.run([str(launcher), "omp"], env=env, check=True, timeout=10)
     expected = ["http://100.100.100.100:8181", []]
+    (tmp_path / ".git").mkdir()
+    subprocess.run([str(launcher), "omp"], env=env, check=True, timeout=10)
+    assert json.loads((tmp_path / "agent.json").read_text()) == expected
+    assert not (tmp_path / ".omp").exists()
+    (tmp_path / ".git").rmdir()
+    subprocess.run([str(launcher), "omp"], env=env, check=True, timeout=10)
     assert json.loads((tmp_path / "agent.json").read_text()) == expected
     entry = json.loads((tmp_path / ".omp/mcp.json").read_text())["mcpServers"]["shakerscan"]
     # OMP drops empty values before overlaying config on its own inherited environment.

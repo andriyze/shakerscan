@@ -943,6 +943,20 @@ def plan_install(target_: Target, server: Server, major: Callable[[], int | None
                                          if filled else None)
         path = _json_path(target_.form, legacy, plan.name)
         plan.wanted = entry(target_.form, bridge or server, legacy=legacy)
+        if target_.form == "omp" and not server.http and not target_.shared_with_pi:
+            from . import cli
+            # An explicit `install omp` can also write Pi's file. In that case
+            # leave the active Pi launcher's environment intact.
+            pi_path = target("pi", None, environ).path if target_.project is None else None
+            if pi_path is None or os.path.abspath(target_.path) != os.path.abspath(pi_path):
+                # Bind explicit token files to the selected origin. A bare
+                # registration follows the profile's next `shakerscan connect`.
+                origin = None
+                if "--url" in server.args:
+                    origin = server.args[server.args.index("--url") + 1]
+                elif "--token-file" in server.args:
+                    origin = cli.profile(environ).get("url")
+                plan.wanted["env"] = cli._omp_environment(origin, environ=environ)
         if target_.form == "opencode" and not server.http:
             from . import cli
             opencode_env = plan.wanted.setdefault("environment", {})

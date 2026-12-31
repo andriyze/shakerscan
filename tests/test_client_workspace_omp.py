@@ -24,8 +24,13 @@ def _prepare(workspace, *, omp=True):
     return "\n".join(notes)
 
 
-def test_omp_daemon_uses_current_grants_and_clears_them_after_agent_switch(tmp_path, monkeypatch):
-    monkeypatch.setenv(cli.ENV_CONFIG_DIR, str(tmp_path / "cfg"))
+@pytest.mark.parametrize("custom_profile", [False, True])
+def test_omp_daemon_uses_current_grants_and_clears_them_after_agent_switch(tmp_path, monkeypatch, custom_profile):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv(cli.ENV_CONFIG_DIR, raising=False)
+    if custom_profile:
+        monkeypatch.setenv(cli.ENV_CONFIG_DIR, str(tmp_path / "cfg"))
     origin = "https://gateway.example.test"
     cli.save_profile(origin, "fixture-current")
     workspace = tmp_path / "workspace"
@@ -37,8 +42,10 @@ def test_omp_daemon_uses_current_grants_and_clears_them_after_agent_switch(tmp_p
     )
     path = workspace / ".omp/mcp.json"
     assert "fixture-current" not in path.read_text()
+    # A previous daemon can be connected to the same gateway as another user.
     daemon = {**os.environ, **dict.fromkeys((*cli.OSS_MCP_ENV, *cli.LAUNCH_BOUND_ENV), "stale"),
-              cli.ENV_URL: "https://old.example.test"}
+              cli.ENV_URL: "https://old.example.test", cli.ENV_CONFIG_DIR: str(tmp_path / "other")}
+    cli.save_profile(origin, "fixture-other", daemon)
 
     def run_adapter():
         entry = json.loads(path.read_text())["mcpServers"]["shakerscan"]
@@ -78,10 +85,11 @@ def test_manual_launch_uses_selected_origin_and_discards_stale_ambient_values(tm
     assert cli.main([agent, "--workspace", str(tmp_path / "a workspace"), "--no-launch"]) == 0
     command = capsys.readouterr().out.split("launch:    ")[-1].strip()
     assert "fixture-secret" not in command
-    env = {**os.environ, cli.ENV_URL: "https://old.example.test",
+    env = {**os.environ, cli.ENV_URL: "https://old.example.test", cli.ENV_CONFIG_DIR: str(tmp_path / "stale"),
            **dict.fromkeys((*cli.OSS_MCP_ENV, *cli.LAUNCH_BOUND_ENV, cli.ENV_OMP_SESSION), "stale")}
     output = subprocess.check_output(["sh", "-c", command], env=env, text=True)
     assert f"{cli.ENV_URL}={origin}" in output and f"{cli.ENV_WORKSPACE}=blue" in output
+    assert f"{cli.ENV_CONFIG_DIR}={tmp_path / 'cfg'}" in output
     assert "stale" not in output and "fixture-secret" not in output
 
 

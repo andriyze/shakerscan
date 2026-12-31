@@ -12,6 +12,7 @@ import os
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -594,6 +595,44 @@ def test_omp_default_profile_and_agent_directory_precedence(home, project):
     assert mi.target("omp", project, env).path == project / ".omp/mcp.json"
 
 
+@pytest.mark.parametrize("mode", ["profile", "local", "explicit-token"])
+def test_omp_installed_stdio_ignores_stale_daemon_identity(mode, home, tmp_path, client_exe, probes, monkeypatch):
+    origin = "https://selected.example.test"
+    cli.save_profile(origin, TOKEN, workspace="selected")
+    args = []
+    if mode == "local":
+        origin = "http://127.0.0.1:8080"
+        args = ["--url", origin]
+    elif mode == "explicit-token":
+        token_file = tmp_path / "service-token"
+        token_file.write_text("fixture-explicit")
+        args = ["--url", origin, "--token-file", str(token_file)]
+    assert run("install", "omp", "--server-command", client_exe, *args) == 0
+    config = (home / ".omp/agent/mcp.json").read_text()
+    assert TOKEN not in config and "fixture-explicit" not in config
+    entry = json.loads(config)["mcpServers"][mi.SERVER]
+    assert "SHAKERSCAN_MCP_EXPLICIT_START" not in entry.get("env", {})
+    if mode == "profile":
+        # Reconnecting in the selected profile should still update bare stdio registrations.
+        origin = "https://new.example.test"
+        cli.save_profile(origin, TOKEN, workspace="selected")
+    daemon = {**os.environ, **dict.fromkeys((*cli.OSS_MCP_ENV, *cli.LAUNCH_BOUND_ENV), "stale"),
+              cli.ENV_URL: "https://old.example.test", cli.ENV_AGENT_ORIGIN: "https://old.example.test",
+              cli.ENV_CONFIG_DIR: str(tmp_path / "other-profile")}
+    cli.save_profile(origin, "fixture-other", daemon)
+    daemon.update({k: v for k, v in entry.get("env", {}).items() if v})
+    monkeypatch.setattr(os, "environ", daemon)
+    monkeypatch.setattr(cli, "load", lambda name: SimpleNamespace(main=lambda: 0))
+    assert cli.main(entry["args"]) == 0
+    assert daemon[cli.ENV_URL] == origin
+    assert set(daemon).isdisjoint(cli.LAUNCH_BOUND_ENV)
+    if mode == "local":
+        assert set(daemon).isdisjoint(cli.OSS_MCP_ENV)
+    else:
+        assert daemon[cli.ENV_TOKEN] == (TOKEN if mode == "profile" else "fixture-explicit")
+        assert daemon[cli.ENV_WORKSPACE] == "selected" and cli.ENV_TENANT not in daemon
+
+
 @pytest.mark.parametrize("settings", [
     {"OMP_PROFILE": "../escape"}, {"PI_PROFILE": "con.txt"}, {"PI_PROFILE": "name."},
     {"PI_CONFIG_DIR": "../outside"},
@@ -612,7 +651,10 @@ def test_pi_and_omp_sharing_one_agent_dir_write_common_config_once(home, probes,
     monkeypatch.setattr(mi, "detected", lambda client, environ: client in {"pi", "omp"})
     assert run("install", "all", "--user", "--url", "http://127.0.0.1:8080", "--server-command", client_exe) == 0
     assert "Pi and OMP share" in capsys.readouterr().out
-    assert "timeout" not in json.loads((shared / "mcp.json").read_text())["mcpServers"][mi.SERVER]
+    entry = json.loads((shared / "mcp.json").read_text())["mcpServers"][mi.SERVER]
+    assert "timeout" not in entry and cli.ENV_OMP_SESSION not in entry.get("env", {})
+    assert run("install", "omp", "--user", "--url", "http://127.0.0.1:8080", "--server-command", client_exe) == 0
+    assert json.loads((shared / "mcp.json").read_text())["mcpServers"][mi.SERVER] == entry
     assert run("uninstall", "all", "--user") == 0
     assert capsys.readouterr().out.count("removed from") == 1
 

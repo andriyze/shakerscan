@@ -1018,14 +1018,22 @@ def omp_arguments(workspace: Path) -> list[str]:
     return args
 
 
-def _omp_environment(url: str, settings: Mapping[str, str]) -> dict[str, str]:
+def _omp_environment(
+    url: str | None, settings: Mapping[str, str] | None = None, *, environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     # OMP drops empty env values before overlaying the daemon environment.
     # A single nonempty record distinguishes an absent grant from an inherited one.
-    session = {ENV_URL: url}
-    for key in (ENV_WORKSPACE, ENV_HUNT_ALLOW, ENV_PREAUTH):
-        if settings.get(key):
-            session[key] = settings[key]
-    return {ENV_OMP_SESSION: json.dumps(session), "SHAKERSCAN_MCP_EXPLICIT_START": "1"}
+    session = {ENV_URL: url} if url is not None else {"connection": "profile"}
+    # Separate client profiles can use different identities at the very same origin.
+    # Override the daemon's profile even when this launch uses the default directory.
+    env = {ENV_CONFIG_DIR: str(config_dir(environ).absolute())}
+    if settings is not None:  # Launch settings belong only to managed workspaces.
+        env["SHAKERSCAN_MCP_EXPLICIT_START"] = "1"
+        for key in (ENV_WORKSPACE, ENV_HUNT_ALLOW, ENV_PREAUTH):
+            if settings.get(key):
+                session[key] = settings[key]
+    env[ENV_OMP_SESSION] = json.dumps(session)
+    return env
 
 
 def _apply_omp_session(args: argparse.Namespace) -> None:
@@ -1036,13 +1044,17 @@ def _apply_omp_session(args: argparse.Namespace) -> None:
         session = json.loads(raw)
         if not isinstance(session, dict) or not all(isinstance(v, str) for v in session.values()):
             raise ValueError
-        url = agent_origin(session[ENV_URL])
+        url = None if session == {"connection": "profile"} else agent_origin(session[ENV_URL])
     except (KeyError, ValueError) as exc:
         raise ClientError("Invalid OMP registration. Refresh it with shakerscan omp.") from exc
-    if args.url and not same_origin(args.url, url):
+    if url and args.url and not same_origin(args.url, url):
         raise ClientError("OMP registration points to another instance. Refresh it with shakerscan omp.")
-    for key in (*OSS_MCP_ENV, *LAUNCH_BOUND_ENV):
+    for key in (*OSS_MCP_ENV, *LAUNCH_BOUND_ENV, ENV_URL, ENV_AGENT_ORIGIN, ENV_ALLOW_REMOTE):
         os.environ.pop(key, None)
+    if not url:
+        # A permanent registration without --url follows future connections
+        # in the selected profile, just as a direct `shakerscan mcp` does.
+        return
     # Enterprise credentials are read anew by apply_connection, only for this origin.
     os.environ.update({ENV_URL: url, ENV_AGENT_ORIGIN: url, ENV_ALLOW_REMOTE: "true"})
     for key in (ENV_WORKSPACE, ENV_HUNT_ALLOW, ENV_PREAUTH):
@@ -1324,9 +1336,11 @@ def cmd_agent(args: argparse.Namespace) -> int:
         if agent in ("omp", "pi"):
             # Give manual launches the same origin and clean environment. Use a
             # subshell to avoid changing the caller's credentials or workspace.
-            clean = " ".join((*OSS_MCP_ENV, *LAUNCH_BOUND_ENV, ENV_OMP_SESSION))
+            clean = " ".join((*OSS_MCP_ENV, *LAUNCH_BOUND_ENV, ENV_OMP_SESSION, ENV_CONFIG_DIR))
             settings = {ENV_URL: url, ENV_AGENT_ORIGIN: url, ENV_ALLOW_REMOTE: "true",
                         "SHAKERSCAN_API_BASE": url, "SHAKERSCAN_UI_BASE": scan_ui_url(url), **mcp_env}
+            if os.environ.get(ENV_CONFIG_DIR):
+                settings[ENV_CONFIG_DIR] = str(config_dir().absolute())
             exports = " ".join(f"{key}={shlex.quote(value)}" for key, value in settings.items())
             print(f"launch:    cd {shlex.quote(str(workspace))} && (unset {clean} && export {exports} && {command})")
             return 0
