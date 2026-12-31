@@ -930,4 +930,3 @@ def test_websocket_and_sse_capture_streams_are_marked_non_replayable():
         "https://app.example.test/api/chat",
         "https://app.example.test/api/items",
     ]
-

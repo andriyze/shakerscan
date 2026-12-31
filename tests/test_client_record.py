@@ -1124,5 +1124,3 @@ def test_child_target_worker_and_context_fallback_capture_flows():
         "https://app.example.test/popup",
     ]
     assert offered[1]["response_body"] == "<html>popup</html>"
-
-

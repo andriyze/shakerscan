@@ -1033,7 +1033,7 @@ def _resolve_har(document: Any, *, max_requests: int = MAX_REQUESTS) -> list[dic
         non_replayable_stream = method == "GET" and (
             resource_type in {"websocket", "eventsource"}
             or resp_status == 101
-            or resp_mime.startswith("text/event-stream")
+            or resp_mime.partition(";")[0].strip() == "text/event-stream"
         )
         result.append({
             "id": _request_id("har", index, method, url),

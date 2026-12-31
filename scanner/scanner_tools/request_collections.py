@@ -43,6 +43,7 @@ REQUEST_COLLECTION_AGENT_PREVIEW_MAX = 200
 REQUEST_COLLECTION_PAGE_MAX = 500
 REQUEST_COLLECTION_DOCUMENT_DEFAULT_BYTES = 25 * 1024 * 1024
 REQUEST_COLLECTION_DOCUMENT_HARD_MAX_BYTES = HARD_MAX_COLLECTION_BYTES
+_WITHHELD_CAPTURE_ERRORS = frozenset({CAPTURED_PATH_CREDENTIAL_WITHHELD, CAPTURED_NON_REPLAYABLE_STREAM})
 
 
 def _normalize_body_mode(raw: Any) -> str:
@@ -461,9 +462,11 @@ def page_index(
 
 
 def withheld_capture_request_ids(payload: Mapping[str, Any]) -> frozenset[str]:
-    """Ids of a capture's requests that replay withholds because the recorded path carries a
-    credential; empty for any other collection. A capture indexed before that rule existed may
-    still list one of them as supported: replay leaves it out and names the reason."""
+    """Capture ids withheld for credential paths or HTTP-incompatible streams.
+
+    Older indexes may still mark these requests as supported. Match only the same explicit
+    exclusions used by select_requests. An unknown id or any other error still fails validation.
+    """
     if not isinstance(payload, Mapping):
         return frozenset()
     format_name = str(payload.get("format") or "")
@@ -476,7 +479,7 @@ def withheld_capture_request_ids(payload: Mapping[str, Any]) -> frozenset[str]:
         for request in resolve_imported_requests(
             dict(payload), max_requests=REQUEST_COLLECTION_IMPORT_HARD_MAX
         )
-        if request.get("error") == CAPTURED_PATH_CREDENTIAL_WITHHELD and request.get("id")
+        if request.get("error") in _WITHHELD_CAPTURE_ERRORS and request.get("id")
     )
 
 
@@ -492,8 +495,8 @@ def replay_queue_refusal(
     remaining = queued - withheld_capture_request_ids(payload)
     if queued and not remaining:
         return (
-            "queued replay requests are capture requests whose recorded path carries a "
-            "credential; they are never replayed"
+            "no queued HTTP requests remain because the recorded path carries a credential "
+            "or the request opens a WebSocket or event stream"
         )
     if not remaining or not remaining.issubset(allowed):
         return "queued replay requests exceed the saved collection selection"
@@ -515,7 +518,7 @@ def select_requests(
     for request in resolved:
         # A capture request whose path is a recorded credential or a non-replayable stream
         # (WebSocket/SSE) is never replayed; leaving it out keeps it from failing the rest.
-        if request.get("error") in {CAPTURED_PATH_CREDENTIAL_WITHHELD, CAPTURED_NON_REPLAYABLE_STREAM}:
+        if request.get("error") in _WITHHELD_CAPTURE_ERRORS:
             continue
         method = str(request.get("method") or "GET").upper()
         if selector.safe_methods_only and method not in SAFE_METHODS:

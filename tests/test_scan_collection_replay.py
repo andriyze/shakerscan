@@ -221,6 +221,38 @@ def test_a_capture_indexed_before_path_credentials_were_withheld_still_replays_t
     assert len(har_plan.requests) == 3
 
 
+def test_old_capture_streams_do_not_invalidate_other_saved_requests():
+    from api.capture.flows import CaptureFlow, har_entry
+    from api.scan.collection_replay import ScanCollectionReplayWithheld
+    from scanner.scanner_tools.device_request_formats import resolve_imported_requests
+    from scanner.scanner_tools.request_collections import replay_queue_refusal
+
+    entries = [har_entry(CaptureFlow(
+        method="GET", url=f"https://app.example.test/{path}", status=status, response_mime_type=mime,
+    ))[0] for path, status, mime in [
+        ("items", 200, "application/json"), ("events", 200, "text/event-stream; charset=UTF-8"),
+        ("ws", 101, None), ("other", 200, "text/event-stream-summary"),
+    ]]
+    payload = {"format": "capture", "document": {"log": {"version": "1.2", "entries": entries}}}
+    items, events, ws, other = (row["id"] for row in resolve_imported_requests(payload))
+    assert replay_queue_refusal(payload, [items, events, ws], {items}) is None
+    assert "stream" in replay_queue_refusal(payload, [ws, events], {items})
+    assert "exceed" in replay_queue_refusal(payload, [items, events, other], {items})
+    assert "exceed" in replay_queue_refusal(payload, [items, ws, "unknown"], {items})
+    plan = build_selected_replay_plan(
+        payload, scan_replay_selector(RequestCollectionSelection(max_requests=10), "safe_reads", runtime_limit=10),
+        allowed_origins=["https://app.example.test"], default_origin="https://app.example.test",
+    )
+    assert [r.request_id for r in plan.requests] == [items, other]
+    narrowed = narrow_replay_plan_to_request_manifest(
+        plan, _capture_request_manifest((items, events, ws)), payload=payload)
+    assert [r.request_id for r in narrowed.requests] == [items]
+    with pytest.raises(ScanCollectionReplayWithheld, match="stream"):
+        narrow_replay_plan_to_request_manifest(plan, _capture_request_manifest((ws,)), payload=payload)
+    with pytest.raises(ScanCollectionReplayContractError, match="missing child request authority"):
+        narrow_replay_plan_to_request_manifest(plan, _capture_request_manifest((items, ws, "unknown")), payload=payload)
+
+
 def test_rows_the_previous_index_showed_unmasked_still_build_a_scan_and_never_replay():
     """A capture indexed by the previous release stored each row as ``redact_url`` showed it,
     every request supported. For a path the shared mask shows as it is (``/s/a1b2c3d4/``,
