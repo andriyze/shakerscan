@@ -1,6 +1,6 @@
 # ShakerScan product model
 
-**Status:** canonical product vocabulary; reconciled 2026-08-29.
+**Status:** canonical product vocabulary; reconciled 2026-12-30.
 
 This document is the canonical user-facing vocabulary for ShakerScan. API namespaces and database
 values may retain older names for compatibility, but the UI, README, agent skills, and live
@@ -20,9 +20,11 @@ API with no standalone 2.0 UI; prefer Hunt for new adaptive investigations.
 Specialized scanners remain first-class:
 
 - **Exposure (Service Intelligence)** tracks observed listeners, software fingerprints, CVE candidates,
-  CISA KEV, EPSS, curated Zero Wire briefings, and signed offline threat-intel bundles.
-- **Continuous ASM** keeps a target’s endpoint inventory and coverage current.
-- **AI Gate** tests chat, RAG, agent, and MCP systems.
+  CISA KEV, EPSS, opt-in Zero Wire briefings, and daily signed offline threat-intel bundles.
+- **Continuous ASM** keeps a target’s endpoint inventory and coverage current, with tenant-scoped
+  Certificate Transparency monitoring (Gungnir) and scheduled `asm_improve` waves.
+- **AI Gate (Preview)** tests chat, RAG, agent, MCP, and browser widget surfaces with exports to
+  Promptfoo, PyRIT, and Garak.
 - Connected devices use the same **Hunt** runtime with stricter capability, credential, fragility,
   health-circuit-breaker, and exact-confirmation policy.
 
@@ -87,9 +89,10 @@ DAST and Hunt treat a web host as one durable target across schemes and ports. C
 remain explicit execution choices, so `http://app:8080` and `https://app:9090` share history without
 silently redirecting requests between them.
 
-The free-form loop may use approved active scanner templates. Arbitrary state-changing HTTP remains
-blocked; controlled mutations belong to typed workflows with cleanup, restoration, and proof
-contracts.
+The Hunt loop may run approved active scanner templates, concurrent `http.batch` probes,
+authorized state-changing `http.request` writes, and multi-step `http.workflow` /
+`browser.workflow` sequences with cleanup, rollback, and proof contracts. Unapproved state-changing
+HTTP remains blocked server-side.
 
 ## Findings
 

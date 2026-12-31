@@ -33,6 +33,10 @@ shakerscan scan https://app.example.test
 
 # Authorized active testing
 shakerscan scan https://app.example.test --budget-profile thorough --active-testing --confirm-active
+
+# Export SARIF 2.1.0 and evaluate a fail-closed CI/CD release gate
+shakerscan scan sarif <scan-id> -o shakerscan.sarif
+shakerscan scan gate <scan-id>
 ```
 
 ## Use an AI agent
@@ -47,22 +51,30 @@ shakerscan opencode          # shorthand for `shakerscan agent opencode`
 shakerscan claude            # or: codex, pi, omp, agy
 ```
 
-Both `shakerscan <agent>` and `shakerscan agent <agent>` are supported. Agents drive Hunt, inspect
-findings, and reuse saved credentials and request collections under the same server-side
-authorization, scope, budget, evidence, and proof controls as the UI and CLI.
+Both `shakerscan <agent>` and `shakerscan agent <agent>` are supported, and `shakerscan mcp install`
+permanently registers ShakerScan's MCP server (including SEP-3415 resumable event streaming). Agents
+drive Hunt, inspect findings, and reuse saved credentials and request collections under the same
+server-side authorization, scope, budget, evidence, and proof controls as the UI and CLI.
 
 ## Capabilities
 
 - **Scan** — reproducible web/API assessment (`fast`, `balanced`, `thorough`, `deep` ceilings),
-  passive DNS/HTTP/TLS posture (including post-quantum ML-KEM checks), and opt-in active testing.
-- **Hunt** — adaptive investigation of an authorized web, API, network, or device target, optionally
-  seeded from a CVE/advisory (`--seed-advisory`) or finding (`--seed-finding`), with saved target
+  passive DNS/HTTP/TLS posture (including post-quantum ML-KEM checks), opt-in active testing,
+  separate Risk and Assurance scoring, **SARIF 2.1.0** export (`GET /scans/{id}/sarif`,
+  `shakerscan scan sarif`, UI download), and fail-closed **CI/CD release gates**
+  (`GET /scans/{id}/deployment-decision`, `shakerscan scan gate`).
+- **Hunt** — adaptive investigation of an authorized web, API, network, or device target guided by
+  **42 testing methodologies** (40 bindable + 2 reference-only) and **7 core guides**, optionally
+  seeded from a CVE/advisory (`--seed-advisory`) or finding (`--seed-finding`), with concurrent
+  `http.batch`, multi-step HTTP/browser workflows, standing target authorization, saved target
   instructions, learned knowledge, **Saved Hunt actions**, and **Live SSH** streaming.
 - **Exposure & Coverage** — service and listener inventory with CVE candidates, CISA KEV, EPSS,
-  Zero Wire briefings, signed offline threat-intel updates, and Continuous ASM coverage.
-- **Connected Devices** — network view of host/device targets with dedicated scanning capacity
-  (`shakerscan devices stop|start`).
-- **AI Gate** — test chat, RAG, agent, and MCP surfaces (preview).
+  opt-in Cloudflare Zero Wire briefings, daily signed offline threat-intel bundles
+  (`./scanner.sh intel install <url>`), Gungnir CT monitoring, and Continuous ASM coverage.
+- **Connected Devices** — isolated device plane for host/device targets with all-port discovery,
+  service policies, health circuit breakers, and dedicated scanning capacity (`shakerscan devices stop|start`).
+- **AI Gate (Preview)** — probe packs for chat, RAG, agent, browser widget, and MCP surfaces with
+  multi-principal tests and exports to Promptfoo, PyRIT, and Garak.
 
 ## Architecture
 

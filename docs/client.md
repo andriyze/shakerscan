@@ -574,8 +574,7 @@ you approve like any other.
 
 `shakerscan hunt start ... --seed-finding <finding-id>` (repeatable, at most 20, findings of the
 Hunt's target) starts the Hunt from those findings: its briefing lists them first, so the agent
-confirms or deepens them before anything else (`docs/hunt-operator-workflows.md`, "Start a Hunt
-from findings").
+confirms or deepens them before anything else.
 
 ## Decisions only a person makes: a security-key touch
 
@@ -889,6 +888,20 @@ none or it does not cover the request: authorize the target once (New Scan, or
 `POST /targets/{id}/authorization`). Credential use may need a credential-tier receipt from
 `POST /arsenal/approvals`, passed as `--approval-receipt`; an instance may reserve creating one
 to administrators. `--active-testing` off a terminal also needs `--confirm-active`.
+
+Follow-up scan commands include `status`, `coverage`, `result`, `sarif`, `gate`, `list`, and
+`cancel`:
+
+- `shakerscan scan sarif <scan-id> [-o FILE] [--json]` downloads the Scan's SARIF 2.1.0 report
+  (`GET /scans/{id}/sarif`), with sensitive cookie and header values redacted.
+- `shakerscan scan gate <scan-id> [--allow-review] [--json]` evaluates the Scan's fail-closed
+  release gate (`GET /scans/{id}/deployment-decision`) for CI/CD pipelines:
+  - exit `0`: `allow` on a complete, unblocked Scan with no missing required evidence (or
+    `needs_review`/`needs_approval` when `--allow-review` is explicitly passed on a complete Scan
+    with zero blockers);
+  - exit `1`: `block`, or any blocking finding present;
+  - exit `2`: `needs_review`/`needs_approval` (without `--allow-review`), incomplete or failed
+    execution, missing required evidence, or an unknown/malformed decision payload.
 
 ## Versioning and release
 

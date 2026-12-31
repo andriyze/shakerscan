@@ -173,7 +173,7 @@ def test_a_retained_proposal_describes_its_steps_for_review_not_as_read_only():
     assert "read-only" not in text and "review" in text
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
-    for note in ("docs/hunt-recording-and-budgets.md", "docs/hunt-operator-workflows.md", "docs/releases/2.11.1.md",
+    for note in ("docs/hunt-recording-and-budgets.md", "docs/releases/2.11.1.md",
                  "skills/hunt/SKILL.md", "api/hunt/saved_actions.py"):
         prose = " ".join((root / note).read_text(encoding="utf-8").split()).lower()
         for claim in ("read-only and verification steps", "never proposed as a read", "another read of the target"):

@@ -1,6 +1,6 @@
 # ShakerScan MCP
 
-**Status:** shipped and contract-tested as of 2026-08-29.
+**Status:** shipped and contract-tested as of 2026-12-30.
 
 ShakerScan includes a fail-closed MCP stdio adapter over the REST Command Arsenal and canonical
 Hunt V2. Arsenal tools remain read-only. Hunt tools wrap `/hunts` directly and inherit its exact
@@ -190,10 +190,12 @@ credential references, capability allowlist, request-collection references, and 
 `skill_ids`. A run normally starts without one. An engine that publishes the `seed_findings`
 contract also offers `seed_finding_ids`: up to 20 findings of the target to start from, listed first
 in the reply's `briefing.seed_findings` (quoted finding text inside `untrusted_data`); an id that is
-not a finding of the target is refused as `seed_finding_unavailable`
-(`docs/hunt-operator-workflows.md`, "Start a Hunt from findings"). Adaptive suggestions return at most three compact
-records and no bodies; the planner loads exactly one relevant method through the Hunt-specific read
-tool before binding it. MCP never auto-binds a methodology or changes authority.
+not a finding of the target is refused as `seed_finding_unavailable`. The Hunt methodology library
+ships 42 progressive testing methodologies (40 bindable plus 2 reference-only) and 7 core guides
+(`GET /hunt/skills/core`). Adaptive suggestions return at most three compact records and no bodies;
+the planner can load a methodology via `shakerscan_hunt_skill_read` before binding, or pass
+`auto_read: true` to `shakerscan_hunt_skill_bind` so the methodology body is delivered and audited
+in one step. MCP never silently auto-binds a methodology or changes authority.
 `shakerscan_hunt_start` takes the same optional `idempotency_key` as `POST /hunts`
 (`Idempotency-Key`) and `shakerscan hunt start --idempotency-key`. When it is omitted the adapter
 generates one, sends it as the header and returns it as `mcp_idempotency_key`; a start whose answer
