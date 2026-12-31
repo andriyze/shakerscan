@@ -2,12 +2,12 @@
 
 The schema is db/init.sql plus the startup migrations; the Hunt starts through the actual FastAPI
 app and its history is read through ``GET /hunts/{id}``. The action rows are fixture rows inserted
-directly (a capability call would need a live target), identified as such where they are inserted;
-their ``timeline_at`` is the column default, the clock at insert, as production writes it. The
-late-commit case uses a second connection holding its insert in an open transaction.
+directly (a capability call would need a live target). Settled history has explicit timestamps.
+Fresh actions use the production column default, the clock at insert.
 """
 import asyncio
 import uuid
+from datetime import timedelta
 
 from httpx import ASGITransport, AsyncClient
 
@@ -20,6 +20,17 @@ from tests.test_instruction_proposals_postgres import _prepared
 from tests.test_target_asset_startup_postgres import startup_database
 
 ORIGIN = 'https://app.timeline.test'
+
+
+async def _settled_actions(conn, hunt, count):
+    """Ordered history older than the five-minute floor, even with other transactions open."""
+    start = await conn.fetchval("SELECT clock_timestamp() - interval '10 minutes'")
+    actions = [uuid.uuid4() for _ in range(count)]
+    await conn.executemany(
+        """INSERT INTO hunt_actions(id,hunt_run_id,capability_name,status,started_at,timeline_at,completed_at)
+           VALUES($1,$2,'http.request','completed',$3,$3,$3)""",
+        [(action, hunt, start + timedelta(seconds=i)) for i, action in enumerate(actions)])
+    return [str(action) for action in actions]
 
 
 async def _fixture_action(conn, hunt):
@@ -61,24 +72,19 @@ def test_cursor_pages_keep_order_without_duplicates_or_gaps_and_offset_still_pag
             app_module = await _prepared(conn, monkeypatch)
             async with AsyncClient(transport=ASGITransport(app_module.app), base_url='http://operator') as operator:
                 hunt = await _hunt(conn, operator)
-                inserted = [await _fixture_action(conn, hunt) for _ in range(7)]
+                inserted = await _settled_actions(conn, hunt, 7)
 
-                # Cursor walk: the first page by offset, then after each resume point.
-                page = await _page(operator, hunt, 3)
-                assert 'actions_next_after' in page
-                walked, reads = _ids(page), 1
-                while page['actions_has_more']:
-                    page = await _page(operator, hunt, 3, after=page['actions_next_after'])
-                    walked += _ids(page)
-                    reads += 1
-                    assert reads <= 5
-                assert walked == inserted, 'ledger order, every action once'
-                assert page['actions_total'] == 7
-                # This database is private to the test (startup_database), so only its own
-                # connections can hold a transaction: its rows are settled and the resume point is
-                # the last row. A page with no rows names none, so paging while it is set ends.
-                assert page['actions_next_after'] == inserted[-1]
-                end = await _page(operator, hunt, 3, after=inserted[-1])
+                # Only a settled page can use its replay point as its forward cursor.
+                after = None
+                for offset in (0, 3, 6):
+                    page = await _page(operator, hunt, 3, after=after)
+                    expected = inserted[offset:offset + 3]
+                    assert _ids(page) == expected, 'ledger order, every action once'
+                    assert page['actions_total'] == 7
+                    assert page['actions_has_more'] is (offset + 3 < 7)
+                    after = page['actions_next_after']
+                    assert after == expected[-1]
+                end = await _page(operator, hunt, 3, after=after)
                 assert _ids(end) == [] and end['actions_has_more'] is False
                 assert end['actions_next_after'] is None
 
@@ -101,13 +107,41 @@ def test_cursor_pages_keep_order_without_duplicates_or_gaps_and_offset_still_pag
     asyncio.run(run())
 
 
+def test_forward_paging_and_replay_diverge_when_an_unrelated_transaction_is_open(monkeypatch):
+    async def run():
+        async with startup_database() as conn:
+            app_module = await _prepared(conn, monkeypatch)
+            async with AsyncClient(transport=ASGITransport(app_module.app), base_url='http://operator') as operator:
+                hunt = await _hunt(conn, operator)
+                inserted = await _settled_actions(conn, hunt, 1)
+                async with _fresh_connection(conn) as other, other.transaction():
+                    # Pin the horizon without touching Hunt. Only the first action is settled.
+                    await other.fetchval('SELECT pg_current_xact_id()')
+                    inserted += [await _fixture_action(conn, hunt) for _ in range(6)]
+                    first = await _page(operator, hunt, 3)
+                    assert _ids(first) == inserted[:3] and first['actions_has_more']
+                    resume = first['actions_next_after']
+                    assert resume == inserted[0]
+
+                # A refresh must replay actions 2 and 3. Load more continues after action 3,
+                # as readActionsAfter does in the UI, without losing the safe refresh point.
+                assert _ids(await _page(operator, hunt, 3, after=resume)) == inserted[1:4]
+                second = await _page(operator, hunt, 3, after=_ids(first)[-1])
+                assert second['actions_has_more']
+                third = await _page(operator, hunt, 3, after=_ids(second)[-1])
+                assert not third['actions_has_more']
+                assert _ids(first) + _ids(second) + _ids(third) == inserted
+
+    asyncio.run(run())
+
+
 def test_an_action_committed_after_a_later_one_was_served_is_returned_on_resume(monkeypatch):
     async def run():
         async with startup_database() as conn:
             app_module = await _prepared(conn, monkeypatch)
             async with AsyncClient(transport=ASGITransport(app_module.app), base_url='http://operator') as operator:
                 hunt = await _hunt(conn, operator)
-                first = [await _fixture_action(conn, hunt) for _ in range(2)]
+                first = await _settled_actions(conn, hunt, 2)
                 async with _fresh_connection(conn) as lane:
                     # A parallel lane stamps its action first but has not committed it.
                     transaction = lane.transaction()
@@ -139,10 +173,15 @@ def test_an_action_committed_after_a_later_one_was_served_is_returned_on_resume(
 
                 # Resuming from the last served row would skip the late row for good.
                 assert _ids(await _page(operator, hunt, 10, after=later[-1])) == []
+                # Another transaction can still hold the horizon after the lane commits.
+                # Establish settlement before the single read that must advance the cursor.
+                async with asyncio.timeout(5):
+                    while await conn.fetchval(HUNT_ACTION_SETTLED_HORIZON_QUERY) <= stamped[later[-1]]:
+                        await asyncio.sleep(0.01)
                 resumed = await _page(operator, hunt, 10, after=resume)
                 assert _ids(resumed) == [late, *later], 'the late row in its place, re-read rows once each'
                 assert resumed['actions_has_more'] is False
-                assert resumed['actions_next_after'] == later[-1], 'all settled once the lane committed'
+                assert resumed['actions_next_after'] == later[-1], 'resume advances through the settled tail'
                 assert resumed['actions_total'] == 5
 
     asyncio.run(run())
