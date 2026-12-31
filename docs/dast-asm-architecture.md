@@ -1,6 +1,6 @@
 # DAST Execution and Continuous ASM Architecture
 
-**Status (reconciled 2026-08-29):** current implementation reference. This document describes the
+**Status (reconciled 2026-12-30):** current implementation reference. This document describes the
 shipped local and broker execution model and its safety boundaries. Future fleet work belongs in
 [`multi-node-architecture.md`](multi-node-architecture.md); release gates belong in
 [`release-process.md`](release-process.md).
@@ -86,7 +86,12 @@ Endpoint inventory is durable and target-scoped. Normalization prevents equivale
 becoming competing work, while method, source, API-likeness, auth observations, graph relationships,
 and freshness remain available for prioritization.
 
-Workers claim endpoint work with durable ownership. Attempts distinguish at least:
+Workers claim endpoint work with durable ownership and live lease renewal
+(`keep_test_batch_leased`) while tests execute. Settlement runs under a row lock so an expired or
+reclaimed lease falls back conservatively to `partial` rather than clobbering a later owner, and
+per-endpoint V2 receipt evidence projects into durable coverage state. Scheduled `asm_improve`
+waves honor the target's standing authorization, and Certificate Transparency monitoring (Gungnir)
+is tenant-scoped with per-root-domain daily and hourly caps. Attempts distinguish at least:
 
 - completed testing;
 - skipped or blocked work;
@@ -138,6 +143,20 @@ Findings from ordinary assessments use the DAST source. Scanner findings launche
 use ASM context. Scanner findings driven by Hunt are exposed through the Hunt source so a
 single finding does not present competing user-facing origins.
 
+## SARIF 2.1.0 export and CI/CD release gates
+
+Completed Scans expose two machine-consumable release outputs:
+
+- **SARIF 2.1.0 (`GET /scans/{id}/sarif`, `shakerscan scan sarif`):** exports structured rules,
+  locations, and redacted request/response evidence (cookie and header secrets scrubbed) for code
+  scanning and security dashboards.
+- **Deployment decision (`GET /scans/{id}/deployment-decision`, `shakerscan scan gate`):** evaluates
+  product-separated policy profiles fail-closed against active findings and execution completeness.
+  By default, the gate passes only a complete, unblocked Scan with an explicit `allow` and all
+  required evidence. The optional `--allow-review` flag can waive review or approval when other
+  policy evidence is missing. Incomplete execution and truncated active-finding history always
+  prevent a pass. See [CLI exit codes](client.md#scan-reports-and-release-gates).
+
 ## Cancellation, failure, and stale builds
 
 Cancellation is cooperative across parent, child, tool, and active-check boundaries. A parent waits
@@ -186,7 +205,7 @@ fan-out and merge remain local-only control-plane work. Those requirements are d
 - **New Scan** selects a resource ceiling, explicit permissions, optional parallel coverage, and
   lower custom ceilings.
 - **Scans / Scan Detail** show one logical assessment, progress, partial/failure state, receipts,
-  coverage, proof, and report output.
+  coverage, proof, SARIF download, release gate decision, and report output.
 - **Continuous ASM** shows target coverage, family rollups, gaps, recommendations, scheduler state,
   endpoint inventory, and the target campaign timeline.
 - **Schedules** manages recurring normal scans and first-class `asm_improve` waves.
@@ -202,6 +221,8 @@ GET  /scan/contracts
 POST /scans
 POST /scans/batch
 GET  /scans/{id}
+GET  /scans/{id}/sarif
+GET  /scans/{id}/deployment-decision
 POST /scans/{id}/cancel
 
 GET  /targets/{id}/asm/endpoints

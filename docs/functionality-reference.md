@@ -48,7 +48,8 @@ ShakerScan is an open-source security scanner for **web applications, APIs, AI s
 network-connected devices**. It runs
 locally as a Docker stack with a web UI, a REST API, a PostgreSQL database, a Redis job queue, and a
 scalable pool of scan workers. It is designed to be driven either directly (CLI / UI / REST) or
-through an AI coding agent (Claude Code, Codex, OpenCode, Pi) using plain-English requests.
+through an AI coding agent (Claude Code, Codex, OpenCode, Pi, OMP, or Antigravity) using
+plain-English requests.
 
 It covers two complementary pillars:
 
@@ -3315,7 +3316,7 @@ Scan feature or a second orchestration engine.
 |-------|----------|
 | Agent-facing API how-to (request bodies, examples) | [`AGENTS.md`](../AGENTS.md) |
 | Getting started, install, product tour | [`README.md`](../README.md) |
-| AI-native V2 architecture and trust boundary | [`ai-native-architecture-rfc.md`](ai-native-architecture-rfc.md) |
+| AI-native V2 architecture and trust boundary | [`product-model.md`](product-model.md) · [`decisions/`](decisions/) |
 | Scan execution/action/revision schemas | [`execution.py`](../api/scan/execution.py) · [`action_plan.py`](../api/scan/action_plan.py) · [`continuation.py`](../api/scan/continuation.py) |
 | Historical pre-V2 mode policy | [`archive/smart-scan-policy.md`](https://github.com/andriyze/shakerscan/blob/ae5a4e231ff2f8f24eeb0abaded1df121cdcf7db/docs/archive/smart-scan-policy.md) |
 | OWASP coverage and intentional gaps | [`owasp-coverage-matrix.md`](owasp-coverage-matrix.md) |

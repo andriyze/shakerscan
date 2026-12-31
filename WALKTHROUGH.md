@@ -31,6 +31,8 @@ shakerscan agent codex
 # or: shakerscan agent claude
 # or: shakerscan agent opencode
 # or: shakerscan agent pi
+# or: shakerscan agent omp
+# or: shakerscan agent agy
 ```
 
 Starting inside `~/.shakerscan` lets the agent load `AGENTS.md` and the task-specific skills.
@@ -53,8 +55,16 @@ stops instead of waiting for a long-running scan.
 4. Leave active testing off for the first run.
 5. Submit and open the returned Scan Detail page.
 
-Scan Detail shows progress, current phase, logs, partial-result warnings, coverage, findings, proof
-state, deployment decision, and the final report.
+Scan Detail shows progress, current phase, logs, partial-result warnings, coverage, separate Risk
+and Assurance scores, findings, proof state, deployment decision, **Download SARIF** / JSON / PDF
+exports, and the final report. Set `SCAN_ID` to the finished Scan's ID in your terminal or CI
+environment to export SARIF 2.1.0 and evaluate the
+[release gate](docs/client.md#scan-reports-and-release-gates).
+
+```bash
+shakerscan scan sarif "$SCAN_ID" -o shakerscan.sarif
+shakerscan scan gate "$SCAN_ID"   # Only exit 0 passes the gate.
+```
 
 The **Thorough** budget increases ceilings but does not grant active authority. Confirm authorization
 with the agent before enabling **Active testing**, and follow the warnings in the UI. Do not use

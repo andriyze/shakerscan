@@ -1,10 +1,26 @@
 # Hunt architecture — AI-augmented penetration testing
 
-**Status:** Implemented direction with explicitly pending release acceptance; reconciled 2026-09-07.
+**Status (reconciled 2026-12-30):** current architecture and shipped capabilities reference.
 
-This is the canonical product direction for Hunt (operator direction, 2026-09-07), followed by the
-current measured state and how the 2.3.0 workstreams map onto it. It supersedes the earlier A0
-findings-only version of this file; those findings are preserved below under "Current state."
+This is the canonical product direction and architecture for Hunt. The historical 2026-09 baseline
+measurements are retained at the bottom of this document for reference.
+
+## Current shipped capabilities
+
+- **Progressive methodology library:** 42 testing methodologies (40 bindable plus 2 reference-only)
+  paired with 7 core guides (`GET /hunt/skills/core`). Binding supports `auto_read=true` so the
+  planner receives the methodology body in the same step while server-side audit trails record
+  delivery.
+- **Full-Hunt execution plane:** concurrent `http.batch` probing, `http.request` writes, multi-step
+  `http.workflow` and `browser.workflow` with cleanup/rollback contracts, `request.verify`,
+  CVE/finding-seeded Hunts (`--seed-finding`), Saved Hunt actions, and opt-in Live SSH streaming
+  (`ssh.exec`, see [`hunt-ssh.md`](hunt-ssh.md)).
+- **Authorization and bounds:** standing target authorization integrates with Hunt starts, pre-approved
+  launch bounds (`--allow`, including the `full-hunt` preset), and in-chat or strict out-of-band
+  permission approvals (`shakerscan approve <id>`).
+- **Proof integrity and comparison:** active verified findings are preserved against later unverified
+  scan upserts, and Hunt-vs-Scan verified comparisons measure additive proof without weakening the
+  deterministic proof boundary.
 
 ## Goal
 
