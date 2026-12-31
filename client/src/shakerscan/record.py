@@ -39,17 +39,21 @@ from ._capture import (
     CaptureUploader,
     CdpFlowRecorder,
     UploadError,
+    _expects_response_body,
     classify,
     effective_limits,
     encode_json,
     endpoint_key,
+    flow_from_playwright,
+    origin_of,
 )
 from ._vendored import helper
 
 TEST_HOOKS_ENV = "SHAKERSCAN_RECORD_TEST_HOOKS"
 KEEPALIVE_SECONDS = 300.0
-TICK_MS = 250
+TICK_MS = 100
 FINAL_ATTEMPTS = 8
+MAX_DROPPED_ORIGINS = 50
 # Earlier clients kept the browser profile in a temporary directory with this prefix; one left by
 # a crash (cookies, cache) is removed on the next start once it is this old.
 STALE_PROFILE_PREFIX = "shakerscan-record-"
@@ -212,6 +216,34 @@ def close_capture(api: Any, capture_id: str, dropped: Mapping[str, int], *, slee
     raise AssertionError("unreachable")
 
 
+def discard_capture(api: Any, capture_id: str) -> bool:
+    """Best-effort removal of an empty capture that failed before the browser loaded the target
+    (for example a TLS error before --ignore-https-errors), freeing its name."""
+    request_fn = getattr(api, "request", None)
+    if not callable(request_fn):
+        return False
+    path = f"/request-collections/{urllib.parse.quote(capture_id, safe='')}"
+    try:
+        request_fn("DELETE", path)
+        return True
+    except (UploadError, OSError):
+        return False
+
+
+def _default_start_url(target_arg: str, target_url: str) -> str:
+    """Preserve a path/query/fragment passed on ``target`` (e.g. ``https://app/admin/login``)
+    when ``--start-url`` was omitted, rather than discarding it back to the target's root URL."""
+    raw = str(target_arg or "").strip()
+    if raw.startswith(("http://", "https://")):
+        try:
+            parts = urllib.parse.urlsplit(raw)
+        except ValueError:
+            return target_url
+        if parts.path not in ("", "/") or parts.query or parts.fragment:
+            return raw
+    return target_url
+
+
 def _message(exc: UploadError) -> str:
     detail = exc.detail.get("detail") if isinstance(exc.detail, Mapping) else None
     if isinstance(detail, Mapping):
@@ -253,8 +285,11 @@ class Recording:
         self.uploader = CaptureUploader(api.post, self.capture_id, sleep=sleep, attempts=1,
                                         max_bytes=self.limits["max_batch_bytes"])
         self.dropped = {"out_of_scope": 0, "assets": 0}
+        self.out_of_scope_origins: dict[str, int] = {}
         self.endpoints: set[str] = set()
         self.unfinished = 0
+        self.response_bodies_missed = 0
+        self.has_http_response = False
         self.last_upload = time.monotonic()
         self.retry_at = 0.0
         self.failures = 0
@@ -262,15 +297,24 @@ class Recording:
         self._progress = progress
         self._reported_uploaded = 0
 
+    def wants_flow(self, flow: Mapping[str, Any] | None) -> bool:
+        """Whether this flow is in-scope and kept (not dropped as out-of-scope or an asset)."""
+        return bool(flow) and classify(flow, self.allowed_origins, include_assets=self.include_assets) == "upload"
+
     def offer(self, flow: Mapping[str, Any] | None, now: float) -> None:
         if flow is None:
             return
         verdict = classify(flow, self.allowed_origins, include_assets=self.include_assets)
         if verdict == "out_of_scope":
             self.dropped["out_of_scope"] += 1
+            origin = origin_of(str(flow.get("url") or ""))
+            if origin and (origin in self.out_of_scope_origins or len(self.out_of_scope_origins) < MAX_DROPPED_ORIGINS):
+                self.out_of_scope_origins[origin] = self.out_of_scope_origins.get(origin, 0) + 1
         elif verdict == "asset":
             self.dropped["assets"] += 1
         else:
+            if flow.get("status") is not None:
+                self.has_http_response = True
             self.endpoints.add(endpoint_key(flow))
             self.batcher.add(dict(flow), now)
 
@@ -317,45 +361,333 @@ class Recording:
             return False
 
 
-def _attach(context: Any, page: Any, sessions: list[tuple[Any, CdpFlowRecorder, list]], limits: Mapping[str, int]) -> None:
-    session = context.new_cdp_session(page)
-    recorder = CdpFlowRecorder(limits)
-    events: list[tuple[str, dict]] = []
-    for name in (
-        "requestWillBeSent", "requestWillBeSentExtraInfo", "responseReceived", "responseReceivedExtraInfo",
-        "loadingFinished", "loadingFailed", "webSocketCreated", "webSocketWillSendHandshakeRequest",
-        "webSocketHandshakeResponseReceived", "webSocketFrameSent", "webSocketFrameReceived", "webSocketClosed",
-    ):
-        method = f"Network.{name}"
-        # Handlers only queue: bodies are fetched from the main loop, outside event dispatch.
-        session.on(method, lambda params, method=method: events.append((method, params)))
-    session.send("Network.enable", {"maxTotalBufferSize": 64 * 1024 * 1024, "maxResourceBufferSize": 8 * 1024 * 1024})
-    sessions.append((session, recorder, events))
+_CDP_NETWORK_EVENTS = (
+    "requestWillBeSent", "requestWillBeSentExtraInfo", "responseReceived", "responseReceivedExtraInfo",
+    "loadingFinished", "loadingFailed", "webSocketCreated", "webSocketWillSendHandshakeRequest",
+    "webSocketHandshakeResponseReceived", "webSocketFrameSent", "webSocketFrameReceived", "webSocketClosed",
+)
 
 
-def _process(sessions: list[tuple[Any, CdpFlowRecorder, list]], recording: Recording) -> None:
-    for session, recorder, events in sessions:
+def _complete_cdp_fetch(session: Any, recorder: CdpFlowRecorder, request_id: str,
+                        wants_post: bool, recording: Any) -> None:
+    """Fetch response body (and post data when needed) for an in-scope non-asset CDP request."""
+    wants_flow = getattr(recording, "wants_flow", None)
+    peeked = recorder.peek(request_id)
+    keep = wants_flow(peeked) if callable(wants_flow) and peeked is not None else True
+    body = post_data = None
+    encoded = post_encoded = body_missed = False
+    if keep:
+        try:
+            fetched = session.send("Network.getResponseBody", {"requestId": request_id})
+            body, encoded = fetched.get("body"), bool(fetched.get("base64Encoded"))
+        except Exception:  # evicted, a redirect or no body: the flow keeps its metadata
+            body_missed = True
+        if wants_post:
+            try:
+                fetched_post = session.send("Network.getRequestPostData", {"requestId": request_id})
+                post_data = fetched_post.get("postData")
+                post_encoded = bool(fetched_post.get("base64Encoded"))
+            except Exception:
+                pass
+    flow = recorder.complete(
+        request_id, body=body, base64_encoded=encoded,
+        post_data=post_data, post_data_base64=post_encoded, body_missed=body_missed,
+    )
+    offer = getattr(recording, "offer", None)
+    if callable(offer):
+        offer(flow, time.monotonic())
+
+
+def _process_one(session: Any, recorder: CdpFlowRecorder, events: list[tuple[str, dict]],
+                 recording: Any, guard: list[bool] | None = None) -> None:
+    """Drain queued CDP events for one session; a re-entrancy guard keeps FIFO ordering when
+    ``session.send`` dispatches additional events while fetching a body."""
+    if guard is not None:
+        if guard[0]:
+            return
+        guard[0] = True
+    try:
+        offer = getattr(recording, "offer", None)
         while events:
             method, params = events.pop(0)
             for action in recorder.handle(method, params):
                 if action[0] == "flow":
-                    recording.offer(action[1], time.monotonic())
+                    if callable(offer):
+                        offer(action[1], time.monotonic())
                     continue
-                request_id, wants_post = action[1], action[2]
-                body = post_data = None
-                encoded = False
+                _complete_cdp_fetch(session, recorder, action[1], action[2], recording)
+    finally:
+        if guard is not None:
+            guard[0] = False
+
+
+def _attach_child_targets(session: Any, limits: Mapping[str, int], recording: Any,
+                          child_recorders: dict[str, CdpFlowRecorder]) -> None:
+    """Auto-attach to Web Workers and nested targets via ``Target.setAutoAttach(flatten=False)``
+    so requests initiated inside workers are captured alongside page traffic."""
+    next_id = [0]
+    pending_rpc: dict[int, tuple[str, str, str, dict[str, Any]]] = {}
+
+    def _alloc_id() -> int:
+        next_id[0] += 1
+        return next_id[0]
+
+    def send_child(child_sid: str, method: str, params: Mapping[str, Any] | None = None,
+                   *, rpc_id: int | None = None) -> int:
+        msg_id = _alloc_id() if rpc_id is None else rpc_id
+        payload: dict[str, Any] = {"id": msg_id, "method": method}
+        if params:
+            payload["params"] = dict(params)
+        try:
+            session.send("Target.sendMessageToTarget", {
+                "sessionId": child_sid,
+                "message": json.dumps(payload, separators=(",", ":")),
+            })
+        except Exception:
+            pass
+        return msg_id
+
+    def finalize_child_fetch(child_sid: str, request_id: str, state: dict[str, Any]) -> None:
+        rec = child_recorders.get(child_sid)
+        if rec is None:
+            return
+        flow = rec.complete(
+            request_id,
+            body=state.get("body"),
+            base64_encoded=bool(state.get("base64")),
+            post_data=state.get("post_data"),
+            post_data_base64=bool(state.get("post_base64")),
+            body_missed=bool(state.get("body_missed")),
+        )
+        offer = getattr(recording, "offer", None)
+        if callable(offer):
+            offer(flow, time.monotonic())
+
+    def on_attached(params: Mapping[str, Any]) -> None:
+        child_sid = str(params.get("sessionId") or "")
+        if not child_sid:
+            return
+        child_recorders[child_sid] = CdpFlowRecorder(limits)
+        send_child(child_sid, "Network.enable", {
+            "maxTotalBufferSize": 64 * 1024 * 1024, "maxResourceBufferSize": 8 * 1024 * 1024,
+        })
+        if params.get("waitingForDebugger"):
+            send_child(child_sid, "Runtime.runIfWaitingForDebugger")
+
+    def on_detached(params: Mapping[str, Any]) -> None:
+        child_sid = str(params.get("sessionId") or "")
+        rec = child_recorders.pop(child_sid, None)
+        if rec is None:
+            return
+        offer = getattr(recording, "offer", None)
+        for flow in rec.drain():
+            if callable(offer):
+                offer(flow, time.monotonic())
+        if hasattr(recording, "unfinished"):
+            recording.unfinished += rec.dropped_unfinished
+        if hasattr(recording, "response_bodies_missed"):
+            recording.response_bodies_missed += rec.response_bodies_missed
+
+    def on_message(params: Mapping[str, Any]) -> None:
+        child_sid = str(params.get("sessionId") or "")
+        raw_msg = params.get("message")
+        if not child_sid or not isinstance(raw_msg, str):
+            return
+        try:
+            msg = json.loads(raw_msg)
+        except ValueError:
+            return
+        if not isinstance(msg, Mapping):
+            return
+        rpc_id = msg.get("id")
+        if isinstance(rpc_id, int) and rpc_id in pending_rpc:
+            c_sid, req_id, kind, state = pending_rpc.pop(rpc_id)
+            result = msg.get("result") if isinstance(msg.get("result"), Mapping) else None
+            if kind == "body":
+                if result is not None:
+                    state["body"] = result.get("body")
+                    state["base64"] = bool(result.get("base64Encoded"))
+                else:
+                    state["body_missed"] = True
+            elif kind == "post" and result is not None:
+                state["post_data"] = result.get("postData")
+                state["post_base64"] = bool(result.get("base64Encoded"))
+            state["remaining"] -= 1
+            if state["remaining"] <= 0:
+                finalize_child_fetch(c_sid, req_id, state)
+            return
+        method = str(msg.get("method") or "")
+        if not method.startswith("Network."):
+            return
+        rec = child_recorders.get(child_sid)
+        if rec is None:
+            return
+        offer = getattr(recording, "offer", None)
+        wants_flow = getattr(recording, "wants_flow", None)
+        for action in rec.handle(method, msg.get("params") or {}):
+            if action[0] == "flow":
+                if callable(offer):
+                    offer(action[1], time.monotonic())
+                continue
+            req_id, wants_post = action[1], action[2]
+            peeked = rec.peek(req_id)
+            keep = wants_flow(peeked) if callable(wants_flow) and peeked is not None else True
+            if not keep:
+                if callable(offer):
+                    offer(rec.complete(req_id), time.monotonic())
+                continue
+            state: dict[str, Any] = {"remaining": 2 if wants_post else 1}
+            b_id = _alloc_id()
+            pending_rpc[b_id] = (child_sid, req_id, "body", state)
+            p_id = _alloc_id() if wants_post else None
+            if p_id is not None:
+                pending_rpc[p_id] = (child_sid, req_id, "post", state)
+            send_child(child_sid, "Network.getResponseBody", {"requestId": req_id}, rpc_id=b_id)
+            if p_id is not None:
+                send_child(child_sid, "Network.getRequestPostData", {"requestId": req_id}, rpc_id=p_id)
+
+    try:
+        session.on("Target.attachedToTarget", on_attached)
+        session.on("Target.detachedFromTarget", on_detached)
+        session.on("Target.receivedMessageFromTarget", on_message)
+        session.send("Target.setAutoAttach", {
+            "autoAttach": True,
+            "waitForDebuggerOnStart": True,
+            "flatten": False,
+        })
+    except Exception:
+        pass
+
+
+def _attach(context: Any, page: Any, sessions: list[tuple[Any, CdpFlowRecorder, list]],
+            limits: Mapping[str, int], recording: Any = None,
+            attached_pages: set[int] | None = None,
+            child_stores: list[dict[str, CdpFlowRecorder]] | None = None) -> None:
+    session = context.new_cdp_session(page)
+    recorder = CdpFlowRecorder(limits)
+    events: list[tuple[str, dict]] = []
+    guard = [False]
+
+    def on_event(params: dict, method: str) -> None:
+        events.append((method, params))
+        # Fetch response bodies as soon as loadingFinished arrives so an immediate navigation
+        # does not evict the previous document's network buffer before the main loop ticks.
+        if recording is not None and method == "Network.loadingFinished":
+            _process_one(session, recorder, events, recording, guard)
+
+    for name in _CDP_NETWORK_EVENTS:
+        method = f"Network.{name}"
+        session.on(method, lambda params, method=method: on_event(params, method))
+    session.send("Network.enable", {"maxTotalBufferSize": 64 * 1024 * 1024, "maxResourceBufferSize": 8 * 1024 * 1024})
+    # Mark attached only once Network.enable is active so requests during session setup fall back
+    # to the context listener instead of slipping through the gap.
+    if attached_pages is not None:
+        attached_pages.add(id(page))
+    if recording is not None:
+        children: dict[str, CdpFlowRecorder] = {}
+        _attach_child_targets(session, limits, recording, children)
+        if child_stores is not None:
+            child_stores.append(children)
+    sessions.append((session, recorder, events))
+
+
+def _attach_context_fallback(context: Any, recording: Any, attached_pages: set[int]) -> None:
+    """Capture requests that fire before a popup's page CDP session attaches (initial navigation
+    and redirects of ``window.open`` / ``target=_blank``) and Service Worker traffic, without
+    duplicating traffic on pages that already have a CDP session attached."""
+    fallback_reqs: dict[int, tuple[float, str]] = {}
+
+    def _page_id(req: Any) -> int | None:
+        try:
+            frame = req.frame
+            pg = frame.page if frame else None
+            return id(pg) if pg is not None else None
+        except Exception:
+            return None
+
+    def on_request(req: Any) -> None:
+        has_sw = bool(getattr(req, "service_worker", None))
+        pg_id = _page_id(req)
+        if has_sw or pg_id is None or pg_id not in attached_pages:
+            started_at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".000Z"
+            fallback_reqs[id(req)] = (time.monotonic(), started_at)
+
+    def on_done(req: Any) -> None:
+        started = fallback_reqs.pop(id(req), None)
+        if started is None:
+            return
+        started_mono, started_at = started
+        duration_ms = (time.monotonic() - started_mono) * 1000.0
+        resp = None
+        try:
+            resp = req.response()
+        except Exception:
+            pass
+        status = getattr(resp, "status", None) if resp is not None else None
+        status_text = getattr(resp, "status_text", "") if resp is not None else ""
+        url = str(getattr(req, "url", "") or "")
+        method = str(getattr(req, "method", "GET") or "GET").upper()
+        resource_type = str(getattr(req, "resource_type", "other") or "other").lower()
+
+        resp_headers: dict[str, str] = {}
+        req_headers: dict[str, str] = {}
+        req_body: bytes | None = None
+        resp_body: bytes | None = None
+
+        wants_flow = getattr(recording, "wants_flow", None)
+        probe = {"url": url, "resource_type": resource_type, "response_mime_type": None}
+        if resp is not None:
+            try:
+                resp_headers = dict(resp.all_headers() or {})
+                probe["response_mime_type"] = (resp_headers.get("content-type") or "").split(";", 1)[0].strip() or None
+            except Exception:
+                pass
+        keep = wants_flow(probe) if callable(wants_flow) else True
+        if keep:
+            try:
+                req_headers = dict(req.all_headers() or {})
+            except Exception:
+                pass
+            try:
+                req_body = req.post_data_buffer
+            except Exception:
+                pass
+            if resp is not None and _expects_response_body(method, status):
                 try:
-                    fetched = session.send("Network.getResponseBody", {"requestId": request_id})
-                    body, encoded = fetched.get("body"), bool(fetched.get("base64Encoded"))
-                except Exception:  # evicted, a redirect or no body: the flow keeps its metadata
-                    pass
-                if wants_post:
-                    try:
-                        post_data = session.send("Network.getRequestPostData", {"requestId": request_id}).get("postData")
-                    except Exception:
-                        pass
-                recording.offer(recorder.complete(request_id, body=body, base64_encoded=encoded,
-                                                  post_data=post_data), time.monotonic())
+                    resp_body = resp.body()
+                except Exception:
+                    if hasattr(recording, "response_bodies_missed"):
+                        recording.response_bodies_missed += 1
+
+        flow = flow_from_playwright(
+            method=method,
+            url=url,
+            resource_type=resource_type,
+            request_headers=req_headers,
+            response_headers=resp_headers,
+            status=status,
+            status_text=status_text,
+            request_body=req_body,
+            response_body=resp_body,
+            started_at=started_at,
+            duration_ms=duration_ms,
+            limits=getattr(recording, "limits", None),
+        )
+        offer = getattr(recording, "offer", None)
+        if callable(offer):
+            offer(flow, time.monotonic())
+
+    try:
+        context.on("request", on_request)
+        context.on("requestfinished", on_done)
+        context.on("requestfailed", on_done)
+    except Exception:
+        pass
+
+
+def _process(sessions: list[tuple[Any, CdpFlowRecorder, list]], recording: Any) -> None:
+    for session, recorder, events in sessions:
+        _process_one(session, recorder, events, recording)
 
 
 def remove_stale_profiles(directory: str | None = None, *, now: float | None = None) -> int:
@@ -395,14 +727,22 @@ def run_browser(recording: Recording, start_url: str, *, headless: bool, script:
     from playwright.sync_api import sync_playwright
 
     sessions: list[tuple[Any, CdpFlowRecorder, list]] = []
+    attached_pages: set[int] = set()
+    child_stores: list[dict[str, CdpFlowRecorder]] = []
     reason = "browser closed"
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=headless, args=BROWSER_ARGS)
         context = browser.new_context(ignore_https_errors=True) if ignore_https_errors else browser.new_context()
         try:
+            _attach_context_fallback(context, recording, attached_pages)
             page = context.new_page()
-            _attach(context, page, sessions, recording.limits)
-            context.on("page", lambda new_page: _attach(context, new_page, sessions, recording.limits))
+            _attach(context, page, sessions, recording.limits, recording, attached_pages, child_stores)
+            context.on(
+                "page",
+                lambda new_page: _attach(
+                    context, new_page, sessions, recording.limits, recording, attached_pages, child_stores
+                ),
+            )
             page.goto(start_url, wait_until="commit")
             if script:
                 runpy.run_path(script)["run"](page)
@@ -431,10 +771,17 @@ def run_browser(recording: Recording, start_url: str, *, headless: bool, script:
             reason = "interrupted"
         finally:
             _process(sessions, recording)
-            for _session, recorder, _events in sessions:
+            offer = getattr(recording, "offer", None)
+            all_recorders: list[CdpFlowRecorder] = [rec for _s, rec, _e in sessions]
+            for store in child_stores:
+                all_recorders.extend(store.values())
+            for recorder in all_recorders:
                 for flow in recorder.drain():
-                    recording.offer(flow, time.monotonic())
+                    if callable(offer):
+                        offer(flow, time.monotonic())
                 recording.unfinished += recorder.dropped_unfinished
+                if hasattr(recording, "response_bodies_missed"):
+                    recording.response_bodies_missed += recorder.response_bodies_missed
             for closable in (context, browser):
                 try:
                     closable.close()
@@ -450,6 +797,23 @@ def summary(capture: Mapping[str, Any], recording: Recording, closed: Mapping[st
     target_id = str(capture.get("target_id") or "")
     target_url = str(capture.get("target_url") or "")
     totals = recording.uploader.totals
+    flows_summary: dict[str, Any] = {
+        # The server's count: an acknowledged retry reports no new flows of its own.
+        "uploaded": int(state.get("flow_count") if state.get("flow_count") is not None else totals.accepted),
+        "refused_by_server": totals.refused_out_of_scope + totals.refused_over_limit,
+        "dropped_out_of_scope": recording.dropped["out_of_scope"],
+        "dropped_assets": recording.dropped["assets"],
+        "bodies_dropped": int(state.get("bodies_dropped") or totals.bodies_dropped),
+        "unfinished": recording.unfinished,
+        "not_uploaded": sum(len(flows) for _seq, flows in recording.uploader.queue),
+        "bodies_withheld_too_large": totals.bodies_withheld,
+        "too_large": totals.too_large,
+        "response_bodies_missed": int(getattr(recording, "response_bodies_missed", 0)),
+    }
+    oos_origins = getattr(recording, "out_of_scope_origins", None) or {}
+    if oos_origins:
+        top_origins = sorted(oos_origins.items(), key=lambda item: (-item[1], item[0]))[:10]
+        flows_summary["dropped_out_of_scope_origins"] = dict(top_origins)
     return {
         "capture_id": recording.capture_id,
         "name": capture.get("name"),
@@ -458,18 +822,7 @@ def summary(capture: Mapping[str, Any], recording: Recording, closed: Mapping[st
         "state": "closed" if closed else "open",
         "ended": reason,
         "complete": complete and bool(closed),
-        "flows": {
-            # The server's count: an acknowledged retry reports no new flows of its own.
-            "uploaded": int(state.get("flow_count") if state.get("flow_count") is not None else totals.accepted),
-            "refused_by_server": totals.refused_out_of_scope + totals.refused_over_limit,
-            "dropped_out_of_scope": recording.dropped["out_of_scope"],
-            "dropped_assets": recording.dropped["assets"],
-            "bodies_dropped": int(state.get("bodies_dropped") or totals.bodies_dropped),
-            "unfinished": recording.unfinished,
-            "not_uploaded": sum(len(flows) for _seq, flows in recording.uploader.queue),
-            "bodies_withheld_too_large": totals.bodies_withheld,
-            "too_large": totals.too_large,
-        },
+        "flows": flows_summary,
         "endpoints": int(state.get("endpoint_count") or len(recording.endpoints)),
         "stopped": recording.stopped,
         # A Scan or Hunt uses a capture once it is closed (the server refuses an open one).
@@ -486,17 +839,27 @@ def summary(capture: Mapping[str, Any], recording: Recording, closed: Mapping[st
 
 def render(result: Mapping[str, Any]) -> str:
     flows = result["flows"]
+    oos_detail = ""
+    oos_origins = flows.get("dropped_out_of_scope_origins")
+    if isinstance(oos_origins, Mapping) and oos_origins:
+        shown = ", ".join(f"{origin}: {count}" for origin, count in list(oos_origins.items())[:5])
+        oos_detail = f" ({shown})"
     lines = [
         f"Browser capture {result['name']} ({result['capture_id']}): {result['state']}, ended: {result['ended']}",
         f"  in scope ({', '.join(result['allowed_origins'])}): {flows['uploaded']} requests uploaded, "
         f"{result['endpoints']} endpoints",
-        f"  dropped before upload: {flows['dropped_out_of_scope']} out of scope, {flows['dropped_assets']} assets "
-        "(--include-assets keeps them)",
+        f"  dropped before upload: {flows['dropped_out_of_scope']} out of scope{oos_detail}, "
+        f"{flows['dropped_assets']} assets (--include-assets keeps them)",
     ]
     if flows["refused_by_server"]:
         lines.append(f"  refused by the server: {flows['refused_by_server']} (scope or the capture's limits)")
     if flows["bodies_dropped"]:
         lines.append(f"  {flows['bodies_dropped']} requests kept without bodies: the capture document reached its size limit")
+    if flows.get("response_bodies_missed"):
+        lines.append(
+            f"  {flows['response_bodies_missed']} responses kept without bodies: "
+            "browser navigated away before body read"
+        )
     if flows["unfinished"]:
         lines.append(f"  {flows['unfinished']} requests never finished and were not kept")
     if flows.get("bodies_withheld_too_large"):
@@ -560,7 +923,7 @@ def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) ->
     capture = create_capture(api, args.target, args.name)
     progress = None if args.json else sys.stderr.write
     recording = Recording(capture, api, include_assets=args.include_assets, progress=progress)
-    start_url = args.start_url or str(capture.get("target_url") or "")
+    start_url = args.start_url or _default_start_url(args.target, str(capture.get("target_url") or ""))
     if not args.json:
         sys.stderr.write(
             f"Recording {', '.join(recording.allowed_origins)} into {capture.get('name')} ({recording.capture_id}).\n"
@@ -577,6 +940,15 @@ def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) ->
     except Exception as exc:
         browser_error = exc
         reason = f"browser error: {exc}"
+    if browser_error is not None and recording.uploader.totals.batches == 0 and not recording.has_http_response:
+        # Startup failed before any real HTTP response was captured (e.g. self-signed TLS error):
+        # discard the empty capture so it does not pollute the library or hold --name.
+        if not discard_capture(api, recording.capture_id):
+            try:
+                close_capture(api, recording.capture_id, recording.dropped)
+            except UploadError:
+                pass
+        raise RecordError(_browser_error_message(browser_error)) from None
     complete = recording.finish()
     closed = None
     if complete:
@@ -592,4 +964,4 @@ def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) ->
     return 0 if result["complete"] else 1
 
 
-__all__ = ["ApiClient", "RecordError", "Recording", "add_parser", "cmd_record", "render", "summary"]
+__all__ = ["ApiClient", "RecordError", "Recording", "add_parser", "cmd_record", "discard_capture", "render", "summary"]

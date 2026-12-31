@@ -20,6 +20,7 @@ from .device_postman import (
 )
 from .device_request_formats import (
     CAPTURE_FORMAT,
+    CAPTURED_NON_REPLAYABLE_STREAM,
     CAPTURED_PATH_CREDENTIAL_WITHHELD,
     RequestImportError,
     _request_id as _har_request_id,
@@ -41,6 +42,16 @@ REQUEST_COLLECTION_AGENT_PREVIEW_MAX = 200
 REQUEST_COLLECTION_PAGE_MAX = 500
 REQUEST_COLLECTION_DOCUMENT_DEFAULT_BYTES = 25 * 1024 * 1024
 REQUEST_COLLECTION_DOCUMENT_HARD_MAX_BYTES = HARD_MAX_COLLECTION_BYTES
+
+
+def _normalize_body_mode(raw: Any) -> str:
+    """Drop per-request multipart boundary tokens from stored body_mode/content_type labels."""
+    value = str(raw or "none").strip().lower()
+    if not value:
+        return "none"
+    if value.startswith("multipart/form-data"):
+        return "multipart/form-data"
+    return value[:160]
 
 
 def _flatten_body_field_names(value: Any, *, prefix: str = "", depth: int = 0) -> list[str]:
@@ -66,7 +77,7 @@ def _flatten_body_field_names(value: Any, *, prefix: str = "", depth: int = 0) -
 
 def _public_body_metadata(request: Mapping[str, Any]) -> tuple[str, list[str]]:
     """Extract only encoding and field paths from one worker-private request body."""
-    content_type = str(request.get("body_mode") or "none").strip().lower()[:160]
+    content_type = _normalize_body_mode(request.get("body_mode"))
     body = request.get("body")
     if isinstance(body, str):
         raw = body.encode("utf-8", errors="replace")
@@ -91,8 +102,17 @@ def _public_body_metadata(request: Mapping[str, Any]) -> tuple[str, list[str]]:
         elif "multipart/form-data" in content_type:
             fields = [
                 match.decode("utf-8", errors="replace")[:160]
-                for match in re.findall(br'name="([^"\r\n]{1,160})"', raw[:512 * 1024])[:128]
+                for match in re.findall(
+                    br'content-disposition:[^\r\n]*?\bname="([^"\r\n]{1,160})"',
+                    raw[:512 * 1024],
+                    re.I,
+                )[:128]
             ]
+            if not fields:
+                fields = [
+                    match.decode("utf-8", errors="replace")[:160]
+                    for match in re.findall(br'\bname="([^"\r\n]{1,160})"', raw[:512 * 1024])[:128]
+                ]
     except (UnicodeDecodeError, ValueError, TypeError, json.JSONDecodeError):
         fields = []
     return content_type, list(dict.fromkeys(fields))[:128]
@@ -326,7 +346,7 @@ def index_appended_har_entries(
             "folder": request.get("folder"),
             "method": method,
             "url": redacted,
-            "body_mode": str(request.get("body_mode") or "none")[:100],
+            "body_mode": _normalize_body_mode(request.get("body_mode"))[:100],
             "content_type": content_type,
             "body_field_names": body_field_names,
             "auth_type": str(request.get("auth_type") or "none")[:200],
@@ -334,6 +354,7 @@ def index_appended_har_entries(
             "safe_method": method in SAFE_METHODS,
             "supported": (
                 method in SUPPORTED_METHODS and bool(url) and not request.get("error")
+                and not request.get("_non_replayable_stream")
                 and not captured_path_credential_segments(url, recorded)
             ),
         })
@@ -363,9 +384,9 @@ def redacted_index(requests: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]
             "method": method,
             "redacted_url": redacted_url,
             "normalized_path": _canonical_index_path(redacted_url),
-            "body_mode": str(request.get("body_mode") or "none")[:80],
-            "content_type": str(
-                request.get("content_type") or request.get("body_mode") or "none"
+            "body_mode": _normalize_body_mode(request.get("body_mode"))[:80],
+            "content_type": _normalize_body_mode(
+                request.get("content_type") or request.get("body_mode")
             )[:160],
             "body_field_names": [
                 str(name).strip()[:160]
@@ -455,9 +476,9 @@ def select_requests(
     tags = set(selector.tags)
     selected: list[dict[str, Any]] = []
     for request in resolved:
-        # A capture request whose path is a recorded credential is never replayed; leaving it
-        # out keeps it from failing the rest of the selection.
-        if request.get("error") == CAPTURED_PATH_CREDENTIAL_WITHHELD:
+        # A capture request whose path is a recorded credential or a non-replayable stream
+        # (WebSocket/SSE) is never replayed; leaving it out keeps it from failing the rest.
+        if request.get("error") in {CAPTURED_PATH_CREDENTIAL_WITHHELD, CAPTURED_NON_REPLAYABLE_STREAM}:
             continue
         method = str(request.get("method") or "GET").upper()
         if selector.safe_methods_only and method not in SAFE_METHODS:

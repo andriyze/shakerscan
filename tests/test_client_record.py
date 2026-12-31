@@ -821,3 +821,212 @@ def test_summary_next_hunt_command_includes_target_kind():
                          complete=True, reason="browser closed")
     assert "--target-kind web" in res["next"]["hunt"]
 
+
+def test_cdp_recorder_preserves_binary_multipart_post_data_and_beacons():
+    import base64
+
+    recorder = CdpFlowRecorder()
+    raw_mp = (
+        b"------Boundary1\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nsecret\r\n"
+        b"------Boundary1\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\n"
+        b"\x00\x01\xff\xfe\r\n------Boundary1--\r\n"
+    )
+    b64_mp = base64.b64encode(raw_mp).decode("ascii")
+    # Chromium emits empty string postData with hasPostData=True for binary FormData.
+    recorder.handle("Network.requestWillBeSent", {
+        "requestId": "mp1", "type": "Fetch",
+        "request": {"method": "POST", "url": "https://app.example.test/upload",
+                    "headers": {"Content-Type": "multipart/form-data; boundary=----Boundary1"},
+                    "hasPostData": True, "postData": ""},
+    })
+    recorder.handle("Network.responseReceived", {
+        "requestId": "mp1", "response": {"status": 200, "statusText": "OK", "headers": {}},
+    })
+    actions = recorder.handle("Network.loadingFinished", {"requestId": "mp1"})
+    assert actions == [("fetch", "mp1", True)]
+    flow = recorder.complete("mp1", body="ok", post_data=b64_mp, post_data_base64=True)
+    assert flow["request_body_encoding"] == "base64"
+    assert base64.b64decode(flow["request_body"]) == raw_mp
+
+    # Unload sendBeacon and keepalive POST stay in drain(), while unfinished GET is dropped.
+    recorder.handle("Network.requestWillBeSent", {
+        "requestId": "b1", "type": "Ping",
+        "request": {"method": "POST", "url": "https://app.example.test/beacon", "headers": {}, "postData": "{\"ok\":1}"},
+    })
+    recorder.handle("Network.requestWillBeSent", {
+        "requestId": "k1", "type": "Fetch",
+        "request": {"method": "POST", "url": "https://app.example.test/keepalive", "headers": {}, "postData": "x=1"},
+    })
+    recorder.handle("Network.requestWillBeSent", {
+        "requestId": "g1", "type": "Fetch",
+        "request": {"method": "GET", "url": "https://app.example.test/hanging", "headers": {}},
+    })
+    drained = recorder.drain()
+    assert [f["url"] for f in drained] == ["https://app.example.test/beacon", "https://app.example.test/keepalive"]
+    assert recorder.dropped_unfinished == 1
+
+
+def test_cdp_body_missed_counts_only_body_bearing_statuses_and_skips_assets():
+    recorder = CdpFlowRecorder()
+    for rid, method, status in (("ok", "POST", 200), ("redir", "GET", 302), ("empty", "DELETE", 204), ("head", "HEAD", 200)):
+        recorder.handle("Network.requestWillBeSent", {
+            "requestId": rid, "type": "Fetch",
+            "request": {"method": method, "url": f"https://app.example.test/{rid}", "headers": {}},
+        })
+        recorder.handle("Network.responseReceived", {
+            "requestId": rid, "response": {"status": status, "statusText": "", "headers": {}},
+        })
+        recorder.complete(rid, body=None, body_missed=True)
+    assert recorder.response_bodies_missed == 1
+
+
+def test_recording_tracks_out_of_scope_origins_and_default_start_url_keeps_path():
+    class _DummyApi:
+        def post(self, path, payload, *, body=None):
+            return {"accepted": 0}
+
+    rec = record.Recording(CAPTURE, _DummyApi(), include_assets=False)
+    rec.offer({"method": "GET", "url": "https://api.other.test/v1/a", "resource_type": "fetch"}, 0.0)
+    rec.offer({"method": "GET", "url": "https://api.other.test/v1/b", "resource_type": "fetch"}, 0.0)
+    rec.offer({"method": "GET", "url": "https://cdn.other.test/x.js", "resource_type": "script"}, 0.0)
+    rec.response_bodies_missed = 2
+    res = record.summary(CAPTURE, rec, {"state": "closed", "capture": {"flow_count": 0, "endpoint_count": 0}},
+                         complete=True, reason="browser closed")
+    assert res["flows"]["dropped_out_of_scope_origins"] == {
+        "https://api.other.test": 2, "https://cdn.other.test": 1,
+    }
+    assert res["flows"]["response_bodies_missed"] == 2
+    rendered = record.render(res)
+    assert "https://api.other.test: 2" in rendered
+    assert "2 responses kept without bodies" in rendered
+
+    assert record._default_start_url("https://app.example.test/admin/login?tab=1", "https://app.example.test") == (
+        "https://app.example.test/admin/login?tab=1"
+    )
+    assert record._default_start_url("https://app.example.test/", "https://app.example.test/app") == (
+        "https://app.example.test/app"
+    )
+    assert record._default_start_url("00000000-0000-0000-0000-000000000001", "https://app.example.test") == (
+        "https://app.example.test"
+    )
+
+
+def test_cmd_record_discards_empty_capture_on_browser_startup_error(monkeypatch):
+    import types
+
+    discarded: list[str] = []
+    closed_calls: list[str] = []
+    monkeypatch.setattr(record.importlib.util, "find_spec", lambda name: object() if name == "playwright" else None)
+    monkeypatch.setattr(record, "remove_stale_profiles", lambda: 0)
+    monkeypatch.setattr(record, "create_capture", lambda api, target, name: dict(CAPTURE))
+    monkeypatch.setattr(
+        record, "run_browser",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("Page.goto: net::ERR_CERT_AUTHORITY_INVALID")),
+    )
+    monkeypatch.setattr(record, "discard_capture", lambda api, cid: (discarded.append(cid) or True))
+    monkeypatch.setattr(record, "close_capture", lambda api, cid, dropped: closed_calls.append(cid))
+    args = types.SimpleNamespace(
+        target="https://app.example.test", name="my-cap", start_url=None, include_assets=False,
+        ignore_https_errors=False, tenant=None, json=False, headless=True, script=None, timeout=30.0,
+    )
+    with pytest.raises(record.RecordError, match="--ignore-https-errors"):
+        record.cmd_record(args, base_url="http://127.0.0.1:8080", token=None)
+    assert discarded == [CAPTURE["id"]]
+    assert closed_calls == []
+
+
+def test_child_target_worker_and_context_fallback_capture_flows():
+    import types
+
+    offered: list[dict] = []
+
+    class _DummyRecording:
+        allowed_origins = ["https://app.example.test"]
+        include_assets = False
+        limits = _capture.DEFAULT_LIMITS
+        unfinished = 0
+        response_bodies_missed = 0
+
+        def wants_flow(self, flow):
+            return bool(flow) and _capture.classify(flow, self.allowed_origins, include_assets=False) == "upload"
+
+        def offer(self, flow, _now):
+            if flow is not None:
+                offered.append(flow)
+
+    # 1. Child target (Web Worker) over Target.setAutoAttach(flatten=False)
+    handlers: dict = {}
+    sent: list[tuple[str, dict]] = []
+
+    class _FakeSession:
+        def on(self, name, fn):
+            handlers[name] = fn
+
+        def send(self, method, params=None):
+            sent.append((method, dict(params or {})))
+            if method == "Target.sendMessageToTarget":
+                msg = json.loads(params["message"])
+                if msg.get("method") == "Network.getResponseBody":
+                    handlers["Target.receivedMessageFromTarget"]({
+                        "sessionId": params["sessionId"],
+                        "message": json.dumps({"id": msg["id"], "result": {"body": "{\"ok\":true}", "base64Encoded": False}}),
+                    })
+            return {}
+
+    rec = _DummyRecording()
+    children: dict[str, CdpFlowRecorder] = {}
+    record._attach_child_targets(_FakeSession(), _capture.DEFAULT_LIMITS, rec, children)
+    handlers["Target.attachedToTarget"]({"sessionId": "w1", "waitingForDebugger": True, "targetInfo": {"type": "worker"}})
+    handlers["Target.receivedMessageFromTarget"]({
+        "sessionId": "w1",
+        "message": json.dumps({"method": "Network.requestWillBeSent", "params": {
+            "requestId": "r1", "type": "Fetch",
+            "request": {"method": "POST", "url": "https://app.example.test/api/worker", "headers": {}, "postData": "{\"a\":1}"},
+        }}),
+    })
+    handlers["Target.receivedMessageFromTarget"]({
+        "sessionId": "w1",
+        "message": json.dumps({"method": "Network.responseReceived", "params": {
+            "requestId": "r1", "response": {"status": 200, "statusText": "OK", "headers": {}},
+        }}),
+    })
+    handlers["Target.receivedMessageFromTarget"]({
+        "sessionId": "w1",
+        "message": json.dumps({"method": "Network.loadingFinished", "params": {"requestId": "r1"}}),
+    })
+    assert len(offered) == 1
+    assert offered[0]["url"] == "https://app.example.test/api/worker"
+    assert offered[0]["response_body"] == '{"ok":true}'
+
+    # 2. Context fallback captures pre-attach popup (frame=None) & skips already-attached page.
+    ctx_handlers: dict = {}
+    fake_ctx = types.SimpleNamespace(on=lambda name, fn: ctx_handlers.__setitem__(name, fn))
+    attached_page = object()
+    attached_pages = {id(attached_page)}
+    record._attach_context_fallback(fake_ctx, rec, attached_pages)
+
+    resp_popup = types.SimpleNamespace(
+        status=200, status_text="OK",
+        all_headers=lambda: {"content-type": "text/html"},
+        body=lambda: b"<html>popup</html>",
+    )
+    req_popup = types.SimpleNamespace(
+        frame=None, service_worker=None, method="GET", url="https://app.example.test/popup",
+        resource_type="document", all_headers=lambda: {"cookie": "s=1"},
+        post_data_buffer=None, response=lambda: resp_popup,
+    )
+    req_main = types.SimpleNamespace(
+        frame=types.SimpleNamespace(page=attached_page), service_worker=None,
+        method="GET", url="https://app.example.test/already-cdp", resource_type="fetch",
+        all_headers=lambda: {}, post_data_buffer=None, response=lambda: resp_popup,
+    )
+    for req in (req_popup, req_main):
+        ctx_handlers["request"](req)
+        ctx_handlers["requestfinished"](req)
+    assert [f["url"] for f in offered] == [
+        "https://app.example.test/api/worker",
+        "https://app.example.test/popup",
+    ]
+    assert offered[1]["response_body"] == "<html>popup</html>"
+
+

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .device_postman import (
+    HARD_MAX_REQUESTS,
     SAFE_METHODS,
     STATE_CHANGING_METHODS,
     public_request_url,
@@ -935,7 +936,9 @@ async def _run_imported_requests(
         collection_id = str(collection.get("collection_id") or "")
         collection_name = str(collection.get("name") or "Imported requests")
         try:
-            requests = resolve_imported_requests(collection.get("payload") or {})
+            requests = resolve_imported_requests(
+                collection.get("payload") or {}, max_requests=HARD_MAX_REQUESTS,
+            )
         except Exception as exc:
             skipped.append({"collection_id": collection_id, "reason": f"collection_resolution_failed:{type(exc).__name__}"})
             continue

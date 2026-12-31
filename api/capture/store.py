@@ -700,20 +700,25 @@ async def _close_idle(pool: Any, *, idle_seconds: int, limit: int) -> int:
     return closed
 
 
-async def close_on_deactivate(conn: Any, collection_id: uuid.UUID) -> None:
-    """Called inside a deactivation's transaction: an open capture is closed first, so its
-    batches become its document instead of ciphertext no close will ever assemble."""
+async def close_on_deactivate(conn: Any, collection_id: uuid.UUID) -> bool:
+    """Called inside a deactivation's transaction: an open capture with recorded flows is closed
+    first so its batches become its document instead of ciphertext no close will ever assemble.
+    Returns True when the capture was an empty open capture (zero flows, zero batches) that can
+    be discarded cleanly to free its name."""
     row = await conn.fetchrow(
         """SELECT *, NOW() AS db_now FROM request_collections
            WHERE id=$1 AND format='capture' FOR UPDATE""",
         collection_id,
     )
     if not row:
-        return
+        return False
     metadata = _json_object(row["metadata_json"])
     state = metadata.get("capture")
     if isinstance(state, dict) and state.get("schema") == CAPTURE_SCHEMA and state.get("state") == "open":
+        if int(row.get("request_count") or 0) == 0 and int(state.get("last_seq") or 0) == 0:
+            return True
         await _finalize(conn, row, metadata, state, reason="deactivated")
+    return False
 
 
 def refuse_open_capture(row: Mapping[str, Any] | None) -> None:
