@@ -781,6 +781,13 @@ def test_cmd_record_closes_capture_and_hints_on_browser_cert_error(monkeypatch):
     import types
     closed_calls: list[str] = []
 
+    def legacy_close(self, path, payload):
+        assert path == "/request-collections/c-1/capture-close"
+        assert payload == {"discard_empty": True}
+        raise UploadError("unsupported field", status=422)
+
+    monkeypatch.setattr(record.ApiClient, "post", legacy_close)
+
     monkeypatch.setattr(record.importlib.util, "find_spec", lambda name: object() if name == "playwright" else None)
     monkeypatch.setattr(record, "remove_stale_profiles", lambda: 0)
     monkeypatch.setattr(record, "create_capture", lambda api, target, name: dict(CAPTURE))
@@ -933,6 +940,95 @@ def test_cmd_record_discards_empty_capture_on_browser_startup_error(monkeypatch)
         record.cmd_record(args, base_url="http://127.0.0.1:8080", token=None)
     assert discarded == [CAPTURE["id"]]
     assert closed_calls == []
+
+
+def test_startup_failure_protects_deep_links_and_leaves_conflicts_alone(monkeypatch, capsys):
+    link = "https://app.example.test/reset/private-path?token=private-query#private-fragment"
+    calls = []
+
+    def request(self, method, path, payload, **kwargs):
+        calls.append((method, path, payload))
+        if path.endswith("/captures"):
+            return dict(CAPTURE)
+        raise UploadError("in use", status=409)
+
+    def fail(recording, url, **kwargs):
+        assert url == link
+        raise RuntimeError(f"Page.goto: net::ERR_CERT_AUTHORITY_INVALID at {url}\nCall log: {url}")
+
+    monkeypatch.setattr(record.importlib.util, "find_spec", lambda name: True)
+    monkeypatch.setattr(record, "remove_stale_profiles", lambda: None)
+    monkeypatch.setattr(record.ApiClient, "request", request)
+    monkeypatch.setattr(record, "run_browser", fail)
+    with pytest.raises(record.RecordError, match="ERR_CERT_AUTHORITY_INVALID") as error:
+        record.cmd_record(_args(target=link), base_url="http://localhost", token=None)
+    assert "private-" not in str(error.value) + capsys.readouterr().err
+    assert calls == [
+        ("POST", "/request-collections/captures", {"target_url": "https://app.example.test"}),
+        ("POST", "/request-collections/c-1/capture-close", {"discard_empty": True}),
+    ]
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_browser_errors_preserve_unacknowledged_or_post_navigation_flows(monkeypatch, committed):
+    calls = []
+
+    def post(self, path, payload, **kwargs):
+        calls.append(payload)
+        if "seq" in payload:
+            return {"seq": payload["seq"], "status": "applied", "accepted": 1}
+        return {"state": "closed"}
+
+    def fail(recording, url, **kwargs):
+        recording.navigation_committed = committed
+        recording.offer({"method": "POST", "url": url, "resource_type": "ping"}, 0.0)
+        if not committed:
+            for flows in recording.batcher.take(1.0, force=True):
+                recording.uploader.enqueue(flows)
+        raise RuntimeError("unexpected browser error at https://app.example.test/?token=private")
+
+    monkeypatch.setattr(record.importlib.util, "find_spec", lambda name: True)
+    monkeypatch.setattr(record, "remove_stale_profiles", lambda: None)
+    monkeypatch.setattr(record, "create_capture", lambda *args: dict(CAPTURE))
+    monkeypatch.setattr(record.ApiClient, "post", post)
+    monkeypatch.setattr(record, "run_browser", fail)
+    with pytest.raises(record.RecordError, match="browser recording failed") as error:
+        record.cmd_record(_args(), base_url="http://localhost", token=None)
+    assert "private" not in str(error.value)
+    assert len(calls) == 2 and calls[0]["flows"][0]["method"] == "POST"
+    assert "client_dropped" in calls[1] and "discard_empty" not in calls[1]
+
+
+@pytest.mark.parametrize("send_fails", [True, False])
+def test_worker_rpc_failure_or_detach_releases_pending_state_once(send_fails):
+    handlers, children, sent_calls, kept = {}, {}, {}, []
+
+    def message(value, child="w"):
+        handlers["Target.receivedMessageFromTarget"]({"sessionId": child, "message": json.dumps(value)})
+
+    def send_rpc(method, params):
+        if method == "Target.sendMessageToTarget":
+            msg = json.loads(params["message"])
+            sent_calls[msg["method"]] = msg["id"]
+            if msg["method"] == "Network.getRequestPostData" and send_fails:
+                raise OSError("target closed")
+
+    session = SimpleNamespace(on=handlers.__setitem__, send=send_rpc)
+    recording = SimpleNamespace(offer=lambda flow, now: kept.append(flow))
+    record._attach_child_targets(session, _capture.DEFAULT_LIMITS, recording, children)
+    handlers["Target.attachedToTarget"]({"sessionId": "w"})
+    for event, extra in [
+        ("requestWillBeSent", {"request": {"method": "POST", "url": ORIGINS[0], "hasPostData": True}}),
+        ("responseReceived", {"response": {"status": 200}}), ("loadingFinished", {}),
+    ]:
+        message({"method": "Network." + event, "params": {"requestId": "r", **extra}})
+    body_id = sent_calls["Network.getResponseBody"]
+    message({"id": body_id, "result": {"body": "wrong session"}}, child="different")
+    message({"id": body_id, "result": {"body": "ok"}})
+    assert len(kept) == int(send_fails)
+    handlers["Target.detachedFromTarget"]({"sessionId": "w"})
+    message({"id": sent_calls["Network.getRequestPostData"], "result": {"postData": "late"}})
+    assert not children and len(kept) == 1 and kept[0]["response_body"] == "ok"
 
 
 def test_child_target_worker_and_context_fallback_capture_flows():

@@ -7,6 +7,7 @@ the target-agnostic redacted inventory contract used by Scan and Hunt.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from email.message import Message
 import json
 import re
 from typing import Any, Iterable, Mapping
@@ -75,6 +76,54 @@ def _flatten_body_field_names(value: Any, *, prefix: str = "", depth: int = 0) -
     return list(dict.fromkeys(names))[:128]
 
 
+def _multipart_field_names(request: Mapping[str, Any], raw: bytes) -> list[str]:
+    """Read only outer form-data headers. Uploaded files may themselves be MIME messages."""
+    # A HAR may omit the case-sensitive boundary from postData.mimeType but retain the header.
+    header_type = next(
+        (str(value) for key, value in (request.get("headers") or {}).items() if key.lower() == "content-type"),
+        "",
+    )
+    for content_type in (header_type, str(request.get("body_mode") or "")):
+        if not content_type:
+            continue
+        if len(content_type) > 4096 or "\r" in content_type or "\n" in content_type:
+            return []
+        message = Message()
+        message["Content-Type"] = content_type
+        if message.get_content_type() != "multipart/form-data":
+            return []
+        boundary = message.get_param("boundary")
+        if boundary is not None:
+            break
+    else:
+        return []
+    if not isinstance(boundary, str) or not re.fullmatch(r"[A-Za-z0-9'()+_,./:=? -]{1,70}", boundary):
+        return []
+    delimiter = rb"(?:\A|\r\n)--" + re.escape(boundary.encode("ascii")) + rb"(--)?[ \t]*(?:\r\n|\Z)"
+    names: list[str] = []
+    for part in re.finditer(delimiter, raw):
+        if part.group(1) or len(names) >= 128:
+            break
+        start = part.end()
+        end = raw.find(b"\r\n\r\n", start, start + 8192)
+        if end < 0:
+            continue
+        for line in raw[start:end].split(b"\r\n"):
+            key, sep, value = line.partition(b":")
+            if not sep:
+                break
+            if key.lower() != b"content-disposition":
+                continue
+            header = Message()
+            header["Content-Disposition"] = value.decode("utf-8", errors="replace").strip()
+            if header.get_content_disposition() == "form-data":
+                name = header.get_param("name", header="Content-Disposition")
+                if isinstance(name, str) and name and not re.search(r"[\x00-\x1f\x7f]", name):
+                    names.append(name[:160])
+            break
+    return names
+
+
 def _public_body_metadata(request: Mapping[str, Any]) -> tuple[str, list[str]]:
     """Extract only encoding and field paths from one worker-private request body."""
     content_type = _normalize_body_mode(request.get("body_mode"))
@@ -99,20 +148,8 @@ def _public_body_metadata(request: Mapping[str, Any]) -> tuple[str, list[str]]:
                 )[:128]
                 if str(name).strip()
             ]
-        elif "multipart/form-data" in content_type:
-            fields = [
-                match.decode("utf-8", errors="replace")[:160]
-                for match in re.findall(
-                    br'content-disposition:[^\r\n]*?\bname="([^"\r\n]{1,160})"',
-                    raw[:512 * 1024],
-                    re.I,
-                )[:128]
-            ]
-            if not fields:
-                fields = [
-                    match.decode("utf-8", errors="replace")[:160]
-                    for match in re.findall(br'\bname="([^"\r\n]{1,160})"', raw[:512 * 1024])[:128]
-                ]
+        elif content_type == "multipart/form-data":
+            fields = _multipart_field_names(request, raw)
     except (UnicodeDecodeError, ValueError, TypeError, json.JSONDecodeError):
         fields = []
     return content_type, list(dict.fromkeys(fields))[:128]

@@ -193,6 +193,7 @@ class CaptureBatch(BaseModel):
 class CaptureClose(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_dropped: Optional[CaptureDropCounts] = None
+    discard_empty: bool = Field(default=False, strict=True)
 
 
 def http_url(url: str) -> str:

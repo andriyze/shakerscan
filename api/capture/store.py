@@ -621,10 +621,30 @@ async def _finalize(conn: Any, row: Mapping[str, Any], metadata: dict[str, Any],
 
 
 async def close_capture(conn: Any, collection_id: uuid.UUID, drops: CaptureDropCounts | None, *,
-                        actor: str = LOCAL_OPERATOR) -> dict[str, Any]:
+                        actor: str = LOCAL_OPERATOR, discard_empty: bool = False) -> dict[str, Any]:
     async with conn.transaction():
         row, metadata, state = await _locked_capture(conn, collection_id)
         _require_owner(state, actor)
+        if discard_empty:
+            # Only the original, unused binding can be discarded with a failed start.
+            # The row lock serializes this check with batches and dependent inserts.
+            unused = (
+                state.get("state") == "open" and state.get("last_seq") == 0
+                and state.get("flow_count") == 0 and row["request_count"] == 0
+            )
+            if not unused or not await conn.fetchval(
+                """DELETE FROM request_collections
+                   WHERE id=$1
+                     AND NOT EXISTS (SELECT FROM request_collection_capture_batches WHERE collection_id=$1)
+                     AND NOT EXISTS (SELECT FROM request_collection_requests WHERE collection_id=$1)
+                     AND NOT EXISTS (SELECT FROM request_collection_environments WHERE collection_id=$1)
+                     AND NOT EXISTS (SELECT FROM request_collection_selections WHERE collection_id=$1)
+                     AND NOT EXISTS (SELECT FROM request_collection_bindings
+                                     WHERE collection_id=$1 AND (target_kind<>'web' OR target_id<>$2))
+                   RETURNING id""", collection_id, row["target_id"],
+            ):
+                raise _conflict("capture_in_use", "Only an unused open capture can be discarded")
+            return {"id": str(collection_id), "status": "discarded", "state": "discarded"}
         if state.get("state") == "closed":
             status = "already_closed"
         else:
@@ -700,25 +720,20 @@ async def _close_idle(pool: Any, *, idle_seconds: int, limit: int) -> int:
     return closed
 
 
-async def close_on_deactivate(conn: Any, collection_id: uuid.UUID) -> bool:
-    """Called inside a deactivation's transaction: an open capture with recorded flows is closed
-    first so its batches become its document instead of ciphertext no close will ever assemble.
-    Returns True when the capture was an empty open capture (zero flows, zero batches) that can
-    be discarded cleanly to free its name."""
+async def close_on_deactivate(conn: Any, collection_id: uuid.UUID) -> None:
+    """Called inside a deactivation's transaction: an open capture is closed first, so its
+    batches become its document instead of ciphertext no close will ever assemble."""
     row = await conn.fetchrow(
         """SELECT *, NOW() AS db_now FROM request_collections
            WHERE id=$1 AND format='capture' FOR UPDATE""",
         collection_id,
     )
     if not row:
-        return False
+        return
     metadata = _json_object(row["metadata_json"])
     state = metadata.get("capture")
     if isinstance(state, dict) and state.get("schema") == CAPTURE_SCHEMA and state.get("state") == "open":
-        if int(row.get("request_count") or 0) == 0 and int(state.get("last_seq") or 0) == 0:
-            return True
         await _finalize(conn, row, metadata, state, reason="deactivated")
-    return False
 
 
 def refuse_open_capture(row: Mapping[str, Any] | None) -> None:

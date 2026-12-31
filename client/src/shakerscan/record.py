@@ -18,6 +18,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import runpy
 import shlex
 import shutil
@@ -217,17 +218,21 @@ def close_capture(api: Any, capture_id: str, dropped: Mapping[str, int], *, slee
 
 
 def discard_capture(api: Any, capture_id: str) -> bool:
-    """Best-effort removal of an empty capture that failed before the browser loaded the target
-    (for example a TLS error before --ignore-https-errors), freeing its name."""
-    request_fn = getattr(api, "request", None)
-    if not callable(request_fn):
-        return False
-    path = f"/request-collections/{urllib.parse.quote(capture_id, safe='')}"
+    """Ask the owner-checked close endpoint to discard an unused capture.
+
+    Older servers reject the extra field with 422. Only then fall back to normal close.
+    A conflict or lost reply must never trigger a different operation.
+    """
+    path = f"/request-collections/{urllib.parse.quote(capture_id, safe='')}/capture-close"
     try:
-        request_fn("DELETE", path)
-        return True
-    except (UploadError, OSError):
-        return False
+        reply = api.post(path, {"discard_empty": True})
+    except UploadError as exc:
+        if exc.status == 422:
+            return False
+        raise
+    if reply.get("state") not in {"discarded", "closed"}:
+        raise UploadError("server did not confirm startup cleanup", status=200)
+    return True
 
 
 def _default_start_url(target_arg: str, target_url: str) -> str:
@@ -258,7 +263,13 @@ def create_capture(api: ApiClient, target: str, name: str | None) -> dict[str, A
     except ValueError:
         if not target.startswith(("http://", "https://")):
             raise RecordError("the target is a target id or an http(s) URL") from None
-        body["target_url"] = target
+        # Only the origin is needed for lookup. Keep login links and fragments in the browser.
+        scheme, _, rest = target.partition("://")
+        authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+        if (not authority or "@" in authority or "\\" in authority
+                or any(ord(ch) < 0x21 or ord(ch) == 0x7f for ch in authority)):
+            raise RecordError("invalid target URL authority") from None
+        body["target_url"] = f"{scheme}://{authority}"
     try:
         # A retried create (lost answer) replays the first one instead of opening a second capture.
         return api.request("POST", "/request-collections/captures", body,
@@ -289,7 +300,8 @@ class Recording:
         self.endpoints: set[str] = set()
         self.unfinished = 0
         self.response_bodies_missed = 0
-        self.has_http_response = False
+        self.has_recorded_traffic = False
+        self.navigation_committed = False
         self.last_upload = time.monotonic()
         self.retry_at = 0.0
         self.failures = 0
@@ -313,8 +325,11 @@ class Recording:
         elif verdict == "asset":
             self.dropped["assets"] += 1
         else:
-            if flow.get("status") is not None:
-                self.has_http_response = True
+            # A failed initial document load can have no status. Preserve other traffic,
+            # including a beacon or POST that did not wait for a reply.
+            if (flow.get("status") is not None or flow.get("method") != "GET"
+                    or flow.get("resource_type") != "document"):
+                self.has_recorded_traffic = True
             self.endpoints.add(endpoint_key(flow))
             self.batcher.add(dict(flow), now)
 
@@ -444,7 +459,8 @@ def _attach_child_targets(session: Any, limits: Mapping[str, int], recording: An
                 "message": json.dumps(payload, separators=(",", ":")),
             })
         except Exception:
-            pass
+            # Failed sends have no reply. Release the pending state just like a CDP error.
+            settle(child_sid, msg_id, None)
         return msg_id
 
     def finalize_child_fetch(child_sid: str, request_id: str, state: dict[str, Any]) -> None:
@@ -463,6 +479,24 @@ def _attach_child_targets(session: Any, limits: Mapping[str, int], recording: An
         if callable(offer):
             offer(flow, time.monotonic())
 
+    def settle(child_sid: str, rpc_id: int, result: Mapping[str, Any] | None) -> None:
+        pending = pending_rpc.get(rpc_id)
+        if not pending or pending[0] != child_sid:
+            return
+        _, req_id, kind, state = pending_rpc.pop(rpc_id)
+        if kind == "body":
+            if result is not None:
+                state["body"] = result.get("body")
+                state["base64"] = bool(result.get("base64Encoded"))
+            else:
+                state["body_missed"] = True
+        elif kind == "post" and result is not None:
+            state["post_data"] = result.get("postData")
+            state["post_base64"] = bool(result.get("base64Encoded"))
+        state["remaining"] -= 1
+        if state["remaining"] == 0:
+            finalize_child_fetch(child_sid, req_id, state)
+
     def on_attached(params: Mapping[str, Any]) -> None:
         child_sid = str(params.get("sessionId") or "")
         if not child_sid:
@@ -476,6 +510,10 @@ def _attach_child_targets(session: Any, limits: Mapping[str, int], recording: An
 
     def on_detached(params: Mapping[str, Any]) -> None:
         child_sid = str(params.get("sessionId") or "")
+        # A detached target cannot answer outstanding RPCs. Keep any half already received.
+        for rpc_id, pending in list(pending_rpc.items()):
+            if pending[0] == child_sid:
+                settle(child_sid, rpc_id, None)
         rec = child_recorders.pop(child_sid, None)
         if rec is None:
             return
@@ -500,21 +538,9 @@ def _attach_child_targets(session: Any, limits: Mapping[str, int], recording: An
         if not isinstance(msg, Mapping):
             return
         rpc_id = msg.get("id")
-        if isinstance(rpc_id, int) and rpc_id in pending_rpc:
-            c_sid, req_id, kind, state = pending_rpc.pop(rpc_id)
+        if isinstance(rpc_id, int):
             result = msg.get("result") if isinstance(msg.get("result"), Mapping) else None
-            if kind == "body":
-                if result is not None:
-                    state["body"] = result.get("body")
-                    state["base64"] = bool(result.get("base64Encoded"))
-                else:
-                    state["body_missed"] = True
-            elif kind == "post" and result is not None:
-                state["post_data"] = result.get("postData")
-                state["post_base64"] = bool(result.get("base64Encoded"))
-            state["remaining"] -= 1
-            if state["remaining"] <= 0:
-                finalize_child_fetch(c_sid, req_id, state)
+            settle(child_sid, rpc_id, result)
             return
         method = str(msg.get("method") or "")
         if not method.startswith("Network."):
@@ -744,6 +770,7 @@ def run_browser(recording: Recording, start_url: str, *, headless: bool, script:
                 ),
             )
             page.goto(start_url, wait_until="commit")
+            recording.navigation_committed = True
             if script:
                 runpy.run_path(script)["run"](page)
                 page.wait_for_timeout(1_000)
@@ -891,17 +918,20 @@ def render(result: Mapping[str, Any]) -> str:
 
 
 def _browser_error_message(exc: Exception) -> str:
-    text = str(exc).strip()
+    # Playwright includes full navigation URLs, query strings and call logs in exceptions.
+    text = str(exc).strip().partition("\n")[0]
     lower = text.lower()
+    match = re.match(r"(?:Page\.goto:\s*)?(net::ERR_[A-Z0-9_]{1,80})\b", text)
+    code = f" ({match.group(1)})" if match else ""
     if "err_cert_" in lower or "ssl_protocol_error" in lower:
         return (
-            f"browser refused the target's TLS certificate ({text}). "
+            f"browser refused the target's TLS certificate{code}. "
             "Re-run with --ignore-https-errors to record targets with self-signed or staging certificates."
         )
     if "executable doesn't exist" in lower or "playwright install" in lower:
         python = shlex.quote(sys.executable)
-        return f"Chromium is not installed for Playwright ({text}). Run:\n  {python} -m playwright install chromium"
-    return f"browser recording failed: {text}"
+        return f"Chromium is not installed for Playwright. Run:\n  {python} -m playwright install chromium"
+    return f"browser recording failed{code}"
 
 
 def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) -> int:
@@ -939,15 +969,17 @@ def cmd_record(args: argparse.Namespace, *, base_url: str, token: str | None) ->
         reason = "interrupted"
     except Exception as exc:
         browser_error = exc
-        reason = f"browser error: {exc}"
-    if browser_error is not None and recording.uploader.totals.batches == 0 and not recording.has_http_response:
-        # Startup failed before any real HTTP response was captured (e.g. self-signed TLS error):
+        reason = "browser error"
+    if (browser_error is not None and not recording.navigation_committed
+            and recording.uploader.next_seq == 1 and not recording.has_recorded_traffic):
+        # Startup failed before recording traffic (e.g. self-signed TLS error):
         # discard the empty capture so it does not pollute the library or hold --name.
-        if not discard_capture(api, recording.capture_id):
-            try:
+        try:
+            if not discard_capture(api, recording.capture_id):
                 close_capture(api, recording.capture_id, recording.dropped)
-            except UploadError:
-                pass
+        except (UploadError, OSError):
+            sys.stderr.write("shakerscan: could not confirm startup cleanup. "
+                             "The server closes idle captures after 30 minutes.\n")
         raise RecordError(_browser_error_message(browser_error)) from None
     complete = recording.finish()
     closed = None

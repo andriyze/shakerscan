@@ -860,26 +860,8 @@ async def deactivate_request_collection(collection_id: str):
     collection_uuid = _uuid_or_400(collection_id, "request collection id")
     async with _pool().acquire() as conn:
         async with conn.transaction():
-            # An open browser capture closes first: its batches become its document, unless it
-            # never recorded a flow (e.g. startup TLS error), in which case deleting frees its name.
-            empty_open = bool(await close_on_deactivate(conn, collection_uuid))
-            if empty_open:
-                row = await conn.fetchrow(
-                    """DELETE FROM request_collections
-                       WHERE id=$1 AND is_active=true RETURNING *""",
-                    collection_uuid,
-                )
-                if not row:
-                    raise HTTPException(
-                        status_code=404, detail="Request collection not found",
-                    )
-                public = _public_request_collection(row)
-                public["is_active"] = False
-                return {
-                    "status": "deactivated",
-                    "collection": public,
-                    "revoked_selections": 0,
-                }
+            # An open browser capture closes first: its batches become its document.
+            await close_on_deactivate(conn, collection_uuid)
             row = await conn.fetchrow(
                 """UPDATE request_collections SET is_active=false, updated_at=NOW()
                    WHERE id=$1 AND is_active=true RETURNING *""",

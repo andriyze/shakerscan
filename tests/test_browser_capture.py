@@ -830,6 +830,59 @@ def test_multipart_capture_normalizes_body_mode_and_extracts_only_field_names():
     assert "hunter2" not in json.dumps(row)
 
 
+@pytest.mark.parametrize(("content_type", "expected"), [
+    ('multipart/form-data; boundary="CaseSensitive"', ["attachment", "display name"]),
+    ("multipart/form-data; boundary=casesensitive", []),
+    ("multipart/form-data", []),
+])
+def test_multipart_index_never_reads_field_names_from_uploaded_content(content_type, expected):
+    body = (
+        '--CaseSensitive\r\n'
+        'Content-Disposition: form-data; filename="private.eml"; name="attachment"\r\n'
+        'Content-Type: message/rfc822\r\n\r\n'
+        'Content-Disposition: form-data; name="private-message"\r\n\r\n'
+        '--CaseSensitive-suffix\r\nContent-Disposition: form-data; name="private-nested"\r\n\r\n'
+        'name="private-value"\r\n'
+        '--CaseSensitive\r\ncontent-disposition: form-data; NAME="display name"\r\n\r\nAlice\r\n'
+        '--CaseSensitive--\r\n'
+        'Content-Disposition: form-data; name="private-epilogue"\r\n\r\n'
+    )
+    entry, _ = har_entry(CaptureFlow(
+        method="POST", url="https://app.example.test/upload",
+        request_headers=[{"name": "Content-Type", "value": content_type}], request_body=body,
+    ))
+    (row,) = index_appended_har_entries([entry], start_index=0)
+    assert row["body_field_names"] == expected
+    assert "private" not in json.dumps(row)
+
+
+def test_multipart_index_does_not_guess_field_names_from_malformed_parts():
+    entry, _ = har_entry(CaptureFlow(
+        method="POST", url="https://app.example.test/upload",
+        request_headers=[{"name": "Content-Type", "value": "multipart/form-data; boundary=x"}],
+        request_body='--x\r\nContent-Type: text/plain\r\n\r\nname="private-value"\r\n--x--\r\n',
+    ))
+    (row,) = index_appended_har_entries([entry], start_index=0)
+    assert row["body_field_names"] == []
+
+
+@pytest.mark.parametrize("boundary_in_header", [True, False])
+def test_multipart_index_accepts_boundary_in_http_header_or_har_mime_type(boundary_in_header):
+    media = "multipart/form-data"
+    full = media + "; boundary=Outer"
+    entry = {"request": {
+        "method": "POST", "url": "https://app.example.test/upload",
+        "headers": [{"name": "Content-Type", "value": full if boundary_in_header else media}],
+        "postData": {
+            "mimeType": media if boundary_in_header else full,
+            "text": '--Outer\r\nContent-Disposition: form-data; name="caption"\r\n\r\nprivate\r\n--Outer--\r\n',
+        },
+    }}
+    (row,) = index_appended_har_entries([entry], start_index=0)
+    assert row["body_field_names"] == ["caption"]
+    assert row["body_mode"] == row["content_type"] == media
+
+
 def test_websocket_and_sse_capture_streams_are_marked_non_replayable():
     from scanner.scanner_tools.device_request_formats import (
         CAPTURED_NON_REPLAYABLE_STREAM,

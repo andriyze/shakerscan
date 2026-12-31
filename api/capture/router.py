@@ -76,12 +76,14 @@ async def close_browser_capture(collection_id: str, request: CaptureClose = Body
                                 http_request: Request = None):
     """Close a capture: its batches become the collection's document, which a Scan or Hunt can
     then select. Closing a closed capture answers ``already_closed``; only the operator who
-    opened it may close it."""
+    opened it may close it. With discard_empty=true, remove only an unused open capture
+    after a failed start. A conflict leaves the collection untouched."""
     if not isinstance(request, CaptureClose):  # called in-process without a body
         request = CaptureClose()
     async with _pool().acquire() as conn:
         return await close_capture(
             conn, _collection_uuid(collection_id), request.client_dropped, actor=_actor(http_request),
+            discard_empty=request.discard_empty,
         )
 
 
