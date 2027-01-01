@@ -59,6 +59,9 @@ server-side authorization, scope, budget, evidence, and proof controls as the UI
 
 ## Capabilities
 
+- **[Investigations and Inbox](docs/investigations.md)** — review a target's history, save evidence
+  versions, compare Scan and Hunt proof, and request an independent opinion on structured observations.
+
 - **Scan** — reproducible web/API assessment (`fast`, `balanced`, `thorough`, `deep` ceilings),
   passive DNS/HTTP/TLS posture (including post-quantum ML-KEM checks), opt-in active testing,
   separate Risk and Assurance scoring, **SARIF 2.1.0** export (`GET /scans/{id}/sarif`,

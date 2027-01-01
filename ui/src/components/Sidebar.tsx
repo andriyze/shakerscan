@@ -14,7 +14,9 @@ import {
   ChevronsUpDown,
   Compass,
   FileArchive,
+  FolderSearch,
   Globe,
+  Inbox,
   KeyRound,
   Menu,
   Network,
@@ -64,6 +66,8 @@ const navGroups: {
           </svg>
         ),
       },
+      { href: '/inbox', label: 'Inbox', icon: <Inbox className="w-5 h-5" /> },
+      { href: '/investigations', label: 'Investigations', icon: <FolderSearch className="w-5 h-5" /> },
       { href: '/docs', label: 'Docs', icon: <BookOpen className="w-5 h-5" />, advanced: true },
     ],
   },

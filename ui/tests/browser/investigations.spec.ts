@@ -1,0 +1,175 @@
+import { expect, test, type Page } from '@playwright/test'
+import { mockPageApi, serverError, type MockHandler } from './mock-page-api'
+
+const a = '10000000-0000-4000-8000-000000000001'
+const b = '10000000-0000-4000-8000-000000000002'
+const run = '10000000-0000-4000-8000-000000000003'
+const stamp = '2026-12-01T00:00:00.000Z'
+const first = { id: a, name: 'Alpha', url: 'https://alpha.example.test', is_active: true }
+const second = { id: b, name: 'Beta', url: 'https://beta.example.test', is_active: true }
+const asset = { target: first, origins: [{ ...second, authorized: false }], authorization: { approval_receipt_id: 'host-only' } }
+const hunt = { hunt_id: run, status: 'active', target_id: a, target_name: first.name, created_at: stamp, objective: 'Alpha session' }
+const findings = [{ id: run, target_id: a, title: 'Alpha review', status: 'active', proof_state: 'suspected', last_seen_at: stamp, severity: 'high' }]
+
+async function fixture(page: Page, failed = false, extra: Record<string, MockHandler> = {}) {
+  let saves = 0
+  return mockPageApi(page, {
+    'GET /health': () => ({ status: 'healthy' }),
+    'GET /targets/inventory': () => ({ targets: [first, second], total: 2 }),
+    [`GET /targets/${a}/asset`]: () => ({ ...asset, requested_target_id: a }),
+    [`GET /targets/${b}/asset`]: () => ({ ...asset, requested_target_id: b }),
+    'GET /hunts': url => ({ hunts: url.searchParams.has('status') ? [] : [hunt] }),
+    'GET /scans': () => ({ scans: [], total: 0 }),
+    'GET /timeline': () => ({ events: [] }),
+    'GET /findings': () => ({ findings, total: 1 }),
+    'GET /hunts/permission-requests': () => ({
+      items: [{ id: run, hunt_id: run, title: 'Alpha permission', status: 'pending', created_at: stamp }], has_more: false,
+    }),
+    'GET /instruction-proposals': () => failed ? serverError() : { proposals: [] },
+    [`GET /targets/${a}/instruction-proposals`]: () => ({ proposals: [] }),
+    [`GET /targets/${b}/instruction-proposals`]: () => ({ proposals: [] }),
+    [`GET /targets/${a}/assessments`]: () => saves ? { revision: 2, notes: 'Concurrent edit' } : { revision: 1, notes: 'Existing text' },
+    [`GET /targets/${b}/assessments`]: () => ({ revision: 0, notes: '' }),
+    [`PUT /targets/${a}/assessments/notes`]: (_url, request) => {
+      expect(request.postDataJSON()).toEqual({ revision: saves + 1, notes: 'My draft' })
+      return saves++ === 0 ? { status: 409, json: {} } : { notes: 'My draft', revision: 3 }
+    },
+    ...extra,
+  })
+}
+
+test('inbox retains other feeds on error, filters and focuses the next decision without submitting one', async ({ page }) => {
+  const api = await fixture(page, true)
+  await page.goto('/inbox')
+  await expect(page.getByText(/Could not load Proposals/)).toBeVisible()
+  const rows = page.getByRole('list', { name: 'Decisions and follow-up' }).getByRole('listitem')
+  await expect(rows).toHaveCount(2)
+  await page.getByRole('button', { name: 'Next item' }).click()
+  await expect(rows.first()).toBeFocused()
+  await page.keyboard.press('Control+Shift+u')
+  await expect(rows.last()).toBeFocused()
+  await page.getByLabel('Filter decisions').fill('permission')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.getByRole('link', { name: 'Review in Hunt' })).toHaveAttribute('href', `/hunt?run=${run}`)
+  expect(api.requests.every(entry => entry.startsWith('GET '))).toBe(true)
+  expect(api.unhandled).toEqual([])
+})
+
+test('workspace binds notes and permissions to the selected origin and preserves drafts on conflict', async ({ page }) => {
+  const api = await fixture(page)
+  await page.goto(`/investigations?target=${a}&tab=notes`)
+  const notes = page.getByLabel('Investigation notes')
+  await expect(notes).toHaveValue('Existing text')
+  await notes.fill('My draft')
+  await page.getByRole('button', { name: /Beta/ }).click()
+  await expect(notes).toHaveValue('')
+  await expect(page.getByText('No standing authorization recorded')).toBeVisible()
+  await page.getByRole('tab', { name: 'Decisions' }).click()
+  await expect(page.getByText('No decisions in the loaded records')).toBeVisible()
+  await expect(page.getByText('Alpha permission')).toHaveCount(0)
+  await page.getByRole('button', { name: /Alpha/ }).click()
+  await expect(page.getByText('Alpha permission')).toBeVisible()
+  await page.getByRole('tab', { name: 'Notes' }).click()
+  await expect(notes).toHaveValue('My draft')
+  await page.getByRole('button', { name: 'Save notes' }).click()
+  await expect(page.getByText('Concurrent edit')).toBeVisible()
+  await expect(notes).toHaveValue('My draft')
+  await page.getByRole('button', { name: 'Keep editing my draft' }).click()
+  await page.getByRole('button', { name: 'Save notes' }).click()
+  await expect(page.getByText(/Saved revision 3/)).toBeVisible()
+  expect(api.unhandled).toEqual([])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+})
+
+test('freeze a pair, compare versions and preview only the approved model input before sending', async ({ page }) => {
+  const path = `/targets/${a}/assessments`
+  const base = { id: a, target_id: a, created_at: stamp, digest: '1'.repeat(64), finding_count: 1 }
+  const version = { ...base, id: b, digest: '2'.repeat(64) }
+  const provider = { id: 'primary', route: '4'.repeat(64), origin: 'https://model.example.test', model: 'Fixture' }
+  const preview = { observations: { status_code: 403 }, evidence_objects: 1, scan_verified: false, hunt_verified: true, paired_run_selected: true }
+  const finding = {
+    id: run, fingerprint: '3'.repeat(64), title: 'Private finding title', severity: 'high', proof: 'verified', status: 'active',
+    evidence_digest: '5'.repeat(64), references: [{ id: a, digest: '9'.repeat(64) }], observations: preview.observations,
+    review_input: preview, sources: ['hunt'],
+  }
+  const opinion = { reviewer: provider, finding_id: run, verdict: 'uncertain', severity: 'unknown', explanation: 'More context needed.', limitations: 'Partial evidence.' }
+  let saved = false
+  let sent = false
+  const api = await fixture(page, false, {
+    [`GET ${path}`]: () => ({
+      notes: 'Confidential project notes', revision: 1, providers: [provider], snapshots: saved ? [version, base] : [base],
+      scans: [{ id: b, created_at: stamp }], hunts: [{ id: run, created_at: stamp }],
+    }),
+    [`GET ${path}/snapshots/${a}`]: () => ({ ...base, findings: [{ ...finding, proof: 'suspected' }], comparison: null, reviews: [] }),
+    [`GET ${path}/snapshots/${b}`]: () => ({ ...version, findings: [finding], reviews: sent ? [opinion] : [],
+      comparison: { scan_id: b, hunt_id: run, scan: 1, hunt: 2, comparable: true, shared: 1, scan_only: 0, hunt_only: 1, combined: 2, increase_percent: 100 } }),
+    [`POST ${path}/snapshots`]: (_url, request) => {
+      expect(request.postDataJSON()).toEqual({ scan_id: b, hunt_id: run, comparable: true })
+      saved = true
+      return version
+    },
+    [`POST ${path}/reviews`]: (_url, request) => {
+      expect(request.postDataJSON()).toEqual({ snapshot_id: b, digest: version.digest, finding_id: run, provider: 'primary', route: provider.route })
+      sent = true
+      return opinion
+    },
+  })
+  await page.goto(`/investigations?target=${a}&tab=review`)
+  await expect(page.getByText(finding.title)).toBeVisible()
+  await page.getByRole('combobox', { name: 'Scan', exact: true }).selectOption(b)
+  const save = page.getByRole('button', { name: 'Save assessment version' })
+  await expect(save).toBeDisabled()
+  await page.getByRole('combobox', { name: 'Hunt', exact: true }).selectOption(run)
+  await page.getByRole('checkbox', { name: /I confirmed/ }).check()
+  await save.click()
+  await expect(page.getByText('Changed', { exact: true })).toBeVisible()
+  await expect(page.getByText('Hunt only', { exact: true })).toBeVisible()
+  await page.getByLabel('Independent reviewer').selectOption(provider.route)
+  await page.getByText(finding.title).click()
+  await page.getByRole('button', { name: 'Preview reviewer input' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Request an independent opinion?' })
+  await expect(dialog).toBeVisible()
+  expect(JSON.parse(await dialog.locator('code').innerText())).toEqual(preview)
+  await expect(dialog).not.toContainText(finding.title)
+  await expect(dialog).not.toContainText('Confidential project notes')
+  await expect(dialog).toContainText(provider.origin)
+  expect(sent).toBe(false)
+  const confirm = dialog.getByRole('button', { name: 'Send for review' })
+  await expect(confirm).toBeInViewport({ ratio: 1 })
+  await confirm.click()
+  await expect(page.getByText('More context needed.')).toBeAttached()
+  expect(sent).toBe(true)
+  expect(api.unhandled).toEqual([])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+})
+
+test('managed inbox surfaces only matching report handoffs and viewers see no report requests', async ({ page }) => {
+  const campaign = 'cmp_0123456789abcdef'
+  const link = `/_enterprise/#reports?campaign=${campaign}&review=4`
+  let reads = 0
+  let role = 'operator'
+  await page.addInitScript(() => {
+    window.__SHAKERSCAN_CAPABILITIES__ = {
+      schema: 'shakerscan.workspace-capabilities/v1', mode: 'managed', edition: 'Enterprise',
+      features: { targets: { state: 'enabled' } }, navigation: { '/targets': 'targets', '/investigations': 'targets', '/inbox': 'targets' },
+      ui_routes: ['/targets', '/investigations', '/inbox'],
+    }
+  })
+  await page.route('**/_enterprise/reports/reviews/inbox', route => {
+    reads += 1
+    const item = { campaign_id: campaign, version: 4, link, kind: 'report_review', created_at: 1798761600 }
+    return route.fulfill({ json: { items: [item, { ...item, version: 5 }, { ...item, link: '//invalid.example.test/' }], truncated: false } })
+  })
+  await fixture(page, false, {
+    'GET /session/capabilities': () => ({ schema_version: 'session-capabilities/v1', role, default: role === 'viewer' ? 'deny' : 'allow', actions: {}, pages: {} }),
+  })
+  await page.goto('/inbox')
+  await expect(page.getByRole('link', { name: 'Open report' })).toHaveAttribute('href', link)
+  expect(reads).toBeGreaterThan(0)
+  const before = reads
+  role = 'viewer'
+  await page.reload()
+  await expect(page.getByText('No decisions in the loaded records')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open report' })).toHaveCount(0)
+  expect(reads).toBe(before)
+})

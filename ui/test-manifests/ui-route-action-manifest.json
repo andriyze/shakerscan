@@ -10,6 +10,22 @@
       "smokePath": "/"
     },
     {
+      "route": "/inbox",
+      "source": "src/app/inbox/page.tsx",
+      "owner": "investigations",
+      "caseId": "INV-001",
+      "stateAssertion": "Pending decisions link to their owning workspaces, or explain missing feeds.",
+      "smokePath": "/inbox"
+    },
+    {
+      "route": "/investigations",
+      "source": "src/app/investigations/page.tsx",
+      "owner": "investigations",
+      "caseId": "INV-002",
+      "stateAssertion": "Target search opens an exact-target workspace with navigation to records and review.",
+      "smokePath": "/investigations"
+    },
+    {
       "route": "/ai-gate",
       "source": "src/app/ai-gate/page.tsx",
       "owner": "ai-security",

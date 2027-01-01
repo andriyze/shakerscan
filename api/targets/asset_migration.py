@@ -353,6 +353,8 @@ async def run_unified_startup(pool: Any, baseline: Any, *, redis_provider: Any =
                 except ModuleNotFoundError:
                     from api.hunt.interpretation_schema import INTERPRETATION_SCHEMA_SQL
                 await conn.execute(INTERPRETATION_SCHEMA_SQL)
+                from .assessment_schema import ASSESSMENT_SCHEMA_SQL
+                await conn.execute(ASSESSMENT_SCHEMA_SQL)
                 # Secrets found on a target, usable later by reference (2.10).
                 try:
                     from hunt.discovered_secrets import DISCOVERED_SECRETS_SCHEMA_SQL
