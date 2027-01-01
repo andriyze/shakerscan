@@ -1,5 +1,7 @@
+import { overlayStack } from './overlayStack.mjs'
+
 /**
- * Pure filtering, route catalog, and shortcut matching for the global Command Palette (⌘K / Ctrl+K)
+ * Filtering, route catalog, and shortcut matching for the global Command Palette (⌘K / Ctrl+K)
  * and global next-decision hotkey (⌘⇧U / Ctrl+Shift+U).
  */
 
@@ -58,7 +60,17 @@ export function filterPaletteRoutes(
   })
 }
 
-export function shouldTriggerGlobalInboxShortcut(pathname: string | null | undefined): boolean {
-  const path = String(pathname || '')
-  return path !== '/inbox' && path !== '/investigations'
+export function shouldTriggerGlobalInboxShortcut(pathname: string | null, queueMounted: boolean): boolean {
+  return pathname !== '/inbox' && !queueMounted
+}
+
+// Both shortcut handlers yield to the active layer, including the mobile navigation drawer.
+export function hasOpenOverlay(): boolean {
+  return overlayStack.size() > 0 || Boolean(document.querySelector('dialog[open], [aria-modal="true"]'))
+}
+
+export const BEFORE_PALETTE_NAVIGATION = 'shakerscan:before-palette-navigation'
+
+export function allowPaletteNavigation(href: string): boolean {
+  return window.dispatchEvent(new CustomEvent(BEFORE_PALETTE_NAVIGATION, { detail: href, cancelable: true }))
 }

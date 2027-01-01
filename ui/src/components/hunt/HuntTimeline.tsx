@@ -10,7 +10,7 @@ import { fetchRetryingBusy } from '@/lib/busyRetry.mjs'
 import { getHuntV2, type HuntV2 } from '@/lib/huntV2'
 import { actionOutcomes, callArguments, requestsByAction, type ActionOutcome } from '@/lib/huntRunModel.mjs'
 import { advanceSettledCursor, mergeActionRows, readActionsAfter, refreshActionsByCursor, refreshLoadedActions, timelineRecordKey } from '@/lib/huntTimelineModel.mjs'
-import { formatFoldDuration, groupTimelineActions } from '@/lib/huntTimelineFold'
+import { formatFoldDuration, groupTimelineActions, INCOMPLETE_STATUSES, needsTimelineReview, timelineReviewTotal } from '@/lib/huntTimelineFold'
 import { RequestRow, useExpandedSet, type HuntArchive, type HuntTransaction } from './HuntRequestsPanel'
 import { formatHuntDuration, huntActionStatusClass } from './huntFormat'
 
@@ -26,13 +26,12 @@ function unsettledText(basis: string): string {
     : 'No durable reservation existed; displayed usage is reported execution data, not an exact settlement.'
 }
 
-const FAILED = new Set(['failed', 'blocked', 'rejected', 'cancelled', 'timed_out'])
-
-function ActionEntry({ action, outcome, requests, expanded, onToggle }: {
+function ActionEntry({ action, outcome, requests, expanded, onToggle, requestRows, budgetOpen, onBudgetToggle }: {
   action: HuntAction; outcome: ActionOutcome | null | undefined; requests: HuntTransaction[]; expanded: boolean; onToggle: () => void
+  requestRows: ReturnType<typeof useExpandedSet>; budgetOpen: boolean; onBudgetToggle: () => void
 }) {
   const args = callArguments(outcome?.input)
-  const requestRows = useExpandedSet()
+  const review = action.status === 'completed' && needsTimelineReview(action, Boolean(outcome?.errors.length))
   const references = action.result.reference_ids
   const accounting = action.result.budget_accounting
   const actualBudget = Object.entries(accounting.actual)
@@ -46,6 +45,7 @@ function ActionEntry({ action, outcome, requests, expanded, onToggle }: {
         <span className={`rounded-sm px-1.5 py-0.5 text-[11px] ${huntActionStatusClass(action.status)}`}>
           {action.status.replaceAll('_', ' ')}
         </span>
+        {review && <span className="text-xs text-amber-300">Review required</span>}
         <span className="text-xs text-gray-500">
           {action.result.observation_count} observations
           {action.started_at && action.completed_at ? ` · ${formatHuntDuration(action.started_at, action.completed_at) || '0s'}` : ''}
@@ -67,7 +67,7 @@ function ActionEntry({ action, outcome, requests, expanded, onToggle }: {
         </dl>
       )}
       {outcome && outcome.errors.length > 0 && (
-        <div className={`mt-1.5 rounded-md border px-2.5 py-1.5 text-xs ${FAILED.has(action.status) ? 'border-red-500/30 bg-red-500/5 text-red-200' : 'border-amber-500/30 bg-amber-500/5 text-amber-200'}`}>
+        <div className={`mt-1.5 rounded-md border px-2.5 py-1.5 text-xs ${INCOMPLETE_STATUSES.has(action.status) ? 'border-red-500/30 bg-red-500/5 text-red-200' : 'border-amber-500/30 bg-amber-500/5 text-amber-200'}`}>
           {outcome.errors.map(error => <p key={error} className="break-words">{error}</p>)}
         </div>
       )}
@@ -90,7 +90,9 @@ function ActionEntry({ action, outcome, requests, expanded, onToggle }: {
             expanded={requestRows.open.has(row.id)} onToggle={() => requestRows.toggle(row.id)} />)}
         </ol>
       )}
-      <details className="mt-1.5 text-xs text-gray-500">
+      <details open={budgetOpen} onToggle={event => {
+        if (event.currentTarget.open !== budgetOpen) onBudgetToggle()
+      }} className="mt-1.5 text-xs text-gray-500">
         <summary className="w-fit cursor-pointer text-[11px] text-gray-600 hover:text-gray-300">IDs and budget</summary>
         {(accounting.basis === 'no_reservation' || accounting.basis === 'legacy_reported_charge') && <p className="mt-2 text-amber-300/80">{unsettledText(accounting.basis)}</p>}
         {accounting.basis === 'legacy_reported_charge' && legacyBudget.length > 0 && <p className="mt-1">Reported charge: {formatBudget(legacyBudget)}</p>}
@@ -311,23 +313,39 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   const [recordError, setRecordError] = useState<string | null>(null)
   const [failedOnly, setFailedOnly] = useState(false)
   const [foldRoutine, setFoldRoutine] = useState(true)
-  const openFolds = useExpandedSet()
-  const failedCount = actions.filter(action => FAILED.has(action.status)).length
-  // The run's outcome summary counts every action, loaded or not: the Failed total is not limited
-  // to the pages read so far (the filter still lists the loaded ones).
-  const statuses = hunt.outcome_summary?.action_statuses
-  const failedTotal = lazy && statuses
-    ? Math.max(failedCount, Object.entries(statuses).reduce((sum, [status, count]) => sum + (FAILED.has(status) ? count : 0), 0))
-    : failedCount
-  const shown = failedOnly ? actions.filter(action => FAILED.has(action.status)) : actions
-  const segments = useMemo(
-    () => (foldRoutine && !failedOnly ? groupTimelineActions(shown) : shown.map(action => ({ kind: 'action' as const, action }))),
-    [foldRoutine, failedOnly, shown],
-  )
-  const hasFolds = useMemo(
-    () => !failedOnly && groupTimelineActions(shown).some(seg => seg.kind === 'fold'),
-    [failedOnly, shown],
-  )
+  // Key open content by action, not by the current bounds of a fold. Pagination and
+  // live updates can extend, prepend to, split or merge an already inspected group.
+  const [openMembers, setOpenMembers] = useState<Set<string>>(new Set())
+  const requestRows = useExpandedSet()
+  const budgets = useExpandedSet()
+  function setFoldOpen(members: HuntAction[], open: boolean) {
+    setOpenMembers(previous => {
+      const next = new Set(previous)
+      for (const member of members) {
+        if (open) next.add(member.action_id)
+        else next.delete(member.action_id)
+      }
+      return next
+    })
+  }
+  function renderAction(action: HuntAction) {
+    const id = action.action_id
+    return <ActionEntry key={id} action={action} outcome={outcomes?.get(id)} requests={byAction.get(id) || []}
+      expanded={expanded.open.has(id)} onToggle={() => { expanded.toggle(id); setFoldOpen([action], true) }}
+      requestRows={requestRows} budgetOpen={budgets.open.has(id)}
+      onBudgetToggle={() => { budgets.toggle(id); setFoldOpen([action], true) }} />
+  }
+  const { failed, groups } = useMemo(() => {
+    const hasTraceErrors = (action: HuntAction) => Boolean(outcomes?.get(action.action_id)?.errors.length)
+    return {
+      failed: actions.filter(action => needsTimelineReview(action, hasTraceErrors(action))),
+      groups: outcomes && !recordError ? groupTimelineActions(actions, { hasTraceErrors }) : [],
+    }
+  }, [actions, outcomes, recordError])
+  const failedCount = failed.length
+  const failedTotal = timelineReviewTotal(failed, lazy ? hunt.outcome_summary : undefined)
+  const filtering = failedOnly && failedTotal > 0
+  const hasFolds = !filtering && groups.some(segment => segment.kind === 'fold')
 
   // The record export is the server's masked decision trace: the arguments each call was made with
   // and the reason it failed. It is re-read when the run gains actions or any action's status
@@ -368,8 +386,8 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
             </button>
           )}
           {failedTotal > 0 && <div role="group" aria-label="Filter actions" className="flex gap-1 text-xs">
-            <button type="button" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)} className={`rounded-md px-2 py-1 ${!failedOnly ? 'bg-blue-500/15 text-blue-200' : 'text-gray-400 hover:bg-gray-800'}`}>All {hasMore ? `${actions.length} of ${actionsTotal}` : actions.length}</button>
-            <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)} className={`rounded-md px-2 py-1 ${failedOnly ? 'bg-red-500/15 text-red-200' : 'text-gray-400 hover:bg-gray-800'}`}>Failed {failedTotal > failedCount ? `${failedCount} of ${failedTotal}` : failedCount}</button>
+            <button type="button" aria-pressed={!filtering} onClick={() => setFailedOnly(false)} className={`rounded-md px-2 py-1 ${!filtering ? 'bg-blue-500/15 text-blue-200' : 'text-gray-400 hover:bg-gray-800'}`}>All {hasMore ? `${actions.length} of ${actionsTotal}` : actions.length}</button>
+            <button type="button" aria-pressed={filtering} onClick={() => setFailedOnly(true)} className={`rounded-md px-2 py-1 ${filtering ? 'bg-red-500/15 text-red-200' : 'text-gray-400 hover:bg-gray-800'}`}>Failed or incomplete {failedTotal > failedCount ? `${failedCount} of ${failedTotal}` : failedCount}</button>
           </div>}
           {failedTotal === 0 && <span className="text-xs text-gray-500">{actionsTotal} action{actionsTotal === 1 ? '' : 's'}</span>}
         </div>
@@ -382,21 +400,15 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
         <p className="p-6 text-center text-sm text-gray-500">No capability actions were recorded.</p>
       ) : (
         <ol className="divide-y divide-gray-800" aria-label="Capability actions">
-          {segments.map((segment) => {
-            if (segment.kind === 'action') {
-              const { action } = segment
-              return (
-                <ActionEntry key={action.action_id} action={action} outcome={outcomes?.get(action.action_id)} requests={byAction.get(action.action_id) || []}
-                  expanded={expanded.open.has(action.action_id)} onToggle={() => expanded.toggle(action.action_id)} />
-              )
-            }
-            const isOpen = openFolds.open.has(segment.id)
+          {filtering ? failed.map(renderAction) : !foldRoutine || !hasFolds ? actions.map(renderAction) : groups.map(segment => {
+            if (segment.kind === 'action') return renderAction(segment.action)
+            const isOpen = segment.actions.some(action => openMembers.has(action.action_id))
             return (
               <li key={segment.id} className="bg-gray-950/40">
                 <button
                   type="button"
                   aria-expanded={isOpen}
-                  onClick={() => openFolds.toggle(segment.id)}
+                  onClick={() => setFoldOpen(segment.actions, !isOpen)}
                   className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-left text-xs text-gray-300 hover:bg-gray-900/70"
                 >
                   {isOpen ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-gray-400" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 text-gray-400" aria-hidden="true" />}
@@ -406,10 +418,7 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
                 </button>
                 {isOpen && (
                   <ol className="divide-y divide-gray-800/80 border-t border-gray-800/80 pl-3" aria-label="Expanded routine actions">
-                    {segment.actions.map((action) => (
-                      <ActionEntry key={action.action_id} action={action} outcome={outcomes?.get(action.action_id)} requests={byAction.get(action.action_id) || []}
-                        expanded={expanded.open.has(action.action_id)} onToggle={() => expanded.toggle(action.action_id)} />
-                    ))}
+                    {segment.actions.map(renderAction)}
                   </ol>
                 )}
               </li>

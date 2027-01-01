@@ -10,6 +10,7 @@ import { nextQueueItem, queueLabels, type QueueItem } from '@/lib/operatorQueue'
 import { relativeTime } from '@/lib/targetInventoryModel.mjs'
 import { isTargetId } from '@/lib/targetSearchModel.mjs'
 import { workspaceExtensions } from '@/lib/workspaceCapabilities'
+import { hasOpenOverlay } from '@/lib/commandPalette'
 import { useUrlFilters } from '@/lib/useUrlFilters'
 import { useInvestigation, type InvestigationData } from './useInvestigation'
 
@@ -42,9 +43,9 @@ export function DecisionQueue({ data, compact = false }: { data: InvestigationDa
   nextRef.current = next
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)
         || !event.shiftKey || event.key.toLowerCase() !== 'u') return
-      if ((event.target as HTMLElement)?.closest?.('input, select, textarea, [contenteditable]')) return
+      if (hasOpenOverlay() || (event.target as HTMLElement)?.closest?.('input, select, textarea, [contenteditable]')) return
       event.preventDefault()
       nextRef.current()
     }
@@ -53,7 +54,7 @@ export function DecisionQueue({ data, compact = false }: { data: InvestigationDa
   }, [])
 
   const kinds = Object.entries(queueLabels).filter(([key]) => kind === key || data.queue.some(item => item.kind === key))
-  return <div className="space-y-4">
+  return <div data-decision-queue className="space-y-4">
     <div className="flex flex-wrap items-end gap-3">
       <Field label="Filter decisions" className="min-w-0 flex-1 basis-48">
         <Input type="search" placeholder="Target, item or ID" maxLength={200} value={query} onChange={e => setQuery(e.target.value)} />

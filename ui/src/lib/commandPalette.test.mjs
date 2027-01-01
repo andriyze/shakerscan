@@ -29,9 +29,11 @@ test('command palette respects workspace capability gating for managed deploymen
 })
 
 test('global Ctrl/Cmd+Shift+U shortcut yields to in-page DecisionQueue on Inbox and Investigations', () => {
-  assert.equal(shouldTriggerGlobalInboxShortcut('/inbox'), false)
-  assert.equal(shouldTriggerGlobalInboxShortcut('/investigations'), false)
-  assert.equal(shouldTriggerGlobalInboxShortcut('/hunt'), true)
-  assert.equal(shouldTriggerGlobalInboxShortcut('/findings'), true)
-  assert.equal(shouldTriggerGlobalInboxShortcut('/'), true)
+  assert.equal(shouldTriggerGlobalInboxShortcut('/inbox', false), false)
+  assert.equal(shouldTriggerGlobalInboxShortcut('/inbox', true), false)
+  assert.equal(shouldTriggerGlobalInboxShortcut('/investigations', true), false)
+  assert.equal(shouldTriggerGlobalInboxShortcut('/investigations', false), true)
+  assert.equal(shouldTriggerGlobalInboxShortcut('/hunt', false), true)
+  assert.equal(shouldTriggerGlobalInboxShortcut('/findings', false), true)
+  assert.equal(shouldTriggerGlobalInboxShortcut('/', false), true)
 })

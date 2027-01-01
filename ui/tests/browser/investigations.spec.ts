@@ -56,6 +56,94 @@ test('inbox retains other feeds on error, filters and focuses the next decision 
   expect(api.unhandled).toEqual([])
 })
 
+test('palette drops stale targets during search and applies the sidebar capability gates', async ({ page }) => {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const api = await fixture(page, false, {
+    'GET /session/capabilities': () => ({
+      schema_version: 'session-capabilities/v1', actions: { 'scans.start': false }, pages: { '/credentials': false },
+    }),
+    'GET /targets/inventory': async url => {
+      if (url.searchParams.get('search') !== 'zzbeta') return { targets: [first], total: 1 }
+      await pending
+      return { targets: [second], total: 1 }
+    },
+  })
+  await page.goto('/inbox')
+  await expect(page.getByText('Alpha permission')).toBeVisible()
+  const palette = page.getByRole('dialog', { name: 'Command palette' })
+  const input = palette.getByRole('combobox')
+  const drawer = page.getByRole('button', { name: 'Open navigation' })
+  if (await drawer.isVisible()) {
+    await drawer.click()
+    await page.keyboard.press('Control+k')
+    await expect(palette).toBeHidden()
+    await page.keyboard.press('Escape')
+    await expect(drawer).toBeFocused()
+  }
+  await page.keyboard.press('Control+k')
+  await expect(palette.getByRole('option', { name: /Operator Inbox/ })).toBeVisible()
+  for (const term of ['new dast scan', 'fleet', 'credentials']) {
+    await input.fill(`> ${term}`)
+    await expect(palette.getByRole('option')).toHaveCount(0)
+  }
+  await input.fill('zzalpha')
+  await expect(palette.getByRole('option', { name: /Alpha/ })).toBeVisible()
+  try {
+    await input.fill('zzbeta')
+    await expect(palette.getByRole('option')).toHaveCount(0)
+    await input.press('Enter')
+    await expect(palette).toBeVisible()
+    await expect(page).toHaveURL(/\/inbox$/)
+  } finally {
+    release()
+  }
+  await palette.getByRole('option', { name: /Beta/ }).click()
+  await expect(page).toHaveURL(new RegExp(`/investigations\\?target=${b}$`))
+  expect(api.unhandled).toEqual([])
+})
+
+test('shortcuts respect editors, open dialogs, local decision queues and unsaved notes', async ({ page }) => {
+  const api = await fixture(page)
+  await page.goto(`/investigations?target=${a}&tab=notes`)
+  const notes = page.getByLabel('Investigation notes')
+  await expect(notes).toHaveValue('Existing text')
+  await notes.fill('My draft')
+  const palette = page.getByRole('dialog', { name: 'Command palette' })
+  await page.keyboard.press('Control+k')
+  await expect(palette).toBeHidden()
+  await page.getByRole('tab', { name: 'Decisions' }).click()
+  const rows = page.getByRole('list', { name: 'Decisions and follow-up' }).getByRole('listitem')
+  await page.keyboard.press('Control+Shift+u')
+  await expect(rows.first()).toBeFocused()
+  await page.keyboard.press('Control+k')
+  await palette.getByRole('button', { name: 'Close command palette' }).focus()
+  await page.keyboard.press('Control+Shift+u')
+  await page.keyboard.press('Escape')
+  await expect(rows.first()).toBeFocused()
+  await page.keyboard.press('Control+Shift+u')
+  await expect(rows.last()).toBeFocused()
+
+  await page.getByRole('tab', { name: 'Notes' }).click()
+  const prompts: string[] = []
+  page.on('dialog', async dialog => {
+    prompts.push(dialog.message())
+    await dialog.dismiss()
+  })
+  await page.keyboard.press('Control+Shift+u')
+  await expect.poll(() => prompts).toEqual(['Leave Investigations and discard unsaved notes?'])
+  await page.keyboard.press('Control+k')
+  await palette.getByRole('option', { name: /Operator Inbox/ }).click()
+  await expect.poll(() => prompts.length).toBe(2)
+  await page.keyboard.press('Escape')
+  await expect(notes).toHaveValue('My draft')
+  await notes.fill('Existing text')
+  await page.getByRole('tab', { name: 'Timeline' }).click()
+  await page.keyboard.press('Control+Shift+u')
+  await expect(page).toHaveURL(/\/inbox$/)
+  expect(api.unhandled).toEqual([])
+})
+
 test('workspace binds notes and permissions to the selected origin and preserves drafts on conflict', async ({ page }) => {
   const api = await fixture(page)
   await page.goto(`/investigations?target=${a}&tab=notes`)

@@ -1,7 +1,6 @@
 import type { Metadata } from 'next'
 import './globals.css'
 import EditionTitle from '@/components/EditionTitle'
-import { CommandPalette } from '@/components/CommandPalette'
 import Sidebar from '@/components/Sidebar'
 import WorkspaceBoundary from '@/components/WorkspaceBoundary'
 import { ToastProvider } from '@/components/ui/Toast'
@@ -46,7 +45,6 @@ export default function RootLayout({
         <EditionTitle />
         <ToastProvider>
           <WorkspaceBoundary managed={process.env.SHAKERSCAN_MANAGED_UI === 'true'}>
-            <CommandPalette />
             {/* First tab stop: keyboard and screen-reader users reach the page without passing the sidebar. */}
             <a
               href="#main-content"

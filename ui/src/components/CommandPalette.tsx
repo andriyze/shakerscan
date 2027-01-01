@@ -5,7 +5,9 @@ import { usePathname, useRouter } from 'next/navigation'
 import { Command, CornerDownLeft, Globe, Search, X } from 'lucide-react'
 import {
   PALETTE_ROUTES,
+  allowPaletteNavigation,
   filterPaletteRoutes,
+  hasOpenOverlay,
   isCommandOnlyQuery,
   normalizePaletteQuery,
   shouldTriggerGlobalInboxShortcut,
@@ -13,7 +15,7 @@ import {
 import { getTargetAssets, type InventoryPage } from '@/lib/targetAssetApi'
 import { targetChoiceLabel } from '@/lib/targetChoices'
 import { isTargetId } from '@/lib/targetSearchModel.mjs'
-import { usePageAllowed } from '@/lib/useSessionCapabilities'
+import { useCan, usePageAllowed } from '@/lib/useSessionCapabilities'
 import { navigationAllowed } from '@/lib/workspaceCapabilities'
 
 const TARGET_RESULT_LIMIT = 6
@@ -29,10 +31,11 @@ type PaletteItem = {
   href: string
 }
 
-export function CommandPalette() {
+export function CommandPalette({ fleetEnabled }: { fleetEnabled: boolean }) {
   const router = useRouter()
   const pathname = usePathname()
   const pageAllowed = usePageAllowed()
+  const canStartScan = useCan('scans.start')
   const dialogRef = useRef<HTMLDialogElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const listId = useId()
@@ -49,33 +52,39 @@ export function CommandPalette() {
   }>({ query: '', targets: [], total: 0, loading: false, error: false })
 
   const isRouteAllowed = (href: string) => navigationAllowed(href) && pageAllowed(href)
+    && (href !== '/scan/new' || canStartScan) && (href !== '/fleet' || fleetEnabled)
 
   const shortcutRef = useRef({ pathname, isRouteAllowed, router })
   shortcutRef.current = { pathname, isRouteAllowed, router }
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.altKey) return
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey) return
       const mod = event.ctrlKey || event.metaKey
       if (!mod) return
       const key = event.key.toLowerCase()
       const inEditable = Boolean((event.target as HTMLElement)?.closest?.('input, select, textarea, [contenteditable]'))
 
-      if (key === 'k' && !event.shiftKey) {
+      if (key === 'k' && !event.shiftKey && dialogRef.current?.open) {
         event.preventDefault()
-        setOpen(prev => !prev)
+        closePalette()
         return
       }
-
-      if (key === 'u' && event.shiftKey && !inEditable) {
+      if (inEditable || hasOpenOverlay()) return
+      if (key === 'k' && !event.shiftKey) {
+        event.preventDefault()
+        setOpen(true)
+      } else if (key === 'u' && event.shiftKey) {
         const current = shortcutRef.current
-        if (!shouldTriggerGlobalInboxShortcut(current.pathname)) return
+        if (!shouldTriggerGlobalInboxShortcut(current.pathname, Boolean(document.querySelector('[data-decision-queue]')))) return
         if (!current.isRouteAllowed('/inbox')) return
         event.preventDefault()
-        current.router.push('/inbox')
+        if (allowPaletteNavigation('/inbox')) current.router.push('/inbox')
       }
     }
-    const onOpenEvent = () => setOpen(true)
+    const onOpenEvent = () => {
+      if (!hasOpenOverlay()) setOpen(true)
+    }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('shakerscan:palette', onOpenEvent)
     return () => {
@@ -106,7 +115,7 @@ export function CommandPalette() {
       return
     }
     const controller = new AbortController()
-    setTargetSearch(prev => ({ ...prev, query, loading: true, error: false }))
+    setTargetSearch({ query, targets: [], total: 0, loading: true, error: false })
     const timer = window.setTimeout(() => {
       getTargetAssets(
         { search: query, sort: 'recent', offset: 0, limit: TARGET_RESULT_LIMIT, include_services: true },
@@ -151,7 +160,7 @@ export function CommandPalette() {
       }))
 
     const targetItems: PaletteItem[] =
-      canSearchTargets && targetSearch.query === query
+      canSearchTargets && !targetSearch.loading && targetSearch.query === query
         ? targetSearch.targets.map(target => {
             const { label, description } = targetChoiceLabel(target)
             return {
@@ -166,7 +175,7 @@ export function CommandPalette() {
         : []
 
     return [...matchedRoutes, ...targetItems]
-  }, [input, onlyCommands, query, canSearchTargets, targetSearch, pageAllowed])
+  }, [input, onlyCommands, query, canSearchTargets, targetSearch, pageAllowed, canStartScan, fleetEnabled])
 
   const activeIndex = items.length > 0 ? Math.min(cursor, items.length - 1) : -1
 
@@ -182,6 +191,7 @@ export function CommandPalette() {
   }
 
   function selectItem(item: PaletteItem) {
+    if (!isRouteAllowed(item.href) || !allowPaletteNavigation(item.href)) return
     closePalette()
     router.push(item.href)
   }
@@ -217,6 +227,7 @@ export function CommandPalette() {
             setCursor(0)
           }}
           onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return
             if (event.key === 'ArrowDown') {
               event.preventDefault()
               if (items.length > 0) setCursor(prev => (prev + 1) % items.length)
