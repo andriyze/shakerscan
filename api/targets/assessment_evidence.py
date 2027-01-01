@@ -11,16 +11,24 @@ from fastapi import HTTPException
 
 try:
     from finding_routes.router import finding_proof_fields
+    from finding_service_identity import finding_provenance_key
     from redaction import redact_text
+    from retest_contract import SUPPORTED_RETEST_VERDICTS
+    from scan.deployment_evidence import execution_complete
     from scan.detail_bounds import read_detail_findings
     from scan.finding_identity import finding_identity_keys
 except ModuleNotFoundError:
     from ..finding_routes.router import finding_proof_fields
+    from scanner.finding_service_identity import finding_provenance_key
     from scanner.redaction import redact_text
+    from ..retest_contract import SUPPORTED_RETEST_VERDICTS
+    from ..scan.deployment_evidence import execution_complete
     from ..scan.detail_bounds import read_detail_findings
     from ..scan.finding_identity import finding_identity_keys
 
 ROW_LIMIT = 2000
+PUBLIC_SCAN = """status='completed' AND COALESCE(run_kind,'web_dast')='web_dast'
+                 AND COALESCE(scan_role,'standalone') IN ('standalone','parent')"""
 
 
 def digest(obj):
@@ -67,7 +75,8 @@ def masked_finding(row):
                 status=_choice(row["status"], "active resolved accepted_risk false_positive") or "unknown",
                 proof=finding_proof_fields(dict(row))["proof_state"],
                 retest=_choice(row["last_verification_status"],
-                               "queued running still_vulnerable likely_fixed inconclusive error"),
+                               "queued running completed still_vulnerable likely_fixed inconclusive error"),
+                retest_verdict=_choice(row.get("latest_retest_verdict"), " ".join(SUPPORTED_RETEST_VERDICTS)),
                 checked=row["last_verified_at"].isoformat() if row["last_verified_at"] else None,
                 observations=facts, evidence_digest=digest(ev), references=[], sources=[])
 
@@ -75,8 +84,10 @@ def masked_finding(row):
 # This is a snapshot of the target's current state. A paired contribution breakdown
 # separately limits credit to this Scan's own proof and this Hunt's verification ledger.
 _FINDINGS = """
-SELECT f.id, f.fingerprint, f.title, f.severity, f.status, f.cwe, f.evidence,
-       f.last_verification_status, f.last_verification_verdict, f.last_verified_at,
+SELECT f.id, f.fingerprint, f.title, f.severity, f.status, f.cwe, f.evidence, f.url,
+       f.last_verification_status, f.last_verification_verdict,
+       COALESCE(v.verdict, f.last_verification_verdict) AS latest_retest_verdict,
+       f.last_verified_at,
        CASE WHEN v.verdict IS NOT NULL THEN v.verification_mode END AS latest_retest_mode
 FROM findings f LEFT JOIN LATERAL (
     SELECT verdict,verification_mode FROM finding_verifications
@@ -103,7 +114,7 @@ async def capture(conn, target_id, pair):
         })
     comparison = None
     if pair.scan_id:
-        comparison = await compare_runs(conn, target_id, pair, rows)
+        comparison = await compare_runs(conn, target_id, pair, rows, records)
     return {"schema": 1, "target_id": str(target_id), "findings": list(rows.values()),
             "comparison": comparison}
 
@@ -126,11 +137,15 @@ def contributions(rows, scanned_ids, hunted_ids, comparable):
     return result
 
 
-async def compare_runs(conn, target_id, pair, rows):
-    scan = await conn.fetchrow("""
-        SELECT duration_seconds,coverage_status,result->'findings' AS findings,
-               result->'degraded' AS degraded, result->'scan_metadata'->'degraded' AS meta_degraded
-        FROM scans WHERE id=$1 AND target_id=$2 AND status='completed' AND run_kind='web_dast'
+async def compare_runs(conn, target_id, pair, rows, records):
+    scan = await conn.fetchrow(f"""
+        SELECT duration_seconds,coverage_status,status,current_phase,
+               jsonb_build_object('findings',result->'findings','degraded',result->'degraded',
+                 'error',result->'error','technical_outcome',result->'technical_outcome',
+                 'status',result->'status','scan_metadata',result->'scan_metadata',
+                 'coverage',jsonb_build_object('status',result->'coverage'->'status'),
+                 'result',jsonb_build_object('grade_reliable',result->'result'->'grade_reliable')) AS report
+        FROM scans WHERE id=$1 AND target_id=$2 AND {PUBLIC_SCAN}
     """, pair.scan_id, target_id)
     hunt = await conn.fetchrow("""
         SELECT EXTRACT(EPOCH FROM (completed_at-created_at))::int AS duration_seconds
@@ -138,11 +153,11 @@ async def compare_runs(conn, target_id, pair, rows):
     """, pair.hunt_id, target_id)
     if not scan or not hunt:
         raise HTTPException(409, "Select completed runs on this target.")
-    findings = scan["findings"]
-    if isinstance(findings, str):
-        findings = json.loads(findings)
-    if not isinstance(findings, list):
+    report = _map(scan["report"])
+    findings = report.get("findings")
+    if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
         raise HTTPException(409, "The original Scan report is unavailable.")
+    degraded = bool(report.get("degraded")) or not execution_complete(scan, report, "dast")
     detail, total, truncated = await read_detail_findings(
         conn, pair.scan_id, {"findings": findings}, limit=ROW_LIMIT, verified_only=False,
         project=finding_proof_fields, identities=finding_identity_keys,
@@ -163,8 +178,14 @@ async def compare_runs(conn, target_id, pair, rows):
             )""", pair.hunt_id, list(hunted))):
         raise HTTPException(409, "Incomplete Hunt proof. Freeze without comparing these runs.")
     scanned = {f["id"] for f in detail if f["verified_by_scan"]}
-    degraded = (scan["coverage_status"] in ("partial", "degraded", "incomplete", "failed")
-                or any(str(scan[k]).lower() == "true" for k in ("degraded", "meta_degraded")))
+    # Observation counts can agree even when historical observations were lost.
+    # Check in both directions using the same service and route as the proof projection.
+    proven = {(r["fingerprint"], finding_provenance_key(r)) for r in records if r["id"] in scanned}
+    for finding in findings:
+        if finding.get("is_verified"):
+            origin = finding_provenance_key(finding)
+            if not any((key, origin) in proven for key in finding_identity_keys(finding)):
+                raise HTTPException(409, "Missing Scan observations. Freeze without comparing these runs.")
     result = contributions(rows, scanned, hunted, pair.comparable and not degraded)
     result.update(scan_id=str(pair.scan_id), hunt_id=str(pair.hunt_id),
                   scan_seconds=scan["duration_seconds"], hunt_seconds=hunt["duration_seconds"],

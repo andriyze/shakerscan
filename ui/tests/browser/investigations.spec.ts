@@ -86,11 +86,18 @@ test('freeze a pair, compare versions and preview only the approved model input 
   const base = { id: a, target_id: a, created_at: stamp, digest: '1'.repeat(64), finding_count: 1 }
   const version = { ...base, id: b, digest: '2'.repeat(64) }
   const provider = { id: 'primary', route: '4'.repeat(64), origin: 'https://model.example.test', model: 'Fixture' }
-  const preview = { observations: { status_code: 403 }, evidence_objects: 1, scan_verified: false, hunt_verified: true, paired_run_selected: true }
+  const preview = {
+    observations: {
+      status_code: 403, response_status: 403, baseline_status: 200, control_status: 200, http_status: 403,
+      payload_executed: false, browser_verified: false, authenticated: false, matched: false, control_matched: false,
+      reproduced: false, truncated: false, partial: false, timed_out: false, blocked: true, method: 'GET',
+    },
+    evidence_objects: 1, scan_verified: false, hunt_verified: true, paired_run_selected: true,
+  }
   const finding = {
     id: run, fingerprint: '3'.repeat(64), title: 'Private finding title', severity: 'high', proof: 'verified', status: 'active',
     evidence_digest: '5'.repeat(64), references: [{ id: a, digest: '9'.repeat(64) }], observations: preview.observations,
-    review_input: preview, sources: ['hunt'],
+    review_input: preview, sources: ['hunt'], retest: 'completed', retest_verdict: 'likely_fixed',
   }
   const opinion = { reviewer: provider, finding_id: run, verdict: 'uncertain', severity: 'unknown', explanation: 'More context needed.', limitations: 'Partial evidence.' }
   let saved = false
@@ -100,9 +107,10 @@ test('freeze a pair, compare versions and preview only the approved model input 
       notes: 'Confidential project notes', revision: 1, providers: [provider], snapshots: saved ? [version, base] : [base],
       scans: [{ id: b, created_at: stamp }], hunts: [{ id: run, created_at: stamp }],
     }),
-    [`GET ${path}/snapshots/${a}`]: () => ({ ...base, findings: [{ ...finding, proof: 'suspected' }], comparison: null, reviews: [] }),
+    [`GET ${path}/snapshots/${a}`]: () => ({ ...base, findings: [{ ...finding, retest_verdict: 'inconclusive' }], comparison: null, reviews: [] }),
     [`GET ${path}/snapshots/${b}`]: () => ({ ...version, findings: [finding], reviews: sent ? [opinion] : [],
-      comparison: { scan_id: b, hunt_id: run, scan: 1, hunt: 2, comparable: true, shared: 1, scan_only: 0, hunt_only: 1, combined: 2, increase_percent: 100 } }),
+      comparison: { scan_id: b, hunt_id: run, scan_seconds: 40, hunt_seconds: 90, scan: 1, hunt: 2, comparable: true,
+        shared: 1, scan_only: 0, hunt_only: 1, combined: 2, increase_percent: 100 } }),
     [`POST ${path}/snapshots`]: (_url, request) => {
       expect(request.postDataJSON()).toEqual({ scan_id: b, hunt_id: run, comparable: true })
       saved = true
@@ -124,8 +132,12 @@ test('freeze a pair, compare versions and preview only the approved model input 
   await save.click()
   await expect(page.getByText('Changed', { exact: true })).toBeVisible()
   await expect(page.getByText('Hunt only', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Scan runtime · 40s' })).toHaveAttribute('href', `/scans/${b}`)
+  await expect(page.getByRole('link', { name: 'Hunt elapsed time · 90s' })).toHaveAttribute('href', `/hunt?run=${run}`)
   await page.getByLabel('Independent reviewer').selectOption(provider.route)
   await page.getByText(finding.title).click()
+  await expect(page.getByText(/Retest status · completed · Retest verdict · inconclusive/)).toBeVisible()
+  await expect(page.getByText(/Retest status · completed · Retest verdict · likely fixed/)).toBeVisible()
   await page.getByRole('button', { name: 'Preview reviewer input' }).click()
   const dialog = page.getByRole('dialog', { name: 'Request an independent opinion?' })
   await expect(dialog).toBeVisible()
@@ -136,11 +148,46 @@ test('freeze a pair, compare versions and preview only the approved model input 
   expect(sent).toBe(false)
   const confirm = dialog.getByRole('button', { name: 'Send for review' })
   await expect(confirm).toBeInViewport({ ratio: 1 })
+  const input = dialog.locator('code')
+  await input.focus()
+  await page.keyboard.press('End')
+  await expect.poll(() => input.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+  await page.setViewportSize({ width: 640, height: 320 })
+  await expect(dialog).toBeInViewport({ ratio: 1 })
+  await confirm.scrollIntoViewIfNeeded()
+  await expect(confirm).toBeInViewport({ ratio: 1 })
   await confirm.click()
   await expect(page.getByText('More context needed.')).toBeAttached()
   expect(sent).toBe(true)
   expect(api.unhandled).toEqual([])
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+})
+
+test('assessment history stays available without exposing comparison controls when Hunt is disabled', async ({ page }) => {
+  const path = `/targets/${a}/assessments`
+  const version = { id: b, target_id: a, created_at: stamp, digest: '1'.repeat(64), finding_count: 1 }
+  await fixture(page, false, {
+    'GET /session/capabilities': () => ({
+      schema_version: 'session-capabilities/v1', role: 'operator', default: 'allow', actions: {}, pages: { '/hunt': false },
+    }),
+    [`GET ${path}`]: () => ({
+      snapshots: [version], scans: [{ id: a, created_at: stamp }], hunts: [{ id: run, created_at: stamp }],
+      providers: [{ id: 'primary', route: '4'.repeat(64), origin: 'https://model.example.test', model: 'Fixture' }],
+    }),
+    [`GET ${path}/snapshots/${b}`]: () => ({
+      ...version, comparison: { scan_id: a, hunt_id: run, scan: 0, hunt: 1, comparable: false }, reviews: [],
+      findings: [{ ...findings[0], fingerprint: '3'.repeat(64), proof: 'verified', evidence_digest: '5'.repeat(64),
+        references: [], observations: {}, sources: ['hunt'] }],
+    }),
+  })
+  await page.goto(`/investigations?target=${a}&tab=review`)
+  await expect(page.getByRole('tab', { name: 'Hunts' })).toHaveCount(0)
+  await expect(page.getByText('Alpha review')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save assessment version' })).toBeEnabled()
+  await expect(page.getByRole('combobox', { name: /^(Scan|Hunt|Filter by proof source)$/ })).toHaveCount(0)
+  await expect(page.getByText('What did Hunt add?')).toHaveCount(0)
+  await expect(page.locator('summary')).not.toContainText('hunt')
+  await expect(page.getByLabel('Independent reviewer')).toHaveCount(0)
 })
 
 test('managed inbox surfaces only matching report handoffs and viewers see no report requests', async ({ page }) => {

@@ -33,7 +33,8 @@ def test_assessment_immutability_ownership_and_advisory_only(monkeypatch, tmp_pa
             other = await _web_target(conn, "https://two.example")
             item = await _fixture_finding(conn, first, "Private finding")
             await _fixture_finding(conn, other, "Another customer")
-            await conn.execute("""UPDATE findings SET evidence='{"status_code":403,"private":"ignored"}'
+            await conn.execute("""UPDATE findings SET evidence='{"status_code":403,"private":"ignored"}',
+                                 last_verification_status='completed',last_verification_verdict='likely_fixed'
                                  WHERE id=$1""", item)
             root = f"/targets/{first}/assessments"
             outside = f"/targets/{other}/assessments"
@@ -55,6 +56,7 @@ def test_assessment_immutability_ownership_and_advisory_only(monkeypatch, tmp_pa
                 await conn.execute("UPDATE findings SET title='Latest' WHERE id=$1", item)
                 snapshot = (await client.get(root + path)).json()
                 assert snapshot["findings"][0]["title"] == "Private finding"
+                assert snapshot["findings"][0]["retest_verdict"] == "likely_fixed"
                 assert len(snapshot["findings"]) == 1 and "ignored" not in str(snapshot)
                 payload = dict(snapshot_id=version["id"], digest=version["digest"],
                                provider="primary", route=info["providers"][0]["route"], finding_id=str(item))
@@ -106,6 +108,32 @@ def test_paired_proof_has_target_and_run_boundaries(monkeypatch, tmp_path):
                 snap = (await client.get(root + "/snapshots/" + saved.json()["id"])).json()
                 assert snap["comparison"]["hunt_only"] == 1 and snap["comparison"]["scan"] == 0
                 assert snap["findings"][0]["sources"] == ["hunt"]
+                hidden = {"X-ShakerScan-Hide-Hunts": "1"}
+                assert not (await client.get(root, headers=hidden)).json()["hunts"]
+                assert (await client.post(root + "/snapshots", json=data, headers=hidden)).status_code == 403
+                path = root + "/snapshots/" + saved.json()["id"]
+                assert (await client.get(path, headers=hidden)).status_code == 403
+                proof = dict(id=await conn.fetchval("SELECT fingerprint FROM findings WHERE id=$1", finding),
+                             url="https://app.interp.test/search", verification_verdict="exploited")
+                await conn.execute("UPDATE scans SET result=$2 WHERE id=$1", scan, json.dumps({"findings": [proof]}))
+                assert (await client.post(root + "/snapshots", json=data)).status_code == 409
+                await conn.execute("INSERT INTO finding_scan_observations(scan_id,finding_id) VALUES($1,$2)",
+                                   scan, finding)
+                for extra in ({}, {"scan_metadata": {"grade_reliable": False}}, {"coverage": {"status": "partial"}},
+                              {"technical_outcome": "timeout"}, {"degraded": True}):
+                    await conn.execute("UPDATE scans SET result=$2 WHERE id=$1", scan,
+                                       json.dumps({"findings": [proof], **extra}))
+                    saved = await client.post(root + "/snapshots", json=data)
+                    assert saved.status_code == 200, saved.text
+                    info = (await client.get(root + "/snapshots/" + saved.json()["id"])).json()["comparison"]
+                    if extra:
+                        assert info["degraded"] and "hunt_only" not in info
+                    else:
+                        assert info["shared"] == 1 and info["hunt_only"] == 0
+                await conn.execute("UPDATE scans SET scan_role='shard' WHERE id=$1", scan)
+                assert not (await client.get(root)).json()["scans"]
+                assert (await client.post(root + "/snapshots", json=data)).status_code == 409
+                await conn.execute("UPDATE scans SET scan_role='standalone' WHERE id=$1", scan)
                 await conn.execute("UPDATE scans SET status='failed' WHERE id=$1", scan)
                 assert (await client.post(root + "/snapshots", json=data)).status_code == 409
     asyncio.run(run())

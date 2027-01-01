@@ -13,7 +13,7 @@ try:
 except ModuleNotFoundError:
     from ..secret_store import decrypt_secret, encrypt_new_secret, SecretStoreUnavailable
 
-from .assessment_evidence import capture, digest
+from .assessment_evidence import PUBLIC_SCAN, capture, digest
 from .assessment_reviewer import providers, independent_review, review_input
 from .asset_router import pool
 from .operator_identity import operator_identity
@@ -78,6 +78,16 @@ async def _target(conn, target, lock=False):
         raise HTTPException(404, "Target not found")
 
 
+def _hide_hunts(request: Request):
+    """Managed gateways can restrict this view without modifying a frozen version."""
+    return request.headers.get("x-shakerscan-hide-hunts") == "1"
+
+
+def _require_pair_access(request, paired):
+    if paired and _hide_hunts(request):
+        raise HTTPException(403, "A paired assessment requires Hunt access.")
+
+
 @router.get("/targets/{target_id}/assessments")
 async def assessment_workspace(target_id: UUID, request: Request):
     operator_identity(request)
@@ -88,12 +98,12 @@ async def assessment_workspace(target_id: UUID, request: Request):
             SELECT id,created_at,digest,finding_count FROM assessment_snapshots
             WHERE target_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100
         """, target_id)
-        scans = await conn.fetch("""
+        scans = await conn.fetch(f"""
             SELECT id,created_at,completed_at,duration_seconds,coverage_status FROM scans
-            WHERE target_id=$1 AND status='completed' AND run_kind='web_dast'
+            WHERE target_id=$1 AND {PUBLIC_SCAN}
             ORDER BY created_at DESC,id DESC LIMIT 100
         """, target_id)
-        hunts = await conn.fetch("""
+        hunts = [] if _hide_hunts(request) else await conn.fetch("""
             SELECT id,created_at,completed_at FROM hunt_runs WHERE target_id=$1 AND status='completed'
             AND completed_at IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 100
         """, target_id)
@@ -122,6 +132,7 @@ async def update_assessment_notes(target_id: UUID, body: AssessmentNotes, reques
 @router.post("/targets/{target_id}/assessments/snapshots")
 async def freeze_assessment(target_id: UUID, body: AssessmentCapture, request: Request):
     actor = operator_identity(request)
+    _require_pair_access(request, body.hunt_id)
     key = uuid4()
     async with pool().acquire() as conn, conn.transaction(isolation="repeatable_read"):
         await _target(conn, target_id)
@@ -151,6 +162,7 @@ async def get_assessment(target_id: UUID, snapshot_id: UUID, request: Request):
     operator_identity(request)
     async with pool().acquire() as conn:
         data = await _snapshot(conn, target_id, snapshot_id)
+        _require_pair_access(request, data["comparison"])
         reviews = await conn.fetch("""
             SELECT id,created_at,sealed FROM assessment_reviews WHERE target_id=$1 AND snapshot_id=$2
             ORDER BY created_at,id
@@ -182,6 +194,7 @@ async def review_assessment(target_id: UUID, body: AssessmentReviewRequest, requ
         raise HTTPException(409, "Reviewer destination changed. Reload and confirm the new destination.")
     async with pool().acquire() as conn, conn.transaction():
         data = await _snapshot(conn, target_id, body.snapshot_id)
+        _require_pair_access(request, data["comparison"])
         if data["digest"] != body.digest:
             raise HTTPException(409, "The assessment version changed")
         row = next((f for f in data["findings"] if f["id"] == str(body.finding_id)), None)

@@ -54,7 +54,7 @@ export function ConfirmDialog({
         tabIndex={-1}
         aria-modal="true"
         aria-label={title}
-        className="w-full max-w-md rounded-lg border border-gray-800 bg-gray-900 p-6 shadow-xl"
+        className="max-h-full w-full max-w-md overflow-y-auto rounded-lg border border-gray-800 bg-gray-900 p-6 shadow-xl"
         onClick={e => e.stopPropagation()}
       >
         <h2 className="text-lg font-semibold text-white">{title}</h2>

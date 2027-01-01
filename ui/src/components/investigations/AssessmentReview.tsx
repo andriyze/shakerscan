@@ -5,7 +5,8 @@ import Link from '@/components/WorkspaceLink'
 import { Button, Card, ConfirmDialog, Select } from '@/components/ui'
 import { API_URL, getApiErrorMessage } from '@/lib/apiConfig'
 import { pathSegment } from '@/lib/apiPath.mjs'
-import { useCan } from '@/lib/useSessionCapabilities'
+import { useCan, usePageAllowed } from '@/lib/useSessionCapabilities'
+import { navigationAllowed } from '@/lib/workspaceCapabilities'
 
 type Run = { id: string; created_at: string; coverage_status?: string }
 type Version = Run & { digest: string; finding_count: number }
@@ -14,7 +15,7 @@ type Opinion = { reviewer: Reviewer; finding_id: string; severity: string; verdi
 type Workspace = { scans: Run[]; hunts: Run[]; snapshots: Version[]; providers: Reviewer[] }
 type Finding = {
   id: string; fingerprint: string; title: string; severity: string; proof: string; status: string
-  retest: string | null; checked: string | null; sources: string[]; evidence_digest: string
+  retest: string | null; retest_verdict?: string | null; checked: string | null; sources: string[]; evidence_digest: string
   observations: Record<string, unknown>; references: { id: string; digest: string | null }[]
   review_input: Record<string, unknown>
 }
@@ -32,7 +33,11 @@ async function read<T>(url: string, options: RequestInit): Promise<T> {
 }
 
 const when = (run: Run) => new Date(run.created_at).toLocaleString() + ' · ' + run.id.slice(0, 8)
-const facts = (f: Finding) => [f.proof, f.status, f.retest?.replaceAll('_', ' ')].filter(Boolean).join(' · ')
+const facts = (f: Finding) => [
+  f.proof, f.status,
+  f.retest && 'Retest status · ' + f.retest.replaceAll('_', ' '),
+  f.retest_verdict && 'Retest verdict · ' + f.retest_verdict.replaceAll('_', ' '),
+].filter(Boolean).join(' · ')
 
 function Contribution({ result: c }: { result: Comparison }) {
   const elapsed = (value: number | null) => value == null ? 'unavailable' : value + 's'
@@ -47,8 +52,8 @@ function Contribution({ result: c }: { result: Comparison }) {
       Distinct verified fingerprints for this pair. Several can share one root cause. Hunt credit includes engine and external decisions. First discovery and planner attribution are unknown.</p>
       : <p className="text-sm text-amber-300">Incremental contribution withheld. {c.degraded ? 'The Scan reported partial coverage.' : 'Comparable conditions were not confirmed.'}</p>}
     <div className="flex flex-wrap gap-3 text-xs text-blue-400">
-      <Link href={'/scans/' + c.scan_id}>Scan · {elapsed(c.scan_seconds)}</Link>
-      <Link href={'/hunt?run=' + c.hunt_id}>Hunt · {elapsed(c.hunt_seconds)}</Link>
+      <Link href={'/scans/' + c.scan_id}>Scan runtime · {elapsed(c.scan_seconds)}</Link>
+      <Link href={'/hunt?run=' + c.hunt_id}>Hunt elapsed time · {elapsed(c.hunt_seconds)}</Link>
       <span className="text-gray-400">Model cost unavailable in these records</span>
     </div>
   </Card>
@@ -56,7 +61,7 @@ function Contribution({ result: c }: { result: Comparison }) {
 
 function Evidence({ finding }: { finding: Finding }) {
   return <div className="space-y-1 wrap-anywhere text-xs text-gray-300">
-    <p>{facts(finding)} · {finding.severity}</p>
+    <p>{finding.severity} · {facts(finding)}</p>
     {finding.checked && <p>Last verification · {new Date(finding.checked).toLocaleString()}</p>}
     {Object.entries(finding.observations).map(([key, value]) => <p key={key}>{key.replaceAll('_', ' ')} · {String(value)}</p>)}
     <code className="block text-gray-400">SHA-256 · {finding.evidence_digest}</code>
@@ -64,11 +69,11 @@ function Evidence({ finding }: { finding: Finding }) {
   </div>
 }
 
-function EvidenceRegister({ snapshot, baseline, providers, busy, review }: {
-  snapshot: Snapshot; baseline: Snapshot | null; providers: Reviewer[]; busy: boolean
+function EvidenceRegister({ snapshot, baseline, providers, busy, review, canCompare }: {
+  snapshot: Snapshot; baseline: Snapshot | null; providers: Reviewer[]; busy: boolean; canCompare: boolean
   review: (finding: Finding, provider: Reviewer) => void
 }) {
-  const canReview = useCan('findings.triage')
+  const canReview = useCan('findings.triage') && (canCompare || !snapshot.comparison)
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(25)
   const [source, setSource] = useState('')
@@ -90,11 +95,11 @@ function EvidenceRegister({ snapshot, baseline, providers, busy, review }: {
   }, [snapshot, baseline, query, source])
   return <Card className="space-y-3 p-4">
     <h3 className="font-semibold text-white">Evidence register · {items.length}</h3>
-    <p className="text-xs text-gray-400">The target’s state at capture. Source tags identify proof in the selected runs. Missing evidence does not establish a fix.</p>
+    <p className="text-xs text-gray-400">The target’s state at capture. {canCompare && snapshot.comparison && 'Source tags identify proof in the selected runs. '}Missing evidence does not establish a fix.</p>
     <div className="no-print flex flex-wrap items-center gap-2">
       <input aria-label="Filter findings" placeholder="Filter findings" value={query} onChange={e => setQuery(e.target.value)}
         className="min-w-0 rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm" />
-      {snapshot.comparison && <Select aria-label="Filter by proof source" fullWidth={false} value={source} onChange={e => setSource(e.target.value)}>
+      {canCompare && snapshot.comparison && <Select aria-label="Filter by proof source" fullWidth={false} value={source} onChange={e => setSource(e.target.value)}>
         <option value="">All sources</option><option value="scan">Scan proof</option><option value="hunt">Hunt proof</option>
       </Select>}
     </div>
@@ -113,7 +118,7 @@ function EvidenceRegister({ snapshot, baseline, providers, busy, review }: {
       return <details key={item.id} className="border-t border-gray-800 pt-3">
         <summary className="cursor-pointer wrap-anywhere text-sm text-gray-200">
           <span className="font-medium">{item.title}</span>
-          <span className="ml-2 text-xs text-gray-400">{item.severity} · {item.proof} {item.sources.map(s => ' · ' + s).join('')}</span>
+          <span className="ml-2 text-xs text-gray-400">{item.severity} · {item.proof}{canCompare && item.sources.map(s => ' · ' + s).join('')}</span>
           {change && <span className="ml-2 text-xs text-blue-300">{change}</span>}
           {disagreement && <span className="ml-2 text-xs text-amber-300">Reviewers disagree</span>}
         </summary>
@@ -135,10 +140,12 @@ function EvidenceRegister({ snapshot, baseline, providers, busy, review }: {
 }
 
 export function AssessmentReview({ targetId }: { targetId: string }) {
-  return <ReviewPanel key={targetId} targetId={targetId} />
+  const allowed = usePageAllowed()
+  const canCompare = ['/scans', '/hunt'].every(path => navigationAllowed(path) && allowed(path))
+  return <ReviewPanel key={targetId + ':' + canCompare} targetId={targetId} canCompare={canCompare} />
 }
 
-function ReviewPanel({ targetId }: { targetId: string }) {
+function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: boolean }) {
   const canEdit = useCan('targets.edit')
   const canDelete = useCan('records.delete')
   const endpoint = `${API_URL}/targets/${pathSegment(targetId)}/assessments`
@@ -208,8 +215,8 @@ function ReviewPanel({ targetId }: { targetId: string }) {
       <div className="flex items-center justify-between"><h3 className="font-semibold text-white">Assessment history</h3>
         <Button disabled={busy} variant="ghost" size="sm" onClick={() => reload(n => n + 1)}>Refresh</Button></div>
       {canEdit && <>
-        <p className="text-xs text-gray-400">Freeze the target’s current findings and evidence references. Select two completed runs to include a comparison.</p>
-        <div className="grid gap-2 md:grid-cols-2">{choose(data.scans, 'Scan', scan, setScan)}{choose(data.hunts, 'Hunt', hunt, setHunt)}</div>
+        <p className="text-xs text-gray-400">Freeze the target’s current findings and evidence references.{canCompare && ' Select two completed runs to include a comparison.'}</p>
+        {canCompare && <div className="grid gap-2 md:grid-cols-2">{choose(data.scans, 'Scan', scan, setScan)}{choose(data.hunts, 'Hunt', hunt, setHunt)}</div>}
         {scan && hunt && <label className="flex items-start gap-2 text-xs"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
           I confirmed the same application revision, initial state, access, policy and equivalent budgets.</label>}
         <Button size="sm" loading={busy} disabled={Boolean(scan) !== Boolean(hunt)} onClick={() => save('/snapshots',
@@ -230,12 +237,12 @@ function ReviewPanel({ targetId }: { targetId: string }) {
         <p className="wrap-anywhere text-xs text-gray-400">Captured {when(pair.current)} · SHA-256 {pair.current.digest}</p>
         {canDelete && <Button className="no-print" variant="ghost" size="sm" disabled={busy} onClick={() => setConfirm('delete')}>Delete version</Button>}
       </div>
-      {pair.current.comparison && <Contribution result={pair.current.comparison} />}
-      <EvidenceRegister key={selected} snapshot={pair.current} baseline={pair.baseline} providers={data.providers} busy={busy} review={(f, p) => setConfirm({ f, p })} />
+      {canCompare && pair.current.comparison && <Contribution result={pair.current.comparison} />}
+      <EvidenceRegister key={selected} snapshot={pair.current} baseline={pair.baseline} providers={data.providers} busy={busy} canCompare={canCompare} review={(f, p) => setConfirm({ f, p })} />
       {confirm && <ConfirmDialog open title={confirm === 'delete' ? 'Delete this assessment version?' : 'Request an independent opinion?'}
         message={confirm === 'delete' ? 'Permanently removes this snapshot and its reviews. Original findings and runs stay unchanged.' :
           <span className="block space-y-2 wrap-anywhere"><span>{confirm.p.model} · {confirm.p.origin}</span>
-            <code className="block whitespace-pre-wrap">{JSON.stringify(confirm.f.review_input, null, 2)}</code>
+            <code tabIndex={0} className="block max-h-[40dvh] overflow-y-auto overscroll-contain whitespace-pre-wrap">{JSON.stringify(confirm.f.review_input, null, 2)}</code>
             <span>Only these fields and the standard review instructions will be sent. Provider charges may apply.</span></span>}
         busy={busy} danger={confirm === 'delete'} confirmLabel={confirm === 'delete' ? 'Delete version' : 'Send for review'}
         onCancel={() => setConfirm(undefined)} onConfirm={() => confirm === 'delete' ? save('/snapshots/' + pathSegment(selected)) :

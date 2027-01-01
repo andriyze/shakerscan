@@ -1,5 +1,7 @@
 # Investigations and Inbox
 
+**Status** — Operator guide for the investigation workspace.
+
 Open **Investigations** or follow the link on a target. Choose the exact application or host you want to review. The workspace links the existing timeline, Scan reports, Hunt history, decisions and findings without starting another run. Some panels require permission. In a managed deployment, use a gateway that supports these pages.
 
 Use **Inbox** to find pending decisions, findings needing attention, interrupted work and, where available, reports awaiting approval or delivery. Filter the loaded items, or press Ctrl/Command + Shift + U to move to the next decision. A partial or unavailable feed is labelled. The existing decision screen or terminal still enforces the applicable permissions.
@@ -16,7 +18,7 @@ The usual installation key protects notes, snapshots and reviews at rest. Snapsh
 
 Pair two completed runs of the same target when saving a version. Source labels credit a Scan only for its run-local proof and a Hunt only for recorded verification actions. Counts are distinct finding fingerprints. A later retest cannot credit the earlier Scan. The register also includes target findings outside the pair.
 
-Only confirm comparable conditions after checking the application revision, starting state, principal access, policy, worker versions and budgets. Without confirmation, or with degraded Scan coverage, the UI withholds the incremental result. Missing or ambiguous run proof blocks the comparison. Use the [controlled evaluation](hunt-investigation-evaluation.md) for attribution to an AI planner, pre-existing issues and negative controls.
+Only confirm comparable conditions after checking the application revision, starting state, principal access, policy, worker versions and budgets. Without confirmation, or with degraded Scan coverage, the UI withholds the incremental result. Missing or ambiguous run proof blocks the comparison. Internal shards are excluded. Scan runtime and Hunt elapsed time measure different intervals. Hunt time can include waiting for an operator. Use the [controlled evaluation](hunt-investigation-evaluation.md) for attribution to an AI planner, pre-existing issues and negative controls.
 
 ## Independent review
 
