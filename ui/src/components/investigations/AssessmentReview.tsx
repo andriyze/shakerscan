@@ -169,9 +169,17 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
       const info = await read<Workspace>(endpoint, options)
       if (options.signal.aborted) return
       setData(info)
-      const id = selected || info.snapshots[0]?.id
+      const listed = (key: string) => info.snapshots.some(s => s.id === key)
+      const id = listed(selected) ? selected : info.snapshots[0]?.id
+      // The gateway may have withdrawn access to a pair since the last refresh.
+      // Never automatically compare a new version with an inaccessible baseline.
+      if (selected !== (id ?? '') || (prior && (!listed(prior) || prior === id))) {
+        setConfirm(undefined)
+        setSelected(id ?? '')
+        setPrior('')
+        return
+      }
       if (!id) return
-      if (!selected) { setSelected(id); return }
       async function version(key: string) {
         const result = await read<Snapshot>(endpoint + '/snapshots/' + pathSegment(key), options)
         if (result.id !== key || result.target_id !== targetId || !info.snapshots.some(s => s.id === key && s.digest === result.digest)) {

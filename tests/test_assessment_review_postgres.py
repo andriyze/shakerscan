@@ -116,11 +116,22 @@ def test_paired_proof_has_target_and_run_boundaries(monkeypatch, tmp_path):
                 by_id = {f["id"]: f for f in snap["findings"]}
                 assert by_id[str(finding)]["sources"] == ["hunt"] and by_id[str(unverified)]["sources"] == []
                 hidden = {"X-ShakerScan-Hide-Hunts": "1"}
-                assert not (await client.get(root, headers=hidden)).json()["hunts"]
+                restricted = (await client.get(root, headers=hidden)).json()
+                assert not restricted["hunts"] and not restricted["snapshots"]
                 assert (await client.post(root + "/snapshots", json=data, headers=hidden)).status_code == 403
                 path = root + "/snapshots/" + saved.json()["id"]
                 assert (await client.get(path, headers=hidden)).status_code == 403
                 assert (await client.delete(path, headers=hidden)).status_code == 403
+                unpaired = await client.post(root + "/snapshots", json={}, headers=hidden)
+                assert unpaired.status_code == 200
+                visible = (await client.get(root, headers=hidden)).json()["snapshots"]
+                assert visible == [unpaired.json()]
+                # A pre-upgrade version has no visibility flag. Its encrypted record
+                # must remain unchanged, and only unpaired metadata may be returned.
+                await conn.execute("UPDATE assessment_snapshots SET paired=NULL WHERE target_id=$1", target)
+                assert (await client.get(root, headers=hidden)).json()["snapshots"] == visible
+                assert len((await client.get(root)).json()["snapshots"]) == 2
+                assert (await client.get(path, headers=hidden)).status_code == 403
                 proof = dict(id=await conn.fetchval("SELECT fingerprint FROM findings WHERE id=$1", finding),
                              url="https://app.interp.test/search", verification_verdict="exploited")
                 await conn.execute("UPDATE scans SET result=$2 WHERE id=$1", scan, json.dumps({"findings": [proof]}))

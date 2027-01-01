@@ -90,16 +90,41 @@ def _require_pair_access(request, paired):
         raise HTTPException(403, "A paired assessment requires Hunt access.")
 
 
+async def _history(conn, target_id, hide_hunts):
+    if not hide_hunts:
+        return await conn.fetch("""
+            SELECT id,created_at,digest,finding_count FROM assessment_snapshots
+            WHERE target_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100
+        """, target_id)
+
+    # Apply the limit to visible versions. Stream legacy rows in small batches so
+    # we can check their scope without buffering every encrypted version at once.
+    visible = []
+    async with conn.transaction():
+        async for row in conn.cursor("""
+            SELECT id,created_at,digest,finding_count,paired,
+                   CASE WHEN paired IS NULL THEN sealed END AS legacy
+            FROM assessment_snapshots
+            WHERE target_id=$1 AND paired IS NOT TRUE
+            ORDER BY created_at DESC,id DESC
+        """, target_id, prefetch=4):
+            if row["paired"] is None:
+                data = _open(target_id, row["id"], row["legacy"])
+                if digest(data) != row["digest"] or data.get("comparison", True) is not None:
+                    continue
+            visible.append({key: row[key] for key in ("id", "created_at", "digest", "finding_count")})
+            if len(visible) == 100:
+                break
+    return visible
+
+
 @router.get("/targets/{target_id}/assessments")
 async def assessment_workspace(target_id: UUID, request: Request):
     operator_identity(request)
     async with pool().acquire() as conn:
         await _target(conn, target_id)
         note = await conn.fetchrow("SELECT revision,sealed FROM assessment_notes WHERE target_id=$1", target_id)
-        snapshots = await conn.fetch("""
-            SELECT id,created_at,digest,finding_count FROM assessment_snapshots
-            WHERE target_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100
-        """, target_id)
+        snapshots = await _history(conn, target_id, _hide_hunts(request))
         scans = await conn.fetch(f"""
             SELECT id,created_at,completed_at,duration_seconds,coverage_status FROM scans
             WHERE target_id=$1 AND {PUBLIC_SCAN}
@@ -141,9 +166,10 @@ async def freeze_assessment(target_id: UUID, body: AssessmentCapture, request: R
         data = await capture(conn, target_id, body)
         data.update(created_by=actor, id=str(key))
         row = await conn.fetchrow("""
-            INSERT INTO assessment_snapshots(id,target_id,digest,finding_count,sealed)
-            VALUES($1,$2,$3,$4,$5) RETURNING id,created_at,digest,finding_count
-        """, key, target_id, digest(data), len(data["findings"]), _seal(target_id, key, data))
+            INSERT INTO assessment_snapshots(id,target_id,digest,finding_count,sealed,paired)
+            VALUES($1,$2,$3,$4,$5,$6) RETURNING id,created_at,digest,finding_count
+        """, key, target_id, digest(data), len(data["findings"]), _seal(target_id, key, data),
+            data["comparison"] is not None)
     return dict(row)
 
 

@@ -190,6 +190,29 @@ test('assessment history stays available without exposing comparison controls wh
   await expect(page.getByLabel('Independent reviewer')).toHaveCount(0)
 })
 
+test('saving after permissions change clears a baseline no longer listed', async ({ page }) => {
+  const path = `/targets/${a}/assessments`
+  const old = { id: a, target_id: a, created_at: stamp, digest: '1'.repeat(64), finding_count: 0 }
+  const current = { ...old, id: b, digest: '2'.repeat(64) }
+  let saved = false
+  let staleReads = 0
+  await fixture(page, false, {
+    [`GET ${path}`]: () => ({ snapshots: [saved ? current : old], hunts: [], scans: [], providers: [] }),
+    [`GET ${path}/snapshots/${a}`]: () => {
+      if (saved) { staleReads++; return { status: 403, json: { detail: 'Hunt disabled' } } }
+      return { ...old, findings: [], reviews: [], comparison: null }
+    },
+    [`POST ${path}/snapshots`]: () => { saved = true; return current },
+    [`GET ${path}/snapshots/${b}`]: () => ({ ...current, findings: [], reviews: [], comparison: null }),
+  })
+  await page.goto(`/investigations?target=${a}&tab=review`)
+  await expect(page.getByText(old.digest, { exact: false })).toBeVisible()
+  await page.getByRole('button', { name: 'Save assessment version' }).click()
+  await expect(page.getByText(current.digest, { exact: false })).toBeVisible()
+  await expect(page.getByLabel('Compare against')).toHaveValue('')
+  expect(staleReads).toBe(0)
+})
+
 test('managed inbox surfaces only matching report handoffs and viewers see no report requests', async ({ page }) => {
   const campaign = 'cmp_0123456789abcdef'
   const link = `/_enterprise/#reports?campaign=${campaign}&review=4`

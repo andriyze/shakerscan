@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS assessment_snapshots (
     sealed TEXT NOT NULL,
     UNIQUE (target_id, id)
 );
+-- NULL identifies older encrypted versions whose scope must be checked before listing.
+ALTER TABLE assessment_snapshots ADD COLUMN IF NOT EXISTS paired BOOLEAN;
 CREATE INDEX IF NOT EXISTS idx_assessment_snapshots_target ON assessment_snapshots(target_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS assessment_reviews (
     id UUID PRIMARY KEY,
