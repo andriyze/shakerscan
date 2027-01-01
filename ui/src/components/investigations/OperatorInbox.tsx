@@ -38,17 +38,19 @@ export function DecisionQueue({ data, compact = false }: { data: InvestigationDa
       rows.current.get(nextItem.id)?.focus()
     }
   }
+  const nextRef = useRef(next)
+  nextRef.current = next
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey)
         || !event.shiftKey || event.key.toLowerCase() !== 'u') return
       if ((event.target as HTMLElement)?.closest?.('input, select, textarea, [contenteditable]')) return
       event.preventDefault()
-      next()
+      nextRef.current()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+  }, [])
 
   const kinds = Object.entries(queueLabels).filter(([key]) => kind === key || data.queue.some(item => item.kind === key))
   return <div className="space-y-4">

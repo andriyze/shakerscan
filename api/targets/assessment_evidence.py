@@ -172,10 +172,18 @@ async def compare_runs(conn, target_id, pair, rows, records):
         WHERE v.hunt_run_id=$1
     """, pair.hunt_id)
     hunted = {r["finding_id"] for r in ledger}
-    if (any(r["status"] not in ("completed", "partial") for r in ledger)
-            or await conn.fetchval("""SELECT EXISTS(
-                SELECT 1 FROM findings WHERE hunt_run_id=$1 AND NOT (id=ANY($2::uuid[]))
-            )""", pair.hunt_id, list(hunted))):
+    if any(r["status"] not in ("completed", "partial") for r in ledger):
+        raise HTTPException(409, "Incomplete Hunt proof. Freeze without comparing these runs.")
+    unledgered = await conn.fetch("""
+        SELECT f.id, f.target_id, f.severity, f.evidence, f.last_verification_verdict,
+               CASE WHEN v.verdict IS NOT NULL THEN v.verification_mode END AS latest_retest_mode
+        FROM findings f LEFT JOIN LATERAL (
+            SELECT verdict,verification_mode FROM finding_verifications
+            WHERE finding_id=f.id ORDER BY created_at DESC,id DESC LIMIT 1
+        ) v ON TRUE
+        WHERE f.hunt_run_id=$1 AND NOT (f.id=ANY($2::uuid[]))
+    """, pair.hunt_id, list(hunted))
+    if any(r["target_id"] != target_id or finding_proof_fields(dict(r))["is_verified"] for r in unledgered):
         raise HTTPException(409, "Incomplete Hunt proof. Freeze without comparing these runs.")
     scanned = {f["id"] for f in detail if f["verified_by_scan"]}
     # Observation counts can agree even when historical observations were lost.

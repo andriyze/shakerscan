@@ -79,6 +79,15 @@ def review_input(row):
             "paired_run_selected": row["paired_run_selected"]}
 
 
+_JSON_FENCE = re.compile(r"^```(?:json)?[ \t]*\r?\n(.*?)\r?\n```$", re.I | re.S)
+
+
+def _unwrap_json_fence(text: str) -> str:
+    stripped = text.strip()
+    match = _JSON_FENCE.fullmatch(stripped)
+    return match.group(1).strip() if match else stripped
+
+
 async def independent_review(provider, row):
     instruction = (
         "Assess the strength of this single redacted security evidence record for a report. "
@@ -105,7 +114,9 @@ async def independent_review(provider, row):
                     if len(body) > 65536:
                         raise ValueError("oversized")
         answer = json.loads(body)["choices"][0]["message"]["content"]
-        opinion = Opinion.model_validate_json(answer).model_dump()
+        if not isinstance(answer, str):
+            raise ValueError("non-string answer")
+        opinion = Opinion.model_validate_json(_unwrap_json_fence(answer)).model_dump()
         for name in ("explanation", "limitations"):
             opinion[name] = re.sub(r"https?://\S+", "[link]", redact_text(
                 opinion[name], known_values=[provider.key] if provider.key else []), flags=re.I)

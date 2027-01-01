@@ -9,8 +9,10 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 try:
+    from request_guards import model_egress_denied
     from secret_store import decrypt_secret, encrypt_new_secret, SecretStoreUnavailable
 except ModuleNotFoundError:
+    from ..request_guards import model_egress_denied
     from ..secret_store import decrypt_secret, encrypt_new_secret, SecretStoreUnavailable
 
 from .assessment_evidence import PUBLIC_SCAN, capture, digest
@@ -110,7 +112,7 @@ async def assessment_workspace(target_id: UUID, request: Request):
     return dict(notes=_open(target_id, note["revision"], note["sealed"]) if note else "",
                 revision=note["revision"] if note else 0, snapshots=[dict(s) for s in snapshots],
                 scans=[dict(s) for s in scans], hunts=[dict(h) for h in hunts],
-                providers=[p.public() for p in providers().values()])
+                providers=[] if model_egress_denied() else [p.public() for p in providers().values()])
 
 
 @router.put("/targets/{target_id}/assessments/notes")
@@ -177,7 +179,10 @@ async def get_assessment(target_id: UUID, snapshot_id: UUID, request: Request):
 @router.delete("/targets/{target_id}/assessments/snapshots/{snapshot_id}")
 async def delete_assessment(target_id: UUID, snapshot_id: UUID, request: Request):
     operator_identity(request)
-    async with pool().acquire() as conn:
+    async with pool().acquire() as conn, conn.transaction():
+        if _hide_hunts(request):
+            data = await _snapshot(conn, target_id, snapshot_id)
+            _require_pair_access(request, data["comparison"])
         if not await conn.fetchval(
             "DELETE FROM assessment_snapshots WHERE target_id=$1 AND id=$2 RETURNING id", target_id, snapshot_id
         ):
@@ -188,6 +193,8 @@ async def delete_assessment(target_id: UUID, snapshot_id: UUID, request: Request
 @router.post("/targets/{target_id}/assessments/reviews")
 async def review_assessment(target_id: UUID, body: AssessmentReviewRequest, request: Request):
     actor = operator_identity(request)
+    if model_egress_denied():
+        raise HTTPException(403, "Model egress is disabled for this workspace.")
     key = uuid4()
     provider = providers().get(body.provider)
     if not provider or provider.route != body.route:

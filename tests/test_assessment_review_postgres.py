@@ -64,6 +64,10 @@ def test_assessment_immutability_ownership_and_advisory_only(monkeypatch, tmp_pa
                     res = await client.post(root + "/reviews", json={**payload, **override})
                     assert res.status_code in (404, 409)
                 assert (await client.post(outside + "/reviews", json=payload)).status_code == 404
+                assert (await client.get(root, headers={"X-ShakerScan-Model-Egress": "deny"})).json()["providers"] == []
+                assert (await client.post(
+                    root + "/reviews", json=payload, headers={"X-ShakerScan-Model-Egress": "deny"},
+                )).status_code == 403
                 assert not observed
                 saved = await client.post(root + "/reviews", json=payload)
                 assert saved.status_code == 200, saved.text
@@ -89,11 +93,13 @@ def test_paired_proof_has_target_and_run_boundaries(monkeypatch, tmp_path):
             target = await _web_target(conn, "https://one.example")
             other = await _web_target(conn, "https://two.example")
             finding = await _fixture_finding(conn, target)
+            unverified = await _fixture_finding(conn, target, "Unverified Hunt observation")
             scan = await conn.fetchval("""INSERT INTO scans(target_id,target_url,status,result)
                 VALUES($1,'https://one.example','completed',$2::jsonb) RETURNING id""",
                 target, json.dumps({"findings": []}))
             hunt = await conn.fetchval("""INSERT INTO hunt_runs(target_id,target_kind,status,completed_at)
                 VALUES($1,'web','completed',now()) RETURNING id""", target)
+            await conn.execute("UPDATE findings SET hunt_run_id=$1 WHERE id=$2", hunt, unverified)
             action = await conn.fetchval("""INSERT INTO hunt_actions(hunt_run_id,capability_name,status)
                 VALUES($1,'fixture','completed') RETURNING id""", hunt)
             await conn.execute("""INSERT INTO finding_hunt_verifications(finding_id,hunt_run_id,action_id,role)
@@ -107,12 +113,14 @@ def test_paired_proof_has_target_and_run_boundaries(monkeypatch, tmp_path):
                 assert saved.status_code == 200, saved.text
                 snap = (await client.get(root + "/snapshots/" + saved.json()["id"])).json()
                 assert snap["comparison"]["hunt_only"] == 1 and snap["comparison"]["scan"] == 0
-                assert snap["findings"][0]["sources"] == ["hunt"]
+                by_id = {f["id"]: f for f in snap["findings"]}
+                assert by_id[str(finding)]["sources"] == ["hunt"] and by_id[str(unverified)]["sources"] == []
                 hidden = {"X-ShakerScan-Hide-Hunts": "1"}
                 assert not (await client.get(root, headers=hidden)).json()["hunts"]
                 assert (await client.post(root + "/snapshots", json=data, headers=hidden)).status_code == 403
                 path = root + "/snapshots/" + saved.json()["id"]
                 assert (await client.get(path, headers=hidden)).status_code == 403
+                assert (await client.delete(path, headers=hidden)).status_code == 403
                 proof = dict(id=await conn.fetchval("SELECT fingerprint FROM findings WHERE id=$1", finding),
                              url="https://app.interp.test/search", verification_verdict="exploited")
                 await conn.execute("UPDATE scans SET result=$2 WHERE id=$1", scan, json.dumps({"findings": [proof]}))
