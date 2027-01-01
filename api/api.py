@@ -3898,7 +3898,7 @@ try:
     from gateway_identity import GatewayIdentityMiddleware, capture_key as _capture_gateway_identity_key
     from host_guard import configure_host_guard
     from list_etag import ListETagMiddleware
-    from request_guards import configure_request_guards
+    from request_guards import bind_model_egress, configure_request_guards
     from public_api_contract import (
         PublicV2BodyLimitMiddleware,
         PublicV2IdempotencyMiddleware,
@@ -3912,7 +3912,7 @@ except ModuleNotFoundError:
     from api.gateway_identity import GatewayIdentityMiddleware, capture_key as _capture_gateway_identity_key
     from api.host_guard import configure_host_guard
     from api.list_etag import ListETagMiddleware
-    from api.request_guards import configure_request_guards
+    from api.request_guards import bind_model_egress, configure_request_guards
     from api.public_api_contract import (
         PublicV2BodyLimitMiddleware,
         PublicV2IdempotencyMiddleware,
@@ -10002,6 +10002,7 @@ async def _submit_scan(
             persisted_options = _attach_target_note(
                 options_payload, request.target, target_note, scheme_inferred,
             )
+            persisted_options = bind_model_egress(persisted_options)
 
             # Parallel scans become a parent row; the scan_plan job fans out shards.
             scan_role = 'parent' if parallel_enabled else 'standalone'

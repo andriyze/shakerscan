@@ -275,12 +275,16 @@ class _JobRedis:
 
 
 @pytest.mark.parametrize("mode", ["ai", "tiered"])
-def test_a_queued_retest_without_the_identity_runs_no_tier_the_ai_tier_included(monkeypatch, mode):
+@pytest.mark.parametrize("identity_missing", [True, False])
+def test_queued_retest_honors_identity_and_model_restrictions(monkeypatch, mode, identity_missing):
     import worker
 
     finding = _proven("http://shop.fixture.invalid")
     inputs = findings_router.extract_retest_inputs(finding)
-    verification = _verification(finding, inputs, options=MANAGED_SCAN_OPTIONS)
+    options = MANAGED_SCAN_OPTIONS if identity_missing else ANONYMOUS_SCAN_OPTIONS
+    verification = _verification(finding, inputs, options=options)
+    if not identity_missing:
+        verification["admitted_authority"] = json.dumps({"model_egress": "deny"})
     job_id = str(uuid.uuid4())
     verification.update({"job_id": job_id, "created_at": datetime.now(timezone.utc)})
     payload = worker.build_retest_job_payload(
@@ -333,10 +337,12 @@ def test_a_queued_retest_without_the_identity_runs_no_tier_the_ai_tier_included(
 
     asyncio.run(worker.process_finding_retest_job(payload))
 
-    assert calls == {"deterministic": 0, "ai": 0}
+    assert calls == {"deterministic": 0 if identity_missing else 1, "ai": 0}
     stored = [args for query, args in conn.executed
               if "UPDATE finding_verifications" in query and "result_status = $1" in query]
-    assert stored and stored[0][:3] == ("inconclusive", "inconclusive", IDENTITY_UNRESOLVED_REASON)
+    assert stored and stored[0][:2] == ("inconclusive", "inconclusive")
+    if identity_missing:
+        assert stored[0][2] == IDENTITY_UNRESOLVED_REASON
     persisted = [args for query, args in conn.executed
                  if "UPDATE findings" in query and "last_verification_verdict = $2" in query]
     assert persisted and persisted[0][1] == "inconclusive"

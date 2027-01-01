@@ -48,6 +48,12 @@ def _get(row: Any, key: str) -> Any:
         return row.get(key) if hasattr(row, "get") else None
 
 
+def retest_mode(verification: Any, requested_mode: str) -> str:
+    """The durable restriction wins even on a retry with a missing or conflicting queue mode."""
+    admitted = parse_admitted_authority(_get(verification, "admitted_authority"))
+    return "deterministic" if admitted and admitted.get("model_egress") == "deny" else requested_mode
+
+
 def retest_destination(verification: Any) -> str:
     """The URL a retest replays first, as ``run_finding_retest`` derives it.
 

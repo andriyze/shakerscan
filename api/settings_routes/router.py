@@ -435,6 +435,7 @@ def _normalize_confidence(value: Any, default: float) -> float:
 def _sanitize_ai_settings_response(settings: dict[str, Any]) -> dict[str, Any]:
     shared_key = str(settings.get("ai_api_key") or "")
     return {
+        "model_egress_policy": "deny-v1",
         "ai_url": settings.get("ai_url") or "",
         "ai_model": settings.get("ai_model") or "",
         "ai_model_fallback": settings.get("ai_model_fallback") or "",

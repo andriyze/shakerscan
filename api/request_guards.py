@@ -275,6 +275,19 @@ def classify_request(method: str, path: str, query_string: bytes | str = b"") ->
 # --- Statement timeouts ------------------------------------------------------------------------
 
 _statement_timeout_ms: ContextVar[int | None] = ContextVar("shakerscan_statement_timeout_ms", default=None)
+_deny_model_egress: ContextVar[bool] = ContextVar("shakerscan_deny_model_egress", default=False)
+
+
+def model_egress_denied() -> bool:
+    return _deny_model_egress.get()
+
+
+def bind_model_egress(record: dict[str, Any]) -> dict[str, Any]:
+    """Pin a gateway's deny-only restriction to durable Scan or retest metadata.
+
+    No header can grant access to a model, supply a provider, or remove a prior restriction.
+    """
+    return {**record, "model_egress": "deny"} if model_egress_denied() else record
 
 
 @contextmanager
@@ -507,6 +520,9 @@ class RequestGuardMiddleware:
                     self.in_flight.resume()
                     held["in_flight"] = True
 
+        deny = any(k.lower() == b"x-shakerscan-model-egress" and v.strip().lower() == b"deny"
+                   for k, v in scope.get("headers", ()))
+        egress_token = _deny_model_egress.set(deny)
         try:
             request_class = classify_request(
                 str(scope.get("method") or "GET"), path, scope.get("query_string") or b"",
@@ -542,6 +558,7 @@ class RequestGuardMiddleware:
             else:
                 await self.app(scope, receiving, releasing)
         finally:
+            _deny_model_egress.reset(egress_token)
             if token is not None:
                 _statement_timeout_ms.reset(token)
             leave_in_flight()
@@ -711,7 +728,9 @@ __all__ = [
     "SETTINGS",
     "SlowClientAborted",
     "classify_request",
+    "bind_model_egress",
     "configure_request_guards",
+    "model_egress_denied",
     "detached_statements",
     "reraise_statement_timeout",
     "statement_timeout",
