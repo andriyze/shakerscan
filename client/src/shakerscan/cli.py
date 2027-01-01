@@ -2439,7 +2439,7 @@ def build_parser() -> argparse.ArgumentParser:
         ws_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     commands.add_parser(
         "ssh",
-        help="discover ~/.ssh/config hosts, open an ssh -L engine tunnel, or run a zero-secret ssh -R loopback relay",
+        help="list configured hosts, open an engine tunnel, or run an authenticated SSH relay",
     )
     doctor = commands.add_parser(
         "doctor",

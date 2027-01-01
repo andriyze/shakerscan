@@ -115,6 +115,7 @@ CLI_COMMANDS: tuple[tuple[str, str, str], ...] = (
     ("workspaces", "agent", "list or select the active Enterprise workspace (list, use <slug>, current, clear)"),
     ("workspace", "agent", "alias for `shakerscan workspaces`"),
     ("record", "agent", "record a browser capture of a target (masked request index)"),
+    ("ssh", "person", "manage the operator's SSH connection and local relay credentials"),
     ("doctor", "agent", "check the connection, token transport and MCP tool catalogue"),
     ("version", "agent", "print the client version"),
 )
