@@ -215,10 +215,19 @@ Choose the next smallest action that can answer or falsify a useful hypothesis:
   proves a vulnerability. Unbind it when it is no longer relevant. The
   server retains version, digest, trigger, evidence, and lifecycle outside the planner context.
 - For a client bundle, prefer `javascript.analyze` for compact routes, source-map references,
-  sink signals, and decoded JWT claims. Use `artifact.inspect` only for one necessary redacted
-  byte window. Neither capability returns discovered token values, and neither justifies using a
-  discovered credential. Both take `origin` like `http.request`; a network target needs it, since
-  it names a host and no HTTP service.
+  sink signals, and decoded JWT claims. Diff client-referenced routes against any OpenAPI/Swagger
+  spec: routes referenced in client JS that are absent from the published spec are high-priority
+  shadow/hidden targets—test them before generic documented endpoints. Cross-check negative
+  extraction results with a second, simpler pass (for example a bounded `artifact.inspect` slice)
+  whenever minification or truncation could hide template-literal or concatenated paths, and state
+  explicit blind spots rather than claiming no hidden routes exist. Use `artifact.inspect` only for
+  one necessary redacted byte window. Neither capability returns discovered token values, and
+  neither justifies using a discovered credential. Both take `origin` like `http.request`; a
+  network target needs it, since it names a host and no HTTP service.
+- Prioritize interpreter-shaped parameters (`expr`, `expression`, `formula`, `predicate`, `eval`,
+  `template`, `tpl`, `render`, `script`, `cmd`, `command`, `exec`, `xslt`, `xpath`, `jmespath`,
+  `callback_url`, `webhook_url`) as first-class `request.verify` / injection and SSRF leads rather
+  than leaving them for the end of the Hunt.
 - If a technique needs authority the user did not grant, skip that technique while using the
   methodology's compatible parts. Ask for additional authority only when needed for the objective;
   never enable active, network, credential, direct-origin, state-changing, or OOB permission merely

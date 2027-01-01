@@ -36,3 +36,19 @@ Missing or withheld techniques are coverage gaps, not findings or proof of safet
 An old verified finding is useful prior knowledge, not a reason to refuse an explicit retest.
 Changed builds, locators, principals or a larger chain can justify fresh evidence. Preserve the
 historical result and record the new observation rather than silently rewriting history.
+
+## Negative claims and blind spots
+
+- **Two-method rule for negatives:** Before marking a high-impact surface or coverage angle
+  `negative`, cross-check structured or lossy extraction with a simpler independent pass (for
+  example, compare `javascript.analyze` routes against raw path extraction or direct bundle
+  inspection when minified code or truncation could hide routes). Never confirm a tool's negative
+  output solely by repeating the same narrow check.
+- **Report blind spots, not absences:** Phrase negative coverage as what was not found via the
+  method used and what classes that method cannot see. Missing endpoints or clean runs are only
+  valid within stated, compensated coverage.
+- **Audit your own pipeline first:** When an investigation stalls or an operator challenges a
+  negative conclusion, inspect truncation, auth state, parser errors, and scope assumptions before
+  concluding the target is hardened. Treat "the target resists compromise" as a hypothesis to
+  falsify with the cheapest materially different test.
+
