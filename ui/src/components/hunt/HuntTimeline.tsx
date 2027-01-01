@@ -10,6 +10,7 @@ import { fetchRetryingBusy } from '@/lib/busyRetry.mjs'
 import { getHuntV2, type HuntV2 } from '@/lib/huntV2'
 import { actionOutcomes, callArguments, requestsByAction, type ActionOutcome } from '@/lib/huntRunModel.mjs'
 import { advanceSettledCursor, mergeActionRows, readActionsAfter, refreshActionsByCursor, refreshLoadedActions, timelineRecordKey } from '@/lib/huntTimelineModel.mjs'
+import { formatFoldDuration, groupTimelineActions } from '@/lib/huntTimelineFold'
 import { RequestRow, useExpandedSet, type HuntArchive, type HuntTransaction } from './HuntRequestsPanel'
 import { formatHuntDuration, huntActionStatusClass } from './huntFormat'
 
@@ -309,6 +310,8 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
   const [outcomes, setOutcomes] = useState<Map<string, ActionOutcome> | null>(null)
   const [recordError, setRecordError] = useState<string | null>(null)
   const [failedOnly, setFailedOnly] = useState(false)
+  const [foldRoutine, setFoldRoutine] = useState(true)
+  const openFolds = useExpandedSet()
   const failedCount = actions.filter(action => FAILED.has(action.status)).length
   // The run's outcome summary counts every action, loaded or not: the Failed total is not limited
   // to the pages read so far (the filter still lists the loaded ones).
@@ -317,6 +320,14 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
     ? Math.max(failedCount, Object.entries(statuses).reduce((sum, [status, count]) => sum + (FAILED.has(status) ? count : 0), 0))
     : failedCount
   const shown = failedOnly ? actions.filter(action => FAILED.has(action.status)) : actions
+  const segments = useMemo(
+    () => (foldRoutine && !failedOnly ? groupTimelineActions(shown) : shown.map(action => ({ kind: 'action' as const, action }))),
+    [foldRoutine, failedOnly, shown],
+  )
+  const hasFolds = useMemo(
+    () => !failedOnly && groupTimelineActions(shown).some(seg => seg.kind === 'fold'),
+    [failedOnly, shown],
+  )
 
   // The record export is the server's masked decision trace: the arguments each call was made with
   // and the reason it failed. It is re-read when the run gains actions or any action's status
@@ -345,7 +356,17 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
           <h2 className="font-medium text-white">Timeline</h2>
           <p className="mt-1 text-xs text-gray-500">Every capability call: what it was called with, why it failed, and the requests it sent. Canonical receipts and content-safe outcomes stay under each call's IDs.</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {hasFolds && (
+            <button
+              type="button"
+              aria-pressed={foldRoutine}
+              onClick={() => setFoldRoutine(value => !value)}
+              className={`rounded-md px-2 py-1 text-xs ${foldRoutine ? 'bg-blue-500/15 text-blue-200' : 'text-gray-400 hover:bg-gray-800'}`}
+            >
+              {foldRoutine ? 'Folded routine steps' : 'Flat list'}
+            </button>
+          )}
           {failedTotal > 0 && <div role="group" aria-label="Filter actions" className="flex gap-1 text-xs">
             <button type="button" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)} className={`rounded-md px-2 py-1 ${!failedOnly ? 'bg-blue-500/15 text-blue-200' : 'text-gray-400 hover:bg-gray-800'}`}>All {hasMore ? `${actions.length} of ${actionsTotal}` : actions.length}</button>
             <button type="button" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)} className={`rounded-md px-2 py-1 ${failedOnly ? 'bg-red-500/15 text-red-200' : 'text-gray-400 hover:bg-gray-800'}`}>Failed {failedTotal > failedCount ? `${failedCount} of ${failedTotal}` : failedCount}</button>
@@ -361,10 +382,39 @@ export function HuntTimeline({ hunt, archive }: { hunt: HuntV2; archive: HuntArc
         <p className="p-6 text-center text-sm text-gray-500">No capability actions were recorded.</p>
       ) : (
         <ol className="divide-y divide-gray-800" aria-label="Capability actions">
-          {shown.map((action) => (
-            <ActionEntry key={action.action_id} action={action} outcome={outcomes?.get(action.action_id)} requests={byAction.get(action.action_id) || []}
-              expanded={expanded.open.has(action.action_id)} onToggle={() => expanded.toggle(action.action_id)} />
-          ))}
+          {segments.map((segment) => {
+            if (segment.kind === 'action') {
+              const { action } = segment
+              return (
+                <ActionEntry key={action.action_id} action={action} outcome={outcomes?.get(action.action_id)} requests={byAction.get(action.action_id) || []}
+                  expanded={expanded.open.has(action.action_id)} onToggle={() => expanded.toggle(action.action_id)} />
+              )
+            }
+            const isOpen = openFolds.open.has(segment.id)
+            return (
+              <li key={segment.id} className="bg-gray-950/40">
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  onClick={() => openFolds.toggle(segment.id)}
+                  className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-left text-xs text-gray-300 hover:bg-gray-900/70"
+                >
+                  {isOpen ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-gray-400" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 text-gray-400" aria-hidden="true" />}
+                  <span className="font-medium text-gray-200">Worked for {formatFoldDuration(segment.totalDurationMs)}</span>
+                  <span className="text-gray-400">· {segment.count} routine actions · {segment.totalObservations} observations</span>
+                  <span className="font-mono text-[11px] text-gray-500">({segment.capabilitySummary})</span>
+                </button>
+                {isOpen && (
+                  <ol className="divide-y divide-gray-800/80 border-t border-gray-800/80 pl-3" aria-label="Expanded routine actions">
+                    {segment.actions.map((action) => (
+                      <ActionEntry key={action.action_id} action={action} outcome={outcomes?.get(action.action_id)} requests={byAction.get(action.action_id) || []}
+                        expanded={expanded.open.has(action.action_id)} onToggle={() => expanded.toggle(action.action_id)} />
+                    ))}
+                  </ol>
+                )}
+              </li>
+            )
+          })}
         </ol>
       )}
       {hasMore && (
