@@ -14,6 +14,12 @@ Use **Inbox** to find pending decisions, findings needing attention, interrupted
 
 The usual installation key protects notes, snapshots and reviews at rest. Snapshots do not duplicate raw exchanges. They stay available after an original evidence object expires, without restoring that object. Remove a version to delete its opinions too. Deleting a target cascades to its workspace records. History lists the latest 100 versions and completed runs. The API refuses to freeze an incomplete inventory above 2,000 findings or 5,000 references.
 
+## Export a Markdown draft
+
+The workbench masks standard patterns by default. Add up to 64 distinct, case-sensitive terms, one per line. Masking runs on the original field values before Markdown formatting. Check the full preview, including advisory reviews, before copying or downloading. Invalid settings or an incomplete finding list disable preview, copy and download. Changing masking settings cannot recall earlier clipboard contents or files.
+
+Managed workspaces label these downloads as internal drafts. Use an approved campaign report for client delivery.
+
 ## Compare Scan and Hunt
 
 Pair two completed runs of the same target when saving a version. Source labels credit a Scan only for its run-local proof and a Hunt only for recorded verification actions. Counts are distinct finding fingerprints. A later retest cannot credit the earlier Scan. The register also includes target findings outside the pair.

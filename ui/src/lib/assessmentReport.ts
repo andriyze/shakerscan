@@ -12,7 +12,6 @@ export const REPORT_TEMPLATES = [
 export type ReportTemplate = (typeof REPORT_TEMPLATES)[number]
 
 export const MAX_CUSTOM_REDACTION_TERMS = 64
-export const MAX_REPORT_CHARS = 256 * 1024
 
 export interface ReportReviewer {
   id: string
@@ -113,30 +112,51 @@ function diffLabel(finding: ReportFinding, baselineByFingerprint: Map<string, Re
   return changed ? 'Changed' : 'Unchanged'
 }
 
-export function renderAssessmentReport(
+interface RedactionOptions {
+  applyStandard?: boolean
+  customTermsText?: string
+}
+
+interface ReportOptions extends RedactionOptions {
+  baseline?: ReportSnapshot | null
+  canCompare?: boolean
+  targetLabel?: string
+  managed?: boolean
+}
+
+export function renderAssessmentReport(snapshot: ReportSnapshot, template: ReportTemplate, options: ReportOptions = {}): string {
+  return prepareAssessmentReport(snapshot, template, options).markdown
+}
+
+/** Redact the original values before Markdown escaping, leaving proof and comparison inputs intact. */
+export function prepareAssessmentReport(
   snapshot: ReportSnapshot,
   template: ReportTemplate,
-  options: {
-    baseline?: ReportSnapshot | null
-    canCompare?: boolean
-    targetLabel?: string
-  } = {},
-): string {
+  options: ReportOptions = {},
+): RedactionResult {
+  const redactor = createRedactor(options)
+  const field = (value: unknown) => escapeMarkdownField(redactor.mask(String(value ?? '').replace(/[\r\n]+/g, ' ')))
   const canCompare = Boolean(options.canCompare)
   const baseline = options.baseline ?? null
+  for (const version of [snapshot, baseline]) {
+    if (version && version.finding_count != null && version.finding_count !== version.findings.length) {
+      throw new Error('This assessment is incomplete. Reload the saved version before exporting.')
+    }
+  }
   const baselineMap = baseline ? new Map(baseline.findings.map(f => [f.fingerprint, f])) : null
   const heading = options.targetLabel ? `${options.targetLabel} — ${template}` : template
 
   const lines: string[] = [
-    `# ${escapeMarkdownField(heading)}`,
+    `# ${field(heading)}`,
+    ...(options.managed ? ['', '> Internal draft · Unapproved for client delivery'] : []),
     '',
-    `- Snapshot: \`${escapeMarkdownField(snapshot.id)}\``,
-    `- Captured: ${escapeMarkdownField(snapshot.created_at)}`,
-    `- Digest: \`sha256:${escapeMarkdownField(snapshot.digest)}\``,
+    `- Snapshot: \`${field(snapshot.id)}\``,
+    `- Captured: ${field(snapshot.created_at)}`,
+    `- Digest: \`sha256:${field(snapshot.digest)}\``,
     `- Findings: ${snapshot.findings.length}`,
   ]
   if (baseline) {
-    lines.push(`- Baseline: \`${escapeMarkdownField(baseline.id)}\` (\`sha256:${escapeMarkdownField(baseline.digest.slice(0, 16))}…\`)`)
+    lines.push(`- Baseline: \`${field(baseline.id)}\` (\`sha256:${field(baseline.digest)}\`)`)
   }
   lines.push('')
 
@@ -167,8 +187,8 @@ export function renderAssessmentReport(
     if (snapshot.findings.length === 0) {
       lines.push('No findings were recorded in this frozen assessment.', '')
     } else {
-      lines.push(`- By severity: ${Array.from(bySeverity.entries()).map(([k, v]) => `${escapeMarkdownField(k)} (${v})`).join(', ')}`)
-      lines.push(`- By proof state: ${Array.from(byProof.entries()).map(([k, v]) => `${escapeMarkdownField(k)} (${v})`).join(', ')}`, '')
+      lines.push(`- By severity: ${Array.from(bySeverity.entries()).map(([k, v]) => `${field(k)} (${v})`).join(', ')}`)
+      lines.push(`- By proof state: ${Array.from(byProof.entries()).map(([k, v]) => `${field(k)} (${v})`).join(', ')}`, '')
     }
   }
 
@@ -180,24 +200,24 @@ export function renderAssessmentReport(
     for (const f of snapshot.findings) {
       const change = diffLabel(f, baselineMap)
       const changeSuffix = change ? ` · ${change}` : ''
-      const sourceSuffix = canCompare && f.sources.length ? ` · Proof: ${f.sources.map(escapeMarkdownField).join(', ')}` : ''
-      lines.push(`### ${escapeMarkdownField(f.severity.toUpperCase())} · ${escapeMarkdownField(f.title)}`, '')
-      lines.push(`- Status: ${escapeMarkdownField(findingSummaryLine(f))}${sourceSuffix}${changeSuffix}`)
+      const sourceSuffix = canCompare && f.sources.length ? ` · Proof: ${f.sources.map(field).join(', ')}` : ''
+      lines.push(`### ${field(f.severity.toUpperCase())} · ${field(f.title)}`, '')
+      lines.push(`- Status: ${field(findingSummaryLine(f))}${sourceSuffix}${changeSuffix}`)
       if (template === 'Investigation') {
-        lines.push(`- Evidence SHA-256: \`${escapeMarkdownField(f.evidence_digest)}\``)
+        lines.push(`- Evidence SHA-256: \`${field(f.evidence_digest)}\``)
         if (f.checked) {
-          lines.push(`- Last verification: ${escapeMarkdownField(f.checked)}`)
+          lines.push(`- Last verification: ${field(f.checked)}`)
         }
         const obsEntries = Object.entries(f.observations)
         if (obsEntries.length > 0) {
-          lines.push(`- Observations: ${obsEntries.map(([k, v]) => `${escapeMarkdownField(k.replaceAll('_', ' '))}=${escapeMarkdownField(v)}`).join(', ')}`)
+          lines.push(`- Observations: ${obsEntries.map(([k, v]) => field(`${k.replaceAll('_', ' ')}=${v ?? ''}`)).join(', ')}`)
         }
         if (f.references.length > 0) {
-          lines.push(`- Evidence objects (${f.references.length}): ${f.references.map(r => `\`${escapeMarkdownField(r.id)}\``).join(', ')}`)
+          lines.push(`- Evidence objects (${f.references.length}): ${f.references.map(r => `\`${field(r.id)}\``).join(', ')}`)
         }
         const opinions = snapshot.reviews.filter(r => r.finding_id === f.id)
         for (const opinion of opinions) {
-          lines.push(`- Advisory review (${escapeMarkdownField(opinion.reviewer.model)}): ${escapeMarkdownField(opinion.verdict)} / ${escapeMarkdownField(opinion.severity)} — ${escapeMarkdownField(opinion.explanation)} (Limitations: ${escapeMarkdownField(opinion.limitations)})`)
+          lines.push(`- Advisory review (${field(opinion.reviewer.model)}): ${field(opinion.verdict)} / ${field(opinion.severity)} — ${field(opinion.explanation)} (Limitations: ${field(opinion.limitations)})`)
         }
       }
       lines.push('')
@@ -209,7 +229,7 @@ export function renderAssessmentReport(
       if (missing.length > 0) {
         lines.push('### Missing since baseline (review required)', '')
         for (const m of missing) {
-          lines.push(`- ${escapeMarkdownField(m.severity.toUpperCase())} · ${escapeMarkdownField(m.title)} (\`${escapeMarkdownField(m.evidence_digest.slice(0, 16))}…\`)`)
+          lines.push(`- ${field(m.severity.toUpperCase())} · ${field(m.title)} (\`${field(m.evidence_digest)}\`)`)
         }
         lines.push('')
       }
@@ -222,26 +242,23 @@ export function renderAssessmentReport(
       lines.push('No evidence records in this snapshot.', '')
     }
     for (const f of snapshot.findings) {
-      lines.push(`- **${escapeMarkdownField(f.title)}** (\`${escapeMarkdownField(f.id)}\`)`)
-      lines.push(`  - State: ${escapeMarkdownField(findingSummaryLine(f))} · Digest: \`${escapeMarkdownField(f.evidence_digest)}\``)
+      lines.push(`- **${field(f.title)}** (\`${field(f.id)}\`)`)
+      lines.push(`  - State: ${field(findingSummaryLine(f))} · Digest: \`${field(f.evidence_digest)}\``)
       for (const ref of f.references) {
-        lines.push(`  - Object \`${escapeMarkdownField(ref.id)}\` · ${ref.digest ? `\`sha256:${escapeMarkdownField(ref.digest)}\`` : 'No stored digest'}`)
+        lines.push(`  - Object \`${field(ref.id)}\` · ${ref.digest ? `\`sha256:${field(ref.digest)}\`` : 'No stored digest'}`)
       }
     }
     lines.push('')
   }
 
-  const output = lines.join('\n').trimEnd() + '\n'
-  if (output.length > MAX_REPORT_CHARS) {
-    return `${output.slice(0, MAX_REPORT_CHARS - 64)}\n\n[Truncated at ${MAX_REPORT_CHARS} characters]\n`
-  }
-  return output
+  // The engine bounds frozen snapshots. Never cut through a value or omit part of a register.
+  return redactor.result(lines.join('\n').trimEnd() + '\n')
 }
 
 const STANDARD_REDACTION_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [^\r\n-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\r\n-]*PRIVATE KEY-----|$)/gi,
-  /\b(?:authorization|cookie|password|passwd|secret|api[_-]?key|(?:access[_-]?)?token)["']?\s*[:=][^\r\n]*/gi,
-  /\b(?:Bearer\s+\S+|sk-[\w-]{8,}|gh[pousr]_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|https?:\/\/[^\s)]+)/gi,
+  /\b(?:authorization|cookie|password|passwd|secret|api[ _-]?key|(?:access[ _-]?)?token)["']?\s*[:=][^\r\n]*/gi,
+  /\b(?:Bearer\s+\S+|sk-[\w-]{8,}|gh[pousr]_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|https?:\/\/\S+)/gi,
   /\b[\w.%+-]{1,128}@[\w.-]+\.[a-z]{2,}\b/gi,
   /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
 ]
@@ -259,35 +276,55 @@ export function parseRedactionTerms(rawTerms: string): string[] {
   return Array.from(unique).sort((a, b) => b.length - a.length)
 }
 
-export function redactReportMarkdown(
-  markdown: string,
-  options: { applyStandard?: boolean; customTermsText?: string } = {},
-): RedactionResult {
-  let output = String(markdown || '')
-  let patternRedactions = 0
-  if (options.applyStandard !== false) {
-    for (const pattern of STANDARD_REDACTION_PATTERNS) {
-      output = output.replace(pattern, () => {
-        patternRedactions += 1
-        return '[redacted]'
-      })
-    }
-  }
+function createRedactor(options: RedactionOptions, alreadyEscaped = false) {
   const terms = parseRedactionTerms(options.customTermsText ?? '')
+  const literals = new Set(terms)
+  if (alreadyEscaped) {
+    for (const term of terms) literals.add(escapeMarkdownField(term))
+  }
+  let patternRedactions = 0
   let termMatches = 0
-  for (const term of terms) {
-    const parts = output.split(term)
-    if (parts.length > 1) {
-      termMatches += parts.length - 1
-      output = parts.join('█')
+
+  function mask(value: string): string {
+    // Match every rule against the same input. Replacing a shorter match first can
+    // otherwise leave part of a longer literal or an overlapping secret visible.
+    const spans: { start: number; end: number; custom: boolean }[] = []
+    if (options.applyStandard !== false) {
+      for (const pattern of STANDARD_REDACTION_PATTERNS) {
+        for (const match of value.matchAll(pattern)) {
+          spans.push({ start: match.index, end: match.index + match[0].length, custom: false })
+        }
+      }
     }
+    for (const term of literals) {
+      for (let start = value.indexOf(term); start !== -1; start = value.indexOf(term, start + 1)) {
+        spans.push({ start, end: start + term.length, custom: true })
+      }
+    }
+    if (!spans.length) return value
+    spans.sort((a, b) => a.start - b.start || b.end - a.end)
+    let text = ''
+    let cursor = 0
+    for (const span of spans) {
+      if (span.start >= cursor) {
+        text += value.slice(cursor, span.start) + (span.custom ? '█' : '[redacted]')
+        if (span.custom) termMatches++
+        else patternRedactions++
+      }
+      cursor = Math.max(cursor, span.end)
+    }
+    return text + value.slice(cursor)
   }
+
   return {
-    markdown: output,
-    patternRedactions,
-    appliedTerms: terms.length,
-    termMatches,
+    mask,
+    result: (markdown: string): RedactionResult => ({ markdown, patternRedactions, appliedTerms: terms.length, termMatches }),
   }
+}
+
+export function redactReportMarkdown(markdown: string, options: RedactionOptions = {}): RedactionResult {
+  const redactor = createRedactor(options, true)
+  return redactor.result(redactor.mask(markdown))
 }
 
 export function reportFilename(template: ReportTemplate, snapshotId: string, redacted: boolean): string {

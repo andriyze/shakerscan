@@ -1,14 +1,14 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useReducer, useState } from 'react'
 import { Download, ShieldAlert } from 'lucide-react'
+import { workspaceIsManaged } from '@/lib/workspaceCapabilities'
 import { Button, Card, Select } from '@/components/ui'
 import { CopyButton } from '@/components/findings/detail/CopyButton'
 import {
   MAX_CUSTOM_REDACTION_TERMS,
   REPORT_TEMPLATES,
-  redactReportMarkdown,
-  renderAssessmentReport,
+  prepareAssessmentReport,
   reportFilename,
   type ReportSnapshot,
   type ReportTemplate,
@@ -27,15 +27,16 @@ export function AssessmentExportPanel({
   const [applyStandard, setApplyStandard] = useState(true)
   const [customTerms, setCustomTerms] = useState('')
 
-  const rawMarkdown = useMemo(
-    () => renderAssessmentReport(snapshot, template, { baseline, canCompare }),
-    [snapshot, template, baseline, canCompare],
-  )
+  const managed = workspaceIsManaged()
+  // Also discard any manual-copy fallback holding the previous report after an edit.
+  const [copyRevision, resetCopy] = useReducer((revision: number) => revision + 1, 0)
 
   const redaction = useMemo(() => {
     try {
       return {
-        result: redactReportMarkdown(rawMarkdown, { applyStandard, customTermsText: customTerms }),
+        result: prepareAssessmentReport(snapshot, template, {
+          baseline, canCompare, managed, applyStandard, customTermsText: customTerms,
+        }),
         error: '',
       }
     } catch (cause) {
@@ -44,17 +45,17 @@ export function AssessmentExportPanel({
         error: cause instanceof Error ? cause.message : 'Invalid redaction settings.',
       }
     }
-  }, [rawMarkdown, applyStandard, customTerms])
+  }, [snapshot, template, baseline, canCompare, managed, applyStandard, customTerms])
 
-  const finalMarkdown = redaction.result?.markdown ?? rawMarkdown
   const isRedacted = Boolean(applyStandard || (redaction.result && redaction.result.appliedTerms > 0))
 
   function downloadMarkdown() {
-    const blob = new Blob([finalMarkdown], { type: 'text/markdown;charset=utf-8' })
+    if (!redaction.result) return
+    const blob = new Blob([redaction.result.markdown], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = reportFilename(template, snapshot.id, isRedacted)
+    link.download = (managed ? 'internal-draft-' : '') + reportFilename(template, snapshot.id, isRedacted)
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -70,15 +71,23 @@ export function AssessmentExportPanel({
             Export &amp; redaction workbench
           </h3>
           <p className="mt-1 text-xs text-gray-400">
-            Generate a Markdown report from this frozen snapshot and mask sensitive patterns or client-specific terms before sharing.
+            Mask sensitive values and review the Markdown before copying or downloading.
           </p>
+          {managed && <p className="mt-1 text-xs text-amber-200">
+            Internal draft · Unapproved for client delivery. Use an approved campaign report for client handoff.
+          </p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <CopyButton text={finalMarkdown} label="Copy Markdown" />
+          <CopyButton
+            key={`${snapshot.id}-${baseline?.id}-${copyRevision}-${Boolean(redaction.result)}`}
+            disabled={!redaction.result}
+            text={redaction.result?.markdown ?? ''}
+            label="Copy Markdown"
+          />
           <Button
             size="sm"
             variant="secondary"
-            disabled={Boolean(redaction.error)}
+            disabled={!redaction.result}
             onClick={downloadMarkdown}
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -93,7 +102,7 @@ export function AssessmentExportPanel({
           <Select
             aria-label="Report template"
             value={template}
-            onChange={event => setTemplate(event.target.value as ReportTemplate)}
+            onChange={event => { setTemplate(event.target.value as ReportTemplate); resetCopy() }}
           >
             {REPORT_TEMPLATES.map(name => (
               <option key={name} value={name}>{name}</option>
@@ -106,7 +115,7 @@ export function AssessmentExportPanel({
             <input
               type="checkbox"
               checked={applyStandard}
-              onChange={event => setApplyStandard(event.target.checked)}
+              onChange={event => { setApplyStandard(event.target.checked); resetCopy() }}
             />
             Mask standard secrets, tokens, URLs, emails, and IPv4 addresses
           </label>
@@ -118,7 +127,7 @@ export function AssessmentExportPanel({
         <textarea
           rows={3}
           value={customTerms}
-          onChange={event => setCustomTerms(event.target.value)}
+          onChange={event => { setCustomTerms(event.target.value); resetCopy() }}
           placeholder={'internal-codename\nstaging.example.internal'}
           className="w-full rounded-lg border border-gray-700 bg-gray-950 p-2 font-mono text-xs text-gray-100"
         />
@@ -134,17 +143,27 @@ export function AssessmentExportPanel({
         </p>
       )}
 
-      <details className="rounded-lg border border-gray-800 bg-gray-950/70 p-3">
-        <summary className="cursor-pointer text-xs font-medium text-gray-200">
-          Preview exported Markdown ({finalMarkdown.length.toLocaleString()} chars)
-        </summary>
-        <pre
-          tabIndex={0}
-          className="mt-2 max-h-[40dvh] overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs text-gray-300"
-        >
-          {finalMarkdown}
-        </pre>
-      </details>
+      {redaction.result && <MarkdownPreview markdown={redaction.result.markdown} />}
     </Card>
+  )
+}
+
+function MarkdownPreview({ markdown }: { markdown: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <details
+      className="rounded-lg border border-gray-800 bg-gray-950/70 p-3"
+      onToggle={event => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer text-xs font-medium text-gray-200">
+        Preview exported Markdown ({markdown.length.toLocaleString()} chars)
+      </summary>
+      {open && <pre
+        tabIndex={0}
+        className="mt-2 max-h-[40dvh] overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs text-gray-300"
+      >
+        {markdown}
+      </pre>}
+    </details>
   )
 }

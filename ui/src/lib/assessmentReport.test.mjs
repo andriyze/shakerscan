@@ -4,6 +4,7 @@ import {
   MAX_CUSTOM_REDACTION_TERMS,
   escapeMarkdownField,
   parseRedactionTerms,
+  prepareAssessmentReport,
   redactReportMarkdown,
   renderAssessmentReport,
   reportFilename,
@@ -136,4 +137,67 @@ test('parseRedactionTerms enforces the 64-term limit and reportFilename sanitize
   assert.equal(escapeMarkdownField('a\nb [x]*`y`'), 'a b \\[x\\]\\*\\`y\\`')
   assert.equal(reportFilename('Executive brief', '10000000-0000', true), 'shakerscan-executive-brief-10000000-redacted.md')
   assert.equal(reportFilename('Investigation', '10000000-0000', false), 'shakerscan-investigation-10000000.md')
+})
+
+test('redaction happens before escaping on every template, including prior rows and opinions', () => {
+  const terms = 'R&D\nAcme [Blue]\n<corp>\nTeam *A*'
+  const snapshot = {
+    ...baseSnapshot,
+    findings: baseSnapshot.findings.map(f => ({
+      ...f,
+      title: 'R&D with Acme [Blue] and <corp> <em>',
+      observations: { api_key: 'confidential', details: 'Team\n*A*' },
+    })),
+    reviews: [{ ...baseSnapshot.reviews[0], limitations: 'Team *A* checked Acme [Blue]' }],
+  }
+  const baseline = {
+    ...baseSnapshot,
+    findings: baseSnapshot.findings.map(f => ({ ...f, fingerprint: 'old-' + f.id, title: 'R&D legacy' })),
+  }
+  for (const template of ['Investigation', 'Executive brief', 'Evidence register']) {
+    const result = prepareAssessmentReport(snapshot, template, { baseline, customTermsText: terms, managed: true })
+    assert.match(result.markdown, /Internal draft · Unapproved for client delivery/)
+    assert.match(result.markdown, /█ with █ and █ &lt;em&gt;/)
+    assert.doesNotMatch(result.markdown, /R&amp;D|Acme|corp|Team|admin@|10\.0\.0\.5/)
+    assert.equal(result.appliedTerms, 4)
+    assert.ok(result.termMatches >= 6)
+    if (template === 'Investigation') {
+      assert.doesNotMatch(result.markdown, /confidential/)
+      assert.match(result.markdown, /█ checked █/)
+      assert.match(result.markdown, /█ legacy/)
+    }
+  }
+  assert.equal(snapshot.findings[0].title, 'R&D with Acme [Blue] and <corp> <em>')
+  assert.doesNotMatch(renderAssessmentReport(snapshot, 'Investigation'), /Unapproved for client delivery/)
+})
+
+test('overlapping masks cannot expose fragments, including when patterns and literals overlap', () => {
+  const input = 'R&D ops@corporate.example\nredgreenblue'
+  const customTermsText = 'R&D ops\nredgreen\ngreenblue'
+  const result = redactReportMarkdown(input, { customTermsText })
+  assert.equal(result.markdown, '█\n█')
+  assert.equal(redactReportMarkdown(escapeMarkdownField('R&D'), {
+    customTermsText: 'R&D', applyStandard: false,
+  }).markdown, '█')
+})
+
+test('large allowed snapshots export every finding and redact addresses throughout the file', () => {
+  const findings = Array.from({ length: 2000 }, (_, i) => ({
+    ...baseSnapshot.findings[0],
+    id: 'row-' + i,
+    fingerprint: 'fp-' + i,
+    title: 'Record ' + i + ' private@confidential.example',
+  }))
+  const snapshot = { ...baseSnapshot, findings, finding_count: findings.length, reviews: [] }
+  for (const template of ['Investigation', 'Evidence register']) {
+    const result = prepareAssessmentReport(snapshot, template)
+    assert.ok(result.markdown.length > 256 * 1024)
+    assert.equal(result.markdown.match(/Record \d+ /g)?.length, 2000)
+    assert.equal(result.patternRedactions, 2000)
+    assert.match(result.markdown, /Record 1999 /)
+    assert.doesNotMatch(result.markdown, /private|confidential|Truncated/)
+  }
+  const partial = { ...snapshot, findings: findings.slice(0, 1) }
+  assert.throws(() => prepareAssessmentReport(partial, 'Evidence register'), /incomplete/)
+  assert.throws(() => prepareAssessmentReport(baseSnapshot, 'Investigation', { baseline: partial }), /incomplete/)
 })
