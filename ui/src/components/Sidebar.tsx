@@ -3,7 +3,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { usePathname } from 'next/navigation'
 import Link from '@/components/WorkspaceLink'
-import { CommandPalette } from '@/components/CommandPalette'
 import {
   Activity,
   BookOpen,
@@ -745,7 +744,6 @@ export default function Sidebar() {
 
   return (
     <>
-      <CommandPalette fleetEnabled={fleetEnabled} />
       {/* Mobile: slim top bar instead of a viewport-eating sidebar. */}
       <div className="sticky top-0 z-40 flex items-center justify-between border-b border-gray-800 bg-gray-900 px-4 py-3 md:hidden">
         <Link href="/" className="flex items-center gap-2.5 text-white">
