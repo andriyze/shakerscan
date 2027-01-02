@@ -26,12 +26,14 @@ import urllib.parse
 
 try:
     from . import harness as H
+    from . import post_225_checks as POST225
     from .fixtures import fixtures_server as FX
     from .network_readiness import wait_network_readiness
 except ImportError:  # run as a plain script: python tests/e2e/run_e2e.py
     import os
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import harness as H
+    import post_225_checks as POST225
     from fixtures import fixtures_server as FX
     from network_readiness import wait_network_readiness
 
@@ -454,6 +456,10 @@ def run_platform() -> H.Scorecard:
                 f"manifest_schema={manifest.get('schema_version')} "
                 f"bundle_schema={bundle.get('schema_version')}"
             ),
+        )
+
+        POST225.run_post_225_platform_checks(
+            sc, base_url=H.API, target_id=target_id, finding_id=finding_id,
         )
     except Exception as exc:
         sc.error("P-6 through P-12 disposable persistence lifecycle", exc)

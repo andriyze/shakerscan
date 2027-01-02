@@ -465,7 +465,7 @@ jobs:
             data-lifecycle.spec.ts findings-triage.spec.ts \
             http-archive-withheld-bodies.spec.ts \
             hunt-budget-amendments.spec.ts hunt-review-refresh.spec.ts \
-            service-intelligence.spec.ts \
+            investigations.spec.ts service-intelligence.spec.ts \
             dashboard-page.spec.ts asm-page.spec.ts request-collections-page.spec.ts \
             schedules-page.spec.ts timeline-page.spec.ts \
             ui-audit-2-11.spec.ts sidebar-brand.spec.ts hunt-terminal-start.spec.ts \
