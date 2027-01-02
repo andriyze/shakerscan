@@ -7,6 +7,7 @@ import { API_URL, getApiErrorMessage } from '@/lib/apiConfig'
 import { pathSegment } from '@/lib/apiPath.mjs'
 import { useCan, usePageAllowed } from '@/lib/useSessionCapabilities'
 import { navigationAllowed } from '@/lib/workspaceCapabilities'
+import { AssessmentExportPanel } from './AssessmentExportPanel'
 
 type Run = { id: string; created_at: string; coverage_status?: string }
 type Version = Run & { digest: string; finding_count: number }
@@ -247,6 +248,7 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
       </div>
       {canCompare && pair.current.comparison && <Contribution result={pair.current.comparison} />}
       <EvidenceRegister key={selected} snapshot={pair.current} baseline={pair.baseline} providers={data.providers} busy={busy} canCompare={canCompare} review={(f, p) => setConfirm({ f, p })} />
+      <AssessmentExportPanel snapshot={pair.current} baseline={pair.baseline} canCompare={canCompare} />
       {confirm && <ConfirmDialog open title={confirm === 'delete' ? 'Delete this assessment version?' : 'Request an independent opinion?'}
         message={confirm === 'delete' ? 'Permanently removes this snapshot and its reviews. Original findings and runs stay unchanged.' :
           <span className="block space-y-2 wrap-anywhere"><span>{confirm.p.model} · {confirm.p.origin}</span>

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import { mockPageApi, serverError, type MockHandler } from './mock-page-api'
 
@@ -186,7 +187,10 @@ test('assessment history stays available without exposing comparison controls wh
   await expect(page.getByRole('button', { name: 'Save assessment version' })).toBeEnabled()
   await expect(page.getByRole('combobox', { name: /^(Scan|Hunt|Filter by proof source)$/ })).toHaveCount(0)
   await expect(page.getByText('What did Hunt add?')).toHaveCount(0)
-  await expect(page.locator('summary')).not.toContainText('hunt')
+  await expect(page.locator('summary', { hasText: 'Alpha review' })).not.toContainText(/hunt/i)
+  await page.getByText(/Preview exported Markdown/).click()
+  await expect(page.locator('pre')).toContainText('Alpha review')
+  await expect(page.locator('pre')).not.toContainText(/hunt/i)
   await expect(page.getByLabel('Independent reviewer')).toHaveCount(0)
 })
 
@@ -242,4 +246,57 @@ test('managed inbox surfaces only matching report handoffs and viewers see no re
   await expect(page.getByText('No decisions in the loaded records')).toBeVisible()
   await expect(page.getByRole('link', { name: 'Open report' })).toHaveCount(0)
   expect(reads).toBe(before)
+})
+
+test('managed draft blocks every export on a masking error and recovers without exposing raw text', async ({ page }) => {
+  const path = `/targets/${a}/assessments`
+  const version = { id: b, target_id: a, digest: 'a'.repeat(64), created_at: stamp, finding_count: 1 }
+  await page.addInitScript(() => {
+    window.__SHAKERSCAN_CAPABILITIES__ = {
+      schema: 'shakerscan.workspace-capabilities/v1', mode: 'managed', edition: 'Enterprise',
+      features: { targets: { state: 'enabled' } },
+      navigation: { '/targets': 'targets', '/investigations': 'targets' }, ui_routes: ['/targets', '/investigations'],
+    }
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => { document.body.dataset.copied = text } },
+    })
+  })
+  const api = await fixture(page, false, {
+    'GET /session/capabilities': () => ({
+      schema_version: 'session-capabilities/v1', role: 'viewer', default: 'allow', actions: { 'knowledge.decide': false }, pages: {},
+    }),
+    [`GET ${path}`]: () => ({ snapshots: [version], scans: [], hunts: [], providers: [] }),
+    [`GET ${path}/snapshots/${b}`]: () => ({
+      ...version, reviews: [], comparison: null, findings: [{
+        id: run, title: 'R&D client@example.org', severity: 'high', proof: 'verified', status: 'active',
+        fingerprint: 'b'.repeat(64), evidence_digest: 'c'.repeat(64), sources: [], references: [], observations: {},
+      }],
+    }),
+  })
+  await page.goto(`/investigations?target=${a}&tab=review`)
+  const terms = page.getByLabel(/Custom literal terms/)
+  const copy = page.getByRole('button', { name: 'Copy Markdown' })
+  const download = page.getByRole('button', { name: 'Download .md' })
+  const show = page.getByText(/Preview exported Markdown/)
+  await show.click()
+  await expect(page.locator('pre')).not.toContainText('client@example.org')
+  await terms.fill(Array.from({ length: 65 }, (_, i) => 'term' + i).join('\n'))
+  await expect(page.getByText(/Use at most 64/)).toBeVisible()
+  await expect(copy).toBeDisabled()
+  await expect(download).toBeDisabled()
+  await expect(show).toHaveCount(0)
+  await expect(page.locator('pre')).toHaveCount(0)
+  await terms.fill('R&D')
+  await show.click()
+  const expected = await page.locator('pre').innerText()
+  expect(expected).toContain('Internal draft · Unapproved for client delivery')
+  expect(expected).not.toMatch(/R&D|R&amp;D|client@example/)
+  await copy.click()
+  await expect.poll(() => page.evaluate(() => document.body.dataset.copied)).toBe(expected)
+  const pending = page.waitForEvent('download')
+  await download.click()
+  const file = await pending
+  expect(file.suggestedFilename()).toMatch(/^internal-draft-/)
+  expect(await readFile(await file.path(), 'utf8')).toBe(expected)
+  expect(api.unhandled).toEqual([])
 })
