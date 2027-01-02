@@ -7,6 +7,7 @@ import { API_URL, getApiErrorMessage } from '@/lib/apiConfig'
 import { pathSegment } from '@/lib/apiPath.mjs'
 import { useCan, usePageAllowed } from '@/lib/useSessionCapabilities'
 import { navigationAllowed } from '@/lib/workspaceCapabilities'
+import { assessmentFindingChanged, assertCompleteAssessment } from '@/lib/assessmentReport'
 import { AssessmentExportPanel } from './AssessmentExportPanel'
 
 type Run = { id: string; created_at: string; coverage_status?: string }
@@ -60,9 +61,10 @@ function Contribution({ result: c }: { result: Comparison }) {
   </Card>
 }
 
-function Evidence({ finding }: { finding: Finding }) {
+function Evidence({ finding, canCompare }: { finding: Finding; canCompare: boolean }) {
   return <div className="space-y-1 wrap-anywhere text-xs text-gray-300">
     <p>{finding.severity} · {facts(finding)}</p>
+    {canCompare && finding.sources.length > 0 && <p>Proof source · {finding.sources.join(', ')}</p>}
     {finding.checked && <p>Last verification · {new Date(finding.checked).toLocaleString()}</p>}
     {Object.entries(finding.observations).map(([key, value]) => <p key={key}>{key.replaceAll('_', ' ')} · {String(value)}</p>)}
     <code className="block text-gray-400">SHA-256 · {finding.evidence_digest}</code>
@@ -85,15 +87,13 @@ function EvidenceRegister({ snapshot, baseline, providers, busy, review, canComp
     const result = snapshot.findings.map(f => {
       const before = old.get(f.fingerprint)
       old.delete(f.fingerprint)
-      const changed = before && (before.evidence_digest !== f.evidence_digest || facts(before) !== facts(f)
-        || before.severity !== f.severity || before.checked !== f.checked || before.title !== f.title
-        || JSON.stringify(before.references) !== JSON.stringify(f.references))
+      const changed = before && assessmentFindingChanged(before, f, canCompare)
       return { before, f: f as Finding | undefined, change: !baseline ? '' : !before ? 'New' : changed ? 'Changed' : 'Unchanged' }
     })
     for (const before of old.values()) result.push({ before, f: undefined, change: 'Missing · review required' })
     return result.filter(({ f, before }) => (!source || f?.sources.includes(source))
       && (f ?? before)!.title.toLowerCase().includes(query.toLowerCase()))
-  }, [snapshot, baseline, query, source])
+  }, [snapshot, baseline, query, source, canCompare])
   return <Card className="space-y-3 p-4">
     <h3 className="font-semibold text-white">Evidence register · {items.length}</h3>
     <p className="text-xs text-gray-400">The target’s state at capture. {canCompare && snapshot.comparison && 'Source tags identify proof in the selected runs. '}Missing evidence does not establish a fix.</p>
@@ -124,8 +124,8 @@ function EvidenceRegister({ snapshot, baseline, providers, busy, review, canComp
           {disagreement && <span className="ml-2 text-xs text-amber-300">Reviewers disagree</span>}
         </summary>
         <div className="mt-3 grid gap-4 sm:grid-cols-2">
-          {before && <div><p className="mb-2 text-xs font-medium text-gray-400">Baseline</p><Evidence finding={before} /></div>}
-          {f && <div><p className="mb-2 text-xs font-medium text-gray-400">Selected version</p><Evidence finding={f} /></div>}
+          {before && <div><p className="mb-2 text-xs font-medium text-gray-400">Baseline</p><Evidence finding={before} canCompare={canCompare} /></div>}
+          {f && <div><p className="mb-2 text-xs font-medium text-gray-400">Selected version</p><Evidence finding={f} canCompare={canCompare} /></div>}
         </div>
         {f && <Link className="mt-3 inline-block text-xs text-blue-400" href={'/findings/' + f.id}>Open current finding</Link>}
         <div className="mt-3 grid gap-3 md:grid-cols-2">{opinions.map(o => <div className="wrap-anywhere rounded-lg bg-gray-800/60 p-3 text-xs" key={o.reviewer.route}>
@@ -159,7 +159,7 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
   const [generation, reload] = useState(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [pair, setPair] = useState<{ current: Snapshot; baseline: Snapshot | null }>()
+  const [loadedPair, setPair] = useState<{ current: Snapshot; baseline: Snapshot | null }>()
   const [confirm, setConfirm] = useState<'delete' | { f: Finding; p: Reviewer }>()
   useEffect(() => {
     const controller = new AbortController()
@@ -183,10 +183,18 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
       if (!id) return
       async function version(key: string) {
         const result = await read<Snapshot>(endpoint + '/snapshots/' + pathSegment(key), options)
-        if (result.id !== key || result.target_id !== targetId || !info.snapshots.some(s => s.id === key && s.digest === result.digest)) {
+        const entry = info.snapshots.find(s => s.id === key)
+        if (!entry || result.id !== key || result.target_id !== targetId || entry.digest !== result.digest) {
           throw new Error('Assessment changed. Select an available version.')
         }
-        return result
+        // Older engines return the frozen count in history only. Always check
+        // the list against that independent count, including for the baseline.
+        if (result.finding_count !== undefined && result.finding_count !== entry.finding_count) {
+          throw new Error('Assessment finding count changed. Reload the saved version.')
+        }
+        const version = { ...result, finding_count: entry.finding_count }
+        assertCompleteAssessment(version)
+        return version
       }
       const [current, baseline] = await Promise.all([version(id), prior ? version(prior) : null])
       if (!options.signal.aborted) setPair({ current, baseline })
@@ -216,6 +224,7 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
       {runs.map(r => <option key={r.id} value={r.id}>{when(r)} {r.coverage_status}</option>)}
     </Select>
   const versions = data?.snapshots.map(s => <option key={s.id} value={s.id}>{when(s)} · {s.finding_count} findings</option>)
+  const pair = loadedPair?.current.id === selected && (loadedPair.baseline?.id ?? '') === prior ? loadedPair : null
   return <div className="space-y-4 text-sm text-gray-200">
     {error && <div role="alert" className="rounded-lg border border-amber-700/60 p-3 text-amber-200">{error}
       <Button size="sm" variant="ghost" onClick={() => reload(n => n + 1)}>Reload</Button></div>}
@@ -241,14 +250,13 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
         {data.snapshots.length === 100 && <p>Showing the latest 100 versions.</p>}
       </> : <p className="text-xs text-gray-400">No saved versions yet.</p>}
     </Card>}
-    {pair && data && pair.current.id === selected && (pair.baseline?.id ?? '') === prior && <>
+    {pair && data && <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="wrap-anywhere text-xs text-gray-400">Captured {when(pair.current)} · SHA-256 {pair.current.digest}</p>
         {canDelete && <Button className="no-print" variant="ghost" size="sm" disabled={busy} onClick={() => setConfirm('delete')}>Delete version</Button>}
       </div>
       {canCompare && pair.current.comparison && <Contribution result={pair.current.comparison} />}
       <EvidenceRegister key={selected} snapshot={pair.current} baseline={pair.baseline} providers={data.providers} busy={busy} canCompare={canCompare} review={(f, p) => setConfirm({ f, p })} />
-      <AssessmentExportPanel snapshot={pair.current} baseline={pair.baseline} canCompare={canCompare} />
       {confirm && <ConfirmDialog open title={confirm === 'delete' ? 'Delete this assessment version?' : 'Request an independent opinion?'}
         message={confirm === 'delete' ? 'Permanently removes this snapshot and its reviews. Original findings and runs stay unchanged.' :
           <span className="block space-y-2 wrap-anywhere"><span>{confirm.p.model} · {confirm.p.origin}</span>
@@ -258,5 +266,6 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
         onCancel={() => setConfirm(undefined)} onConfirm={() => confirm === 'delete' ? save('/snapshots/' + pathSegment(selected)) :
           save('/reviews', { snapshot_id: selected, digest: pair.current.digest, finding_id: confirm.f.id, provider: confirm.p.id, route: confirm.p.route })} />}
     </>}
+    <AssessmentExportPanel key={selected} snapshot={pair?.current ?? null} baseline={pair?.baseline ?? null} canCompare={canCompare} />
   </div>
 }

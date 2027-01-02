@@ -33,6 +33,7 @@ function ActionEntry({ action, outcome, requests, expanded, onToggle, requestRow
   const args = callArguments(outcome?.input)
   const review = action.status === 'completed' && needsTimelineReview(action, Boolean(outcome?.errors.length))
   const references = action.result.reference_ids
+  const evidence = references.evidence_ids ?? []
   const accounting = action.result.budget_accounting
   const actualBudget = Object.entries(accounting.actual)
   const reservedBudget = Object.entries(accounting.reserved)
@@ -48,6 +49,7 @@ function ActionEntry({ action, outcome, requests, expanded, onToggle, requestRow
         {review && <span className="text-xs text-amber-300">Review required</span>}
         <span className="text-xs text-gray-500">
           {action.result.observation_count} observations
+          {evidence.length > 0 && ` · ${evidence.length} evidence object${evidence.length === 1 ? '' : 's'}`}
           {action.started_at && action.completed_at ? ` · ${formatHuntDuration(action.started_at, action.completed_at) || '0s'}` : ''}
         </span>
         {requests.length > 0 && (
@@ -114,6 +116,7 @@ function ActionEntry({ action, outcome, requests, expanded, onToggle, requestRow
         <dl className="mt-2 space-y-1" aria-label="Audit identifiers">
           <div><dt className="inline">Action: </dt><dd className="inline break-all font-mono">{action.action_id}</dd></div>
           <div><dt className="inline">Receipt: </dt><dd className="inline break-all font-mono">{action.receipt_id || 'not recorded'}</dd></div>
+          {evidence.map(id => <div key={id}><dt className="inline">Evidence: </dt><dd className="inline break-all font-mono">{id}</dd></div>)}
           <div><dt className="inline">Input digest: </dt><dd className="inline break-all font-mono">{action.input_digest || 'not recorded'}</dd></div>
         </dl>
       </details>

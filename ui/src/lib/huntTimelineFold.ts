@@ -3,7 +3,7 @@
  *
  * Contiguous bursts of settled, successful, non-finding-producing routine actions
  * collapse behind a single expandable "Worked for Xs · N routine actions" bar, while
- * failures, in-flight actions, and actions that produced findings or scans stay visible.
+ * failures, in-flight actions, and actions with scans, findings, candidates or evidence stay visible.
  */
 
 export interface FoldableTimelineAction {
@@ -22,6 +22,7 @@ export interface FoldableTimelineAction {
       scan_ids: string[]
       finding_ids: string[]
       candidate_ids: string[]
+      evidence_ids?: string[]
     }
   }
 }
@@ -72,6 +73,7 @@ export function isRoutineFoldableAction(action: FoldableTimelineAction, traceErr
   if (action.status !== 'completed' || needsTimelineReview(action, traceErrors)) return false
   const refs = action.result.reference_ids
   return refs?.finding_ids?.length === 0 && refs.scan_ids?.length === 0 && refs.candidate_ids?.length === 0
+    && (refs.evidence_ids === undefined || refs.evidence_ids?.length === 0)
 }
 
 function summarizeCapabilities(actions: readonly FoldableTimelineAction[]): string {

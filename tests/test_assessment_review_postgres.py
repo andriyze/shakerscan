@@ -55,9 +55,14 @@ def test_assessment_immutability_ownership_and_advisory_only(monkeypatch, tmp_pa
                 assert (await client.delete(outside + path)).status_code == 404
                 await conn.execute("UPDATE findings SET title='Latest' WHERE id=$1", item)
                 snapshot = (await client.get(root + path)).json()
+                assert snapshot["finding_count"] == version["finding_count"] == 1
                 assert snapshot["findings"][0]["title"] == "Private finding"
                 assert snapshot["findings"][0]["retest_verdict"] == "likely_fixed"
                 assert len(snapshot["findings"]) == 1 and "ignored" not in str(snapshot)
+                async with conn.transaction():
+                    await conn.execute("UPDATE assessment_snapshots SET finding_count=0 WHERE target_id=$1", first)
+                    assert (await client.get(root + path)).status_code == 409
+                    await conn.execute("UPDATE assessment_snapshots SET finding_count=1 WHERE target_id=$1", first)
                 payload = dict(snapshot_id=version["id"], digest=version["digest"],
                                provider="primary", route=info["providers"][0]["route"], finding_id=str(item))
                 for override in (dict(digest="0"*64), dict(route="1"*64), dict(finding_id=str(uuid4()))):
@@ -155,4 +160,26 @@ def test_paired_proof_has_target_and_run_boundaries(monkeypatch, tmp_path):
                 await conn.execute("UPDATE scans SET scan_role='standalone' WHERE id=$1", scan)
                 await conn.execute("UPDATE scans SET status='failed' WHERE id=$1", scan)
                 assert (await client.post(root + "/snapshots", json=data)).status_code == 409
+
+                # Return to the original empty Scan so only lost Hunt proof can
+                # invalidate this comparison. Unverified findings do not count.
+                await conn.execute("UPDATE scans SET status='completed', result=$2 WHERE id=$1", scan,
+                                   json.dumps({"findings": []}))
+                await conn.execute("DELETE FROM finding_scan_observations WHERE scan_id=$1", scan)
+                await conn.execute("DELETE FROM findings WHERE id=$1", unverified)
+                assert (await client.post(root + "/snapshots", json=data)).status_code == 200
+                await conn.execute("DELETE FROM findings WHERE id=$1", finding)
+                assert not await conn.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM finding_hunt_verifications WHERE hunt_run_id=$1)", hunt)
+                missing = await client.post(root + "/snapshots", json=data)
+                assert missing.status_code == 409 and "verification history" in missing.json()["detail"]
+                assert (await client.get(path)).json() == snap
+                assert (await client.post(root + "/snapshots", json={})).status_code == 200
+                # A distinct Hunt with genuinely empty proof is still comparable.
+                untouched = await conn.fetchval("""INSERT INTO hunt_runs(target_id,target_kind,status,completed_at)
+                    VALUES($1,'web','completed',now()) RETURNING id""", target)
+                fresh = await client.post(root + "/snapshots", json={**data, "hunt_id": str(untouched)})
+                assert fresh.status_code == 200, fresh.text
+                current = (await client.get(root + "/snapshots/" + fresh.json()["id"])).json()
+                assert current["comparison"]["hunt_only"] == 0
     asyncio.run(run())

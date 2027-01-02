@@ -223,6 +223,9 @@ test('freeze a pair, compare versions and preview only the approved model input 
   await expect(page.getByText('Hunt only', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Scan runtime · 40s' })).toHaveAttribute('href', `/scans/${b}`)
   await expect(page.getByRole('link', { name: 'Hunt elapsed time · 90s' })).toHaveAttribute('href', `/hunt?run=${run}`)
+  const terms = page.getByLabel(/Custom literal terms/)
+  const masks = 'Private\ncontext'
+  await terms.fill(masks)
   await page.getByLabel('Independent reviewer').selectOption(provider.route)
   await page.getByText(finding.title).click()
   await expect(page.getByText(/Retest status · completed · Retest verdict · inconclusive/)).toBeVisible()
@@ -248,8 +251,58 @@ test('freeze a pair, compare versions and preview only the approved model input 
   await confirm.click()
   await expect(page.getByText('More context needed.')).toBeAttached()
   expect(sent).toBe(true)
+  await expect(terms).toHaveValue(masks)
+  await page.getByLabel('Compare against').selectOption('')
+  await expect(page.getByText('Changed', { exact: true })).toHaveCount(0)
+  await expect(terms).toHaveValue(masks)
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === `${path}/snapshots/${b}`)
+  await page.getByRole('tabpanel').getByRole('button', { name: 'Refresh', exact: true }).click()
+  await refreshed
+  await expect(terms).toHaveValue(masks)
+  await page.getByText(/Preview exported Markdown/).click()
+  const report = page.getByRole('tabpanel').locator('pre')
+  await expect(report).toContainText('█ finding title')
+  await expect(report).toContainText('More █ needed.')
+  await expect(report).not.toContainText(/Private|context/)
+  await page.getByLabel('Selected version').selectOption(a)
+  await expect(terms).toHaveValue('')
   expect(api.unhandled).toEqual([])
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+})
+
+test('compare proof credit and reject incomplete current or baseline details against history', async ({ page }) => {
+  const path = `/targets/${a}/assessments`
+  const base = { id: a, target_id: a, created_at: stamp, digest: '1'.repeat(64), finding_count: 1 }
+  const current = { ...base, id: b, digest: '2'.repeat(64) }
+  const finding = { ...findings[0], fingerprint: '3'.repeat(64), proof: 'verified',
+    evidence_digest: '5'.repeat(64), references: [], observations: { cwe: 'CWE-20' }, sources: ['scan'] }
+  let short = ''
+  await fixture(page, false, {
+    [`GET ${path}`]: () => ({ snapshots: [current, base], scans: [], hunts: [], providers: [] }),
+    // Older engines omitted the detail count. Only history can tell whether a row was dropped.
+    [`GET ${path}/snapshots/${a}`]: () => ({ ...base, finding_count: undefined, comparison: null, reviews: [],
+      findings: short === a ? [] : [finding] }),
+    [`GET ${path}/snapshots/${b}`]: () => ({ ...current, comparison: null, reviews: [],
+      findings: short === b ? [] : [{ ...finding, sources: ['hunt'] }] }),
+  })
+  await page.goto(`/investigations?target=${a}&tab=review`)
+  await page.getByLabel('Compare against').selectOption(a)
+  await page.getByText('Changed', { exact: true }).click()
+  await expect(page.getByText('Proof source · scan')).toBeVisible()
+  await expect(page.getByText('Proof source · hunt')).toBeVisible()
+  await page.getByText(/Preview exported Markdown/).click()
+  await expect(page.locator('pre')).toContainText('Proof: hunt · Changed')
+  for (const id of [a, b]) {
+    short = id
+    const refresh = page.getByRole('tabpanel').getByRole('button', { name: 'Refresh', exact: true })
+    await refresh.click()
+    await expect(page.getByText(/This assessment is incomplete/)).toBeVisible()
+    await expect(page.getByText(/Preview exported Markdown/)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /Copy Markdown|Download .md/ })).toHaveCount(0)
+    short = ''
+    await refresh.click()
+    await expect(page.getByRole('button', { name: 'Copy Markdown' })).toBeEnabled()
+  }
 })
 
 test('assessment history stays available without exposing comparison controls when Hunt is disabled', async ({ page }) => {

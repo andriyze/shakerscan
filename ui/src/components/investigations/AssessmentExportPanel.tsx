@@ -19,7 +19,7 @@ export function AssessmentExportPanel({
   baseline,
   canCompare,
 }: {
-  snapshot: ReportSnapshot
+  snapshot: ReportSnapshot | null
   baseline: ReportSnapshot | null
   canCompare: boolean
 }) {
@@ -32,6 +32,7 @@ export function AssessmentExportPanel({
   const [copyRevision, resetCopy] = useReducer((revision: number) => revision + 1, 0)
 
   const redaction = useMemo(() => {
+    if (!snapshot) return null
     try {
       return {
         result: prepareAssessmentReport(snapshot, template, {
@@ -47,9 +48,13 @@ export function AssessmentExportPanel({
     }
   }, [snapshot, template, baseline, canCompare, managed, applyStandard, customTerms])
 
+  // The parent keys this editor by version. Keep its in-memory masks through
+  // reloads, but remove all preview and copy surfaces until the pair is valid.
+  if (!snapshot || !redaction) return null
+
   const isRedacted = Boolean(applyStandard || (redaction.result && redaction.result.appliedTerms > 0))
 
-  function downloadMarkdown() {
+  const downloadMarkdown = () => {
     if (!redaction.result) return
     const blob = new Blob([redaction.result.markdown], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)

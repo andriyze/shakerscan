@@ -152,15 +152,16 @@ def test_compare_runs_allows_unverified_hunt_findings_but_blocks_unledgered_veri
     monkeypatch.setattr(ev, "read_detail_findings", fake_read_detail_findings)
 
     class _FakeConn:
-        def __init__(self, unledgered_rows):
+        def __init__(self, unledgered_rows, *, history_incomplete=False):
             self._unledgered = unledgered_rows
+            self._history_incomplete = history_incomplete
             self._fetch_calls = 0
 
         async def fetchrow(self, sql, *_args):
             if "FROM scans" in sql:
                 return dict(duration_seconds=10, coverage_status="complete", status="completed",
                             current_phase="completed", report={"findings": []})
-            return dict(duration_seconds=20)
+            return dict(duration_seconds=20, verification_history_incomplete=self._history_incomplete)
 
         async def fetch(self, sql, *_args):
             self._fetch_calls += 1
@@ -177,6 +178,12 @@ def test_compare_runs_allows_unverified_hunt_findings_but_blocks_unledgered_veri
     )])
     compared = asyncio.run(ev.compare_runs(ok_conn, target, pair, rows, []))
     assert compared["hunt"] == 1 and compared["hunt_only"] == 1
+
+    # Even a surviving proof cannot establish the original total after a deletion.
+    incomplete = _FakeConn([], history_incomplete=True)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ev.compare_runs(incomplete, target, pair, rows, []))
+    assert exc.value.status_code == 409 and "verification history" in exc.value.detail
 
     # Un-ledgered verified Hunt finding still fails closed with 409.
     bad_conn = _FakeConn([dict(

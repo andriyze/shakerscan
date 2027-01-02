@@ -74,13 +74,13 @@ test('history refresh reconciles later-page selection and clears empty evidence'
 })
 
 test('timeline preserves inspected rows across pages and keeps incomplete outcomes outside folds', async ({ page }) => {
-  const actions = ['first', 'second', 'third', 'fourth', 'partial', 'unsuccessful', 'timeout', 'trace'].map(name => ({
+  const actions = ['first', 'second', 'third', 'fourth', 'evidence', 'partial', 'unsuccessful', 'timeout', 'trace'].map(name => ({
     action_id: name, capability_name: name, status: name === 'partial' ? 'partial' : 'completed',
     started_at: '2027-01-01T10:00:00Z', completed_at: '2027-01-01T10:00:05Z',
     result: {
       ok: name !== 'unsuccessful', timed_out: name === 'timeout', partial: name === 'partial',
       observation_count: 1, budget_consumed: {},
-      reference_ids: { scan_ids: [], finding_ids: [], candidate_ids: [], evidence_ids: [] },
+      reference_ids: { scan_ids: [], finding_ids: [], candidate_ids: [], evidence_ids: name === 'evidence' ? [later] : [] },
       budget_accounting: { basis: 'exact_settlement', actual: {}, reserved: {}, released: {}, settlement_status: 'succeeded' },
     },
   }))
@@ -118,11 +118,15 @@ test('timeline preserves inspected rows across pages and keeps incomplete outcom
   await expect(fold).toHaveAttribute('aria-expanded', 'true')
   await expect(ids).toBeVisible()
   await fold.click()
-  await expect(rows.getByText('IDs and budget')).toHaveCount(4)
+  await expect(rows.getByText('IDs and budget')).toHaveCount(5)
+  const withEvidence = rows.getByRole('listitem').filter({ hasText: '1 evidence object' })
+  await expect(withEvidence.getByRole('code')).toHaveText('evidence')
+  await withEvidence.getByText('IDs and budget').click()
+  await expect(withEvidence.getByText(later, { exact: true })).toBeVisible()
   await expect(rows.getByText('Incomplete record')).toBeVisible()
   await page.getByRole('button', { name: 'Failed or incomplete 4' }).click()
   await expect(rows.locator('code')).toHaveText(['partial', 'unsuccessful', 'timeout', 'trace'])
-  await page.getByRole('button', { name: 'All 8' }).click()
+  await page.getByRole('button', { name: 'All 9' }).click()
   await fold.click()
   await expect(ids).toBeVisible()
 })

@@ -55,6 +55,20 @@ test('groupTimelineActions folds contiguous routine bursts while keeping failure
   assert.equal(segments[5].action.action_id, 'a8')
 })
 
+test('evidence-only actions stay visible between routine groups without becoming failures', () => {
+  const rows = Array.from({ length: 7 }, (_, index) => action(String(index), 'review'))
+  // The first group uses legacy receipts without evidence_ids.
+  for (const row of rows.slice(3)) row.result.reference_ids.evidence_ids = []
+  rows[3].result.reference_ids.evidence_ids.push('cc75f29a-a474-4b9e-bbd7-b0a37671c811')
+
+  const segments = groupTimelineActions(rows)
+  assert.deepEqual(segments.map(segment => segment.kind), ['fold', 'action', 'fold'])
+  assert.deepEqual(segments[0].actions, rows.slice(0, 3))
+  assert.equal(segments[1].action, rows[3])
+  assert.deepEqual(segments[2].actions, rows.slice(4))
+  assert.equal(needsTimelineReview(rows[3]), false)
+})
+
 test('isRoutineFoldableAction excludes scan-producing and blocked actions', () => {
   assert.equal(isRoutineFoldableAction(action('s1', 'templates.scan', {
     result: { ...action('s1', '').result, reference_ids: { scan_ids: ['scan-1'], finding_ids: [], candidate_ids: [] } },

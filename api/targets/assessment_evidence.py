@@ -148,11 +148,14 @@ async def compare_runs(conn, target_id, pair, rows, records):
         FROM scans WHERE id=$1 AND target_id=$2 AND {PUBLIC_SCAN}
     """, pair.scan_id, target_id)
     hunt = await conn.fetchrow("""
-        SELECT EXTRACT(EPOCH FROM (completed_at-created_at))::int AS duration_seconds
+        SELECT EXTRACT(EPOCH FROM (completed_at-created_at))::int AS duration_seconds,
+               verification_history_incomplete
         FROM hunt_runs WHERE id=$1 AND target_id=$2 AND status='completed' AND completed_at IS NOT NULL
     """, pair.hunt_id, target_id)
     if not scan or not hunt:
         raise HTTPException(409, "Select completed runs on this target.")
+    if hunt["verification_history_incomplete"]:
+        raise HTTPException(409, "Hunt verification history was removed. Freeze without comparing these runs.")
     report = _map(scan["report"])
     findings = report.get("findings")
     if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):

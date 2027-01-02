@@ -28,4 +28,28 @@ CREATE TABLE IF NOT EXISTS assessment_reviews (
     FOREIGN KEY (target_id,snapshot_id) REFERENCES assessment_snapshots(target_id,id) ON DELETE CASCADE,
     UNIQUE (snapshot_id,finding_id,route)
 );
+
+-- Deleting a finding also removes all its Hunt verification rows. An empty
+-- ledger would then be indistinguishable from a Hunt that verified nothing.
+-- Keep just the fact of loss on surviving runs, never a deleted finding ID.
+ALTER TABLE hunt_runs ADD COLUMN IF NOT EXISTS verification_history_incomplete BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE OR REPLACE FUNCTION assessment_mark_lost_hunt_proof() RETURNS trigger
+LANGUAGE plpgsql AS $mark_loss$
+BEGIN
+    EXECUTE format('UPDATE %I.hunt_runs SET verification_history_incomplete = TRUE
+                    WHERE NOT verification_history_incomplete
+                      AND id IN (SELECT hunt_run_id FROM removed_verifications)', TG_TABLE_SCHEMA);
+    RETURN NULL;
+END
+$mark_loss$;
+DO $install$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'assessment_hunt_proof_deleted'
+                   AND tgrelid = 'finding_hunt_verifications'::regclass) THEN
+        CREATE TRIGGER assessment_hunt_proof_deleted AFTER DELETE ON finding_hunt_verifications
+            REFERENCING OLD TABLE AS removed_verifications
+            FOR EACH STATEMENT EXECUTE FUNCTION assessment_mark_lost_hunt_proof();
+    END IF;
+END
+$install$;
 """
