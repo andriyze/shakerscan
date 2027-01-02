@@ -175,14 +175,16 @@ async def freeze_assessment(target_id: UUID, body: AssessmentCapture, request: R
 
 async def _snapshot(conn, target, key):
     row = await conn.fetchrow("""
-        SELECT digest,sealed,created_at FROM assessment_snapshots WHERE target_id=$1 AND id=$2
+        SELECT digest,sealed,created_at,finding_count FROM assessment_snapshots WHERE target_id=$1 AND id=$2
     """, target, key)
     if not row:
         raise HTTPException(404, "Assessment version unavailable")
     data = _open(target, key, row["sealed"])
     if digest(data) != row["digest"]:
         raise HTTPException(409, "Assessment digest mismatch")
-    return dict(data, digest=row["digest"], created_at=row["created_at"])
+    if not isinstance(data.get("findings"), list) or len(data["findings"]) != row["finding_count"]:
+        raise HTTPException(409, "Assessment finding count mismatch")
+    return dict(data, digest=row["digest"], created_at=row["created_at"], finding_count=row["finding_count"])
 
 
 @router.get("/targets/{target_id}/assessments/snapshots/{snapshot_id}")

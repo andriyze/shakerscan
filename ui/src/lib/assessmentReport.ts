@@ -98,18 +98,27 @@ function findingSummaryLine(finding: ReportFinding): string {
   ].filter(Boolean).join(' · ')
 }
 
-function diffLabel(finding: ReportFinding, baselineByFingerprint: Map<string, ReportFinding> | null): string {
-  if (!baselineByFingerprint) return ''
-  const before = baselineByFingerprint.get(finding.fingerprint)
-  if (!before) return 'New'
-  const changed =
-    before.evidence_digest !== finding.evidence_digest
+/** Use the same comparison in the evidence register and both narrative exports.
+ * Observations are flat scalar facts. Classification and run credit are stored
+ * separately from the evidence digest. Never signal a change in hidden credit.
+ */
+export function assessmentFindingChanged(before: ReportFinding, finding: ReportFinding, canCompare: boolean): boolean {
+  return before.evidence_digest !== finding.evidence_digest
     || findingSummaryLine(before) !== findingSummaryLine(finding)
     || before.severity !== finding.severity
     || before.checked !== finding.checked
     || before.title !== finding.title
+    || Object.keys(before.observations).length !== Object.keys(finding.observations).length
+    || Object.entries(before.observations).some(([key, value]) => finding.observations[key] !== value)
+    || (canCompare && (before.sources.length !== finding.sources.length
+      || before.sources.some(source => !finding.sources.includes(source))))
     || JSON.stringify(before.references) !== JSON.stringify(finding.references)
-  return changed ? 'Changed' : 'Unchanged'
+}
+
+export function assertCompleteAssessment(version: ReportSnapshot): void {
+  if (!Array.isArray(version.findings) || version.finding_count !== version.findings.length) {
+    throw new Error('This assessment is incomplete. Reload the saved version before exporting.')
+  }
 }
 
 interface RedactionOptions {
@@ -138,11 +147,8 @@ export function prepareAssessmentReport(
   const field = (value: unknown) => escapeMarkdownField(redactor.mask(String(value ?? '').replace(/[\r\n]+/g, ' ')))
   const canCompare = Boolean(options.canCompare)
   const baseline = options.baseline ?? null
-  for (const version of [snapshot, baseline]) {
-    if (version && version.finding_count != null && version.finding_count !== version.findings.length) {
-      throw new Error('This assessment is incomplete. Reload the saved version before exporting.')
-    }
-  }
+  assertCompleteAssessment(snapshot)
+  if (baseline) assertCompleteAssessment(baseline)
   const baselineMap = baseline ? new Map(baseline.findings.map(f => [f.fingerprint, f])) : null
   const heading = options.targetLabel ? `${options.targetLabel} — ${template}` : template
 
@@ -198,7 +204,9 @@ export function prepareAssessmentReport(
       lines.push('No findings recorded in this version.', '')
     }
     for (const f of snapshot.findings) {
-      const change = diffLabel(f, baselineMap)
+      const before = baselineMap?.get(f.fingerprint)
+      const change = !baselineMap ? '' : !before ? 'New'
+        : assessmentFindingChanged(before, f, canCompare) ? 'Changed' : 'Unchanged'
       const changeSuffix = change ? ` · ${change}` : ''
       const sourceSuffix = canCompare && f.sources.length ? ` · Proof: ${f.sources.map(field).join(', ')}` : ''
       lines.push(`### ${field(f.severity.toUpperCase())} · ${field(f.title)}`, '')

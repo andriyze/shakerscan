@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   MAX_CUSTOM_REDACTION_TERMS,
+  REPORT_TEMPLATES,
+  assessmentFindingChanged,
   escapeMarkdownField,
   parseRedactionTerms,
   prepareAssessmentReport,
@@ -106,6 +108,38 @@ test('renderAssessmentReport highlights baseline changes and missing findings', 
   assert.match(md, /· New/)
   assert.match(md, /Missing since baseline \(review required\)/)
   assert.match(md, /Old issue/)
+})
+
+test('review and export compare observations and visible run credit independently of evidence bytes', () => {
+  const before = baseSnapshot.findings[0]
+  const original = structuredClone(before)
+  const credit = { ...before, sources: ['scan'] }
+  const classification = { ...before, observations: { ...before.observations, cwe: 'CWE-20' } }
+  const reordered = { ...before, observations: { cwe: 'CWE-89', status_code: 200 }, sources: ['hunt', 'scan'] }
+  const current = { ...baseSnapshot, findings: [before], finding_count: 1 }
+  for (const [row, canCompare, expected] of [
+    [credit, true, true], [credit, false, false], [classification, false, true],
+    [{ ...before, observations: { status_code: 200 } }, true, true], [reordered, true, false],
+  ]) {
+    assert.equal(assessmentFindingChanged(before, row, canCompare), expected)
+    for (const template of ['Investigation', 'Executive brief']) {
+      const report = renderAssessmentReport({ ...current, findings: [row] }, template, { baseline: current, canCompare })
+      assert.match(report, expected ? /· Changed/ : /· Unchanged/)
+    }
+  }
+  assert.deepEqual(before, original)
+})
+
+test('every template requires an independent count for both versions, including zero rows', () => {
+  const empty = { ...baseSnapshot, comparison: null, findings: [], finding_count: 0 }
+  for (const template of REPORT_TEMPLATES) {
+    assert.match(renderAssessmentReport(empty, template), /Findings: 0/)
+    for (const finding_count of [undefined, null, '0', 2]) {
+      const partial = { ...empty, finding_count }
+      assert.throws(() => prepareAssessmentReport(partial, template), /incomplete/)
+      assert.throws(() => prepareAssessmentReport(baseSnapshot, template, { baseline: partial }), /incomplete/)
+    }
+  }
 })
 
 test('redactReportMarkdown strips standard secrets/PII and custom terms longest-first', () => {
