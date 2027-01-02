@@ -344,6 +344,9 @@ jobs:
       - name: Start ShakerScan stack
         if: steps.shard.outputs.stack == 'true'
         env:
+          # Metadata-only reviewer for assessment privacy checks. No inference is requested.
+          REVIEW_AI_URL: http://127.0.0.1:9/v1
+          REVIEW_AI_MODEL: privacy-fixture
           SCANNER_VERSION: ${{ steps.identity.outputs.version }}
           GIT_COMMIT: ${{ steps.identity.outputs.version }}
           NEXT_PUBLIC_APP_VERSION: ${{ steps.identity.outputs.version }}
@@ -442,6 +445,7 @@ jobs:
         if: steps.shard.outputs.stack == 'true' && matrix.shard == 'browser'
         env:
           PLAYWRIGHT_REAL_STACK: "1"
+          PLAYWRIGHT_DISPOSABLE_STACK: "1"
           SHAKERSCAN_API_URL: http://localhost:8080
         run: |
           PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 npm --prefix ui run test:browser

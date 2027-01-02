@@ -32,7 +32,19 @@ CREATE TABLE IF NOT EXISTS assessment_reviews (
 -- Deleting a finding also removes all its Hunt verification rows. An empty
 -- ledger would then be indistinguishable from a Hunt that verified nothing.
 -- Keep just the fact of loss on surviving runs, never a deleted finding ID.
-ALTER TABLE hunt_runs ADD COLUMN IF NOT EXISTS verification_history_incomplete BOOLEAN NOT NULL DEFAULT FALSE;
+-- Even ADD COLUMN IF NOT EXISTS takes an exclusive lock. On restart, leave
+-- concurrent Hunt index builds alone when this migration is already installed.
+DO $history_column$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = 'hunt_runs'::regclass AND attname = 'verification_history_incomplete'
+          AND NOT attisdropped
+    ) THEN
+        ALTER TABLE hunt_runs ADD COLUMN verification_history_incomplete BOOLEAN NOT NULL DEFAULT FALSE;
+    END IF;
+END
+$history_column$;
 CREATE OR REPLACE FUNCTION assessment_mark_lost_hunt_proof() RETURNS trigger
 LANGUAGE plpgsql AS $mark_loss$
 BEGIN

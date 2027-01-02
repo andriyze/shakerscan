@@ -5,18 +5,17 @@ import { API_URL, getApiErrorMessage } from '@/lib/apiConfig'
 import { pathSegment } from '@/lib/apiPath.mjs'
 import { useCan } from '@/lib/useSessionCapabilities'
 import { Button, Card, ErrorState, Field, Textarea } from '@/components/ui'
-
-interface Note { notes: string; revision: number }
-interface Draft extends Note { text: string }
+import { useInvestigationDrafts, type Draft, type Note } from './InvestigationDrafts'
 
 function noteFrom(value: Note) {
   if (typeof value?.notes !== 'string' || !Number.isSafeInteger(value.revision)) throw new Error('Invalid note revision')
   return { notes: value.notes, revision: value.revision }
 }
 
-export function InvestigationNotes({ targetId, drafts }: { targetId: string; drafts: Map<string, Draft> }) {
+export function InvestigationNotes({ targetId }: { targetId: string }) {
+  const drafts = useInvestigationDrafts()
   const canEdit = useCan('targets.edit')
-  const [note, setNote] = useState<Draft | undefined>(() => drafts.get(targetId))
+  const [note, setNote] = useState<Draft>()
   const [revision, setRevision] = useState(0)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -32,9 +31,10 @@ export function InvestigationNotes({ targetId, drafts }: { targetId: string; dra
         if (!response.ok) throw new Error('Unable to load investigation notes.')
         const saved = noteFrom(await response.json())
         if (controller.signal.aborted) return
+        // Recheck access and the saved revision before restoring text after navigation.
         const local = drafts.get(targetId)
-        if (local && saved.revision !== local.revision) setConflict(saved)
-        else setNote(local || { ...saved, text: saved.notes })
+        setNote(local || { ...saved, text: saved.notes })
+        setConflict(local && saved.revision !== local.revision ? saved : undefined)
       })
       .catch(() => { if (!controller.signal.aborted) setError('Unable to load investigation notes.') })
     return () => controller.abort()
@@ -42,8 +42,7 @@ export function InvestigationNotes({ targetId, drafts }: { targetId: string; dra
 
   function edit(next: Draft) {
     setNote(next)
-    if (next.text === next.notes) drafts.delete(targetId)
-    else drafts.set(targetId, next)
+    drafts.update(targetId, next)
   }
 
   async function save() {
@@ -91,19 +90,4 @@ export function InvestigationNotes({ targetId, drafts }: { targetId: string; dra
       </div>
     </> : !error && <p role="status">Loading notes…</p>}
   </Card>
-}
-
-export function useInvestigationDrafts() {
-  // Unsaved text survives switching tabs and targets, never persisted in browser storage.
-  const [drafts] = useState(() => new Map<string, Draft>())
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      if (!drafts.size) return
-      event.preventDefault()
-      event.returnValue = true
-    }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [drafts])
-  return drafts
 }

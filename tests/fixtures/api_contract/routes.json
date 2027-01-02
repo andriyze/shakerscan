@@ -2643,6 +2643,48 @@
     "name": "asm_test"
   },
   {
+    "path": "/targets/{target_id}/assessments",
+    "methods": [
+      "GET"
+    ],
+    "name": "assessment_workspace"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/notes",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_assessment_notes"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/reviews",
+    "methods": [
+      "POST"
+    ],
+    "name": "review_assessment"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/snapshots",
+    "methods": [
+      "POST"
+    ],
+    "name": "freeze_assessment"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/snapshots/{snapshot_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_assessment"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/snapshots/{snapshot_id}",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_assessment"
+  },
+  {
     "path": "/targets/{target_id}/asset",
     "methods": [
       "GET"

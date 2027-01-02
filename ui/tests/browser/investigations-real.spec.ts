@@ -79,8 +79,14 @@ class LiveMcpAgent {
   }
 }
 
-test('real user and agent E2E journey across UI, CLI, MCP and API on the live stack', async ({ browser, page, request }, testInfo) => {
+test('real user and agent E2E journey across UI, CLI, MCP and API on the live stack', async ({ browser, page, request, baseURL }, testInfo) => {
   test.skip(!REAL_STACK, 'real-stack user journey acceptance')
+  // This test writes durable operator records. Only run where the runner owns
+  // the entire database and removes its volumes, even after a failed test.
+  expect(process.env.PLAYWRIGHT_DISPOSABLE_STACK, 'Use a disposable stack with volume teardown').toBe('1')
+  const loopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/?$/
+  expect(baseURL).toMatch(loopback)
+  expect(API).toMatch(loopback)
   const pageErrors: string[] = []
   page.on('pageerror', err => pageErrors.push(err.message))
 
@@ -89,8 +95,6 @@ test('real user and agent E2E journey across UI, CLI, MCP and API on the live st
   const hostIp = `198.18.${randomInt(1, 250)}.${randomInt(1, 250)}`
   const targetUrl = `https://${hostIp}`
   const targetName = `E2E Journey ${suffix}`
-  let targetId = ''
-  let findingId = ''
   let huntId = ''
 
   try {
@@ -121,7 +125,7 @@ test('real user and agent E2E journey across UI, CLI, MCP and API on the live st
       cfgDir,
     )
     expect(createdTarget.status, createdTarget.stderr).toBe(0)
-    targetId = JSON.parse(createdTarget.stdout).id
+    const targetId = JSON.parse(createdTarget.stdout).id
     expect(targetId).toBeTruthy()
 
     // Record a real manual finding containing both an email (standard pattern)
@@ -134,12 +138,12 @@ test('real user and agent E2E journey across UI, CLI, MCP and API on the live st
         description: 'Recorded via real CLI operator flow for E2E assessment verification.',
         category: 'Access Control',
         evidence: 'Observed unauthenticated metadata response.',
-        notes: 'Real E2E finding; deleted in cleanup.',
+        notes: 'Disposable E2E finding.',
       })],
       cfgDir,
     )
     expect(createdFinding.status, createdFinding.stderr).toBe(0)
-    findingId = JSON.parse(createdFinding.stdout).id
+    const findingId = JSON.parse(createdFinding.stdout).id
     const findingTargetId = JSON.parse(createdFinding.stdout).target_id || targetId
 
     // -------------------------------------------------------------------------
@@ -148,6 +152,8 @@ test('real user and agent E2E journey across UI, CLI, MCP and API on the live st
     //    resolve a real two-tab concurrent edit conflict (409).
     // -------------------------------------------------------------------------
     await page.goto(`/targets/${targetId}/asset`)
+    // Let the card's initial read settle before the editor fetches its own revision.
+    await expect(page.getByText('Login steps & success signals', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: `Create instructions for ${targetName}` }).click()
     const instrDialog = page.getByRole('dialog', { name: 'Target instructions', exact: true })
     await instrDialog.getByLabel('Skill title').fill('Real E2E methodology')
@@ -228,7 +234,11 @@ test('real user and agent E2E journey across UI, CLI, MCP and API on the live st
       expect(Array.isArray(skills.skills) && skills.skills.length > 0).toBe(true)
 
       const listedTargets = await mcp.callTool('shakerscan_targets', { limit: 100 })
-      expect((listedTargets.targets as { id: string }[]).some(t => t.id === findingTargetId)).toBe(true)
+      expect(listedTargets.targets.length).toBeGreaterThan(0)
+      expect(listedTargets.targets.length).toBeLessThanOrEqual(100)
+      expect(listedTargets.targets.every((row: { id: string }) => row.id)).toBeTruthy()
+      const findingTarget = await mcp.callTool('shakerscan_target', { action: 'get', target_id: findingTargetId })
+      expect(findingTarget.id).toBe(findingTargetId)
 
       const hostDetail = await mcp.callTool('shakerscan_target', { action: 'get', target_id: targetId })
       expect(hostDetail.id).toBe(targetId)
@@ -275,8 +285,11 @@ test('real user and agent E2E journey across UI, CLI, MCP and API on the live st
       }
 
       const mcpFindings = await mcp.callTool('shakerscan_findings', { limit: 50 })
-      const findingRows = (mcpFindings.findings || mcpFindings.rows || []) as { id: string }[]
-      expect(findingRows.some(f => f.id === findingId)).toBe(true)
+      expect(mcpFindings.findings.length).toBeGreaterThan(0)
+      expect(mcpFindings.findings.length).toBeLessThanOrEqual(50)
+      expect(mcpFindings.findings.every((row: { id: string }) => row.id)).toBeTruthy()
+      const finding = await mcp.callTool('shakerscan_finding', { action: 'get', finding_id: findingId })
+      expect(finding).toMatchObject({ id: findingId, target_id: findingTargetId })
     } finally {
       await mcp.close()
     }
@@ -378,36 +391,47 @@ test('real user and agent E2E journey across UI, CLI, MCP and API on the live st
       return JSON.parse(res.stdout).snapshots.length
     }).toBe(1)
 
-    // Real gateway privacy headers over live HTTP.
-    const hiddenRes = await request.get(`${API}/targets/${findingTargetId}/assessments`, {
+    // Compare each gateway restriction with a populated, unrestricted workspace.
+    // The passive Hunt belongs to the host, not the finding's web origin.
+    const finishedId = huntId
+    const finish = await request.post(`${API}/hunts/${finishedId}/finish`, {
+      data: { summary: 'Passive instruction review completed.', next_actions: [] },
+    })
+    expect(finish.ok()).toBeTruthy()
+    expect((await finish.json()).status).toBe('completed')
+    huntId = ''
+    const workspace = `${API}/targets/${targetId}/assessments`
+    const unrestricted = await request.get(workspace)
+    expect(unrestricted.ok()).toBeTruthy()
+    const visible = await unrestricted.json()
+    expect(visible.hunts).toContainEqual(expect.objectContaining({ id: finishedId }))
+    expect(visible.providers).toContainEqual(expect.objectContaining({ id: expect.any(String) }))
+
+    const hiddenRes = await request.get(workspace, {
       headers: { 'X-ShakerScan-Hide-Hunts': '1' },
     })
     expect(hiddenRes.ok()).toBeTruthy()
-    expect((await hiddenRes.json()).hunts).toEqual([])
+    expect(await hiddenRes.json()).toMatchObject({ hunts: [], providers: visible.providers })
 
-    const deniedRes = await request.get(`${API}/targets/${findingTargetId}/assessments`, {
+    const deniedRes = await request.get(workspace, {
       headers: { 'X-ShakerScan-Model-Egress': 'deny' },
     })
     expect(deniedRes.ok()).toBeTruthy()
-    expect((await deniedRes.json()).providers).toEqual([])
+    expect(await deniedRes.json()).toMatchObject({ providers: [], hunts: visible.hunts })
 
     expect(pageErrors).toEqual([])
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
   } finally {
-    if (huntId) await request.post(`${API}/hunts/${huntId}/stop`, { data: {} }).catch(() => {})
-    if (findingId) await request.delete(`${API}/findings/${findingId}`).catch(() => {})
-    if (targetId) await request.delete(`${API}/targets/${targetId}`).catch(() => {})
-    // Also clean up web origin target if manual finding created a sibling record.
-    const targetsRes = await request.get(`${API}/targets?limit=200`).catch(() => null)
-    if (targetsRes?.ok()) {
-      const body = await targetsRes.json().catch(() => ({}))
-      const rows = (body.targets || body || []) as { id: string; url?: string }[]
-      for (const row of rows) {
-        if (row.url === targetUrl && row.id !== targetId) {
-          await request.delete(`${API}/targets/${row.id}`).catch(() => {})
-        }
+    try {
+      // A failed journey can leave the fixture Hunt running. Record deletion
+      // needs an operator approval, so leave the database to stack teardown.
+      if (huntId) {
+        const cancelled = await request.post(`${API}/hunts/${huntId}/cancel`)
+        await expect(cancelled).toBeOK()
+        expect(await cancelled.json()).toMatchObject({ hunt_id: huntId, status: 'cancelled' })
       }
+    } finally {
+      rmSync(cfgDir, { recursive: true, force: true })
     }
-    rmSync(cfgDir, { recursive: true, force: true })
   }
 })

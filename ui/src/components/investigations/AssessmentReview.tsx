@@ -153,9 +153,8 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
   const [data, setData] = useState<Workspace>()
   const [selected, setSelected] = useState('')
   const [prior, setPrior] = useState('')
-  const [scan, setScan] = useState('')
-  const [hunt, setHunt] = useState('')
-  const [confirmed, setConfirmed] = useState(false)
+  const [runs, setRuns] = useState({ scan: '', hunt: '', confirmed: false })
+  const { scan, hunt, confirmed } = runs
   const [generation, reload] = useState(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -170,6 +169,13 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
       const info = await read<Workspace>(endpoint, options)
       if (options.signal.aborted) return
       setData(info)
+      // The latest 100 choices may have changed while this request was in flight.
+      // A comparability confirmation belongs only to the exact pair still listed.
+      setRuns(current => {
+        const scan = info.scans.some(r => r.id === current.scan) ? current.scan : ''
+        const hunt = info.hunts.some(r => r.id === current.hunt) ? current.hunt : ''
+        return scan === current.scan && hunt === current.hunt ? current : { scan, hunt, confirmed: false }
+      })
       const listed = (key: string) => info.snapshots.some(s => s.id === key)
       const id = listed(selected) ? selected : info.snapshots[0]?.id
       // The gateway may have withdrawn access to a pair since the last refresh.
@@ -218,10 +224,10 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false); setConfirm(undefined) }
   }
-  const choose = (runs: Run[], label: string, value: string, change: (id: string) => void) =>
-    <Select aria-label={label} disabled={busy} value={value} onChange={e => { change(e.target.value); setConfirmed(false) }}>
+  const choose = (choices: Run[], key: 'scan' | 'hunt', label: string) =>
+    <Select aria-label={label} disabled={busy} value={runs[key]} onChange={e => setRuns({ ...runs, [key]: e.target.value, confirmed: false })}>
       <option value="">Optional {label}</option>
-      {runs.map(r => <option key={r.id} value={r.id}>{when(r)} {r.coverage_status}</option>)}
+      {choices.map(r => <option key={r.id} value={r.id}>{when(r)} {r.coverage_status}</option>)}
     </Select>
   const versions = data?.snapshots.map(s => <option key={s.id} value={s.id}>{when(s)} · {s.finding_count} findings</option>)
   const pair = loadedPair?.current.id === selected && (loadedPair.baseline?.id ?? '') === prior ? loadedPair : null
@@ -234,8 +240,8 @@ function ReviewPanel({ targetId, canCompare }: { targetId: string; canCompare: b
         <Button disabled={busy} variant="ghost" size="sm" onClick={() => reload(n => n + 1)}>Refresh</Button></div>
       {canEdit && <>
         <p className="text-xs text-gray-400">Freeze the target’s current findings and evidence references.{canCompare && ' Select two completed runs to include a comparison.'}</p>
-        {canCompare && <div className="grid gap-2 md:grid-cols-2">{choose(data.scans, 'Scan', scan, setScan)}{choose(data.hunts, 'Hunt', hunt, setHunt)}</div>}
-        {scan && hunt && <label className="flex items-start gap-2 text-xs"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+        {canCompare && <div className="grid gap-2 md:grid-cols-2">{choose(data.scans, 'scan', 'Scan')}{choose(data.hunts, 'hunt', 'Hunt')}</div>}
+        {scan && hunt && <label className="flex items-start gap-2 text-xs"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => setRuns({ ...runs, confirmed: e.target.checked })} />
           I confirmed the same application revision, initial state, access, policy and equivalent budgets.</label>}
         <Button size="sm" loading={busy} disabled={Boolean(scan) !== Boolean(hunt)} onClick={() => save('/snapshots',
           { scan_id: scan || null, hunt_id: hunt || null, comparable: confirmed })}>Save assessment version</Button>

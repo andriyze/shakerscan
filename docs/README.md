@@ -33,6 +33,7 @@ belong in Git history or immutable release notes rather than the active document
 - [Hunt instruction trust and scoped planner access](hunt-aisvs-boundaries.md) — learning, delegated changes, and boundary tests.
 - [Hunt context integrity](hunt-context-integrity.md) — workspace upgrades, customer restrictions, signed kit identity, and archived skill records.
 - [Hunt investigation evaluation](hunt-investigation-evaluation.md) — evaluation protocol and scoring rules.
+- [Investigations and Inbox](investigations.md) — review target history, compare evidence and export assessment reports.
 - [Direct SSH in Hunt](hunt-ssh.md) — delegated commands, reusable connections, live output and verification.
 - [Browser login QA](browser-login-qa.md) — operator-authored browser login verification (`browser.login_check`).
 

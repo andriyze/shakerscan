@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { usePathname } from 'next/navigation'
+import { InvestigationDraftsProvider } from './investigations/InvestigationDrafts'
 import { featureEnabled, navigationAllowed } from '@/lib/workspaceCapabilities'
 
 export function WorkspaceFeature({ name, children }: { name: string; children: ReactNode }) {
@@ -21,5 +22,5 @@ export default function WorkspaceBoundary({ children, managed }: { children: Rea
     return <p role="alert">Workspace configuration is unavailable. Reload or contact your administrator.</p>
   if (!navigationAllowed(path))
     return <p role="alert">This feature is not available in this workspace.</p>
-  return children
+  return <InvestigationDraftsProvider>{children}</InvestigationDraftsProvider>
 }

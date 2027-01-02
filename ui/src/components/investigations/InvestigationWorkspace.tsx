@@ -10,7 +10,7 @@ import { isTargetId } from '@/lib/targetSearchModel.mjs'
 import { targetChoiceLabel } from '@/lib/targetChoices'
 import { workspaceExtensions } from '@/lib/workspaceCapabilities'
 import { InvestigationTargets } from './InvestigationTargets'
-import { InvestigationNotes, useInvestigationDrafts } from './InvestigationNotes'
+import { InvestigationNotes } from './InvestigationNotes'
 import { DecisionQueue, FeedNotice } from './OperatorInbox'
 import { InvestigationRecords, InvestigationScope } from './InvestigationRecords'
 import { useInvestigation } from './useInvestigation'
@@ -19,7 +19,6 @@ import { AssessmentReview } from './AssessmentReview'
 export function InvestigationWorkspace() {
   const { filters, setFilters } = useUrlFilters<{ target?: string; tab?: string }>()
   const targetId = isTargetId(filters.target) ? filters.target.toLowerCase() : undefined
-  const drafts = useInvestigationDrafts()
   const campaigns = workspaceExtensions().pages.some(page => page.id === 'campaigns')
 
   return <div>
@@ -29,7 +28,7 @@ export function InvestigationWorkspace() {
         <Link href="/inbox" className={buttonClasses('secondary', 'sm')}><Inbox className="h-4 w-4" />Operator inbox</Link></>} />
     <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[14rem_minmax(0,1fr)] print:block">
       <InvestigationTargets targetId={targetId} select={id => setFilters({ target: id, kind: undefined })} />
-      {targetId ? <TargetWorkspace key={targetId} targetId={targetId} drafts={drafts}
+      {targetId ? <TargetWorkspace key={targetId} targetId={targetId}
         requestedTab={filters.tab} selectTab={tab => setFilters({ tab, kind: undefined })} />
         : filters.target ? <ErrorState message="Invalid target reference. Choose a target from the list." />
         : <EmptyState message="Choose a target" hint="You can search by name or host, including archived targets."
@@ -38,8 +37,8 @@ export function InvestigationWorkspace() {
   </div>
 }
 
-function TargetWorkspace({ targetId, requestedTab, selectTab, drafts }: {
-  targetId: string; requestedTab?: string; selectTab: (tab: string) => void; drafts: ReturnType<typeof useInvestigationDrafts>
+function TargetWorkspace({ targetId, requestedTab, selectTab }: {
+  targetId: string; requestedTab?: string; selectTab: (tab: string) => void
 }) {
   const { data, access, refresh, error } = useInvestigation(targetId)
   const [status, setStatus] = useState('all')
@@ -84,7 +83,7 @@ function TargetWorkspace({ targetId, requestedTab, selectTab, drafts }: {
         <SectionTabs id="investigation" tabs={tabs} active={tab} onChange={selectTab} ariaLabel="Investigation sections" />
         <section role="tabpanel" id={`investigation-panel-${tab}`} aria-labelledby={`investigation-tab-${tab}`} className="mt-4 min-w-0">
           {tab === 'review' ? <AssessmentReview targetId={targetId} />
-            : tab === 'notes' ? <InvestigationNotes targetId={targetId} drafts={drafts} />
+            : tab === 'notes' ? <InvestigationNotes targetId={targetId} />
             : tab === 'decisions' ? <DecisionQueue data={data} compact />
             : <>
               {(tab === 'scans' || tab === 'hunts') && <div className="mb-3">
