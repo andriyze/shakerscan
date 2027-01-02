@@ -72,3 +72,57 @@ test('history refresh reconciles later-page selection and clears empty evidence'
   await expect(panel.getByText('Reading saved evidence…', { exact: true })).toHaveCount(0)
   expect(errors).toEqual([])
 })
+
+test('timeline preserves inspected rows across pages and keeps incomplete outcomes outside folds', async ({ page }) => {
+  const actions = ['first', 'second', 'third', 'fourth', 'partial', 'unsuccessful', 'timeout', 'trace'].map(name => ({
+    action_id: name, capability_name: name, status: name === 'partial' ? 'partial' : 'completed',
+    started_at: '2027-01-01T10:00:00Z', completed_at: '2027-01-01T10:00:05Z',
+    result: {
+      ok: name !== 'unsuccessful', timed_out: name === 'timeout', partial: name === 'partial',
+      observation_count: 1, budget_consumed: {},
+      reference_ids: { scan_ids: [], finding_ids: [], candidate_ids: [], evidence_ids: [] },
+      budget_accounting: { basis: 'exact_settlement', actual: {}, reserved: {}, released: {}, settlement_status: 'succeeded' },
+    },
+  }))
+  await pinMockApiOrigin(page)
+  await page.route(`${MOCK_API_ORIGIN}/**`, async route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    if (pathname === `/hunts/${hunt}`) {
+      const base = { ...savedRun, actions_total: actions.length }
+      if (!searchParams.has('actions_limit')) return route.fulfill({ json: { ...base, actions_omitted: true } })
+      const more = searchParams.has('actions_after')
+      return route.fulfill({ json: {
+        ...base, actions: more ? actions.slice(3) : actions.slice(0, 3), actions_has_more: !more,
+        actions_next_after: more ? 'trace' : 'third',
+      } })
+    }
+    if (pathname === `/hunts/${hunt}/record`) return route.fulfill({ json: {
+      decision_trace: actions.map(row => ({
+        action_id: row.action_id, outcome: row.action_id === 'trace' ? { parser_errors: ['Incomplete record'] } : {},
+      })),
+    } })
+    if (pathname === `/hunts/${hunt}/http-transactions`) return route.fulfill({ json: {
+      fidelity: 'complete', total: 0, archive_total: 0, transactions: [],
+    } })
+    return route.fulfill({ status: 404, json: {} })
+  })
+  await page.goto(`/hunt?run=${hunt}#timeline`)
+  const rows = page.getByRole('list', { name: 'Capability actions' })
+  const fold = rows.getByRole('button', { name: /Worked for 5s/ })
+  await fold.click()
+  await rows.getByText('IDs and budget').first().click()
+  const ids = rows.getByLabel('Audit identifiers').first()
+  await expect(ids).toBeVisible()
+  await page.getByRole('button', { name: 'Load more actions' }).click()
+  await expect(fold).toContainText('4 routine actions')
+  await expect(fold).toHaveAttribute('aria-expanded', 'true')
+  await expect(ids).toBeVisible()
+  await fold.click()
+  await expect(rows.getByText('IDs and budget')).toHaveCount(4)
+  await expect(rows.getByText('Incomplete record')).toBeVisible()
+  await page.getByRole('button', { name: 'Failed or incomplete 4' }).click()
+  await expect(rows.locator('code')).toHaveText(['partial', 'unsuccessful', 'timeout', 'trace'])
+  await page.getByRole('button', { name: 'All 8' }).click()
+  await fold.click()
+  await expect(ids).toBeVisible()
+})
