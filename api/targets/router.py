@@ -2705,6 +2705,19 @@ async def generate_endpoint_inventory_hypotheses(
             """,
             tgt,
         )
+        openapi_rows = await conn.fetch(
+            """
+            SELECT DISTINCT path
+            FROM target_endpoints
+            WHERE target_id=$1
+              AND lower(COALESCE(source, '')) = 'openapi'
+              AND COALESCE(test_status, '') <> 'gone'
+            LIMIT 5001
+            """,
+            tgt,
+        )
+        openapi_truncated = len(openapi_rows) > 5000
+        openapi_paths = [] if openapi_truncated else [str(r["path"]) for r in openapi_rows if r["path"]]
         # Create collections go FIRST: the producer caps how many candidates it emits, so a large
         # inventory would otherwise exhaust the budget on the top-300 generic rows before reaching the
         # (lower-ranked) create surfaces where create-based mass_assignment lives.
@@ -2714,7 +2727,11 @@ async def generate_endpoint_inventory_hypotheses(
         for r in rows:
             merged.setdefault((str(r["method"]).upper(), str(r["path"])), r)
         requests = _endpoint_inventory_hypothesis_requests(
-            target_id, [row_to_dict(r) for r in merged.values()], created_by=created_by,
+            target_id,
+            [row_to_dict(r) for r in merged.values()],
+            created_by=created_by,
+            openapi_paths=openapi_paths,
+            openapi_truncated=openapi_truncated,
         )
         # Deterministic create-collection pass: the main producer round-robin-caps candidates, so on a
         # huge inventory the create surfaces get buried. Re-run the producer over EACH user/account create
@@ -5618,46 +5635,60 @@ async def _auto_persist_invariant_drafts(
 _INTERPRETER_PARAM_NAMES = frozenset({
     "expr", "expression", "formula", "predicate", "eval", "template", "tpl", "render",
     "script", "cmd", "command", "exec", "xslt", "xpath", "jmespath", "cel", "lua", "jq",
-    "filter_expr", "callback_url", "webhook_url",
+    "filter_expr",
 })
+_SSRF_PARAM_NAMES = frozenset({"callback_url", "webhook_url"})
 _NON_API_NOISE_PATH = re.compile(
     r"(?i)(?:^/(?:health|healthz|ready|readyz|live|livez|metrics|favicon\.ico|robots\.txt|sitemap\.xml)$"
     r"|\.(?:css|js|mjs|map|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|eot)$)"
 )
 
 
-def _extract_interpreter_params(param_shape: str | None, path: str) -> list[str]:
+def _extract_matching_params(
+    param_shape: str | None, path: str, allowed_names: frozenset[str],
+) -> list[str]:
     candidates: list[str] = []
     if param_shape:
         for token in re.split(r"[,;&\s:|/]+", param_shape):
             name = token.split("=", 1)[0].strip().strip("{}").lower()
-            if name in _INTERPRETER_PARAM_NAMES and name not in candidates:
+            if name in allowed_names and name not in candidates:
                 candidates.append(name)
     if "?" in path:
         query_part = path.split("?", 1)[1]
         for pair in query_part.split("&"):
             name = pair.split("=", 1)[0].strip().lower()
-            if name in _INTERPRETER_PARAM_NAMES and name not in candidates:
+            if name in allowed_names and name not in candidates:
                 candidates.append(name)
     return candidates
 
 
 def _endpoint_inventory_hypothesis_requests(
-    target_id: str, endpoints: list[dict[str, Any]], *, created_by: str | None = None,
+    target_id: str,
+    endpoints: list[dict[str, Any]],
+    *,
+    created_by: str | None = None,
+    openapi_paths: Sequence[str] | None = None,
+    openapi_truncated: bool = False,
 ) -> list[HypothesisRequest]:
     """Turn discovered-but-unproven surface into residue-backed hunt leads.
 
     The application graph is often empty (its auth_boundary edges need a two-user resource-map
     scan), which starves a residue-only hunt board. The endpoint inventory always has surface: an
     object-id path parameter is a BOLA/IDOR lead; a write endpoint with a body is a mass-assignment
-    lead; a client-JS route absent from OpenAPI is a shadow-endpoint lead; interpreter-shaped
-    parameters are high-priority injection leads. These are leads only -- never findings -- and
-    carry unexplained_residue so the scheduler ranks them alongside graph leads.
+    lead; a client-JS route absent from OpenAPI is a shadow-endpoint lead; interpreter-shaped and
+    callback/webhook parameters are high-priority injection and SSRF leads. These are leads only --
+    never findings -- and carry unexplained_residue so the scheduler ranks them alongside graph leads.
     """
     requests: list[HypothesisRequest] = []
     seen: set[str] = set()
     methods_by_route: dict[str, set[str]] = {}
     openapi_routes: set[str] = set()
+    if not openapi_truncated:
+        for raw_path in openapi_paths or ():
+            cleaned = str(raw_path or "").strip()
+            canonical = _canonical_vulnerability_route(cleaned) or cleaned
+            if canonical:
+                openapi_routes.add(canonical)
     for endpoint in endpoints:
         endpoint_path = str(endpoint.get("path") or "").strip()
         endpoint_route = _canonical_vulnerability_route(endpoint_path) or endpoint_path
@@ -5665,7 +5696,7 @@ def _endpoint_inventory_hypothesis_requests(
             methods_by_route.setdefault(endpoint_route, set()).add(
                 str(endpoint.get("method") or "GET").strip().upper()
             )
-            if str(endpoint.get("source") or "").strip().lower() == "openapi":
+            if not openapi_truncated and str(endpoint.get("source") or "").strip().lower() == "openapi":
                 openapi_routes.add(endpoint_route)
     for endpoint in endpoints:
         method = str(endpoint.get("method") or "GET").strip().upper()
@@ -5898,9 +5929,9 @@ def _endpoint_inventory_hypothesis_requests(
                                  "auth_state": auth_state, "discovery_source": discovery_source},
                     created_by=created_by,
                 ))
-        # Interpreter-shaped parameters (expressions, templates, formulas, commands, callbacks)
-        # are first-class injection/SSRF leads rather than an afterthought.
-        matched_interp = _extract_interpreter_params(request_fields, path)
+        # Interpreter-shaped parameters (expressions, templates, formulas, commands, queries)
+        # are first-class injection leads rather than an afterthought.
+        matched_interp = _extract_matching_params(request_fields, path, _INTERPRETER_PARAM_NAMES)
         if matched_interp and not auth_session_noise:
             key = f"asm_residue|interpreter_param|{method}|{route}"
             if key not in seen:
@@ -5911,7 +5942,7 @@ def _endpoint_inventory_hypothesis_requests(
                     title=f"Interpreter-parameter lead ({param_summary}): {method} {route}",
                     description=(
                         f"Accepts interpreter-shaped parameter(s) ({param_summary}) that commonly reach "
-                        "template, expression, query, command, or callback evaluators. Establish a valid "
+                        "template, expression, query, or command evaluators. Establish a valid "
                         "baseline and verify with request.verify before treating as a finding."
                     ),
                     severity_guess="high", confidence=0.55, dedupe_key=key,
@@ -5935,6 +5966,42 @@ def _endpoint_inventory_hypothesis_requests(
                                  "auth_state": auth_state, "matched_params": matched_interp[:5]},
                     created_by=created_by,
                 ))
+        # Callback / webhook URL parameters are server-side request forgery (SSRF) leads.
+        matched_ssrf = _extract_matching_params(request_fields, path, _SSRF_PARAM_NAMES)
+        if matched_ssrf and not auth_session_noise:
+            key = f"asm_residue|ssrf_param|{method}|{route}"
+            if key not in seen:
+                seen.add(key)
+                param_summary = ", ".join(matched_ssrf[:5])
+                requests.append(HypothesisRequest(
+                    target_id=target_id, source="app_graph", family="ssrf", cwe="CWE-918",
+                    title=f"Callback-URL SSRF lead ({param_summary}): {method} {route}",
+                    description=(
+                        f"Accepts callback/webhook parameter(s) ({param_summary}) that commonly trigger "
+                        "server-side outbound fetches. Verify with request.verify or bounded OOB proof "
+                        "under target destination limits before treating as a finding."
+                    ),
+                    severity_guess="high", confidence=0.55, dedupe_key=key,
+                    dedupe_dimensions={"method": method, "route": route, "proof_surface": "ssrf_param"},
+                    next_test_action={
+                        "command": "experiment.workflow",
+                        "parameters": {"proof_family": "ssrf", "parameters": matched_ssrf[:5]},
+                        "requires": ["primary_auth"],
+                    },
+                    metadata_json={
+                        "unexplained_residue": True,
+                        "residue_source": "endpoint_inventory_ssrf_param",
+                        "ssrf_param": True,
+                        "matched_params": matched_ssrf,
+                        "provability_score": 7,
+                        "route": route,
+                        "request_fields": request_fields,
+                        "request_example": request_example,
+                    },
+                    endorsement={"source": "endpoint_inventory", "method": method, "route": route,
+                                 "auth_state": auth_state, "matched_params": matched_ssrf[:5]},
+                    created_by=created_by,
+                ))
     # Apply the cap after family-aware round-robin selection. Otherwise a long
     # object-reference prefix can consume all 100 slots before later
     # data-exposure, auth-bypass, or mutation leads are persisted.
@@ -5946,14 +6013,15 @@ def _endpoint_inventory_hypothesis_requests(
             by_family[request.family] = []
         by_family[request.family].append(request)
     # Within each family, float the highest-value leads to the front so the round-robin cap keeps them:
-    # create-based mass_assignment, undocumented JS-vs-OpenAPI routes, interpreter-shaped parameters,
+    # create-based mass_assignment, undocumented JS-vs-OpenAPI routes, interpreter/SSRF parameters,
     # and higher provability. Stable sort preserves discovery order among equals.
     for bucket in by_family.values():
         bucket.sort(
             key=lambda request: (
                 bool((request.metadata_json or {}).get("create_based")),
                 bool((request.metadata_json or {}).get("js_undocumented")),
-                bool((request.metadata_json or {}).get("interpreter_param")),
+                bool((request.metadata_json or {}).get("interpreter_param")
+                     or (request.metadata_json or {}).get("ssrf_param")),
                 int((request.metadata_json or {}).get("provability_score") or 0),
             ),
             reverse=True,

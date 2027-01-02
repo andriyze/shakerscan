@@ -109,6 +109,58 @@ def test_js_undocumented_and_interpreter_leads_float_above_cap():
     )
 
 
+def test_openapi_paths_prevents_false_undocumented_leads_and_truncation_fails_closed():
+    # Merged rows may retain only source="js" when a duplicate (method, path) had source="openapi".
+    # Passing openapi_paths from the full target inventory must suppress false positives.
+    suppressed = targets_router._endpoint_inventory_hypothesis_requests(
+        TARGET_ID,
+        [
+            {"method": "GET", "path": "/api/v1/orders", "source": "js", "auth_state": "anonymous"},
+            {"method": "POST", "path": "/api/internal/shadow", "source": "js", "auth_state": "anonymous"},
+        ],
+        created_by="test",
+        openapi_paths=["/api/v1/orders"],
+    )
+    undoc = [r for r in suppressed if (r.metadata_json or {}).get("js_undocumented")]
+    assert [r.dedupe_dimensions["route"] for r in undoc] == ["/api/internal/shadow"]
+
+    # When the OpenAPI inventory exceeds the query cap, fail closed rather than emitting false positives.
+    truncated = targets_router._endpoint_inventory_hypothesis_requests(
+        TARGET_ID,
+        [
+            {"method": "GET", "path": "/api/v1/orders", "source": "openapi", "auth_state": "user1"},
+            {"method": "POST", "path": "/api/internal/shadow", "source": "js", "auth_state": "anonymous"},
+        ],
+        created_by="test",
+        openapi_paths=[],
+        openapi_truncated=True,
+    )
+    assert not any((r.metadata_json or {}).get("js_undocumented") for r in truncated)
+
+
+def test_callback_and_webhook_parameters_emit_ssrf_cwe_918_leads():
+    reqs = targets_router._endpoint_inventory_hypothesis_requests(
+        TARGET_ID,
+        [
+            {
+                "method": "POST",
+                "path": "/api/hooks/register",
+                "param_location": "json",
+                "param_shape": "webhook_url,callback_url,event",
+                "auth_state": "user1",
+            },
+        ],
+        created_by="test",
+    )
+    ssrf_leads = [r for r in reqs if (r.metadata_json or {}).get("ssrf_param")]
+    assert len(ssrf_leads) == 1
+    lead = ssrf_leads[0]
+    assert lead.family == "ssrf"
+    assert lead.cwe == "CWE-918"
+    assert set(lead.metadata_json["matched_params"]) == {"webhook_url", "callback_url"}
+    assert not any((r.metadata_json or {}).get("interpreter_param") for r in reqs)
+
+
 def test_core_guide_and_hunt_skill_document_epistemic_rules():
     core04 = (ROOT / "skills/web/core/04-evidence-validation-and-finding-promotion.md").read_text(encoding="utf-8")
     hunt_skill = (ROOT / "skills/hunt/SKILL.md").read_text(encoding="utf-8")
