@@ -149,6 +149,7 @@ from .instruction_proposals import router as instruction_proposals_router
 from .interpretation_routes import router as interpretation_router
 from .discovered_secret_routes import router as discovered_secret_router
 from .decision_receipt_routes import router as decision_receipts_router
+from .assessment_routes import router as assessment_router
 router = APIRouter()
 router.include_router(asset_router)
 router.include_router(target_skill_router)
@@ -158,6 +159,7 @@ router.include_router(instruction_proposals_router)
 router.include_router(interpretation_router)
 router.include_router(discovered_secret_router)
 router.include_router(decision_receipts_router)
+router.include_router(assessment_router)
 
 _pool_provider: Callable[[], Any] | None = None
 _deps: dict[str, Callable[..., Any]] = {}

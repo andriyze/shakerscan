@@ -46,6 +46,7 @@ try:
         validate_retest_job_payload,
     )
     from serialization import _decode_json_value, _json_object, _str_list, row_to_dict
+    from request_guards import bind_model_egress, model_egress_denied
     from scan.retest_authority import (
         REPLAY_OUT_OF_SCOPE, REPLAY_URL_UNRESOLVED, REPLAY_URL_UNRESOLVED_MESSAGE, admit_retest,
         admitted_authority_json,
@@ -77,6 +78,7 @@ except ModuleNotFoundError:  # package import in host-side tests
         validate_retest_job_payload,
     )
     from ..serialization import _decode_json_value, _json_object, _str_list, row_to_dict
+    from ..request_guards import bind_model_egress, model_egress_denied
     from ..scan.retest_authority import (
         REPLAY_OUT_OF_SCOPE, REPLAY_URL_UNRESOLVED, REPLAY_URL_UNRESOLVED_MESSAGE, admit_retest,
         admitted_authority_json,
@@ -1007,7 +1009,9 @@ async def retest_finding(
         trigger=request.requested_by or "api",
     )
     # Pass mode through to the worker
-    if mode:
+    if model_egress_denied():
+        job_data["mode"] = "deterministic"
+    elif mode:
         job_data["mode"] = mode
     if approval_context:
         job_data.update(approval_context)
@@ -1982,7 +1986,7 @@ async def _enqueue_finding_retest_unlocked(
         json.dumps(replay_commands) if replay_commands else None,
         auth_ctx_json,
         uuid.UUID(str(campaign_id)) if campaign_id else None,
-        admitted_authority_json(admitted),
+        admitted_authority_json(bind_model_egress(admitted)),
     )
 
     await conn.execute("""

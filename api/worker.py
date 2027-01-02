@@ -360,6 +360,7 @@ from worker_handlers.retest_authority import (
     cut_short_by_destination,
     open_retest_authority,
     record_retest_stop,
+    retest_mode,
     scan_stopped_by_authority,
     settle_published_stop,
 )
@@ -6148,7 +6149,7 @@ async def process_finding_retest_job(job_data: dict):
                     db_pool, verification, job_data, watch=running_retest_authority,
                     record_event=lambda name: record_operational_event(get_redis(), name))
                 async with run_authority:
-                    # Check if this is a forced AI-only retest (mode=ai from API)
+                    requested_mode = retest_mode(verification, requested_mode)
                     ai_runtime = _load_runtime_ai_settings()
                     force_ai = requested_mode == "ai"
                     ai_verify_enabled = bool(ai_runtime.get("ai_verify_enabled"))
@@ -6779,6 +6780,8 @@ async def queue_auto_retests_for_scan(scan_id: str, target_id: str | None, targe
                 skipped += 1
                 continue
 
+            if scan_options.get("model_egress") == "deny":
+                admitted["model_egress"] = "deny"
             replay_commands = build_replay_commands(inferred)
             verification_id = uuid.uuid4()
             job_id = str(uuid.uuid4())
@@ -6826,6 +6829,8 @@ async def queue_auto_retests_for_scan(scan_id: str, target_id: str | None, targe
                 submitted_at=utc_now_iso(),
                 trigger=AUTO_RETEST_REQUESTED_BY,
             )
+            if admitted.get("model_egress") == "deny":
+                job_payload["mode"] = "deterministic"
             valid, reason = validate_retest_job_payload(job_payload)
             if not valid:
                 skipped += 1

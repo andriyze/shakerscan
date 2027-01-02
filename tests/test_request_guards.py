@@ -32,6 +32,32 @@ SETTINGS = rg.GuardSettings(
 )
 
 
+def test_model_egress_restriction_can_only_deny_and_is_request_scoped():
+    app = FastAPI()
+    rg.configure_request_guards(app, SETTINGS)
+
+    @app.post("/fixture")
+    async def read_policy():
+        await asyncio.sleep(0)
+        return rg.bind_model_egress({"prior": True})
+
+    async def run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://fixture") as client:
+            key = "x-shakerscan-model-egress"
+            restricted, default = await asyncio.gather(
+                client.post("/fixture", headers=[(key, "deny"), (key, "allow")]),
+                client.post("/fixture"),
+            )
+            assert restricted.json() == {"prior": True, "model_egress": "deny"}
+            assert default.json() == {"prior": True}
+            await client.post("/fixture", headers={key: "deny"})
+            assert not rg.model_egress_denied()
+            assert rg.bind_model_egress({"model_egress": "deny"}) == {"model_egress": "deny"}
+
+    asyncio.run(run())
+
+
 # --- Classification ----------------------------------------------------------------------------
 
 

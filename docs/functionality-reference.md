@@ -2123,8 +2123,8 @@ for the profile contract, invocation, limits and acceptance gates.
 
 | Surface | Count | Source |
 |---|---|---|
-| Public REST operations | 446 | `api/**/*.py` FastAPI decorators |
-| Unique REST paths | 373 | `api/**/*.py` |
+| Public REST operations | 452 | `api/**/*.py` FastAPI decorators |
+| Unique REST paths | 378 | `api/**/*.py` |
 | Check families | 21 | `api/check_registry.py` |
 | Command Arsenal commands | 82 | `api/command_arsenal.py` |
 | Tool adapters | 0 | `api/command_arsenal.py` |
@@ -2134,9 +2134,9 @@ for the profile contract, invocation, limits and acceptance gates.
 | Deprecated wrapper aliases | 0 | `scanner.sh` |
 | Make targets | 20 | `Makefile` |
 | Release gates | 17 | `scripts/release_gates.py` |
-| Runtime environment keys | 392 | Python sources + Compose manifests |
+| Runtime environment keys | 395 | Python sources + Compose manifests |
 | Internal compatibility scanner modules | 110 | `scanner/scanner_tools/` |
-| UI pages | 38 | `ui/src/app/` |
+| UI pages | 40 | `ui/src/app/` |
 | Skills | 9 | `skills/` |
 | Canonical slash commands | 14 | `.claude/commands/` |
 | Deprecated Scan-name slash shims | 0 | `.claude/commands/` |
@@ -2520,6 +2520,12 @@ for the profile contract, invocation, limits and acceptance gates.
 | `POST` | `/targets/{target_id}/asm/prune` | `asm_prune` |
 | `POST` | `/targets/{target_id}/asm/recon` | `asm_recon` |
 | `POST` | `/targets/{target_id}/asm/test` | `asm_test` |
+| `GET` | `/targets/{target_id}/assessments` | `assessment_workspace` |
+| `PUT` | `/targets/{target_id}/assessments/notes` | `update_assessment_notes` |
+| `POST` | `/targets/{target_id}/assessments/reviews` | `review_assessment` |
+| `POST` | `/targets/{target_id}/assessments/snapshots` | `freeze_assessment` |
+| `DELETE` | `/targets/{target_id}/assessments/snapshots/{snapshot_id}` | `delete_assessment` |
+| `GET` | `/targets/{target_id}/assessments/snapshots/{snapshot_id}` | `get_assessment` |
 | `GET` | `/targets/{target_id}/asset` | `get_target_asset` |
 | `DELETE` | `/targets/{target_id}/authorization` | `revoke_target_authorization` |
 | `GET` | `/targets/{target_id}/authorization` | `get_target_authorization` |
@@ -2945,6 +2951,9 @@ Only key names and declaring sources are documented; secret values are never rea
 | `RETEST_STALE_REQUEUE_LIMIT` | `api/retest_contract.py`, `docker-compose.release.yml`, `docker-compose.yml` |
 | `RETEST_WATCHDOG_LOCK_KEY` | `api/worker.py` |
 | `RETEST_WATCHDOG_LOCK_SECONDS` | `api/worker.py` |
+| `REVIEW_AI_API_KEY` | `docker-compose.release.yml`, `docker-compose.yml` |
+| `REVIEW_AI_MODEL` | `docker-compose.release.yml`, `docker-compose.yml` |
+| `REVIEW_AI_URL` | `docker-compose.release.yml`, `docker-compose.yml` |
 | `SCANNER_DALFOX_DEEP_DOMXSS` | `scanner/scanner_tools/active_checks.py` |
 | `SCANNER_DEBUG_NOSQL` | `scanner/scanner_tools/active_checks.py` |
 | `SCANNER_EXPECTED_REVISION` | `scanner/release_identity.py` |
@@ -3164,6 +3173,8 @@ Only key names and declaring sources are documented; secret values are never rea
 | `/fleet` | `ui/src/app/fleet/page.tsx` |
 | `/hunt` | `ui/src/app/hunt/page.tsx` |
 | `/hunts` | `ui/src/app/hunts/page.tsx` |
+| `/inbox` | `ui/src/app/inbox/page.tsx` |
+| `/investigations` | `ui/src/app/investigations/page.tsx` |
 | `/` | `ui/src/app/page.tsx` |
 | `/request-collections` | `ui/src/app/request-collections/page.tsx` |
 | `/scan/new` | `ui/src/app/scan/new/page.tsx` |

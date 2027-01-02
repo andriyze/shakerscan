@@ -172,6 +172,7 @@ export function TargetAssetDetail({ id }: {id: string}) {
   return <div>
     <div className="mb-4"><Link href="/targets" className="text-sm text-blue-300">← Targets</Link></div>
     <PageHeader title={target.name || target.locator} description={`${target.locator} · ${target.environment}${target.owner ? ` · owner ${target.owner}` : ''}${cohortLabel} · one asset across application and network views`} actions={<div className="flex flex-wrap gap-2">
+      <Link href={`/investigations?target=${encodeURIComponent(reviewTargetId)}`} className="text-sm text-blue-300 hover:underline">Open investigation</Link>
       {canEdit && <><Button variant="secondary" onClick={() => {setEdit('name');setValue(target.name || target.locator)}}>Rename</Button>
       <Button variant="secondary" onClick={() => setDetails({owner: target.owner || '', environment: target.environment || '', cohort: target.cohort || 'unclassified'})}>Edit details</Button>
       {target.is_active
