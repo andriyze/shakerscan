@@ -41,7 +41,7 @@ INSTALL_ONE_LINER = "curl -fsSL https://install.shakerscan.com | sh"
 CLIENT_COMMANDS = (
     "connect", "disconnect", "agent", "catalog", "api", "scan", "evidence", "check", "mcp", "hunt", "approve",
     "deny", "knowledge", "secrets", "credentials", "targets", "locations", "workspaces", "workspace", "record",
-    "ssh", "doctor", "version",
+    "doctor", "version",
 )
 AGENTS = ("codex", "claude", "opencode", "pi", "omp", "agy")
 CONNECT_PATH = "/_enterprise/connect/"
@@ -2437,10 +2437,6 @@ def build_parser() -> argparse.ArgumentParser:
         ws_parser.add_argument("action", nargs="?", default="list", help="list (default), use, current, or clear")
         ws_parser.add_argument("name", nargs="?", help="workspace slug or ID (with `use`)")
         ws_parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
-    commands.add_parser(
-        "ssh",
-        help="list configured hosts, open an engine tunnel, or run an authenticated SSH relay",
-    )
     doctor = commands.add_parser(
         "doctor",
         help=(
@@ -2464,14 +2460,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             # No engine on this machine but a connected instance: status means the instance.
             return main(["doctor", *argv[1:]])
         return run_engine(argv)
-    if argv[:1] == ["ssh"]:
-        from . import _ssh_relay
-
-        try:
-            return _ssh_relay.main(argv[1:])
-        except ClientError as exc:
-            sys.stderr.write(f"shakerscan: {_shown(exc, multiline=True)}\n")
-            return exc.exit_code
     if argv[:1] == ["mcp"] and len(argv) > 1 and argv[1] in ("install", "uninstall", "status"):
         # Registering the server in an agent (_mcp_install); `shakerscan mcp` alone runs it.
         from . import _mcp_install

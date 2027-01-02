@@ -1,7 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { BEFORE_PALETTE_NAVIGATION } from '@/lib/commandPalette'
+import { useState } from 'react'
 import { FolderSearch, Inbox } from 'lucide-react'
 import Link from '@/components/WorkspaceLink'
 import { CardSkeleton, EmptyState, ErrorState, LastUpdated, PageHeader, buttonClasses, Select } from '@/components/ui'
@@ -21,15 +20,6 @@ export function InvestigationWorkspace() {
   const { filters, setFilters } = useUrlFilters<{ target?: string; tab?: string }>()
   const targetId = isTargetId(filters.target) ? filters.target.toLowerCase() : undefined
   const drafts = useInvestigationDrafts()
-  useEffect(() => {
-    // The same workspace keeps drafts across tabs and targets. Leaving destroys them.
-    const confirmLeave = (event: Event) => {
-      if (!drafts.size || (event as CustomEvent<string>).detail.split('?')[0] === '/investigations') return
-      if (!window.confirm('Leave Investigations and discard unsaved notes?')) event.preventDefault()
-    }
-    window.addEventListener(BEFORE_PALETTE_NAVIGATION, confirmLeave)
-    return () => window.removeEventListener(BEFORE_PALETTE_NAVIGATION, confirmLeave)
-  }, [drafts])
   const campaigns = workspaceExtensions().pages.some(page => page.id === 'campaigns')
 
   return <div>
