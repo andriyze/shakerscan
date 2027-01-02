@@ -58,7 +58,7 @@ class Services(unittest.TestCase):
                 coverage.default_image(text)
 
     def test_mutable_services_fail(self):
-        for text in ("postgres:16", "quay.io/minio/minio:latest", "repo@sha256:bad"):
+        for text in ("postgres:18", "quay.io/minio/minio:latest", "repo@sha256:bad"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 coverage.canonical_image(text)
 
