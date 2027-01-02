@@ -1860,6 +1860,36 @@
     "operation_id": "asm_test_targets__target_id__asm_test_post"
   },
   {
+    "path": "/targets/{target_id}/assessments",
+    "method": "get",
+    "operation_id": "assessment_workspace_targets__target_id__assessments_get"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/notes",
+    "method": "put",
+    "operation_id": "update_assessment_notes_targets__target_id__assessments_notes_put"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/reviews",
+    "method": "post",
+    "operation_id": "review_assessment_targets__target_id__assessments_reviews_post"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/snapshots",
+    "method": "post",
+    "operation_id": "freeze_assessment_targets__target_id__assessments_snapshots_post"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/snapshots/{snapshot_id}",
+    "method": "delete",
+    "operation_id": "delete_assessment_targets__target_id__assessments_snapshots__snapshot_id__delete"
+  },
+  {
+    "path": "/targets/{target_id}/assessments/snapshots/{snapshot_id}",
+    "method": "get",
+    "operation_id": "get_assessment_targets__target_id__assessments_snapshots__snapshot_id__get"
+  },
+  {
     "path": "/targets/{target_id}/asset",
     "method": "get",
     "operation_id": "get_target_asset_targets__target_id__asset_get"

@@ -25,6 +25,7 @@ check_equal() {
 }
 
 cleanup() {
+    local status=$?
     docker rm -f "$JUICE_CONTAINER" >/dev/null 2>&1 || true
     if [ -x "$BIN_DIR/shakerscan" ]; then
         HOME="$SMOKE_HOME" COMPOSE_PROJECT_NAME="$PROJECT" \
@@ -36,9 +37,14 @@ cleanup() {
             SHAKERSCAN_API_PORT="$API_PORT" SHAKERSCAN_UI_PORT="$UI_PORT" \
             POSTGRES_PORT="$POSTGRES_PORT" REDIS_PORT="$REDIS_PORT" \
             "$BIN_DIR/shakerscan" stop >/dev/null 2>&1 || true
-        docker compose --project-name "$PROJECT" --project-directory "$RUNTIME" \
+    fi
+    if [ -f "$RUNTIME/docker-compose.release.yml" ]; then
+        if ! docker compose --project-name "$PROJECT" --project-directory "$RUNTIME" \
             --env-file "$RUNTIME/.env" -f "$RUNTIME/docker-compose.release.yml" \
-            down --volumes --remove-orphans >/dev/null 2>&1 || true
+            down --volumes --remove-orphans; then
+            echo "installed-stack smoke: disposable stack teardown failed for $PROJECT" >&2
+            status=1
+        fi
     fi
     # Containers write scan artifacts into the bind-mounted results tree as root. A cleanup that
     # cannot remove them must not turn a passed smoke into a failure: the runner is ephemeral, so
@@ -49,6 +55,7 @@ cleanup() {
         rm -rf "$SMOKE_ROOT" 2>/dev/null || \
             echo "smoke cleanup: leftover root-owned files under $SMOKE_ROOT (ignored)" >&2
     fi
+    exit "$status"
 }
 trap cleanup EXIT
 
@@ -79,6 +86,10 @@ launcher() {
         "$BIN_DIR/shakerscan" "$@"
 }
 
+if [ "${INSTALLED_STACK_SMOKE_E2E:-0}" = "1" ]; then
+    # Only reviewer metadata is needed for the assessment privacy assertions.
+    export REVIEW_AI_URL=http://127.0.0.1:9/v1 REVIEW_AI_MODEL=privacy-fixture
+fi
 launcher start -y
 
 api_health="$(curl -fsS "http://127.0.0.1:$API_PORT/health")"
@@ -203,6 +214,7 @@ if [ "${INSTALLED_STACK_SMOKE_E2E:-0}" = "1" ]; then
         PLAYWRIGHT_BASE_URL="http://127.0.0.1:$UI_PORT" \
             CI=1 \
             PLAYWRIGHT_REAL_STACK=1 \
+            PLAYWRIGHT_DISPOSABLE_STACK=1 \
             PLAYWRIGHT_DYNAMIC_RECORDS_REQUIRED=1 \
             SHAKERSCAN_API_URL="http://127.0.0.1:$API_PORT" \
             SHAKERSCAN_E2E_SCAN_TARGET="http://juice-shop:3000" \

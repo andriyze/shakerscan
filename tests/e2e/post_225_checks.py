@@ -84,8 +84,8 @@ def run_post_225_platform_checks(sc, *, base_url: str, target_id: str, finding_i
     snap_id = ""
     cfg_dir = tempfile.mkdtemp(prefix="shakerscan-e2e-cli-")
     try:
-        # P-13: Investigations notes encryption/locking, frozen assessment immutability,
-        # and Hunt-hide / model-egress privacy headers over real HTTP.
+        # P-13: Investigations notes locking and frozen assessment integrity.
+        # H-5a checks Hunt visibility on a target with a completed Hunt.
         s1, note1 = _http_with_headers(
             base_url, "PUT", f"/targets/{target_id}/assessments/notes",
             body={"notes": "Live platform E2E note", "revision": 0},
@@ -101,25 +101,31 @@ def run_post_225_platform_checks(sc, *, base_url: str, target_id: str, finding_i
         s_get, detail = _http_with_headers(
             base_url, "GET", f"/targets/{target_id}/assessments/snapshots/{snap_id}",
         ) if snap_id else (0, {})
-        s_hide, hidden = _http_with_headers(
-            base_url, "GET", f"/targets/{target_id}/assessments",
-            headers={"X-ShakerScan-Hide-Hunts": "1"},
-        )
-        s_deny, denied = _http_with_headers(
-            base_url, "GET", f"/targets/{target_id}/assessments",
-            headers={"X-ShakerScan-Model-Egress": "deny"},
-        )
         sc.check(
-            "P-13 assessments notes locking, frozen snapshot integrity and privacy headers",
+            "P-13 assessments notes locking and frozen snapshot integrity",
             s1 == 200 and note1.get("revision") == 1
             and s_conflict == 409
             and s_snap == 200 and bool(snap_id)
             and s_get == 200 and detail.get("finding_count") == len(detail.get("findings") or [])
-            and any(f.get("id") == finding_id for f in (detail.get("findings") or []))
-            and s_hide == 200 and hidden.get("hunts") == []
-            and s_deny == 200 and denied.get("providers") == [],
+            and any(f.get("id") == finding_id for f in (detail.get("findings") or [])),
             f"put={s1} conflict={s_conflict} snap={s_snap} get={s_get} count={detail.get('finding_count')}",
         )
+        workspace = f"/targets/{target_id}/assessments"
+        s_visible, visible = _http_with_headers(base_url, "GET", workspace)
+        s_deny, denied = _http_with_headers(
+            base_url, "GET", workspace, headers={"X-ShakerScan-Model-Egress": "deny"},
+        )
+        name = "P-13a model egress denial hides configured assessment reviewers"
+        providers = visible.get("providers")
+        restricted = s_deny == 200 and denied.get("providers") == []
+        if (s_visible == 200 and providers == [] and restricted
+                and not os.environ.get("CI") and os.environ.get("INSTALLED_STACK_SMOKE_E2E") != "1"):
+            sc.skip(name, "Start the API with REVIEW_AI_URL and REVIEW_AI_MODEL to test provider visibility.")
+        else:
+            sc.check(
+                name, s_visible == 200 and isinstance(providers, list) and bool(providers) and restricted,
+                f"baseline={s_visible} has_provider={bool(providers)} deny={s_deny} restricted={restricted}",
+            )
 
         # P-14: Real CLI subprocess against the live stack (catalog, api, removed `ssh`).
         ssh_res = _run_cli(base_url, cfg_dir, ["ssh", "hosts"])
@@ -159,25 +165,31 @@ def run_post_225_platform_checks(sc, *, base_url: str, target_id: str, finding_i
             ("tools/call", {"name": "shakerscan_target", "arguments": {"action": "get", "target_id": target_id}}),
             ("tools/call", {"name": "shakerscan_findings", "arguments": {"limit": 50}}),
             ("tools/call", {"name": "shakerscan_hunt_skills", "arguments": {"target_kind": "web"}}),
+            ("tools/call", {"name": "shakerscan_finding", "arguments": {"action": "get", "finding_id": finding_id}}),
         ])
         mcp_tools = {t["name"] for t in replies[1].get("result", {}).get("tools", [])}
         mcp_cli = {c.get("command") for c in replies[2]["result"]["structuredContent"].get("commands", [])}
         mcp_rest = {r.get("path") for r in replies[3]["result"]["structuredContent"].get("routes", [])}
-        mcp_targets = {t.get("id") for t in replies[4]["result"]["structuredContent"].get("targets", [])}
+        # Check the list contracts separately. A new record can be many pages
+        # into a sorted list, especially an informational finding on a busy stack.
+        mcp_targets = replies[4]["result"]["structuredContent"]["targets"]
         mcp_target_get = replies[5]["result"]["structuredContent"]
-        mcp_findings_rows = replies[6]["result"]["structuredContent"].get("findings") or replies[6]["result"]["structuredContent"].get("rows") or []
+        mcp_findings = replies[6]["result"]["structuredContent"]["findings"]
         mcp_skills = replies[7]["result"]["structuredContent"].get("skills") or []
+        mcp_finding_get = replies[8]["result"]["structuredContent"]
         sc.check(
             "P-15 MCP stdio server discovers catalog, targets, findings and Hunt skills on live stack",
             bool(replies[0].get("result", {}).get("serverInfo"))
-            and {"shakerscan_catalog", "shakerscan_targets", "shakerscan_findings", "shakerscan_hunt_skills"} <= mcp_tools
+            and {"shakerscan_catalog", "shakerscan_targets", "shakerscan_target",
+                 "shakerscan_findings", "shakerscan_finding", "shakerscan_hunt_skills"} <= mcp_tools
             and "shakerscan ssh" not in mcp_cli
             and "/targets/{target_id}/assessments" in mcp_rest
-            and target_id in mcp_targets
+            and 0 < len(mcp_targets) <= 100 and all(row.get("id") for row in mcp_targets)
             and mcp_target_get.get("id") == target_id and "untrusted_data" in mcp_target_get
-            and any(f.get("id") == finding_id for f in mcp_findings_rows)
+            and 0 < len(mcp_findings) <= 50 and all(row.get("id") for row in mcp_findings)
+            and mcp_finding_get.get("id") == finding_id and mcp_finding_get.get("target_id") == target_id
             and len(mcp_skills) > 0,
-            f"tools={len(mcp_tools)} target_found={target_id in mcp_targets} skills={len(mcp_skills)}",
+            f"tools={len(mcp_tools)} targets={len(mcp_targets)} findings={len(mcp_findings)} skills={len(mcp_skills)}",
         )
     except Exception as exc:
         sc.error("P-13 through P-15 post-2.25.1 API/CLI/MCP checks", exc)

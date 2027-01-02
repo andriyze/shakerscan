@@ -82,6 +82,61 @@ test('workspace binds notes and permissions to the selected origin and preserves
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
 })
 
+test('unsaved notes survive Inbox navigation and recheck the saved revision on Back', async ({ page }) => {
+  let changed = false
+  const api = await fixture(page, false, {
+    [`GET /targets/${a}/assessments`]: () => changed
+      ? { revision: 2, notes: 'Changed while away' } : { revision: 1, notes: 'Existing text' },
+  })
+  await page.goto(`/investigations?target=${a}&tab=notes`)
+  const notes = page.getByLabel('Investigation notes')
+  await expect(notes).toHaveValue('Existing text')
+  await notes.fill('Private draft')
+  await page.getByRole('link', { name: 'Operator inbox' }).first().click()
+  await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible()
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain('Private draft')
+  changed = true
+  await page.goBack()
+  await expect(notes).toHaveValue('Private draft')
+  await expect(page.getByText('Changed while away')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save notes' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Use saved text' }).click()
+  await expect(notes).toHaveValue('Changed while away')
+  expect(api.requests.every(entry => entry.startsWith('GET '))).toBe(true)
+  expect(api.unhandled).toEqual([])
+})
+
+test('refresh drops expired run selections and their comparability confirmation before capture', async ({ page }) => {
+  const path = `/targets/${a}/assessments`
+  let scans = [{ id: b, created_at: stamp }]
+  let hunts = [{ id: run, created_at: stamp }]
+  let posted: unknown
+  await fixture(page, false, {
+    [`GET ${path}`]: () => ({ snapshots: [], scans, hunts, providers: [] }),
+    [`POST ${path}/snapshots`]: (_url, request) => { posted = request.postDataJSON(); return {} },
+  })
+  await page.goto(`/investigations?target=${a}&tab=review`)
+  const scan = page.getByRole('combobox', { name: 'Scan', exact: true })
+  const hunt = page.getByRole('combobox', { name: 'Hunt', exact: true })
+  const confirmed = page.getByRole('checkbox', { name: /I confirmed/ })
+  const refresh = page.getByRole('tabpanel').getByRole('button', { name: 'Refresh', exact: true })
+  const save = page.getByRole('button', { name: 'Save assessment version' })
+  await scan.selectOption(b)
+  await hunt.selectOption(run)
+  await confirmed.check()
+  hunts = []
+  await refresh.click()
+  await expect(hunt).toHaveValue('')
+  await expect(scan).toHaveValue(b)
+  await expect(confirmed).toHaveCount(0)
+  await expect(save).toBeDisabled()
+  scans = []
+  await refresh.click()
+  await expect(scan).toHaveValue('')
+  await save.click()
+  await expect.poll(() => posted).toEqual({ scan_id: null, hunt_id: null, comparable: false })
+})
+
 test('freeze a pair, compare versions and preview only the approved model input before sending', async ({ page }) => {
   const path = `/targets/${a}/assessments`
   const base = { id: a, target_id: a, created_at: stamp, digest: '1'.repeat(64), finding_count: 1 }

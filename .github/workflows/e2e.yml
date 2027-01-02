@@ -66,6 +66,9 @@ jobs:
           cache-dependency-path: ui/package-lock.json
 
       - name: Start ShakerScan and pinned Juice Shop
+        env:
+          REVIEW_AI_URL: http://127.0.0.1:9/v1
+          REVIEW_AI_MODEL: privacy-fixture
         run: |
           # `docker compose up --build` cannot build this stack from scratch. The API
           # image builds FROM shakerscan-worker:local, which is a Dockerfile base rather
@@ -125,6 +128,7 @@ jobs:
       - name: Run exact-candidate UI unit and browser acceptance
         env:
           PLAYWRIGHT_REAL_STACK: "1"
+          PLAYWRIGHT_DISPOSABLE_STACK: "1"
           SHAKERSCAN_API_URL: http://localhost:8080
         run: |
           npm --prefix ui ci

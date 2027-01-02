@@ -48,6 +48,9 @@ jobs:
         run: scripts/docker_api_overlay_smoke.sh shakerscan-worker:local shakerscan-api-v2-overlay-smoke
 
       - name: Start the canonical local stack
+        env:
+          REVIEW_AI_URL: http://127.0.0.1:9/v1
+          REVIEW_AI_MODEL: privacy-fixture
         run: |
           docker compose up -d
           for attempt in $(seq 1 90); do
@@ -149,6 +152,7 @@ jobs:
       - name: Run production-stack browser acceptance
         env:
           PLAYWRIGHT_REAL_STACK: "1"
+          PLAYWRIGHT_DISPOSABLE_STACK: "1"
           SHAKERSCAN_API_URL: http://127.0.0.1:8080
         run: |
           npx --prefix ui playwright install chromium

@@ -109,6 +109,16 @@ the instruction editor, Markdown preview, revision-checked persistence, passive 
 frozen startup snapshots, deletion/recreation tombstones, and desktop/mobile layout. The test
 uses metadata-only disposable targets and performs no network testing.
 
+The Investigations journey also requires `PLAYWRIGHT_DISPOSABLE_STACK=1` and loopback UI and API
+URLs. Set this only for an isolated test stack whose runner always removes its database volumes,
+including on failure. The test cancels an unfinished Hunt and leaves operator records to volume
+teardown. Never point this journey at a shared or persistent installation.
+
+For the assessment privacy checks, start the disposable stack with
+`REVIEW_AI_URL=http://127.0.0.1:9/v1` and `REVIEW_AI_MODEL=privacy-fixture`.
+The checks compare visible reviewer metadata and completed Hunts with their restricted views.
+They make no calls to the reviewer.
+
 ## Every recent bug → the e2e test that catches it
 Implemented: AI-2 (redaction) · AI-3 (prod bypass) · AI-4 (confirm) · D-4 (phantom chains).
 

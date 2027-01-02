@@ -1040,6 +1040,17 @@ def run_hunt() -> H.Scorecard:
             finished.get("status") == "completed",
             f"status={finished.get('status')}",
         )
+        # This completed Hunt supplies a positive control unavailable on the
+        # platform area's deliberately unresolvable .invalid target.
+        workspace = f"/targets/{target_id}/assessments"
+        visible = H.get(workspace)
+        hidden = H.get(workspace, headers={"X-ShakerScan-Hide-Hunts": "1"})
+        sc.check(
+            "H-5a assessment privacy hides the completed Hunt",
+            any(row.get("id") == hunt_id for row in visible.get("hunts", []))
+            and hidden.get("hunts") == [],
+            f"expected completed Hunt {hunt_id} only in unrestricted response",
+        )
     except Exception as exc:
         sc.error("H-1 through H-5 passive REST lifecycle", exc)
 
